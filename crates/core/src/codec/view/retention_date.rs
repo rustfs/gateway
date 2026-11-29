@@ -14,7 +14,7 @@
 
 //! The source UTC offset of a validated object retention date.
 //!
-//! Responsible for: capturing the Retention XML date and the PutObject retention-date header.
+//! Responsible for: capturing the Retention XML date and the retention-date header on object writes.
 //! NOT responsible for: timestamp grammar, retention policy or persistence.
 //! Upstream: the strict document reader and operation codec. Downstream: typed dispatch.
 
@@ -54,7 +54,7 @@ impl MetaView<'_> {
             .map_err(|_| CAPTURE_FAILED)
     }
 
-    pub(crate) fn put_object_retention_date_offset_seconds(&self) -> Result<Option<i32>, CodecError> {
+    pub(crate) fn retention_header_offset_seconds(&self) -> Result<Option<i32>, CodecError> {
         self.header("x-amz-object-lock-retain-until-date")
             .as_deref()
             .map(validated_offset_seconds)

@@ -591,7 +591,7 @@ impl RequestContextView {
     }
 
     /// The source UTC offset in seconds east of UTC for a RustFS-profile
-    /// `PutObjectRetention`, `PutObject`, or `PostObject` retention date.
+    /// `PutObjectRetention`, `PutObject`, `PostObject`, `CopyObject`, or `CreateMultipartUpload` retention date.
     ///
     /// Zero represents an explicitly supplied UTC date. The decoded input carries the instant
     /// and its precision. `None` means the date is absent or the operation or profile is different.
