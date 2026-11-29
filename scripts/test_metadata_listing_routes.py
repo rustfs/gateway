@@ -914,6 +914,8 @@ class NativeMetadataTests(unittest.TestCase):
                 "SiteReplicationRemoveAction": "admin:SiteReplicationRemove",
                 "SetBucketTargetAction": "admin:SetBucketTarget",
                 "HealAdminAction": "admin:Heal",
+                "ServerInfoAdminAction": "admin:ServerInfo",
+                "DecommissionAdminAction": "admin:Decommission",
             },
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -1462,6 +1464,75 @@ class NativeMetadataTests(unittest.TestCase):
         )
         with self.assertRaises(inventory.InventoryError):
             self._run_extension_inventory(shadowed_target)
+
+    def test_eighteen_native_routes_with_pool_maintenance_any_of_and_decommission_actions(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        base = self._host_fixture_files(pin, with_native_routes=True, with_get_native_routes=True, with_lambda_fallback=True)
+        base[metadata.NATIVE_ROUTES] = base[metadata.NATIVE_ROUTES].replace(
+            "put_v3_site_replication_remove_v2::PutV3SiteReplicationRemoveV2,",
+            "put_v3_site_replication_remove_v2::PutV3SiteReplicationRemoveV2,\n"
+            "                    get_v3_pools_maintenance_status::GetV3PoolsMaintenanceStatus,\n"
+            "                    post_v3_pools_config_check::PostV3PoolsConfigCheck,\n"
+            "                    post_v3_pools_maintenance_enter::PostV3PoolsMaintenanceEnter,\n"
+            "                    post_v3_pools_maintenance_exit::PostV3PoolsMaintenanceExit,\n"
+            "                    post_v3_pools_preflight::PostV3PoolsPreflight,\n"
+            "                    post_v3_pools_reload::PostV3PoolsReload,",
+            1,
+        )
+        pool_arms = (
+            "ops::post_v4_heal_mrf_cluster_responsibilities_actions::NAME => (AdminAction::HealAdminAction, ResourceShape::Service),\n"
+            "                        ops::get_v3_pools_maintenance_status::NAME => match request.action {\n"
+            '                            "admin:ServerInfo" => (AdminAction::ServerInfoAdminAction, ResourceShape::Service),\n'
+            '                            "admin:Decommission" => (AdminAction::DecommissionAdminAction, ResourceShape::Service),\n'
+            '                            _ => return Err(s3_error!(AccessDenied, "unexpected pool maintenance status action")),\n'
+            "                        },\n"
+            "                        ops::post_v3_pools_config_check::NAME\n"
+            "                        | ops::post_v3_pools_maintenance_enter::NAME\n"
+            "                        | ops::post_v3_pools_maintenance_exit::NAME\n"
+            "                        | ops::post_v3_pools_preflight::NAME\n"
+            "                        | ops::post_v3_pools_reload::NAME => (AdminAction::DecommissionAdminAction, ResourceShape::Service),"
+        )
+        base[metadata.NATIVE_AUTHORITY] = base[metadata.NATIVE_AUTHORITY].replace(
+            "ops::post_v4_heal_mrf_cluster_responsibilities_actions::NAME => (AdminAction::HealAdminAction, ResourceShape::Service),",
+            pool_arms,
+            1,
+        )
+        bindings, authorities = self._run_extension_inventory(base)
+        self.assertEqual(len(bindings["extension_tables"]["s3"]), 2)
+        self.assertEqual(len(bindings["extension_tables"]["control_plane"]), 8)
+        self.assertIn(metadata.NATIVE_ROUTES, authorities)
+        self.assertIn(metadata.NATIVE_AUTHORITY, authorities)
+
+        for old, new in (
+            # Dropping one of the two allowed actions must fail closed.
+            ('"admin:ServerInfo" => (AdminAction::ServerInfoAdminAction, ResourceShape::Service),\n', ""),
+            # Adding an unreviewed third action must fail closed.
+            (
+                '"admin:Decommission" => (AdminAction::DecommissionAdminAction, ResourceShape::Service),',
+                '"admin:Decommission" => (AdminAction::DecommissionAdminAction, ResourceShape::Service),\n'
+                '                            "admin:Heal" => (AdminAction::HealAdminAction, ResourceShape::Service),',
+            ),
+            # Mismatched wire-to-variant mapping must fail closed.
+            ("AdminAction::ServerInfoAdminAction", "AdminAction::HealAdminAction"),
+            # Wildcard returning InternalError instead of AccessDenied must fail closed.
+            ('s3_error!(AccessDenied, "unexpected pool maintenance status action")', 's3_error!(InternalError, "bad")'),
+            # Treating an any_of route as single-action must fail closed.
+            (
+                "ops::get_v3_pools_maintenance_status::NAME => match request.action {\n"
+                '                            "admin:ServerInfo" => (AdminAction::ServerInfoAdminAction, ResourceShape::Service),\n'
+                '                            "admin:Decommission" => (AdminAction::DecommissionAdminAction, ResourceShape::Service),\n'
+                '                            _ => return Err(s3_error!(AccessDenied, "unexpected pool maintenance status action")),\n'
+                "                        },",
+                "ops::get_v3_pools_maintenance_status::NAME => (AdminAction::DecommissionAdminAction, ResourceShape::Service),",
+            ),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, base[metadata.NATIVE_AUTHORITY])
+                mutated = dict(base)
+                mutated[metadata.NATIVE_AUTHORITY] = mutated[metadata.NATIVE_AUTHORITY].replace(old, new, 1)
+                with self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory(mutated)
 
 
 if __name__ == "__main__":
