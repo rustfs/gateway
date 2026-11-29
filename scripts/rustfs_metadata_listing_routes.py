@@ -16,6 +16,8 @@ import re
 import subprocess
 import tomllib
 
+import rustfs_listing_handler as listing_handler
+
 METADATA_ROUTE = "rustfs/src/app/metadata_route.rs"
 SELECTOR = "metadata_operation"
 ACCESS = "check_metadata_access"
@@ -869,7 +871,10 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     one(r"let claimed = claims_route\(request.method\(\), request.uri\(\), request.headers\(\)\);",
         dispatcher, "edge claim", fail)
     one(r"if !claimed \{ let mut request = request; if let Some\(path\) = OriginalS3Path::from_uri\(request.uri\(\)\) \{ "
-        r"request.extensions_mut\(\).insert\(path\); \} return Box::pin\(self.s3.call\(request\)\); \} "
+        r"request.extensions_mut\(\).insert\(path\); \} "
+        r"(?:if let Some\(authority\) = request\.uri\(\)\.authority\(\)\.cloned\(\) \{ "
+        r"request\.extensions_mut\(\)\.insert\(OriginalS3Authority\(authority\)\); \} )?"
+        r"return Box::pin\(self.s3.call\(request\)\); \} "
         r"match &mut self.control_plane \{ Some\(control_plane\) => Box::pin\(control_plane.call\(request\)\), "
         r"None => bare\(http::StatusCode::NOT_IMPLEMENTED\), \}", dispatcher, "exclusive edge dispatch", fail)
     router_src = read(ADMIN_ROUTER)
@@ -941,13 +946,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     shapes(r"let listings = Arc::new\(Listings \{ server_ctx: Arc::clone\(server_ctx\), \}\); builder "
            + rf"\.register::<{kinds[0]}, _>\(Arc::clone\(&listings\)\) \.register::<{kinds[1]}, _>\(listings\)",
            function(host, "register"), "registered listing handlers")
-    one(r"impl<O: Listing> Handler<O> for Listings\s*\{\s*async fn call\([^{}]+\{\s*"
-        r"self.serve\(request\).await.map_err\(handler_error\)\s*\}\s*\}", host, "active handler", fail)
-    shapes(r"let mut envelope = access::admit\(&self.server_ctx, request.context\(\)\).await\?; "
-           r"let bucket = request \.context\(\) \.bucket\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, \"[^\"]*\"\)\)\? "
-           r"\.as_str\(\) \.to_owned\(\); metadata_listing::authorize\(&mut envelope, O::LISTING, &bucket\).await\?; "
-           r"let body = metadata_listing::answer\(&envelope, O::LISTING, bucket\).await\?; "
-           r'Ok\(Resp::new\(AdminResponse::bytes\("application/xml", body\)\)\)', function(host, "serve"), "listing authorization order")
+    counted = listing_handler.verify(host, read, function, one, shapes, fail)
     app = read(NATIVE_ACCESS)
     shapes(r"authorize_bucket_listing\(req, bucket, listing.action\(\)\).await", function(app, "authorize"), "listing access")
     arms = re.fullmatch(r"match self \{ (.*?) \}", function(app, "action"))
@@ -963,7 +962,8 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     variants = set()
     for index, alias in enumerate(order):
         module, kind = modules[alias]
-        variant = one(rf"impl Listing for {kind}\s*\{{\s*const LISTING: MetadataListing = MetadataListing::(\w+);\s*\}}",
+        metric = rf"\s*const METRIC: S3Operation = S3Operation::{kind.removesuffix('WithMetadata')};" if counted else ""
+        variant = one(rf"impl Listing for {kind}\s*\{{\s*const LISTING: MetadataListing = MetadataListing::(\w+);{metric}\s*\}}",
                       host, kind + " listing binding", fail)[1]
         if variant not in mapping or variant in variants:
             fail(f"metadata listings: no host action for {variant}")
@@ -1106,7 +1106,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         control_rows.append(row)
     if len({row["precedence"] for row in control_rows}) != len(control_rows):
         fail("control plane: extension precedence is ambiguous")
-    return {"s3": rows, "control_plane": sorted(control_rows, key=lambda row: row["precedence"])}
+    return {"s3": rows, "control_plane": sorted(control_rows, key=lambda row: row["precedence"])}, counted
 
 
 def legacy_admin_extensions(source, matching_close, fail):
@@ -1196,10 +1196,12 @@ def extension_inventory(root, repository, source, names, strip, close, split, wi
     if (root / NATIVE_HANDLER).is_file():
         if legacy.is_file():
             fail("both legacy and native metadata listing selectors are present; cannot establish the active host")
-        tables = native_tables(
+        tables, counted = native_tables(
             root, repository, names.get("S3Action", {}), strip, close, split, fail, names.get("AdminAction", {})
         )
         authorities = [HTTP_HOST, STACK_DISPATCH, ADMIN_ROUTER, NATIVE_STACK, NATIVE_HANDLER, NATIVE_ACCESS, CONTROL_HOST]
+        if counted:
+            authorities.append(listing_handler.HELPERS)
         if (root / NATIVE_ROUTES).is_file():
             authorities.extend([NATIVE_ROUTES, NATIVE_AUTHORITY])
         authorities.append("Cargo.lock")

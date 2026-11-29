@@ -934,6 +934,68 @@ class NativeMetadataTests(unittest.TestCase):
                 inventory.fail,
             )
 
+    def test_counted_listing_rechecks_authorization_before_metrics_and_answer(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        files = self._host_fixture_files(pin)
+        host = files[metadata.NATIVE_HANDLER].split("impl<O: Listing> Handler<O> for Listings", 1)[0]
+        for listing, metric in (("Versions", "ListObjectVersions"), ("ObjectsV2", "ListObjectsV2")):
+            binding = f"const LISTING: MetadataListing = MetadataListing::{listing};"
+            host = host.replace(binding, binding + f" const METRIC: S3Operation = S3Operation::{metric};")
+        files[metadata.NATIVE_HANDLER] = host + """
+            impl<O: Listing> Handler<O> for Listings {
+                async fn call(&self, request: Req<O>) -> HandlerResult<O> { self.serve(request).await }
+            }
+            async fn serve(&self, request: Req<O>) -> HandlerResult<O> {
+                let mut envelope = access::admit(&self.server_ctx, request.context()).await.map_err(handler_error)?;
+                let bucket = request .context() .bucket()
+                    .ok_or_else(|| handler_error(s3_error!(InternalError, "missing bucket")))?
+                    .as_str() .to_owned();
+                let authorized = metadata_listing::authorize(&mut envelope, O::LISTING, &bucket).await;
+                let deferred = request.sse().deferred_refusal().map(|refusal| refusal.error().clone());
+                super::authorized_then(authorized, deferred, || {
+                    record_s3_op(O::METRIC);
+                    async move {
+                        let body = metadata_listing::answer(&envelope, O::LISTING, bucket).await?;
+                        Ok(Resp::new(AdminResponse::bytes("application/xml", body)))
+                    }
+                }) .await
+            }
+        """
+        helpers = "rustfs/src/server/gateway_handlers/mod.rs"
+        files[helpers] = """
+            async fn authorized_then<T, Fut: Future<Output = S3Result<T>>>(
+                authorized: S3Result<()>, deferred: Option<HandlerError>, execute: impl FnOnce() -> Fut,
+            ) -> Result<T, HandlerError> {
+                authorized.map_err(handler_error)?;
+                if let Some(refusal) = deferred { return Err(refusal); }
+                execute().await.map_err(handler_error)
+            }
+        """
+        dispatch = "return Box::pin(self.s3.call(request));"
+        files[metadata.STACK_DISPATCH] = files[metadata.STACK_DISPATCH].replace(dispatch, """
+            if let Some(authority) = request.uri().authority().cloned() {
+                request.extensions_mut().insert(OriginalS3Authority(authority));
+            }
+        """ + dispatch)
+        inventory_rows, authorities = self._run_extension_inventory(files)
+        self.assertEqual(len(inventory_rows["extension_tables"]["s3"]), 2)
+        self.assertIn(helpers, authorities)
+        for path, before, after in (
+            (helpers, "authorized.map_err(handler_error)?;", ""),
+            (helpers, "return Err(refusal);", "drop(refusal);"),
+            (helpers, "authorized.map_err(handler_error)?;\n                if let Some(refusal) = deferred { return Err(refusal); }",
+             "if let Some(refusal) = deferred { return Err(refusal); } authorized.map_err(handler_error)?;"),
+            (metadata.NATIVE_HANDLER, "authorized_then(authorized, deferred,", "authorized_then(authorized, None,"),
+            (metadata.NATIVE_HANDLER, "S3Operation::ListObjectVersions;", "S3Operation::ListObjectsV2;"),
+            (metadata.NATIVE_HANDLER, "record_s3_op(O::METRIC);", ""),
+            (metadata.STACK_DISPATCH, "OriginalS3Authority(authority)", "UnrelatedAuthority(authority)"),
+        ):
+            with self.subTest(path=path, before=before):
+                self.assertIn(before, files[path])
+                with self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory({**files, path: files[path].replace(before, after)})
+
     def test_pre_native_routes_host_shape_still_passes(self):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
