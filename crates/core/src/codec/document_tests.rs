@@ -698,3 +698,57 @@ fn retention_header_preserves_offset_after_put_object_decode() {
             .expect("unrelated operation ignores the header");
     assert_eq!(deleted.context().object_lock_retain_until_offset_seconds(), None);
 }
+
+#[test]
+fn copy_and_multipart_keep_the_retention_header_offset_in_the_rustfs_profile() {
+    use rustfs_gateway_types::dto::{CopyObject, CreateMultipartUpload};
+
+    fn offset<O: crate::OperationCodec>(dates: &[&str], profile: DocumentReading) -> Result<Option<i32>, crate::CodecError> {
+        let mut request = if O::NAME == CopyObject::NAME {
+            Request::put("http://host.invalid/bucket/key").header("x-amz-copy-source", "/source/key")
+        } else {
+            Request::post("http://host.invalid/bucket/key?uploads")
+        };
+        for date in dates {
+            request = request.header("x-amz-object-lock-retain-until-date", *date);
+        }
+        let wire = WireRequest::accept(
+            request
+                .header("host", "host.invalid")
+                .header("content-length", "0")
+                .body(())
+                .unwrap(),
+            &Limits::default(),
+        )
+        .unwrap();
+        let meta = MetaView::of(&wire, TargetKind::Object)
+            .unwrap()
+            .with_empty_headers_absent()
+            .with_document_reading(profile);
+        let decoded = crate::static_dispatch::decode::<O>(&meta, crate::RequestBody::None)?;
+        let allowed = crate::authz::authorize_input(decoded, |_| crate::authz::Decision::Allow).unwrap();
+        Ok(allowed
+            .into_request(crate::SseEnforced::empty_for_unit_test(), crate::RequestContextView::detached(O::NAME))
+            .context()
+            .object_lock_retain_until_offset_seconds())
+    }
+
+    let local = "2030-01-01T08:00:00.123456789-05:30";
+    for capture in [offset::<CopyObject>, offset::<CreateMultipartUpload>] {
+        assert_eq!(capture(&[local], DocumentReading::RustFs).unwrap(), Some(-19_800));
+        assert_eq!(capture(&["2030-01-01T00:00:00Z"], DocumentReading::RustFs).unwrap(), Some(0));
+        assert_eq!(capture(&[], DocumentReading::RustFs).unwrap(), None);
+        assert_eq!(capture(&[""], DocumentReading::RustFs).unwrap(), None);
+        assert_eq!(capture(&[local], DocumentReading::Tree).unwrap(), None);
+        for invalid in [
+            &["2030-02-30T00:00:00Z"][..],
+            &["2030-01-01T00:00:00+25:00"][..],
+            &[local, local][..],
+        ] {
+            assert_eq!(
+                capture(invalid, DocumentReading::RustFs).unwrap_err().member(),
+                Some("ObjectLockRetainUntilDate")
+            );
+        }
+    }
+}

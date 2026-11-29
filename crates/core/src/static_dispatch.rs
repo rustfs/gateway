@@ -355,7 +355,9 @@ fn poll_committed_work<T>(
 
 pub(crate) fn decode<O: OperationCodec>(meta: &MetaView<'_>, body: RequestBody) -> Result<Decoded<O>, CodecError> {
     use crate::codec::DocumentReading;
-    use rustfs_gateway_types::dto::{PutBucketLifecycleConfiguration, PutObject, PutObjectRetention};
+    use rustfs_gateway_types::dto::{
+        CopyObject, CreateMultipartUpload, PutBucketLifecycleConfiguration, PutObject, PutObjectRetention,
+    };
 
     let (input, dates, retention_offset) = match (meta.document_reading(), O::NAME) {
         (DocumentReading::RustFs, PutBucketLifecycleConfiguration::NAME) => {
@@ -369,9 +371,9 @@ pub(crate) fn decode<O: OperationCodec>(meta: &MetaView<'_>, body: RequestBody) 
             let input = O::decode(&scoped, body)?;
             (input, None, scoped.into_retention_date_offset_seconds()?)
         }
-        (DocumentReading::RustFs, PutObject::NAME) => {
+        (DocumentReading::RustFs, PutObject::NAME | CopyObject::NAME | CreateMultipartUpload::NAME) => {
             let input = O::decode(meta, body)?;
-            (input, None, meta.put_object_retention_date_offset_seconds()?)
+            (input, None, meta.retention_header_offset_seconds()?)
         }
         _ => (O::decode(meta, body)?, None, None),
     };
