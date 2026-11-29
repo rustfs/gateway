@@ -367,6 +367,15 @@ pub(super) const ACCOUNT_PERMISSIONS: Ruling = ruling(
     &[own("rustfs:AccountPermissions")],
 );
 
+/// Native inventory only. Pool maintenance status shares the dual-action read gate of
+/// `pools/list` and `pools/status` (`pools.rs`, `MaintenanceStatusPool`).
+pub(super) const POOLS_MAINTENANCE_STATUS: Ruling = ruling(
+    "GET",
+    "/rustfs/admin/v3/pools/maintenance/status",
+    "MultipleActions",
+    &[any_of(&["admin:ServerInfo", "admin:Decommission"])],
+);
+
 const fn mfa_mutation(path: &'static str, hand_on_body: bool) -> Retained {
     Retained {
         method: "POST",
@@ -387,7 +396,7 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     },
     mfa_mutation("/rustfs/admin/v3/account/mfa/activate", true),
     mfa_mutation("/rustfs/admin/v3/account/mfa/disable", true),
-    mfa_mutation("/rustfs/admin/v3/account/mfa/enroll", false),
+    mfa_mutation("/rustfs/admin/v3/account/mfa/enroll", true),
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
@@ -403,6 +412,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
         }
     }
     rulings.push(ACCOUNT_PERMISSIONS);
+    rulings.push(POOLS_MAINTENANCE_STATUS);
     rulings
 }
 

@@ -464,3 +464,80 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
         assert!(refuses_sigv2, "{name} must refuse SigV2 under every policy");
     }
 }
+
+/// Positive — the v2 native dialect assembles cleanly with all 419 host routes accounted for,
+/// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
+#[test]
+fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
+    use rustfs_gateway_core::codec::OperationCodec;
+    use rustfs_gateway_dialect_rustfs_admin::{EXTENSION_ROUTES, native};
+
+    let native_dialect = native::dialect().expect("the native dialect assembles");
+    let unique_paths: BTreeSet<(&str, &str)> = native::ROUTES
+        .iter()
+        .flat_map(|record| {
+            std::iter::once((record.method, record.path)).chain(
+                record
+                    .alias
+                    .filter(|alias| alias.starts_with("/iceberg/v1/"))
+                    .map(|alias| (record.method, alias)),
+            )
+        })
+        .collect();
+    let control_extensions = native::extensions::control_plane::ROWS
+        .iter()
+        .filter(|row| row.name != "rustfs:InvokeObjectLambda")
+        .count();
+    assert_eq!(EXTENSION_ROUTES.len(), 10);
+    assert_eq!(control_extensions, 7);
+    assert_eq!(
+        unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
+        419
+    );
+
+    let status = native::ROUTES
+        .iter()
+        .find(|record| record.operation == "rustfs:GetV3PoolsMaintenanceStatus")
+        .expect("pool maintenance status record");
+    assert_eq!(status.method, "GET");
+    assert_eq!(status.path, "/rustfs/admin/v3/pools/maintenance/status");
+    assert_eq!(status.alias, Some("/minio/admin/v3/pools/maintenance/status"));
+    assert_eq!(status.action, "anyOf(admin:ServerInfo, admin:Decommission)");
+    assert_eq!(status.ruled, Some("MultipleActions"));
+    assert_eq!(status.request_body, BodyKind::NotRead);
+    assert!(!status.caller_secret);
+    assert_eq!(
+        <native::ops::get_v3_pools_maintenance_status::GetV3PoolsMaintenanceStatus as OperationCodec>::REQUEST_BODY,
+        RequestBodyMode::None
+    );
+
+    for (operation, path) in [
+        ("rustfs:PostV3PoolsConfigCheck", "/rustfs/admin/v3/pools/config/check"),
+        ("rustfs:PostV3PoolsMaintenanceEnter", "/rustfs/admin/v3/pools/maintenance/enter"),
+        ("rustfs:PostV3PoolsMaintenanceExit", "/rustfs/admin/v3/pools/maintenance/exit"),
+        ("rustfs:PostV3PoolsPreflight", "/rustfs/admin/v3/pools/preflight"),
+        ("rustfs:PostV3PoolsReload", "/rustfs/admin/v3/pools/reload"),
+    ] {
+        let record = native::ROUTES
+            .iter()
+            .find(|record| record.operation == operation)
+            .unwrap_or_else(|| panic!("missing {operation}"));
+        assert_eq!((record.method, record.path), ("POST", path));
+        assert!(record.alias.is_some_and(|alias| alias.starts_with("/minio/admin/v3/pools/")));
+        assert_eq!((record.action, record.ruled), ("admin:Decommission", None));
+        assert_eq!(record.request_body, BodyKind::Buffered);
+        assert!(!record.caller_secret);
+        assert!(
+            native_dialect
+                .claimed_operations()
+                .iter()
+                .any(|claimed| claimed.name() == operation),
+            "{operation} not claimed in native dialect"
+        );
+    }
+
+    assert_eq!(
+        <native::ops::post_v3_account_mfa_enroll::PostV3AccountMfaEnroll as OperationCodec>::REQUEST_BODY,
+        RequestBodyMode::Streaming
+    );
+}

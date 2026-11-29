@@ -334,13 +334,39 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail(f"{kind}: selector method {sel_method} disagrees with record method {rec_method}")
         if sel_method == "GET" and not has_lambda_fallback:
             fail(f"{kind}: GET native route requires GatewayStack Object Lambda fallback")
-        auth = one(r'pub const AUTH: AuthRequirement =\s*AuthRequirement::new\("([\w:-]+)", ResourceShape::(\w+)\)'
-                   r'(?:\.about_subject\(([A-Z_]+)\))?;', op_src, f"{kind} authorization", fail)
-        action_wire, resource_shape, subject_const = auth.groups()
-        if subject_const:
-            one(rf"\bpub const {subject_const}: SubjectRule = SubjectRule::Caller;",
-                op_src, f"{kind} caller subject", fail)
-        op_specs[module] = (kind, action_wire, resource_shape, bool(subject_const))
+        auth_single = list(re.finditer(
+            r'pub const AUTH: AuthRequirement =\s*AuthRequirement::new\("([\w:-]+)",\s*ResourceShape::(\w+)\)'
+            r'(?:\.about_subject\(([A-Z_]+)\))?;',
+            op_src,
+            re.S,
+        ))
+        auth_any = list(re.finditer(
+            r'pub const AUTH: AuthRequirement =\s*AuthRequirement::any_of\(&\[([^\]]+)\],\s*ResourceShape::(\w+)\);',
+            op_src,
+            re.S,
+        ))
+        if len(auth_single) + len(auth_any) != 1:
+            fail(f"metadata listings: expected one {kind} authorization")
+        if auth_single:
+            action_wire, resource_shape, subject_const = auth_single[0].groups()
+            if subject_const:
+                one(rf"\bpub const {subject_const}: SubjectRule = SubjectRule::Caller;",
+                    op_src, f"{kind} caller subject", fail)
+            actions_wire = (action_wire,)
+            has_caller_subject = bool(subject_const)
+        else:
+            raw_actions, resource_shape = auth_any[0].groups()
+            parsed_actions = []
+            for part in split(raw_actions):
+                lit = re.fullmatch(r'"([\w:-]+)"', part)
+                if not lit:
+                    fail(f"{kind}: unreadable any_of action {part!r}")
+                parsed_actions.append(lit[1])
+            if len(parsed_actions) < 2 or len(set(parsed_actions)) != len(parsed_actions):
+                fail(f"{kind}: any_of requires distinct multiple actions")
+            actions_wire = tuple(parsed_actions)
+            has_caller_subject = False
+        op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
     auth_fn = top_block(
         authority_src,
@@ -424,23 +450,74 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r"(?:\{\s*\(\s*AdminAction::(\w+),\s*ResourceShape::(\w+),?\s*\)\s*\}(?:\s*,)?"
         r"|\(\s*AdminAction::(\w+),\s*ResourceShape::(\w+),?\s*\)\s*,?)\s*"
     )
+    any_of_head = re.compile(
+        r"(ops::[a-z0-9_]+::NAME(?:\s*\|\s*ops::[a-z0-9_]+::NAME)*)\s*=>\s*(\{\s*)?match\s+request\.action\s*\{"
+    )
+    sub_arm_pattern = re.compile(
+        r'"([\w:-]+)"\s*=>\s*'
+        r"(?:\{\s*\(\s*AdminAction::(\w+),\s*ResourceShape::(\w+),?\s*\)\s*\}(?:\s*,)?"
+        r"|\(\s*AdminAction::(\w+),\s*ResourceShape::(\w+),?\s*\)\s*,?)\s*"
+    )
     cursor = 0
     while cursor < len(arms_text):
         parsed = arm_pattern.match(arms_text, cursor)
-        if not parsed:
+        if parsed:
+            cursor = parsed.end()
+            ops_pat = parsed.group(1)
+            admin_variant = parsed.group(2) or parsed.group(4)
+            shape = parsed.group(3) or parsed.group(5)
+            for mod_name in re.findall(r"ops::([a-z0-9_]+)::NAME", ops_pat):
+                if mod_name in covered or mod_name not in op_specs:
+                    fail(f"native authority: duplicate or unmounted operation {mod_name} in permission")
+                _, actions_wire, expected_shape, has_caller_subject = op_specs[mod_name]
+                if has_caller_subject or len(actions_wire) != 1 or expected_shape != shape:
+                    fail(f"native authority: {mod_name} resource or subject disagrees with dialect")
+                if admin_actions and admin_actions.get(admin_variant) != actions_wire[0]:
+                    fail(f"native authority: {mod_name} action {admin_variant} disagrees with {actions_wire[0]}")
+                covered.add(mod_name)
+            continue
+        any_head = any_of_head.match(arms_text, cursor)
+        if not any_head:
             fail(f"native authority: unreadable permission arm {arms_text[cursor:]!r}")
-        cursor = parsed.end()
-        ops_pat = parsed.group(1)
-        admin_variant = parsed.group(2) or parsed.group(4)
-        shape = parsed.group(3) or parsed.group(5)
+        ops_pat, outer_brace = any_head.group(1), bool(any_head.group(2))
+        inner_open = any_head.end() - 1
+        inner_close = close(arms_text, inner_open, "{", "}")
+        inner_body = arms_text[inner_open + 1:inner_close].strip()
+        after = inner_close + 1
+        if outer_brace:
+            outer_end = re.match(r"\s*\}(?:\s*,)?\s*", arms_text[after:])
+            if not outer_end:
+                fail("native authority: unclosed braced any_of permission arm")
+            cursor = after + outer_end.end()
+        else:
+            comma_end = re.match(r"\s*,?\s*", arms_text[after:])
+            cursor = after + comma_end.end()
+        sub_cursor = 0
+        sub_map = {}
+        while True:
+            sub = sub_arm_pattern.match(inner_body, sub_cursor)
+            if not sub:
+                break
+            sub_cursor = sub.end()
+            wire = sub.group(1)
+            sub_variant = sub.group(2) or sub.group(4)
+            sub_shape = sub.group(3) or sub.group(5)
+            if wire in sub_map:
+                fail(f"native authority: duplicate any_of action {wire} in permission")
+            sub_map[wire] = (sub_variant, sub_shape)
+        if not re.fullmatch(r'_ => return Err\(s3_error!\(AccessDenied, "[^"]+"\)\),?', inner_body[sub_cursor:].strip()):
+            fail(f"native authority: any_of permission arm must fail closed with AccessDenied: {inner_body[sub_cursor:]!r}")
         for mod_name in re.findall(r"ops::([a-z0-9_]+)::NAME", ops_pat):
             if mod_name in covered or mod_name not in op_specs:
                 fail(f"native authority: duplicate or unmounted operation {mod_name} in permission")
-            _, action_wire, expected_shape, has_caller_subject = op_specs[mod_name]
-            if has_caller_subject or expected_shape != shape:
-                fail(f"native authority: {mod_name} resource or subject disagrees with dialect")
-            if admin_actions and admin_actions.get(admin_variant) != action_wire:
-                fail(f"native authority: {mod_name} action {admin_variant} disagrees with {action_wire}")
+            _, actions_wire, expected_shape, has_caller_subject = op_specs[mod_name]
+            if has_caller_subject or len(actions_wire) < 2 or set(sub_map) != set(actions_wire):
+                fail(f"native authority: {mod_name} any_of action set disagrees with dialect")
+            for wire, (sub_variant, sub_shape) in sub_map.items():
+                if sub_shape != expected_shape:
+                    fail(f"native authority: {mod_name} resource {sub_shape} disagrees with {expected_shape}")
+                if admin_actions and admin_actions.get(sub_variant) != wire:
+                    fail(f"native authority: {mod_name} action {sub_variant} disagrees with {wire}")
             covered.add(mod_name)
     if covered != set(op_specs):
         fail("native authority: permission does not cover every mounted native operation")
