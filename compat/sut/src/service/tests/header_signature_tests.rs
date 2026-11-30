@@ -274,20 +274,43 @@ async fn a_sigv2_date_legacy_rustfs_reads_is_served() {
     }
 }
 
-/// Negative — a SigV2 request whose date legacy RustFS cannot read is refused with its answer, and
-/// an upload dated that way stores nothing: an RFC 1123 `x-amz-date` (which the gateway used to
-/// verify), a `Date` in `+0000` or in the SigV4 spelling (the same), and no date at all.
+/// A PUT signed with the HTTP spelling of x-amz-date must write the signed object.
+#[tokio::test]
+async fn sigv2_put_accepts_http_x_amz_date_and_reads_back_the_payload() {
+    let root = TestRoot::new();
+    let service = with_object(&root).await;
+    let (http_date, _) = sigv2_dates();
+    for (index, stamp) in [&http_date, &http_date.replace("GMT", "+0000")].into_iter().enumerate() {
+        let path = format!("/headers/sigv2-{index}");
+        let put = sigv2(http::Method::PUT, &path, b"signed payload", None, Some(stamp));
+        let answer = exchange(&service, put).await;
+        assert_eq!(answer.status(), 200, "{}", body_of(&answer));
+        let get = exchange(&service, as_main(http::Method::GET, &path, Bytes::new())).await;
+        assert_eq!((get.status().as_u16(), body_of(&get).as_str()), (200, "signed payload"));
+    }
+
+    let mut put = sigv2(http::Method::PUT, "/headers/k", b"changed", None, Some(&http_date));
+    put.headers_mut()
+        .insert("x-amz-date", http_date.replace("GMT", "+0000").parse().expect("HTTP date"));
+    assert_eq!(exchange(&service, put).await.status(), 403);
+    let kept = exchange(&service, as_main(http::Method::GET, "/headers/k", Bytes::new())).await;
+    assert_eq!((kept.status().as_u16(), body_of(&kept).as_str()), (200, "stored"));
+}
+
+/// Malformed x-amz-date, an unsupported Date spelling and a missing date must leave storage unchanged.
 #[tokio::test]
 async fn n_a_sigv2_date_legacy_rustfs_cannot_read_is_refused_and_stores_nothing() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
     let (http_date, basic) = sigv2_dates();
     let plus = http_date.replace("GMT", "+0000");
+    let bad_zone = http_date.replace("GMT", "XYZ");
+    let non_utc = http_date.replace("GMT", "+0100");
     for path in ["/headers/absent", "/headers/k"] {
         for (method, body) in [(http::Method::GET, &b""[..]), (http::Method::PUT, &b"replaced"[..])] {
             for (date, amz_date, sentence) in [
-                (None, Some(plus.as_str()), "invalid x-amz-date"),
-                (None, Some(http_date.as_str()), "invalid x-amz-date"),
+                (None, Some(non_utc.as_str()), "invalid x-amz-date"),
+                (Some(http_date.as_str()), Some(bad_zone.as_str()), "invalid x-amz-date"),
                 (Some(plus.as_str()), None, "invalid date"),
                 (Some(basic.as_str()), None, "invalid date"),
                 (None, None, "missing date"),
