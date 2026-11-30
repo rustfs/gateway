@@ -375,6 +375,17 @@ fn a_sigv2_date_legacy_rustfs_reads_is_left_to_the_pipeline() {
     }
 }
 
+/// s3cmd signs the HTTP spelling of x-amz-date on PUT. The legacy error mapping must
+/// hand these original headers to the same verifier that checks the signature.
+#[test]
+fn sigv2_put_with_a_signed_http_date_reaches_the_verifier() {
+    for zone in ["GMT", "+0000", "-0000"] {
+        let stamp = format!("Sun, 30 Aug 2015 12:36:00 {zone}");
+        let (headers, query, _) = sigv2(Some("an unused Date"), Some(&stamp));
+        assert_eq!(legacy(&(headers, query, Method::PUT)), None, "{zone}");
+    }
+}
+
 /// Negative — a SigV2 request with no date, or a date legacy RustFS does not read, or one outside
 /// the window, is answered as legacy RustFS answers it.
 #[test]
@@ -382,12 +393,16 @@ fn n_a_sigv2_date_legacy_rustfs_refuses_is_answered_as_it_answers() {
     let cases = [
         (sigv2(None, None), answer(400, "InvalidRequest", "missing date")),
         (
-            sigv2(None, Some("Sun, 30 Aug 2015 12:36:00 +0000")),
+            sigv2(None, Some("Sun, 30 Aug 2015 12:36:00 +0100")),
             answer(400, "InvalidRequest", "invalid x-amz-date"),
         ),
         (
-            sigv2(Some("Sun, 30 Aug 2015 12:36:00 GMT"), Some("Sun, 30 Aug 2015 12:36:00 GMT")),
+            sigv2(Some("Sun, 30 Aug 2015 12:36:00 GMT"), Some("Sun, 30 Aug 2015 24:00:00 GMT")),
             answer(400, "InvalidRequest", "invalid x-amz-date"),
+        ),
+        (
+            sigv2(Some("Sun, 30 Aug 2015 12:36:00 GMT"), Some("Sun, 30 Aug 2015 12:20:00 +0000")),
+            answer(403, "RequestTimeTooSkewed", "request time is too far from server time"),
         ),
         (sigv2(None, Some("20150830T253600Z")), answer(400, "InvalidRequest", "invalid x-amz-date")),
         (
