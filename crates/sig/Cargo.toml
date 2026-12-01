@@ -1,10 +1,9 @@
 [package]
 name = "rustfs-gateway-sig"
 description = "SigV2/SigV4 verification state machine"
-version = "0.18.0"
+version = "0.19.0"
 autotests = false
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

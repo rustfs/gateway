@@ -55,39 +55,10 @@ name: CI
 # If they ever disagree, fix this file to match AGENTS.md — AGENTS.md is the
 # source of truth.
 #
-# TOOLCHAIN — every job installs the compiler rust-toolchain.toml names.
-#
-# dtolnay/rust-toolchain does NOT read rust-toolchain.toml. Its `toolchain`
-# input defaults to `stable`, so the pinned revision below installs whatever
-# stable is on the day the job runs and makes it the rustup default. That was
-# documented here as the opposite, and on 2026-08-20 the difference turned main
-# red: rustc 1.98.0 shipped, `rustup default stable` moved to it, and every
-# cargo invocation that does not resolve this repository's directory override
-# (the signing suite runs one) compiled 1.98.0 objects into a target/ directory
-# full of 1.97.1 ones -- error[E0514]. Installing a second toolchain also
-# changed the rustc set Swatinem/rust-cache hashes into its restore key, so
-# every cache missed at once and the cold rebuilds blew their ci_budget.sh
-# budgets at exit 124.
-#
-# So every job names the compiler, and rust-toolchain.toml stays the one
-# authority: scripts/check_rust_toolchain_msrv.sh fails the build unless every
-# `toolchain:` below is byte-identical to that file's channel. A job that omits
-# `with:` and takes the action's `stable` default is the shape that broke, and
-# the guard rejects it by name. The one deliberate exception is the
-# ThreadSanitizer job, which needs the unstable -Zbuild-std and pins a dated
-# nightly.
-#
-# The version is written out per job rather than held in a workflow `env:` var
-# on purpose. Swatinem/rust-cache hashes every environment variable whose name
-# begins with CARGO, CC, CFLAGS, CXX, CMAKE or RUST into its restore key, so a
-# `RUST_TOOLCHAIN: 1.97.1` here would change that key for every job at once --
-# measured, and it costs a full cold rebuild. A job that then exceeds its
-# ci_budget.sh budget fails, and a failed job does not save a cache, so the
-# miss never heals. Do not add a workflow env var under those prefixes.
-#
-# Swatinem/rust-cache already keys on the compiler too: it hashes `rustc -vV`
-# of every installed toolchain into the same restore key, which is why the
-# extra 1.98.0 toolchain caused a miss rather than a poisoned hit.
+# Stable Rust jobs resolve rust-toolchain.toml after checkout and pass its channel to the
+# pinned install action, which selects the compiler even outside this checkout. The
+# ThreadSanitizer job pins a dated nightly for -Zbuild-std. The channel is a step output,
+# so it adds no environment variable to the rust-cache key.
 
 on:
   push:
@@ -143,9 +114,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
       - run: cargo fmt --all --check
@@ -287,9 +261,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -301,9 +278,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -315,9 +295,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -339,9 +322,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -372,9 +358,12 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
           components: rustfmt, clippy, rust-src, rust-analyzer
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -389,9 +378,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -424,9 +416,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -440,9 +435,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -457,9 +455,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -475,9 +476,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -501,9 +505,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -517,9 +524,12 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -540,9 +550,12 @@ jobs:
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -571,9 +584,12 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -623,9 +639,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -641,9 +660,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -659,9 +681,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -677,9 +702,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -695,9 +723,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -713,9 +744,12 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --script-guards
@@ -789,9 +823,12 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -805,9 +842,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -821,9 +861,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -837,9 +880,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -853,9 +899,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -869,9 +918,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh

@@ -7239,11 +7239,11 @@ mut_rust_toolchain_cargo_floor_drift() {
 from pathlib import Path
 
 path = Path("Cargo.toml")
-path.write_text(path.read_text().replace('rust-version = "1.97.1"', 'rust-version = "1.97.2"', 1))
+path.write_text(path.read_text().replace('[workspace.package]\n', '[workspace.package]\nrust-version = "1.97.1"\n', 1))
 PY
 }
 expect_fail check_rust_toolchain_msrv.sh \
-    'the Cargo compiler floor drifting from the pinned toolchain' mut_rust_toolchain_cargo_floor_drift
+    'the workspace restoring a rust-version field' mut_rust_toolchain_cargo_floor_drift
 
 mut_rust_toolchain_component_removed() {
     python3 - <<'PY'
@@ -7287,9 +7287,9 @@ text = path.read_text()
 start = text.index("  msrv:")
 end = text.index("\n  clippy:", start)
 block = text[start:end]
-if block.count("toolchain: 1.97.1") != 1:
+if block.count("toolchain: ${{ steps.gateway-rust.outputs.channel }}") != 1:
     raise SystemExit("MSRV job toolchain pin is missing or ambiguous")
-block = block.replace("toolchain: 1.97.1", "toolchain: stable", 1)
+block = block.replace("toolchain: ${{ steps.gateway-rust.outputs.channel }}", "toolchain: stable", 1)
 path.write_text(text[:start] + block + text[end:])
 PY
 }
@@ -7327,7 +7327,7 @@ path = Path(".github/workflows/ci.yml")
 text = path.read_text()
 old = """      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -7348,40 +7348,21 @@ expect_fail check_rust_toolchain_msrv.sh \
     'a CI job falling back to the action default stable toolchain' \
     mut_rust_toolchain_ci_step_takes_stable_default
 
-# The compiler floor moves and one repeated CI pin is left behind. The workflow repeats the
-# number per job -- a workflow env var under a CARGO/RUST prefix would move the rust-cache
-# restore key -- so a partial bump is the drift this guard has to catch.
+# A job must keep reading the toolchain even when its hardcoded version agrees today.
 mut_rust_toolchain_ci_pin_left_behind() {
     python3 - <<'PY'
 from pathlib import Path
 
-for name, old, new in (
-    ("Cargo.toml", 'rust-version = "1.97.1"', 'rust-version = "1.97.2"'),
-    ("rust-toolchain.toml", 'channel = "1.97.1"', 'channel = "1.97.2"'),
-    ("README.md", "MSRV-1.97.1", "MSRV-1.97.2"),
-    ("README.md", "**MSRV: 1.97.1.**", "**MSRV: 1.97.2.**"),
-    ("README.md", "**Development toolchain: 1.97.1**", "**Development toolchain: 1.97.2**"),
-    ("docs/msrv.md", "**MSRV = 1.97.1**", "**MSRV = 1.97.2**"),
-    ("docs/msrv.md", "The workspace pins Rust 1.97.1 for development",
-     "The workspace pins Rust 1.97.2 for development"),
-):
-    path = Path(name)
-    text = path.read_text()
-    if old not in text:
-        raise SystemExit(f"missing mutation subject in {name}: {old}")
-    path.write_text(text.replace(old, new, 1))
-
 path = Path(".github/workflows/ci.yml")
+old = "toolchain: ${{ steps.gateway-rust.outputs.channel }}"
 text = path.read_text()
-if text.count("toolchain: 1.97.1") < 2:
-    raise SystemExit("the workflow no longer repeats its toolchain pin")
-# Bump every CI pin except one, so only the straggler is wrong.
-path.write_text(text.replace("toolchain: 1.97.1", "toolchain: 1.97.2").replace(
-    "toolchain: 1.97.2", "toolchain: 1.97.1", 1))
+if old not in text:
+    raise SystemExit("the workflow no longer reads the repository toolchain")
+path.write_text(text.replace(old, "toolchain: 1.97.1", 1))
 PY
 }
 expect_fail check_rust_toolchain_msrv.sh \
-    'one CI job left behind on the previous compiler after an MSRV bump' \
+    'one CI job hardcoding the compiler instead of reading the repository channel' \
     mut_rust_toolchain_ci_pin_left_behind
 
 mut_rust_toolchain_ci_step_removed() {
@@ -7392,7 +7373,7 @@ path = Path(".github/workflows/ci.yml")
 text = path.read_text()
 old = """      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
@@ -7513,37 +7494,38 @@ mut_rust_toolchain_rdma_msrv_drift() {
 from pathlib import Path
 path = Path("rdma/Cargo.toml")
 text = path.read_text()
-old = 'rust-version = "1.97.1"'
+old = "[package]\n"
 if old not in text:
-    raise SystemExit("rdma rust-version fixture missing")
-path.write_text(text.replace(old, 'rust-version = "1.98.1"', 1))
+    raise SystemExit("rdma package fixture missing")
+path.write_text(text.replace(old, old + 'rust-version = "1.97.1"\n', 1))
 PY
 }
 expect_fail check_rust_toolchain_msrv.sh \
-    'rdma/Cargo.toml rust-version drifting ahead of workspace MSRV' mut_rust_toolchain_rdma_msrv_drift \
-    'rdma/Cargo.toml rust-version'
+    'rdma/Cargo.toml restoring a rust-version field' mut_rust_toolchain_rdma_msrv_drift \
+    'rdma/Cargo.toml must omit rust-version'
 
-mut_rust_toolchain_build_rdma_drift() {
+mut_rust_toolchain_ci_reader_drift() {
     python3 - <<'PY'
 from pathlib import Path
-path = Path("scripts/build-rdma.sh")
+path = Path("scripts/read-rust-toolchain.sh")
 text = path.read_text()
-old = 'RUSTFS_RDMA_TOOLCHAIN:-1.97.1'
+old = '"$channel" >>'
 if old not in text:
-    raise SystemExit("build-rdma.sh default toolchain fixture missing")
-path.write_text(text.replace(old, 'RUSTFS_RDMA_TOOLCHAIN:-1.98.1', 1))
+    raise SystemExit("toolchain output fixture missing")
+path.write_text(text.replace(old, '"1.98.1" >>', 1))
 PY
 }
 expect_fail check_rust_toolchain_msrv.sh \
-    'scripts/build-rdma.sh default toolchain drifting from workspace MSRV' mut_rust_toolchain_build_rdma_drift \
-    'scripts/build-rdma.sh default toolchain'
+    'the workflow reader publishing a different compiler than rust-toolchain.toml' \
+    mut_rust_toolchain_ci_reader_drift \
+    'CI channel output must match rust-toolchain.toml'
 
 mut_rust_toolchain_fuzz_nightly_moving_stable() {
     python3 - <<'PY'
 from pathlib import Path
 path = Path(".github/workflows/fuzz-nightly.yml")
 text = path.read_text()
-old = "          toolchain: 1.97.1\n"
+old = "          toolchain: ${{ steps.gateway-rust.outputs.channel }}\n"
 if text.count(old) != 1:
     raise SystemExit("fuzz-nightly.yml pinned toolchain fixture missing")
 path.write_text(text.replace(old, "          toolchain: stable\n", 1))
@@ -7559,7 +7541,7 @@ mut_rust_toolchain_e2e_mint_moving_stable() {
 from pathlib import Path
 path = Path(".github/workflows/e2e-mint.yml")
 text = path.read_text()
-old = "          toolchain: 1.97.1\n"
+old = "          toolchain: ${{ steps.gateway-rust.outputs.channel }}\n"
 if text.count(old) != 1:
     raise SystemExit("e2e-mint.yml pinned toolchain fixture missing")
 path.write_text(text.replace(old, "          toolchain: stable\n", 1))
@@ -9068,7 +9050,7 @@ mut_new_adr_with_index_and_readme_drift() {
 expect_protected_fail 'a new ADR index row hiding another README change' mut_new_adr_with_index_and_readme_drift
 mut_ordinary_manifest_and_new_case() { printf '\n# ordinary manifest comment\n' >>crates/core/Cargo.toml; printf '[case]\nid = "c-new-9999"\n' >conformance/cases/c-new-9999.toml; }
 expect_protected_pass 'an ordinary Cargo.toml edit and a newly added conformance case' mut_ordinary_manifest_and_new_case
-mut_protected_rust_version() { sed 's/^rust-version = .*/rust-version = "999.0"/' Cargo.toml >Cargo.toml.mut; mv Cargo.toml.mut Cargo.toml; }
+mut_protected_rust_version() { awk '{print} /^\[workspace\.package\]$/ {print "rust-version = \"999.0\""}' Cargo.toml >Cargo.toml.mut; mv Cargo.toml.mut Cargo.toml; }
 expect_protected_fail 'a rust-version change without BREAKING' mut_protected_rust_version
 mut_deleted_conformance_case() { rm conformance/cases/acl/c-acl-0005.toml; }
 expect_protected_fail 'a deleted conformance case without BREAKING' mut_deleted_conformance_case
@@ -14757,7 +14739,7 @@ import sys
 
 path = pathlib.Path(".github/workflows/e2e-s3tests.yml")
 text = path.read_text()
-old = "        with:\n          toolchain: 1.97.1\n"
+old = "        with:\n          toolchain: ${{ steps.gateway-rust.outputs.channel }}\n"
 if text.count(old) != 1:
     raise SystemExit("s3-tests explicit Rust toolchain fixture is missing or ambiguous")
 mode = sys.argv[1]
@@ -14779,15 +14761,15 @@ mut_s3tests_toolchain_selection_misplaced() { mut_s3tests_toolchain_selection mi
 expect_fail check_suites_pinned.sh \
     'the weekly Rust action loses its explicit toolchain input' \
     mut_s3tests_toolchain_selection_deleted \
-    'must set with.toolchain to the pinned 1.97.1 on the pinned Rust action step'
+    'must set with.toolchain to the repository channel on the pinned Rust action step'
 expect_fail check_suites_pinned.sh \
     'the weekly Rust action selects moving stable instead of the pinned toolchain' \
     mut_s3tests_toolchain_selection_changed \
-    'must set with.toolchain to the pinned 1.97.1 on the pinned Rust action step'
+    'must set with.toolchain to the repository channel on the pinned Rust action step'
 expect_fail check_suites_pinned.sh \
     'the pinned toolchain input is attached to the build step instead of the Rust action' \
     mut_s3tests_toolchain_selection_misplaced \
-    'must set with.toolchain to the pinned 1.97.1 on the pinned Rust action step'
+    'must set with.toolchain to the repository channel on the pinned Rust action step'
 
 mut_s3tests_release_build_deleted() {
     python3 - <<'PYEOF'

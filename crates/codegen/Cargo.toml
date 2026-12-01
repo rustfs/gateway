@@ -1,9 +1,8 @@
 [package]
 name = "rustfs-gateway-codegen"
 description = "Code generator: rustfs-gateway IR to Rust sources (build-time only)"
-version = "0.23.0"
+version = "0.24.0"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

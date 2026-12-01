@@ -211,7 +211,7 @@ cargo_diff = git("diff", "--unified=0", base, head, "--", "Cargo.toml", "*/Cargo
 for raw_line in cargo_diff.decode("utf-8").splitlines():
     if raw_line.startswith(("+++", "---")):
         continue
-    if re.match(r"^[+-]\s*rust-version\s*=", raw_line):
+    if re.match(r"^[+-]\s*rust-version(?:\.workspace)?\s*=", raw_line):
         violations.add(("Cargo.toml", "rust-version contract changed"))
 
 if not violations:

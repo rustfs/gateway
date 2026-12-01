@@ -185,15 +185,16 @@ def require_release_sut_before(relative: str, workflow_text: str, runner: str) -
             f"{relative} must install Rust through a toolchain action pinned to an exact 40-hex revision"
         )
     if toolchain is not None:
+        channel_output = "${{ steps.gateway-rust.outputs.channel }}"
         # Bind the input to this action, not a later step or a comment containing the selector.
         indent = re.escape(toolchain.group("indent"))
         selection = re.match(
-            rf"\n{indent}with:[ \t]*\n{indent}  toolchain:[ \t]*{re.escape(pinned_toolchain)}[ \t]*(?:#[^\n]*)?(?:\n|$)",
+            rf"\n{indent}with:[ \t]*\n{indent}  toolchain:[ \t]*{re.escape(channel_output)}[ \t]*(?:#[^\n]*)?(?:\n|$)",
             workflow_text[toolchain.end():],
         )
         if selection is None:
             failures.append(
-                f"{relative} must set with.toolchain to the pinned {pinned_toolchain} on the pinned Rust action step"
+                f"{relative} must set with.toolchain to the repository channel on the pinned Rust action step"
             )
     if release_build is None:
         failures.append(f"{relative} must run `cargo build --release -p rustfs-gateway-compat-sut`")

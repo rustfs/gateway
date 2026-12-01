@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-conformance"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "bytes",
  "http",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.68.0"
+version = "0.69.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-corpus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-dialect-minio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "http",
  "rustfs-gateway-core",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-dialect-rustfs-admin"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bytes",
  "form_urlencoded",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-difftest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-http"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "hmac",
  "http",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-macros"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-sig"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "hmac",
  "http",
@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-stream"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bitflags",
  "bytes",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-types"
-version = "0.45.0+aws.2026-11-21"
+version = "0.46.0+aws.2026-11-21"
 dependencies = [
  "bytes",
  "crc-fast",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-xml"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quick-xml",
 ]

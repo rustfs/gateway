@@ -1971,7 +1971,7 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustfs-gateway"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2013,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-codegen"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "rustfs-gateway-model",
  "thiserror",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-compat-sut"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "hmac",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-conformance"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "bytes",
  "dhat",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.68.0"
+version = "0.69.0"
 dependencies = [
  "bytes",
  "dhat",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-corpus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-corpus-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "http",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-dialect-minio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "http",
  "proptest",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-dialect-rustfs-admin"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bytes",
  "form_urlencoded",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-difftest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "dhat",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-fs"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "hex",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-goldens"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-http"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "dhat",
  "hmac",
@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-macros"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "http",
@@ -2250,14 +2250,14 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-model"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "rustfs-gateway-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-sig"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "hmac",
  "http",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-stream"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bitflags",
  "bytes",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-types"
-version = "0.45.0+aws.2026-11-21"
+version = "0.46.0+aws.2026-11-21"
 dependencies = [
  "bytes",
  "crc-fast",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-xml"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quick-xml",
 ]
@@ -3835,7 +3835,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "command-group",
  "http",
@@ -3854,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "xtask-launcher"
-version = "0.1.4"
+version = "0.2.0"
 
 [[package]]
 name = "xxhash-rust"

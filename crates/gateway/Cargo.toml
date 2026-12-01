@@ -1,9 +1,8 @@
 [package]
 name = "rustfs-gateway"
 description = "A protocol-exact, security-first S3 server framework for Rust"
-version = "0.71.0"
+version = "0.72.0"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

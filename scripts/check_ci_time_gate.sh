@@ -114,13 +114,19 @@ SHELL
 require_equal(feedback_prebuild&.fetch("run", nil), expected_feedback_prebuild,
               "operation verification must prebuild its exact bounded feature graph")
 
+rust_toolchain_reader = {
+  "name" => "Read the Gateway Rust toolchain",
+  "id" => "gateway-rust",
+  "run" => "bash scripts/read-rust-toolchain.sh --github-output"
+}
 static_steps = jobs.fetch("static").fetch("steps")
-require_equal(static_steps.first(4).map(&:keys),
-              [["uses", "with"], ["uses", "with"], ["name", "run"], ["run"]],
+require_equal(static_steps.first(5).map(&:keys),
+              [["uses", "with"], ["name", "id", "run"], ["uses", "with"], ["name", "run"], ["run"]],
               "static setup or command order changed")
-require_equal(static_steps[2].fetch("run", nil), "bash scripts/ci_install_host_tools.sh",
+require_equal(static_steps[1], rust_toolchain_reader, "static must read the repository Rust channel")
+require_equal(static_steps[3].fetch("run", nil), "bash scripts/ci_install_host_tools.sh",
               "static must install host tools before cargo fmt")
-require_equal(static_steps.first(2).map { |step| step.fetch("uses") }, [
+require_equal(static_steps.values_at(0, 2).map { |step| step.fetch("uses") }, [
                 "actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10",
                 "dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30"
               ], "static setup action or pin changed")
@@ -167,11 +173,12 @@ abort("ERROR: static must install cargo-deny before the fuzz workspace check") u
 
 clippy_steps = jobs.fetch("clippy").fetch("steps")
 require_equal(clippy_steps.map(&:keys),
-              [["uses"], ["uses", "with"], ["uses"], ["name", "run"], ["run"]],
+              [["uses"], ["name", "id", "run"], ["uses", "with"], ["uses"], ["name", "run"], ["run"]],
               "clippy setup or command can alter failure propagation")
-require_equal(clippy_steps[3].fetch("run", nil), "bash scripts/ci_install_host_tools.sh",
+require_equal(clippy_steps[1], rust_toolchain_reader, "clippy must read the repository Rust channel")
+require_equal(clippy_steps[4].fetch("run", nil), "bash scripts/ci_install_host_tools.sh",
               "clippy must install host tools before the lint")
-require_equal(clippy_steps.first(3).map { |step| step.fetch("uses") }, [
+require_equal(clippy_steps.values_at(0, 2, 3).map { |step| step.fetch("uses") }, [
                 "actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10",
                 "dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30",
                 "Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32"
@@ -204,7 +211,7 @@ jobs.each do |job_id, job|
   end
   work_at = steps.index do |step|
     run = step["run"].to_s
-    next false if run == install_run
+    next false if run == install_run || step == rust_toolchain_reader
     run.include?("cargo ") || run.include?("python3 ") || run.include?("bash scripts/") ||
       run.include?("scripts/ci_budget.sh")
   end

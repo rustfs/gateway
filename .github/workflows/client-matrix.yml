@@ -69,9 +69,12 @@ jobs:
       # driver builds under target/compat-clients, inside this checkout, so rustup honours the file
       # there and otherwise tries to add the components mid-install, which fails on this runner with
       # `detected conflict: 'bin/cargo-clippy'`.
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
           components: rustfmt, clippy, rust-src, rust-analyzer
       - uses: actions/setup-go@41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed # v5.1.0
         with:

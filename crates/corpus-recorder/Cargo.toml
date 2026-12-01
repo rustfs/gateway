@@ -1,9 +1,8 @@
 [package]
 name = "rustfs-gateway-corpus-recorder"
 description = "Feature-gated tower layer that records served S3 requests as corpus JSONL, for test builds only"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

@@ -89,10 +89,13 @@ jobs:
           echo "python=$S3TESTS_PYTHON" >>"$GITHUB_OUTPUT"
           echo "ceph/s3-tests pinned at $S3TESTS_SHA (python $S3TESTS_PYTHON)"
 
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
 
       - name: Build the compatibility SUT
         run: cargo build --release -p rustfs-gateway-compat-sut
