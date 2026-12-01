@@ -33,7 +33,7 @@ rustfs-gateway-xml = { path = "crates/xml", version = "0.4.0" }
 # Third-party. Versions verified against crates.io on 2026-08-05; MSRV 1.97.1 constrains this set.
 # `aws-sigv4` is deliberately absent: its server-side verification has measured defects; see
 # docs/msrv.md and ADR-0001.
-arc-swap = "1.8"
+arc-swap = "1.9"
 bitflags = "2.13"
 bytes = "1.12"
 command-group = "5.0.1"
@@ -52,10 +52,10 @@ http-body-util = "0.1"                              # `Limited` and `collect`; t
 httparse = "1.10"
 # default-features off: the facade only implements `hyper::service::Service`. It listens on
 # nothing and speaks no protocol version itself, so http1/http2/client/server belong to P7-02.
-hyper = { version = "1.11", default-features = false }
-hyper-util = { version = "0.1.19", default-features = false }
+hyper = { version = "1.13", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
-jsonschema = { version = "0.48.2", default-features = false }
+jsonschema = { version = "0.48.5", default-features = false }
 md-5 = "0.11"                                       # entity tags, single-part and multipart alike
 memchr = "2.8"
 nix = { version = "0.31", default-features = false, features = ["poll", "zerocopy"] }
@@ -68,13 +68,13 @@ proc-macro2 = { version = "1.0", features = ["span-locations"] }
 quick-xml = "0.41"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1.0.10"
+webpki-roots = "1.0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-signal-hook = "0.4.4"
+signal-hook = "0.4.6"
 sha1 = "0.11"                                       # one of the ten S3 checksum algorithms
 sha2 = "0.11"
-smallvec = "1.15"
+smallvec = "1.16"
 socket2 = "0.6"
 subtle = "2.6"                                      # constant-time comparison
 syn = { version = "3.0", features = ["full", "extra-traits", "visit"] }
@@ -97,10 +97,10 @@ zeroize = { version = "1.9", features = ["zeroize_derive"] }
 
 # Dev-only.
 dhat = "0.3.3"
-insta = "1.48"
+insta = "1.49"
 prettyplease = "0.3"                                # renders the macro expansion goldens; no `cargo expand` needed
-proptest = "1.11"
-tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt"] }
+proptest = "1.12"
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt"] }
 trybuild = "1.0"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 

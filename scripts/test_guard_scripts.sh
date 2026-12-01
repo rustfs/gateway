@@ -2976,14 +2976,17 @@ expect_fail check_xtask_codegen_surface.sh \
 mut_xtask_inherits_jsonschema_default_features() {
     python3 - <<'PYEOF'
 from pathlib import Path
+import re
 
 path = Path("Cargo.toml")
-text = path.read_text()
-old = 'jsonschema = { version = "0.48.2", default-features = false }'
-new = 'jsonschema = { version = "0.48.2", default-features = true }'
-if text.count(old) != 1:
-    raise SystemExit("workspace jsonschema dependency policy is missing")
-path.write_text(text.replace(old, new, 1))
+text, count = re.subn(
+    r"(?m)^(jsonschema = \{[^\n]*\bdefault-features\s*=\s*)false\b",
+    r"\g<1>true",
+    path.read_text(),
+)
+if count != 1:
+    raise SystemExit("workspace jsonschema dependency policy is missing or ambiguous")
+path.write_text(text)
 PYEOF
 }
 expect_fail check_xtask_codegen_surface.sh \
