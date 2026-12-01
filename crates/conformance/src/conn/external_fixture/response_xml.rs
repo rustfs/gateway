@@ -34,7 +34,7 @@ struct Open {
 /// The children of every element whose local-name path from the root is `path`, in document order.
 pub(super) fn element_texts(body: &[u8], path: &[&[u8]]) -> Option<Vec<Children>> {
     use quick_xml::{Reader, escape::resolve_predefined_entity, events::Event};
-    let mut reader = Reader::from_reader(body);
+    let mut reader = Reader::from_str(std::str::from_utf8(body).ok()?);
     reader.config_mut().expand_empty_elements = true;
     reader.config_mut().check_comments = true;
     let mut stack: Vec<Open> = Vec::new();
@@ -46,7 +46,7 @@ pub(super) fn element_texts(body: &[u8], path: &[&[u8]]) -> Option<Vec<Children>
                 for attribute in element.attributes() {
                     attribute.ok()?;
                 }
-                let name = element.local_name().as_ref().to_vec();
+                let name = element.local_name().as_ref().as_bytes().to_vec();
                 match stack.last_mut() {
                     None if root_seen || path.first() != Some(&name.as_slice()) => return None,
                     None => root_seen = true,
@@ -73,19 +73,19 @@ pub(super) fn element_texts(body: &[u8], path: &[&[u8]]) -> Option<Vec<Children>
                 }
             }
             Event::Text(text) => {
-                let text = text.xml10_content().ok()?;
+                let text = text.xml10_content();
                 match stack.last_mut() {
                     Some(open) => open.text.push_str(&text),
                     None if text.trim().is_empty() => {}
                     None => return None,
                 }
             }
-            Event::CData(text) => stack.last_mut()?.text.push_str(&text.xml10_content().ok()?),
+            Event::CData(text) => stack.last_mut()?.text.push_str(&text.xml10_content()),
             Event::GeneralRef(reference) => {
                 let open = stack.last_mut()?;
                 match reference.resolve_char_ref().ok()? {
                     Some(character) => open.text.push(character),
-                    None => open.text.push_str(resolve_predefined_entity(&reference.decode().ok()?)?),
+                    None => open.text.push_str(resolve_predefined_entity(reference.as_ref())?),
                 }
             }
             Event::Decl(_) if root_seen => return None,

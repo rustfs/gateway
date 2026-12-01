@@ -320,12 +320,6 @@ fn refuse<T>(reason: Reason) -> Result<T, BoundRefusal> {
     Err(BoundRefusal::Document(reason))
 }
 
-/// The element name as the document spelled it. Every delimiter `quick-xml` cuts a name at is
-/// ASCII, so a name sliced out of UTF-8 input is UTF-8.
-fn name_of<'n>(start: &'n BytesStart<'_>) -> Result<&'n str, BoundRefusal> {
-    core::str::from_utf8(start.name().into_inner()).map_err(|_| BoundRefusal::Xml(XmlError::NotUtf8))
-}
-
 impl<'a> Walker<'a, '_> {
     /// The next token, with comments, processing instructions, declarations and CDATA sections
     /// left out and every reference resolved into text.
@@ -344,15 +338,14 @@ impl<'a> Walker<'a, '_> {
                 }
                 Ok(Event::End(_)) => return Ok(Token::End),
                 Ok(Event::Text(text)) => {
-                    let raw = text.decode().map_err(|_| XmlError::NotUtf8)?;
+                    let raw = text.into_inner();
                     if !is_xml_representable(&raw) {
                         return Err(XmlError::ForbiddenCharacter.into());
                     }
                     return Ok(Token::Text(raw.into_owned()));
                 }
                 Ok(Event::GeneralRef(reference)) => {
-                    let name = reference.decode().map_err(|_| XmlError::NotUtf8)?;
-                    return Ok(Token::Text(resolve(&name)?.to_string()));
+                    return Ok(Token::Text(resolve(reference.as_ref())?.to_string()));
                 }
                 Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration.into()),
                 Ok(Event::Eof) => return Ok(Token::Eof),
@@ -402,7 +395,7 @@ impl<'a> Walker<'a, '_> {
             if parsed.value.as_ref().len() > self.limits.max_attribute_bytes() {
                 return Err(XmlError::AttributeTooLong.into());
             }
-            let key = core::str::from_utf8(parsed.key.as_ref()).map_err(|_| XmlError::NotUtf8)?;
+            let key = parsed.key.as_ref();
             if !is_xml_representable(key) {
                 return Err(XmlError::ForbiddenCharacter.into());
             }
@@ -441,7 +434,7 @@ impl<'a> Walker<'a, '_> {
                 Token::Eof => return refuse(Reason::Truncated),
             }
         };
-        let name = name_of(&start)?;
+        let name = start.name().into_inner();
         let Some(root) = self.document.roots.iter().find(|root| **root == name) else {
             return refuse(Reason::Root);
         };
@@ -497,7 +490,7 @@ impl<'a> Walker<'a, '_> {
     fn typed_attribute(&self, start: &BytesStart<'_>, attribute: &Attribute) -> Result<Option<String>, BoundRefusal> {
         for parsed in start.attributes() {
             let parsed = parsed.map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
-            if parsed.key.as_ref() == attribute.key.as_bytes() {
+            if parsed.key.as_ref() == attribute.key {
                 let value = parsed
                     .normalized_value(XmlVersion::Implicit1_0)
                     .map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
@@ -523,7 +516,7 @@ impl<'a> Walker<'a, '_> {
                 Token::End | Token::Eof => break,
             };
             self.enter(&start)?;
-            let name = name_of(&start)?;
+            let name = start.name().into_inner();
             match members.iter().position(|member| member.element == name) {
                 Some(index) => {
                     let member = &members[index];
@@ -559,7 +552,7 @@ impl<'a> Walker<'a, '_> {
                 Token::Text(_) => {}
                 Token::Start(start) => {
                     self.enter(&start)?;
-                    let name = name_of(&start)?;
+                    let name = start.name().into_inner();
                     let Some(member) = members.iter().find(|member| member.element == name) else {
                         return refuse(Reason::UnknownElement);
                     };
@@ -614,7 +607,7 @@ impl<'a> Walker<'a, '_> {
                 Token::End | Token::Eof => return Ok(wrapper),
             };
             self.enter(&start)?;
-            if name_of(&start)? == entry {
+            if start.name().into_inner() == entry {
                 let item = self.value(entry, value, &start)?;
                 wrapper.children.push(item);
             } else {

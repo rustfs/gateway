@@ -358,7 +358,7 @@ impl XmlWriter {
         loop {
             match reader.read_event() {
                 Ok(Event::Decl(_)) | Err(_) => return Err(crate::XmlError::Malformed),
-                Ok(Event::PI(instruction)) if instruction.target().eq_ignore_ascii_case(b"xml") => {
+                Ok(Event::PI(instruction)) if instruction.target().eq_ignore_ascii_case("xml") => {
                     return Err(crate::XmlError::Malformed);
                 }
                 Ok(Event::Eof) => break,

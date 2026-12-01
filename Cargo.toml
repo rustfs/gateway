@@ -55,17 +55,17 @@ httparse = "1.10"
 hyper = { version = "1.13", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
-jsonschema = { version = "0.48.5", default-features = false }
+jsonschema = { version = "0.64.0", default-features = false }
 md-5 = "0.11"                                       # entity tags, single-part and multipart alike
 memchr = "2.8"
-nix = { version = "0.31", default-features = false, features = ["poll", "zerocopy"] }
+nix = { version = "0.32", default-features = false, features = ["poll", "zerocopy"] }
 # Pure Rust NIST P-256 / ECDSA-SHA256 for AWS SigV4a (ADR-0055); Apache-2.0 OR MIT, forbid(unsafe_code).
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "precomputed-tables", "std"] }
 percent-encoding = "2.3"
 phf = { version = "0.14", features = ["macros"] }
 pin-project-lite = "0.2"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
-quick-xml = "0.41"                                  # never expands entities; DOCTYPE must be rejected by us
+quick-xml = "0.42"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
@@ -85,7 +85,7 @@ unicode-normalization = "0.1"
 # server is P7-02's; pulling in the full `util` feature here would put layers on the facade's
 # public surface before anything has decided what they are.
 tower = { version = "0.5", default-features = false }
-tower-http = { version = "0.6", default-features = false }
+tower-http = { version = "0.7", default-features = false }
 tracing = "0.1"
 # Dev-only: a test subscriber answers `current_span`, whose `Current` type `tracing` does not re-export.
 tracing-core = "0.1"
