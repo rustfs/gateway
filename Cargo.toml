@@ -67,7 +67,7 @@ pin-project-lite = "0.2"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 quick-xml = "0.42"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -79,7 +79,7 @@ socket2 = "0.6"
 subtle = "2.6"                                      # constant-time comparison
 syn = { version = "3.0", features = ["full", "extra-traits", "visit"] }
 thiserror = "2.0"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 unicode-normalization = "0.1"
 # default-features off: `tower::Service` and nothing else. The middleware stack is P6's and the
 # server is P7-02's; pulling in the full `util` feature here would put layers on the facade's
@@ -102,7 +102,7 @@ prettyplease = "0.3"                                # renders the macro expansio
 proptest = "1.12"
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt"] }
 trybuild = "1.0"
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -69,7 +69,12 @@ impl ExternalTransport {
         if let Some(path) = ca_path {
             add_pem_roots(&mut roots, path)?;
         }
-        let mut config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let mut config = ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| SutError::Environment(format!("cannot configure external TLS protocol versions: {error}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let mut h2_config = config.clone();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         h2_config.alpn_protocols = vec![b"h2".to_vec()];
@@ -178,7 +183,10 @@ mod tests {
         let certified = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).expect("generate certificate");
         let certificate_pem = certified.cert.pem();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
-        let mut config = ServerConfig::builder()
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let mut config = ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![certified.cert.der().clone()], key)
             .expect("configure test TLS server");

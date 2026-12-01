@@ -196,12 +196,12 @@ impl TlsMaterial {
                 Arc::new(customized)
             }
             (None, Some(suites)) => {
-                let mut customized = rustls::crypto::ring::default_provider();
+                let mut customized = rustls::crypto::aws_lc_rs::default_provider();
                 customized.cipher_suites = suites;
                 Arc::new(customized)
             }
             (Some(provider), None) => provider,
-            (None, None) => Arc::new(rustls::crypto::ring::default_provider()),
+            (None, None) => Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         };
 
         let builder = RustlsServerConfig::builder_with_provider(provider)
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn n_tls13_with_only_tls12_cipher_suites_is_rejected() {
         let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("cert");
-        let tls12_only = vec![rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256];
+        let tls12_only = vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256];
         let material = TlsMaterial::from_der(vec![certified.cert.der().to_vec()], certified.signing_key.serialize_der())
             .with_min_version(TlsMinVersion::Tls13)
             .with_cipher_suites(tls12_only);
