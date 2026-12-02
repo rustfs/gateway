@@ -29,7 +29,7 @@ rustfs-gateway-stream = { path = "crates/stream", version = "0.3.0" }
 rustfs-gateway-types = { path = "crates/types", version = "0.46.0" }
 rustfs-gateway-xml = { path = "crates/xml", version = "0.5.0" }
 
-# Third-party. Versions verified against crates.io on 2026-08-05; MSRV 1.97.1 constrains this set.
+# Third-party dependencies are tested with the compiler pinned in rust-toolchain.toml.
 # `aws-sigv4` is deliberately absent: its server-side verification has measured defects; see
 # docs/msrv.md and ADR-0001.
 arc-swap = "1.9"
