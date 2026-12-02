@@ -180,6 +180,12 @@ pub(super) fn unresolved_id() -> SutError {
     SutError::Environment("external initiation did not return one valid UploadId; remote ownership is unresolved".to_owned())
 }
 
+pub(super) fn is_no_such_upload(body: &[u8]) -> bool {
+    let Some(items) = super::response_xml::element_texts(body, &[b"Error"]) else { return false };
+    let [children] = items.as_slice() else { return false };
+    super::response_xml::texts(children, b"Code").eq([Some("NoSuchUpload")])
+}
+
 pub(super) fn upload_id(body: &[u8]) -> Result<String, SutError> {
     let items = super::response_xml::element_texts(body, &[b"InitiateMultipartUploadResult"]).ok_or_else(unresolved_id)?;
     let [children] = items.as_slice() else { return Err(unresolved_id()) };

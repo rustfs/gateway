@@ -200,6 +200,80 @@ fn returned_upload_id_is_captured_and_encoded_for_abort_before_bucket_deletion()
 }
 
 #[test]
+fn cleanup_accepts_no_such_upload_when_authored_writes_are_enabled() {
+    let peer = Peer::new(vec![
+        response(404, ""),
+        response(200, ""),
+        initiated("owned-id"),
+        response(404, "<Error><Code>NoSuchUpload</Code></Error>"),
+        response(200, "<ListMultipartUploadsResult/>"),
+        response(200, "<ListVersionsResult/>"),
+        response(204, ""),
+    ]);
+    let mut target = peer.target();
+    target.allow_external_writes();
+    target.prepare(CASE, Some(&setup(ONE_UPLOAD))).expect("prepare owned upload");
+    let finished = target.finish(CASE);
+    let requests = peer.finish();
+    assert!(finished.is_ok(), "the upload was already consumed: {finished:?}");
+    assert_eq!(
+        &requests[3..],
+        [
+            "DELETE /fixture-multipart/one?uploadId=owned-id HTTP/1.1",
+            "GET /fixture-multipart?uploads HTTP/1.1",
+            "GET /fixture-multipart?versions HTTP/1.1",
+            "DELETE /fixture-multipart HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn ambiguous_abort_failures_keep_the_upload_and_bucket_for_retry() {
+    let no_such_upload = "<Error><Code>NoSuchUpload</Code></Error>";
+    for (writes, status, body) in [
+        (false, 404, no_such_upload),
+        (true, 403, no_such_upload),
+        (true, 404, ""),
+        (true, 404, "<Error><Code>NoSuchBucket</Code></Error>"),
+        (true, 404, "<Error><Detail><Code>NoSuchUpload</Code></Detail></Error>"),
+        (true, 404, "<Error><Code>NoSuchUpload</Code><Code>NoSuchUpload</Code></Error>"),
+    ] {
+        let mut responses = vec![
+            response(404, ""),
+            response(200, ""),
+            initiated("owned-id"),
+            response(status, body),
+            response(204, ""),
+        ];
+        if writes {
+            responses.extend([
+                response(200, "<ListMultipartUploadsResult/>"),
+                response(200, "<ListVersionsResult/>"),
+            ]);
+        }
+        responses.push(response(204, ""));
+        let peer = Peer::new(responses);
+        let mut target = peer.target();
+        if writes {
+            target.allow_external_writes();
+        }
+        target.prepare(CASE, Some(&setup(ONE_UPLOAD))).expect("prepare owned upload");
+        let failed = target.finish(CASE);
+        let retry = target.finish(CASE);
+        let requests = peer.finish();
+        let expected_error = format!("upload abort for bucket `fixture-multipart` returned status {status}");
+        assert!(
+            matches!(&failed, Err(SutError::Environment(reason)) if reason.contains(&expected_error)),
+            "writes={writes} status={status} body={body}: {failed:?}"
+        );
+        assert!(retry.is_ok(), "the runner must retain ownership: {retry:?}");
+        assert_eq!(requests[3], "DELETE /fixture-multipart/one?uploadId=owned-id HTTP/1.1");
+        assert_eq!(requests[4], requests[3]);
+        assert_eq!(requests.last().map(String::as_str), Some("DELETE /fixture-multipart HTTP/1.1"));
+    }
+}
+
+#[test]
 fn an_empty_upload_array_needs_no_initiation_or_abort() {
     let peer = Peer::new(vec![response(404, ""), response(200, ""), response(204, "")]);
     let mut target = peer.target();
