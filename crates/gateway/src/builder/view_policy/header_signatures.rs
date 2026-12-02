@@ -55,8 +55,7 @@
 //!
 //! A header-signed SigV2 request (`AWS <key>:<signature>`) is dated by a single `x-amz-date`,
 //! else by a single `Date`, and refused, before the lookup: without either, `400 InvalidRequest`
-//! "missing date"; with an `x-amz-date` that is not `YYYYMMDDTHHMMSSZ` naming an instant (an RFC
-//! 1123 one included), "invalid x-amz-date"; with a `Date` that is not IMF-fixdate ending in
+//! "missing date"; with an `x-amz-date` outside the SigV2 timestamp grammar, "invalid x-amz-date"; with a `Date` that is not IMF-fixdate ending in
 //! `GMT` (`+0000`, lower case and the SigV4 spelling included), "invalid date"; and past the skew
 //! window, `403 RequestTimeTooSkewed` "request time is too far from server time".
 //!
@@ -214,23 +213,26 @@ fn sigv4_refusal(
 }
 
 /// Legacy RustFS's pre-lookup refusal of a header-signed SigV2 request: it dates the request by a
-/// single `x-amz-date` in the SigV4 spelling alone, else by a single `Date` in the IMF-fixdate
-/// spelling alone (`GMT`, not `+0000`), and holds that instant to the skew window.
+/// single `x-amz-date` in a SigV2 timestamp spelling, else by a single `Date` in IMF-fixdate
+/// form. Both use the same skew window as the signature verifier.
 fn sigv2_refusal(head: &SignedHead<'_>) -> Option<(ErrorCode, String)> {
     let refused = |code: ErrorCode, sentence: &str| Some((code, sentence.to_owned()));
-    let amz_date = unique_value(head.headers, "x-amz-date");
-    let Some(date) = unique_value(head.headers, "date").or(amz_date) else {
-        return refused(ErrorCode::INVALID_REQUEST, "missing date");
+    let signed_at = if head.headers.contains_key("x-amz-date") {
+        let Some(stamp) =
+            unique_value(head.headers, "x-amz-date").and_then(|value| rustfs_gateway_sig::sig_v2::parse_sigv2_date(value).ok())
+        else {
+            return refused(ErrorCode::INVALID_REQUEST, "invalid x-amz-date");
+        };
+        stamp
+    } else {
+        let Some(date) = unique_value(head.headers, "date") else {
+            return refused(ErrorCode::INVALID_REQUEST, "missing date");
+        };
+        let Some(stamp) = imf_fixdate(date).and_then(|value| AmzDate::parse(&value).ok()) else {
+            return refused(ErrorCode::INVALID_REQUEST, "invalid date");
+        };
+        stamp
     };
-    let stamp = match amz_date {
-        Some(stamp) if is_amz_date_shape(stamp) && names_an_instant(stamp) => stamp.to_owned(),
-        Some(_) => return refused(ErrorCode::INVALID_REQUEST, "invalid x-amz-date"),
-        None => match imf_fixdate(date) {
-            Some(stamp) => stamp,
-            None => return refused(ErrorCode::INVALID_REQUEST, "invalid date"),
-        },
-    };
-    let signed_at = AmzDate::parse(&stamp).ok()?;
     if enforce_clock_skew(&signed_at, head.now, head.window).is_err() {
         return refused(ErrorCode::REQUEST_TIME_TOO_SKEWED, "request time is too far from server time");
     }
