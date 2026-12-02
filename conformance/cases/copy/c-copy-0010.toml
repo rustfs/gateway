@@ -51,6 +51,4 @@ root = "CopyObjectResult"
 element_order = ["ETag", "LastModified"]
 
 [expect.body]
-exact_utf8 = '''
-<?xml version="1.0" encoding="UTF-8"?>
-<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>&quot;5eb63bbbe01eeed093cb22bb8f5acdc3&quot;</ETag><LastModified>2026-01-02T03:04:05.000Z</LastModified></CopyObjectResult>'''
+golden = "goldens/c-copy-0010.xml"
