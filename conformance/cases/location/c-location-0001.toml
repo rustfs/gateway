@@ -45,6 +45,4 @@ connection_after = "open"
 
 [expect.body]
 not_contains_utf8 = ["</LocationConstraint></LocationConstraint>"]
-exact_utf8 = '''
-<?xml version="1.0" encoding="UTF-8"?>
-<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">eu-west-1</LocationConstraint>'''
+golden = "goldens/c-location-0001.xml"
