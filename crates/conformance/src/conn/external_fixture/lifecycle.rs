@@ -255,9 +255,11 @@ impl Conn {
                 continue;
             };
             let target = super::object::query_target(&upload.target, "uploadId", id);
-            match self.fixture_control_status("DELETE", &target, &upload.region, &[], &[]) {
-                Ok(204) => {}
-                Ok(status) => {
+            match self.fixture_control("DELETE", &target, &upload.region, &[], &[]) {
+                Ok((204, _)) => {}
+                // An authored abort or completion can consume the fixture's upload before cleanup.
+                Ok((404, body)) if self.external_fixtures.writes && super::multipart::is_no_such_upload(&body) => {}
+                Ok((status, _)) => {
                     messages.push(format!("upload abort for bucket `{}` returned status {status}", upload.bucket));
                     failed_uploads.push(upload);
                 }
