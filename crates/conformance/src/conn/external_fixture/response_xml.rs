@@ -26,15 +26,16 @@
 pub(super) type Children = Vec<(Vec<u8>, Option<String>)>;
 
 struct Open {
-    name: Vec<u8>,
+    child_name: Option<Vec<u8>>,
     text: String,
     has_elements: bool,
+    matches_path: bool,
 }
 
 /// The children of every element whose local-name path from the root is `path`, in document order.
 pub(super) fn element_texts(body: &[u8], path: &[&[u8]]) -> Option<Vec<Children>> {
     use quick_xml::{Reader, escape::resolve_predefined_entity, events::Event};
-    let mut reader = Reader::from_str(std::str::from_utf8(body).ok()?);
+    let mut reader = Reader::from_reader(body);
     reader.config_mut().expand_empty_elements = true;
     reader.config_mut().check_comments = true;
     let mut stack: Vec<Open> = Vec::new();
@@ -46,30 +47,39 @@ pub(super) fn element_texts(body: &[u8], path: &[&[u8]]) -> Option<Vec<Children>
                 for attribute in element.attributes() {
                     attribute.ok()?;
                 }
-                let name = element.local_name().as_ref().as_bytes().to_vec();
-                match stack.last_mut() {
-                    None if root_seen || path.first() != Some(&name.as_slice()) => return None,
-                    None => root_seen = true,
-                    Some(parent) => parent.has_elements = true,
-                }
-                stack.push(Open {
-                    name,
-                    text: String::new(),
-                    has_elements: false,
-                });
-                if stack.len() == path.len() && stack.iter().zip(path).all(|(open, step)| open.name == *step) {
+                let depth = stack.len();
+                let name = element.local_name();
+                let name = name.as_ref().as_bytes();
+                let parent_matches = match stack.last_mut() {
+                    None if root_seen || path.first() != Some(&name) => return None,
+                    None => {
+                        root_seen = true;
+                        true
+                    }
+                    Some(parent) => {
+                        parent.has_elements = true;
+                        parent.matches_path
+                    }
+                };
+                let matches_path = parent_matches && path.get(depth) == Some(&name);
+                if matches_path && depth + 1 == path.len() {
                     items.push(Vec::new());
                 }
+                stack.push(Open {
+                    child_name: (parent_matches && depth == path.len()).then(|| name.to_vec()),
+                    text: String::new(),
+                    has_elements: false,
+                    matches_path,
+                });
             }
             Event::End(_) => {
                 let open = stack.pop()?;
                 if open.has_elements && !open.text.trim().is_empty() {
                     return None;
                 }
-                let at_item = stack.len() == path.len() && stack.iter().zip(path).all(|(open, step)| open.name == *step);
-                if at_item {
+                if let Some(name) = open.child_name {
                     let text = (!open.has_elements).then_some(open.text);
-                    items.last_mut()?.push((open.name, text));
+                    items.last_mut()?.push((name, text));
                 }
             }
             Event::Text(text) => {
@@ -102,4 +112,37 @@ pub(super) fn texts<'a>(children: &'a Children, name: &'a [u8]) -> impl Iterator
         .iter()
         .filter(move |(child, _)| child == name)
         .map(|(_, text)| text.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::element_texts;
+
+    #[test]
+    fn collects_only_matching_children_in_document_order() {
+        let body = concat!(
+            "<Root><Other><Item><Key>decoy</Key></Item></Other>",
+            "<Group><Item><Key>first</Key></Item>",
+            "<Item><Key>second</Key><Nested><Leaf>value</Leaf></Nested></Item></Group></Root>"
+        );
+        assert_eq!(
+            element_texts(body.as_bytes(), &[b"Root", b"Group", b"Item"]),
+            Some(vec![
+                vec![(b"Key".to_vec(), Some("first".to_owned()))],
+                vec![(b"Key".to_vec(), Some("second".to_owned())), (b"Nested".to_vec(), None)],
+            ])
+        );
+    }
+
+    #[test]
+    fn n_rejects_mixed_content_outside_the_requested_path() {
+        let body = b"<Root><Other>mixed<Item/></Other><Group><Item/></Group></Root>";
+        assert!(element_texts(body, &[b"Root", b"Group", b"Item"]).is_none());
+    }
+
+    #[test]
+    fn n_rejects_invalid_utf8_in_an_ignored_comment() {
+        let body = b"<Root><Other><!--\xff--></Other><Group><Item/></Group></Root>";
+        assert!(element_texts(body, &[b"Root", b"Group", b"Item"]).is_none());
+    }
 }
