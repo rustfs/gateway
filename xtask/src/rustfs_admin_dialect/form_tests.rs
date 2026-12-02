@@ -267,8 +267,7 @@ fn native_account_permissions_is_about_the_authenticated_caller() {
     }
 }
 
-/// The host still decides explicit denies before it reads mutation data. Enrolling a second
-/// factor reads no request body.
+/// The host still decides explicit denies before it reads mutation data.
 #[test]
 fn native_self_service_mutations_keep_the_host_policy_checks() {
     let rulings = super::rulings::native_rulings();
@@ -277,7 +276,7 @@ fn native_self_service_mutations_keep_the_host_policy_checks() {
         ("password", "deny-only:admin:ChangeOwnPassword", true),
         ("mfa/activate", "deny-only:admin:ManageOwnMFA", true),
         ("mfa/disable", "deny-only:admin:ManageOwnMFA", true),
-        ("mfa/enroll", "deny-only:admin:ManageOwnMFA", false),
+        ("mfa/enroll", "deny-only:admin:ManageOwnMFA", true),
         ("mfa/recovery-codes", "deny-only:admin:ManageOwnMFA", true),
     ] {
         let path = format!("/rustfs/admin/v3/account/{operation}");
@@ -297,5 +296,34 @@ fn native_self_service_mutations_keep_the_host_policy_checks() {
         assert_eq!(guard.checks.contains(&"deny-only:admin:CreateUser"), operation == "password");
         assert_eq!(guard.hand_on_body, buffered);
         assert!(super::forms(&route, &path, super::RULINGS, &mut Default::default()).is_err());
+    }
+}
+
+/// Pool maintenance status shares the dual-action read gate (`admin:ServerInfo` or
+/// `admin:Decommission`) in the native inventory, and is absent from the frozen v1 rulings.
+#[test]
+fn native_pool_maintenance_status_is_any_of_server_info_and_decommission() {
+    let mut route = route("GET", "/rustfs/admin/v3/pools/maintenance/status", "pools", "custom", None);
+    route.auth_detail = Some("MultipleActions".to_owned());
+    let (forms, _) = super::forms(&route, &route.path, &super::rulings::native_rulings(), &mut Default::default())
+        .expect("the native pool maintenance status rule");
+    let [(None, rule, ruled)] = forms.as_slice() else {
+        panic!("one unconditional route rule");
+    };
+    assert_eq!(rule.render(), "anyOf(admin:ServerInfo, admin:Decommission)");
+    assert_eq!(ruled.as_deref(), Some("MultipleActions"));
+    assert!(!rule.anonymous);
+    assert!(rule.about.is_none());
+    assert!(super::forms(&route, &route.path, super::RULINGS, &mut Default::default()).is_err());
+
+    for (mode, detail, reason) in [
+        ("anonymous", "MultipleActions", "anonymous"),
+        ("custom", "CredentialOnly", "ruled as"),
+        ("sigv4-admin", "MultipleActions", "inventory authorises itself"),
+    ] {
+        route.auth_mode = mode.to_owned();
+        route.auth_detail = Some(detail.to_owned());
+        let result = super::forms(&route, &route.path, &super::rulings::native_rulings(), &mut Default::default());
+        assert!(result.is_err_and(|error| error.contains(reason)), "{mode} / {detail}");
     }
 }
