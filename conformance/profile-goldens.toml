@@ -7,6 +7,9 @@
 "goldens/c-bucketconfig-0023.xml" = "goldens/rustfs/c-bucketconfig-0023.xml"
 "goldens/c-location-0002.xml" = "goldens/rustfs/c-location-0002.xml"
 
+# GetBucketLocation on a RustFS 1.0.6 site in eu-west-1.
+"goldens/c-location-0001.xml" = "goldens/rustfs/c-location-0001.xml"
+
 # Empty bucket configuration responses captured from RustFS 1.0.5.
 "goldens/c-bucketconfig-0024.xml" = "goldens/rustfs/c-bucketconfig-0024.xml"
 "goldens/c-bucketconfig-0025.xml" = "goldens/rustfs/c-bucketconfig-0025.xml"
