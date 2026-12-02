@@ -312,12 +312,12 @@ pub fn root_declares_namespace(body: &[u8], limits: XmlLimits) -> Result<bool, X
             Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration),
             Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => {}
             Ok(Event::Text(text)) => {
-                if !text.as_ref().iter().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) {
+                if !text.as_ref().bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) {
                     return Err(XmlError::Malformed);
                 }
             }
             Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                let mut declared = tag.name().as_ref().contains(&b':');
+                let mut declared = tag.name().as_ref().contains(':');
                 let mut count = 0usize;
                 for attribute in tag.attributes() {
                     let attribute = attribute.map_err(|_| XmlError::Malformed)?;
@@ -329,7 +329,7 @@ pub fn root_declares_namespace(body: &[u8], limits: XmlLimits) -> Result<bool, X
                         return Err(XmlError::AttributeTooLong);
                     }
                     let key = attribute.key.as_ref();
-                    if key == b"xmlns" || key.starts_with(b"xmlns:") {
+                    if key == "xmlns" || key.starts_with("xmlns:") {
                         declared = true;
                     }
                 }
@@ -435,7 +435,10 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
             Ok(Event::Text(chunk)) => {
                 let Some(node) = stack.last_mut() else {
                     if matches!(text_reading, TextReading::Xml10)
-                        && !chunk.as_ref().iter().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                        && !chunk
+                            .as_ref()
+                            .bytes()
+                            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
                     {
                         return Err(XmlError::Malformed);
                     }
@@ -444,12 +447,11 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 match text_reading {
                     TextReading::Xml10 => {
                         // XML 1.0 §2.11 normalises literal line ends, but not numeric references.
-                        let decoded = chunk.xml10_content().map_err(|_| XmlError::UnsupportedEntity)?;
+                        let decoded = chunk.xml10_content();
                         node.text.push_str(representable(decoded.as_ref())?);
                     }
                     TextReading::LegacyPersistence => {
-                        let decoded = chunk.decode().map_err(|_| XmlError::UnsupportedEntity)?;
-                        node.text.push_str(decoded.as_ref());
+                        node.text.push_str(chunk.as_ref());
                     }
                 }
             }
@@ -462,7 +464,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 }
                 // CDATA is part of the same parsed entity and follows the same §2.11 line-end
                 // rule; only entity expansion differs from ordinary text.
-                let decoded = chunk.xml10_content().map_err(|_| XmlError::NotUtf8)?;
+                let decoded = chunk.xml10_content();
                 node.text.push_str(representable(decoded.as_ref())?);
             }
             // `quick-xml` hands every `&…;` back verbatim instead of expanding it. That is the
@@ -475,10 +477,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 };
                 let resolved = match reference.resolve_char_ref() {
                     Ok(Some(character)) => character,
-                    Ok(None) => {
-                        let name = reference.decode().map_err(|_| XmlError::NotUtf8)?;
-                        predefined_entity(name.as_ref()).ok_or(XmlError::UnsupportedEntity)?
-                    }
+                    Ok(None) => predefined_entity(reference.as_ref()).ok_or(XmlError::UnsupportedEntity)?,
                     Err(_) => return Err(XmlError::UnsupportedEntity),
                 };
                 if !is_xml_char(resolved) {
@@ -592,7 +591,7 @@ fn resolve(scopes: &[Vec<(String, Arc<str>)>], prefix: &str) -> Option<Arc<str>>
 }
 
 /// An attribute name split into its prefix, when it has one, and its local part.
-fn split_name(raw: &[u8]) -> Result<(Option<String>, String), XmlError> {
+fn split_name(raw: &str) -> Result<(Option<String>, String), XmlError> {
     let name = qualified_name(raw)?;
     match name.split_once(':') {
         Some((prefix, local)) => Ok((Some(prefix.to_owned()), local.to_owned())),
@@ -614,8 +613,8 @@ fn split_name(raw: &[u8]) -> Result<(Option<String>, String), XmlError> {
 /// XML 1.0 §3 applied per part, and it also refuses the empty parts of `:a`, `a:` and `a::b`.
 /// `a:b:c` stays accepted as it always was, with `c` as its local name: this crate is not a
 /// namespace processor for element names.
-fn qualified_name(raw: &[u8]) -> Result<&str, XmlError> {
-    let name = representable(core::str::from_utf8(raw).map_err(|_| XmlError::NotUtf8)?)?;
+fn qualified_name(raw: &str) -> Result<&str, XmlError> {
+    let name = representable(raw)?;
     if !name.split(':').all(is_xml_name) {
         return Err(XmlError::InvalidName);
     }
@@ -638,7 +637,7 @@ fn predefined_entity(name: &str) -> Option<char> {
 ///
 /// S3 clients send both the prefixed and the unprefixed spelling of the same body, and a decoder
 /// that matched on the full name would accept one and refuse the other.
-fn local_name(raw: &[u8]) -> Result<String, XmlError> {
+fn local_name(raw: &str) -> Result<String, XmlError> {
     let name = qualified_name(raw)?;
     Ok(name.rsplit(':').next().unwrap_or(name).to_owned())
 }

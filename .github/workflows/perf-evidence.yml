@@ -65,9 +65,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh

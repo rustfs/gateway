@@ -1,9 +1,8 @@
 [package]
 name = "rustfs-gateway-stream"
 description = "Payload and body primitives, free of S3 semantics"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -47,4 +46,4 @@ http-body = { workspace = true }
 # `tokio::spawn`, no `JoinHandle` and no `JoinSet`, so a read-ahead task is not merely forbidden
 # in this crate, it is unwritable. scripts/check_no_spawn_in_stream.sh checks every word of this
 # declaration instead of listing it.
-tokio = { version = "1.53", default-features = false, features = ["io-util"], optional = true }
+tokio = { version = "1.54", default-features = false, features = ["io-util"], optional = true }

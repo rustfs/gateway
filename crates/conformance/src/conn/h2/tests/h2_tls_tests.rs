@@ -72,7 +72,10 @@ fn tls_peer_paced(
     let path = std::env::temp_dir().join(format!("rustfs-gateway-conformance-h2-ca-{}-{sequence}.pem", std::process::id()));
     std::fs::write(&path, certified.cert.pem()).expect("write temporary CA");
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
-    let mut config = ServerConfig::builder()
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let mut config = ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions")
         .with_no_client_auth()
         .with_single_cert(vec![certified.cert.der().clone()], key)
         .expect("configure test TLS server");

@@ -3,7 +3,6 @@ name = "rustfs-gateway-macros"
 description = "Declarative handler registration: #[handlers] on an inherent impl block"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

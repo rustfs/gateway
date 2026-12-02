@@ -104,7 +104,10 @@ impl Conn {
         roots
             .add(certificate)
             .map_err(|error| refused(format!("the listener certificate is not a trust anchor: {error}")))?;
-        let mut config = rustls::ClientConfig::builder()
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let mut config = rustls::ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| refused(format!("cannot configure TLS protocol versions: {error}")))?
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols.clone_from(&request.alpn);

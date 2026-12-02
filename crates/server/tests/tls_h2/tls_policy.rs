@@ -209,7 +209,7 @@ async fn tls_policy_resolver_ocsp_cipher_rejection_and_custom_server_config() {
     let sni_gen = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("SNI cert");
     let sni_cert_der = CertificateDer::from(sni_gen.cert.der().to_vec());
     let sni_key_der = PrivateKeyDer::try_from(sni_gen.signing_key.serialize_der()).expect("SNI key");
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&sni_key_der).expect("signing key");
+    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&sni_key_der).expect("signing key");
     let resolver = Arc::new(StaticResolver {
         certified: Arc::new(CertifiedKey::new(vec![sni_cert_der.clone()], signing_key)),
     });

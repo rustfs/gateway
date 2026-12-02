@@ -80,8 +80,8 @@ enumeration surface instead of changing the wire error code.
 
 ## Building
 
-- **MSRV: 1.97.1.** Every workspace crate declares `rust-version = "1.97.1"`; CI verifies it in a dedicated job. The policy —
-  including when an MSRV bump is allowed — is in [docs/msrv.md](docs/msrv.md).
+- **MSRV: 1.97.1.** The dedicated CI job checks all workspace targets at the supported compiler floor.
+  See [the MSRV policy](docs/msrv.md) for the requirements on a downstream checkout.
 - **Development toolchain: 1.97.1**, pinned in `rust-toolchain.toml` together with the components (`rustfmt`, `clippy`,
   `rust-src`, `rust-analyzer`) that repository automation expects. `rustup` picks it up automatically inside a checkout.
 - **Python floor: 3.11.** The repository guards under `scripts/` parse manifests and conformance cases with the

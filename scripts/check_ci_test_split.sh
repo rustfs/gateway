@@ -131,6 +131,18 @@ require_equal(external_payload.keys, worker_keys,
 require_equal(external_payload.values_at("name", "runs-on", "timeout-minutes"),
               ["External payload tests", "sm-standard-4", 9],
               "external-payload-tests identity or budget changed")
+rust_toolchain_reader = {
+  "name" => "Read the Gateway Rust toolchain",
+  "id" => "gateway-rust",
+  "run" => "bash scripts/read-rust-toolchain.sh --github-output"
+}
+# Each build worker reads the channel immediately after checkout. Check that step before
+# comparing the ordered checkout, install, cache, host setup and test commands.
+(workspaces + [external_payload, signing_suite, persistence_goldens, dto_compiler] + guard_groups + build_guards).each do |job|
+  steps = job.fetch("steps")
+  require_equal(steps[1], rust_toolchain_reader, "#{job.fetch('name')} must read the repository Rust channel")
+  job["steps"] = [steps.first, *steps.drop(2)]
+end
 require_equal(external_payload.fetch("steps").first(3).map(&:keys),
               [["uses"], ["uses", "with"], ["uses"]],
               "external-payload-tests setup gained executable control")

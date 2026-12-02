@@ -6,10 +6,10 @@ The private checkout is replaced by a local stand-in repository; nothing here co
 
 from pathlib import Path
 import os
-import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +34,10 @@ class RdmaBuildTests(unittest.TestCase):
         (self.root / "rdma").mkdir()
         self.script = self.root / "scripts/build-rdma.sh"
         shutil.copyfile(REPO_ROOT / "scripts/build-rdma.sh", self.script)
+        shutil.copyfile(REPO_ROOT / "scripts/read-rust-toolchain.sh", self.root / "scripts/read-rust-toolchain.sh")
+        self.toolchain = self.root / "rust-toolchain.toml"
+        shutil.copyfile(REPO_ROOT / "rust-toolchain.toml", self.toolchain)
+        self.channel = tomllib.loads(self.toolchain.read_text(encoding="utf-8"))["toolchain"]["channel"]
         self.pin = self.root / "rdma/rustfs-ucx.rev"
         self.private = self.root / "vendor/rustfs-ucx"
         self.env = dict(os.environ)
@@ -98,7 +102,7 @@ class RdmaBuildTests(unittest.TestCase):
         self.prepare_private()
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[:2], ["+1.97.1", "build"])
+        self.assertEqual(result.stdout.splitlines()[:2], [f"+{self.channel}", "build"])
 
     def test_checkout_at_another_commit_names_both_commits(self):
         pinned = self.prepare_private()
@@ -203,26 +207,38 @@ class RdmaBuildTests(unittest.TestCase):
         self.prepare_private()
         result = self.run_build("--release", "--offline")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["+1.97.1", "build", "--manifest-path",
+        self.assertEqual(result.stdout.splitlines(), [f"+{self.channel}", "build", "--manifest-path",
             str(self.root / "rdma/Cargo.toml"), "--features", "rdma", "-j", "2",
             "--release", "--offline"])
 
-    def test_rdma_msrv_and_default_toolchain_match_workspace(self):
-        workspace_manifest = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
-        rdma_manifest = (REPO_ROOT / "rdma/Cargo.toml").read_text(encoding="utf-8")
-        ws_match = re.search(r'(?m)^rust-version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$', workspace_manifest)
-        rdma_match = re.search(r'(?m)^rust-version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$', rdma_manifest)
-        self.assertIsNotNone(ws_match, "workspace Cargo.toml must declare rust-version")
-        self.assertIsNotNone(rdma_match, "rdma/Cargo.toml must declare rust-version")
-        expected = ws_match.group(1)
-        self.assertEqual(rdma_match.group(1), expected)
+    def test_default_toolchain_follows_a_changed_checkout_channel(self):
         self.prepare_private()
+        prefix, _, patch = self.channel.rpartition(".")
+        expected = f"{prefix}.{int(patch) + 1}"
+        self.toolchain.write_text(f'[toolchain]\nchannel = "{expected}"\n')
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[0], f"+{expected}")
 
+    def test_missing_default_toolchain_is_refused(self):
+        self.prepare_private()
+        self.toolchain.unlink()
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("rust-toolchain.toml", result.stderr)
+
+    def test_moving_default_toolchain_is_refused(self):
+        self.prepare_private()
+        self.toolchain.write_text('[toolchain]\nchannel = "stable"\n')
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("must declare one exact stable channel", result.stderr)
+
     def test_toolchain_and_parallelism_are_explicit(self):
         self.prepare_private()
+        self.toolchain.unlink()
         self.env["RUSTFS_RDMA_TOOLCHAIN"] = "stable"
         self.env["CARGO_BUILD_JOBS"] = "3"
         result = self.run_build()

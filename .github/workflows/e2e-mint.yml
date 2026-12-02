@@ -102,10 +102,13 @@ jobs:
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh --with-gh
 
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
 
       - name: Build the compatibility SUT
         run: cargo build --release -p rustfs-gateway-compat-sut
