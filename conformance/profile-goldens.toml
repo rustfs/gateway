@@ -46,3 +46,6 @@
 "goldens/c-tagging-0001.xml" = "goldens/rustfs/c-tagging-0001.xml"
 "goldens/c-tagging-0003.xml" = "goldens/rustfs/c-tagging-0003.xml"
 "goldens/c-tagging-0022.xml" = "goldens/rustfs/c-tagging-0022.xml"
+
+# RustFS 1.0.6 CopyObject response for a source without a stored checksum.
+"goldens/c-copy-0010.xml" = "goldens/rustfs/c-copy-0010.xml"
