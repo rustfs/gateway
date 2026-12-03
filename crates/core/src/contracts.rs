@@ -200,6 +200,8 @@ pub(crate) enum ConditionalWriteOrderPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "the unused variant is selected by the contract mutation gate")]
 pub(crate) enum IfMatchAbsentPolicy {
+    /// Report that the selected key has no current representation.
+    NoSuchKey,
     /// Refuse the request as a failed precondition.
     PreconditionFailed,
     /// Let the request proceed as a create. Mutation-only alternative.

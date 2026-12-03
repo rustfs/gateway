@@ -137,7 +137,7 @@ const RECOVERED: [&str; 5] = ["c-mpu-0001", "c-mpu-0002", "c-mpu-0003", "c-mpu-0
 ///
 /// Ten of them, not the five the fixture's own doc block happens to name: a guard is only as good as
 /// the cases it covers, and a boundary move that spared half of them would still be a boundary move.
-/// One is a `412`, which a list of `400`s alone would have missed.
+/// One is a `404`, which a list of `400`s alone would have missed.
 ///
 /// `c-mpu-0041` is the completion left out. It is the same rule under two exchanges, and its status
 /// lives inside `[[exchanges]]` rather than at `expect.status`, so the second half of this ledger —
@@ -153,7 +153,7 @@ const REFUSED_BEFORE_COMMIT: [(&str, u16); 10] = [
     ("c-mpu-0033", 400),
     ("c-mpu-0034", 400),
     ("c-mpu-0036", 400),
-    ("c-mpu-0042", 412),
+    ("c-mpu-0042", 404),
 ];
 
 /// The cases the in-process target cannot execute, each for a reason the runner prints with the

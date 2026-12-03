@@ -79,9 +79,10 @@ use std::pin::Pin;
 use rustfs_gateway_stream::ByteStream;
 use rustfs_gateway_types::ErrorCode;
 
-use crate::error_resolution::{ErrorContext, HandlerErrorContext, ResponseKind, resolve};
+use crate::error_resolution::{ErrorContext, HandlerErrorContext, MissingObject, ResourceVisibility, ResponseKind, resolve};
 use crate::fault::{ErrorDetail, ErrorHeader, PRECONDITION_FAILED_MESSAGE, RANGE_NOT_SATISFIABLE_MESSAGE};
 use crate::op::Operation;
+use crate::ops::shared::precondition::PreconditionRejection;
 
 pub(crate) use crate::committed::deferred_sealed;
 pub use crate::committed::{CommitOutcome, CommitWork, CommittedResponse, DeferredOperation, HeadPart, HeadPartError};
@@ -466,6 +467,16 @@ pub struct HandlerError {
 }
 
 impl HandlerError {
+    /// Converts a conditional rejection, preserving the missing-key context for an absent destination.
+    #[must_use]
+    pub fn from_precondition(rejection: PreconditionRejection) -> Self {
+        if rejection.code() == &ErrorCode::NO_SUCH_KEY {
+            HandlerErrorContext::missing_object(MissingObject::Key, ResourceVisibility::Visible).into()
+        } else {
+            Self::new(rejection.code().clone(), rejection.reason())
+        }
+    }
+
     /// An error with a code and a message.
     #[must_use]
     pub fn new(code: ErrorCode, message: impl Into<Cow<'static, str>>) -> Self {

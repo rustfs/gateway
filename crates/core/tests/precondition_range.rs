@@ -98,17 +98,16 @@ fn a_failing_if_match_is_a_412_and_not_a_404() {
 }
 
 #[test]
-fn if_match_against_a_missing_object_always_fails() {
+fn if_match_requires_a_current_write_target_and_preserves_a_missing_read() {
     for requested in [tag("E1"), ETag::ANY] {
         let conditions = Preconditions {
             if_match: Some(requested),
             ..Preconditions::default()
         };
-        assert_eq!(
-            evaluate(&conditions, &absent(), RequestKind::Write),
-            Ok(ConditionalOutcome::PreconditionFailed(Some(FailedCondition::IfMatch))),
-            "with no representation there is nothing for If-Match to match, wildcard included"
-        );
+        let missing = evaluate(&conditions, &absent(), RequestKind::Write).expect_err("no current write target");
+        assert_eq!(missing.code(), &ErrorCode::NO_SUCH_KEY);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(evaluate(&conditions, &absent(), RequestKind::Read), Ok(ConditionalOutcome::Proceed));
     }
 }
 

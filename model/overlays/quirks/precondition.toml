@@ -623,20 +623,20 @@ id      = "q-cond-if-match-absent-0109"
 kind    = "if_match_absent"
 classification = "contract"
 mutation_dimension = "if_match_absent_policy"
-contract_value = "precondition_failed"
+contract_value = "no_such_key"
 target  = "PutObject.IfMatch"
-summary = "If-Match against an absent representation fails the condition instead of turning the request into an unconditional create."
+summary = "A conditional request carrying If-Match reports NoSuchKey when the destination has no current representation."
 cases   = ["c-cond-0012"]
 
   [[quirk.evidence]]
   kind    = "rfc"
-  ref     = "https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1"
-  summary = "If-Match is false when no current representation exists."
+  ref     = "https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1"
+  summary = "A missing resource ends a GET before its entity-tag condition is evaluated."
 
   [[quirk.evidence]]
   kind    = "aws-doc"
   ref     = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html"
-  summary = "AWS documents an unsatisfied If-Match write as a precondition failure."
+  summary = "S3 returns 404 when an If-Match write finds no current object version."
 
 [[quirk]]
 id      = "q-error-root-unnamespaced-0110"

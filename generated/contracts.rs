@@ -89,7 +89,7 @@ pub(crate) const IF_MATCH_MISS_OUTCOME: IfMatchMissOutcomePolicy = IfMatchMissOu
 /// Current conditional-write guard placement.
 pub(crate) const CONDITIONAL_WRITE_ORDER: ConditionalWriteOrderPolicy = ConditionalWriteOrderPolicy::GuardBeforeMutation;
 /// Current outcome of If-Match against an absent representation.
-pub(crate) const IF_MATCH_ABSENT_POLICY: IfMatchAbsentPolicy = IfMatchAbsentPolicy::PreconditionFailed;
+pub(crate) const IF_MATCH_ABSENT_POLICY: IfMatchAbsentPolicy = IfMatchAbsentPolicy::NoSuchKey;
 /// Current namespace policy for S3 error roots.
 pub(crate) const ERROR_ROOT_NAMESPACE_POLICY: ErrorRootNamespacePolicy = ErrorRootNamespacePolicy::Unnamespaced;
 /// Current HEAD response-body policy.

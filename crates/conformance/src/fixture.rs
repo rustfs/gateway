@@ -1421,9 +1421,8 @@ fn conditional_tag(value: Option<&str>) -> Result<Option<ETag>, HandlerError> {
 
 /// The facts about a representation that a condition is evaluated against.
 ///
-/// `None` is an absent representation rather than an error, because the contract needs to see the
-/// absence: `If-Match` against a key that is not there fails the *condition*, and answering `404`
-/// before evaluating would report the lookup instead.
+/// An absent destination has no validators. The read path retains its lookup error and the write
+/// path uses the conditional contract to decide whether creation is allowed.
 fn validators_of(object: Option<&StoredObject>) -> Result<ObjectValidators, HandlerError> {
     match object {
         None => Ok(ObjectValidators::default()),
@@ -1463,12 +1462,9 @@ fn refuse_conflicting_selectors(range: Option<&str>, part_number: Option<i32>) -
     }
 }
 
-/// A conditional request the contract refused as malformed rather than unsatisfied.
-///
-/// The wording is the contract's own constant. It is never built from request bytes — a message
-/// assembled from the value that was rejected is a way to echo it back into a log.
+/// Converts a contract rejection to the error context the wire renderer expects.
 fn refused(rejection: PreconditionRejection) -> HandlerError {
-    HandlerError::new(rejection.code().clone(), rejection.reason())
+    HandlerError::from_precondition(rejection)
 }
 
 /// A `412`, worded as AWS words it, naming the condition [`ConditionalOutcome::PreconditionFailed`]
@@ -1496,9 +1492,7 @@ fn destination_condition(failed: Option<FailedCondition>) -> Option<&'static str
 
 /// Evaluates a write's conditions against the representation it would replace.
 ///
-/// Absence is handed to the contract rather than answered first: `If-Match` against a key that is
-/// not there fails the *condition*, and a backend that looks the key up before evaluating reports
-/// `NoSuchKey` for a client that asked for a conditional overwrite.
+/// An absent destination rejects a conditional replacement and permits a create-if-absent write.
 fn guard_write(
     object: Option<&StoredObject>,
     if_match: Option<&str>,
@@ -1580,12 +1574,7 @@ fn conflict() -> HandlerError {
     )
 }
 
-/// The contract's verdict on a read, with the two refusals already turned into errors.
-///
-/// Returns the outcome the caller still has to act on — [`ConditionalOutcome::Proceed`] or
-/// [`ConditionalOutcome::NotModified`]. The `404` is deliberately *not* raised here: the condition
-/// is evaluated against the absence first, so a missing key whose `If-Match` failed is a `412`,
-/// and only an unconditional miss is a `NoSuchKey`.
+/// Evaluates the read guard before returning the selected object's bytes. A missing key keeps its lookup error.
 fn guard_read(
     object: Option<&StoredObject>,
     if_match: Option<&str>,

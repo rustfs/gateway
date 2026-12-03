@@ -495,6 +495,9 @@ pub fn render(
         Some(ContractValue::ConditionalWriteOrder(ConditionalWriteOrderValue::GuardAfterMutation)) => {
             out.push_str("contract_value = \"guard_after_mutation\"\n");
         }
+        Some(ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::NoSuchKey)) => {
+            out.push_str("contract_value = \"no_such_key\"\n");
+        }
         Some(ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::PreconditionFailed)) => {
             out.push_str("contract_value = \"precondition_failed\"\n");
         }
