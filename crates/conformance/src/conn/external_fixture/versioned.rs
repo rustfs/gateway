@@ -148,6 +148,42 @@ impl ExternalFixtures {
         Ok(())
     }
 
+    /// A repeated setup entry may modify only the exact current version created by this setup.
+    pub(super) fn current_setup_version(&self, object: &super::object::ObjectPlan, head: &Observation) -> Result<bool, SutError> {
+        let last = self
+            .owned_versions
+            .iter()
+            .rev()
+            .find(|version| version.target == object.target);
+        let marker_header = head
+            .headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("x-amz-delete-marker"));
+        let Some(last) = last else {
+            if head.status == Some(404)
+                && (marker_header
+                    || head
+                        .headers
+                        .iter()
+                        .any(|(key, _)| key.eq_ignore_ascii_case("x-amz-version-id")))
+            {
+                return Err(refused("the current object version is outside this setup"));
+            }
+            return Ok(false);
+        };
+        let expected_id = last.version_id.as_deref().ok_or_else(unresolved)?;
+        let expected_status = if last.delete_marker { 404 } else { 200 };
+        if head.status != Some(expected_status)
+            || one_header(&head.headers, "x-amz-version-id")? != expected_id
+            || (last.delete_marker && !marker_header)
+            || (marker_header
+                && one_header(&head.headers, "x-amz-delete-marker")? != if last.delete_marker { "true" } else { "false" })
+        {
+            return Err(refused("the current object version differs from the version created by this setup"));
+        }
+        Ok(true)
+    }
+
     pub(in crate::conn) fn begin_version_write(&mut self, version: OwnedVersion) -> usize {
         let index = self.owned_versions.len();
         self.owned_versions.push(version);
@@ -195,18 +231,19 @@ impl Conn {
         Ok(())
     }
 
-    pub(super) fn put_fixture_version(&mut self, object: &super::object::ObjectPlan) -> Result<(), SutError> {
+    pub(super) fn write_fixture_version(&mut self, object: &super::object::ObjectPlan) -> Result<(), SutError> {
         let index = self.external_fixtures.begin_version_write(OwnedVersion {
             bucket: object.bucket.clone(),
             target: object.target.clone(),
             region: object.region.clone(),
             version_id: None,
-            delete_marker: false,
+            delete_marker: object.absent,
         });
-        let response = self.fixture_control_observation("PUT", &object.target, &object.region, &object.body, &object.headers)?;
+        let method = if object.absent { "DELETE" } else { "PUT" };
+        let response = self.fixture_control_observation(method, &object.target, &object.region, &object.body, &object.headers)?;
         self.external_fixtures.observe_version_write(index, &response)?;
-        if response.status != Some(200) {
-            return Err(refused("versioned fixture object creation was rejected"));
+        if response.status != Some(if object.absent { 204 } else { 200 }) {
+            return Err(refused("versioned fixture object write was rejected"));
         }
         Ok(())
     }

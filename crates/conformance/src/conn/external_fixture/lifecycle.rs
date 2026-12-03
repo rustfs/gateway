@@ -123,11 +123,20 @@ impl Conn {
             }
         }
         for object in plan.objects {
-            let status = match self.fixture_control_status("HEAD", &object.target, &object.region, &[], &[]) {
-                Ok(status) => status,
+            let head = match self.fixture_control_observation("HEAD", &object.target, &object.region, &[], &[]) {
+                Ok(head) => head,
                 Err(error) => return Err(self.abort_external_prepare(error)),
             };
-            if status != 404 {
+            let repeated = match self.external_fixtures.current_setup_version(&object, &head) {
+                Ok(known) => known,
+                Err(error) => return Err(self.abort_external_prepare(error)),
+            };
+            let Some(status) = head.status else {
+                return Err(
+                    self.abort_external_prepare(SutError::Environment("external fixture HEAD returned no status".to_owned()))
+                );
+            };
+            if !repeated && status != 404 {
                 let error = if (200..300).contains(&status) {
                     SutError::Environment(format!(
                         "external fixture object `{}/{}` already exists; refusing to adopt or alter it",
@@ -141,7 +150,7 @@ impl Conn {
                 };
                 return Err(self.abort_external_prepare(error));
             }
-            if object.absent {
+            if object.absent && !repeated {
                 continue;
             }
             if self
@@ -150,7 +159,7 @@ impl Conn {
                 .iter()
                 .any(|bucket| bucket.name == object.bucket && (bucket.versioned || bucket.object_lock))
             {
-                if let Err(error) = self.put_fixture_version(&object) {
+                if let Err(error) = self.write_fixture_version(&object) {
                     return Err(self.abort_external_prepare(error));
                 }
                 continue;

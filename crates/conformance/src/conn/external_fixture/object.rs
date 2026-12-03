@@ -68,7 +68,7 @@ pub(super) fn plans(setup: &Value, buckets: &[BucketPlan], decoder: &InProcess) 
                 "external fixture object `{bucket}/{key}` cannot use absent bucket `{bucket}` because it is not owned by this setup"
             )));
         }
-        if !seen.insert((bucket.to_owned(), key.to_owned())) {
+        if !seen.insert((bucket.to_owned(), key.to_owned())) && (!bucket_plan.versioned || bucket_plan.object_lock) {
             return Err(SutError::Environment(format!(
                 "external fixture object `{bucket}/{key}` is declared more than once"
             )));

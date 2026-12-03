@@ -239,6 +239,77 @@ fn setup_version_is_observed_and_removed_by_encoded_identity_after_enablement() 
 }
 
 #[test]
+fn repeated_versioned_setup_proves_each_head_and_cleans_exact_versions() {
+    let mut replies = enabled();
+    replies.extend([
+        response(404, "", ""),
+        version(200, "one", false),
+        version(200, "one", false),
+        version(200, "two", false),
+        version(200, "two", false),
+        version(204, "marker", true),
+        version(404, "marker", true),
+        version(200, "three", false),
+    ]);
+    replies.extend((0..5).map(|_| response(204, "", "")));
+    let peer = Peer::new(replies);
+    let mut target = peer.target();
+    let object = "[[objects]]\nbucket = \"fixture-versioned\"\nkey = \"doc\"\n";
+    let source = format!(
+        "{BUCKET}{object}body = {{ utf8 = \"a\" }}\n{object}body = {{ utf8 = \"b\" }}\n{object}absent = true\n{object}body = {{ utf8 = \"c\" }}\n"
+    );
+    target.prepare(CASE, Some(&setup(&source))).expect("owned history");
+    target.finish(CASE).expect("remove every recorded version");
+    let requests = peer.finish();
+    assert_eq!(
+        &lines(&requests)[4..],
+        [
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "PUT /fixture-versioned/doc HTTP/1.1",
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "PUT /fixture-versioned/doc HTTP/1.1",
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "DELETE /fixture-versioned/doc HTTP/1.1",
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "PUT /fixture-versioned/doc HTTP/1.1",
+            "DELETE /fixture-versioned/doc?versionId=three HTTP/1.1",
+            "DELETE /fixture-versioned/doc?versionId=marker HTTP/1.1",
+            "DELETE /fixture-versioned/doc?versionId=two HTTP/1.1",
+            "DELETE /fixture-versioned/doc?versionId=one HTTP/1.1",
+            "DELETE /fixture-versioned HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn repeated_setup_leaves_an_unrecognized_current_version_alone() {
+    let mut replies = enabled();
+    replies.extend([
+        response(404, "", ""),
+        version(200, "ours", false),
+        version(200, "other", false),
+        response(204, "", ""),
+        response(409, "", ""),
+    ]);
+    let peer = Peer::new(replies);
+    let mut target = peer.target();
+    let entry = "[[objects]]\nbucket = \"fixture-versioned\"\nkey = \"doc\"\n";
+    let source = format!("{BUCKET}{entry}{entry}absent = true\n");
+    assert!(target.prepare(CASE, Some(&setup(&source))).is_err());
+    let requests = peer.finish();
+    assert_eq!(
+        &lines(&requests)[4..],
+        [
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "PUT /fixture-versioned/doc HTTP/1.1",
+            "HEAD /fixture-versioned/doc HTTP/1.1",
+            "DELETE /fixture-versioned/doc?versionId=ours HTTP/1.1",
+            "DELETE /fixture-versioned HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
 fn authored_rewrites_copy_and_delete_marker_keep_every_version_in_reverse_cleanup_order() {
     let mut replies = enabled();
     replies.extend([
