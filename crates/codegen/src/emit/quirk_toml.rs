@@ -495,12 +495,11 @@ pub fn render(
         Some(ContractValue::ConditionalWriteOrder(ConditionalWriteOrderValue::GuardAfterMutation)) => {
             out.push_str("contract_value = \"guard_after_mutation\"\n");
         }
-        Some(ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::PreconditionFailed)) => {
-            out.push_str("contract_value = \"precondition_failed\"\n");
-        }
-        Some(ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::Proceed)) => {
-            out.push_str("contract_value = \"proceed\"\n");
-        }
+        Some(ContractValue::IfMatchAbsentPolicy(policy)) => out.push_str(match policy {
+            IfMatchAbsentPolicyValue::NoSuchKey => "contract_value = \"no_such_key\"\n",
+            IfMatchAbsentPolicyValue::PreconditionFailed => "contract_value = \"precondition_failed\"\n",
+            IfMatchAbsentPolicyValue::Proceed => "contract_value = \"proceed\"\n",
+        }),
         Some(ContractValue::ErrorRootNamespace(ErrorRootNamespaceValue::Unnamespaced)) => {
             out.push_str("contract_value = \"unnamespaced\"\n");
         }

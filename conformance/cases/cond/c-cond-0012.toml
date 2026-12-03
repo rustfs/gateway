@@ -6,14 +6,8 @@
 [case]
 id = "c-cond-0012"
 schema_version = 1
-title = "A write whose If-Match names a key that does not exist fails the condition, not the lookup"
-rationale = """
-There are two defensible answers here and only one correct one: an implementation that looks the \
-key up first reports that it is missing, and an implementation that evaluates the condition first \
-reports that the condition failed. The difference is not cosmetic — a client using the entity tag \
-as a lock reads a missing-key error as "create it" and a precondition failure as "somebody else \
-owns it", and those lead to opposite actions. With no representation there is nothing to match, so \
-the condition is false."""
+title = "A conditional PUT returns NoSuchKey when the destination is missing"
+rationale = """An If-Match write needs a current destination. A client can distinguish a missing key from a different ETag on an existing key."""
 polarity = "negative"
 operation = "PutObject"
 tags = ["conditional", "preconditions", "error-shape"]
@@ -22,11 +16,11 @@ quirks = ["q-cond-if-match-absent-0109"]
 
 [[case.evidence]]
 url = "https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1"
-summary = "If-Match fails whenever no representation of the target exists, whatever value it carries."
+summary = "The conditional PUT requires a current destination."
 
 [[case.evidence]]
 url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html"
-summary = "AWS documents the entity-tag guard on a write as producing a precondition failure rather than a missing-key error."
+summary = "AWS specifies a missing-key response when an If-Match write finds no current object."
 
 [clock]
 fixed = "2026-01-02T03:04:05Z"
@@ -48,12 +42,12 @@ sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential
 
 [expect]
 kind = "response"
-status = 412
+status = 404
 headers_absent = ["etag", "x-amz-version-id"]
 connection_after = "open"
 
 [expect.error]
-code = "PreconditionFailed"
+code = "NoSuchKey"
 request_id_present = true
 
 [expect.timing]

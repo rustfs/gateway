@@ -400,6 +400,7 @@ pub fn render(rules: &BTreeMap<String, ContractRule>) -> Result<String, String> 
 
     let absent = unique(rules, MutationDimension::IfMatchAbsentPolicy)?;
     let value = match absent {
+        ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::NoSuchKey) => "IfMatchAbsentPolicy::NoSuchKey",
         ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::PreconditionFailed) => {
             "IfMatchAbsentPolicy::PreconditionFailed"
         }

@@ -215,8 +215,7 @@ pub enum ConditionalOutcome {
 
 /// A conditional or range request the operation must refuse outright.
 ///
-/// Distinct from [`ConditionalOutcome`] because these are malformed requests rather than
-/// conditions that turned out false, and they are answered before anything is read.
+/// Carries the wire error for malformed conditions and for a key missing during conditional lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreconditionRejection {
     code: ErrorCode,
@@ -303,9 +302,7 @@ impl ConditionalOutcome {
 ///
 /// # Errors
 ///
-/// Returns a [`PreconditionRejection`] when the request is malformed rather than unsatisfied: today
-/// that is `If-Match` and `If-None-Match` sent together, which S3 refuses instead of silently
-/// picking one of the two.
+/// Returns a [`PreconditionRejection`] for conflicting entity-tag headers or a write guarded by `If-Match` against a missing key.
 pub fn evaluate(
     conditions: &Preconditions,
     validators: &ObjectValidators,
@@ -322,16 +319,19 @@ pub fn evaluate(
         conflicting_etag_conditions && matches!(CONDITION_CONFLICT_POLICY, ConditionConflictPolicy::PreferIfMatch);
 
     if !validators.exists {
-        // With no representation, `If-Match` is false for every value including `*`, and
-        // `If-None-Match` is true for every value including `*` — which is what makes
-        // `If-None-Match: *` the create-if-absent primitive.
-        if conditions.if_match.is_some() && matches!(IF_MATCH_ABSENT_POLICY, IfMatchAbsentPolicy::PreconditionFailed) {
-            return Ok(ConditionalOutcome::PreconditionFailed(Some(FailedCondition::IfMatch)));
-        }
-        return Ok(ConditionalOutcome::Proceed);
+        return match (&conditions.if_match, IF_MATCH_ABSENT_POLICY) {
+            // A read preserves its lookup error, including any current delete-marker headers.
+            (Some(_), IfMatchAbsentPolicy::NoSuchKey) if kind == RequestKind::Write => Err(PreconditionRejection {
+                code: ErrorCode::NO_SUCH_KEY,
+                reason: "The specified key does not exist.",
+            }),
+            (Some(_), IfMatchAbsentPolicy::PreconditionFailed) => {
+                Ok(ConditionalOutcome::PreconditionFailed(Some(FailedCondition::IfMatch)))
+            }
+            _ => Ok(ConditionalOutcome::Proceed),
+        };
     }
 
-    // Step 1: If-Match.
     let if_match_hit = match (&conditions.if_match, &validators.etag) {
         (None, _) => false,
         // `*` is a condition on the representation, not on its entity tag, and the existence check

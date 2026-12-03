@@ -91,15 +91,12 @@ fn conflict() -> HandlerError {
 /// The verdict on a read: [`ConditionalOutcome::Proceed`] or [`ConditionalOutcome::NotModified`],
 /// with a false condition already turned into its `412`.
 ///
-/// `selected` is `None` for an absent key, which is evaluated rather than skipped: `If-Match`
-/// against a key that is not there fails the condition, so the answer is `412`, not `404`.
+/// A missing representation guarded by `If-Match` returns `NoSuchKey`.
 pub(super) fn guard_read(
     selected: Option<&Representation>,
     conditions: &Preconditions,
 ) -> Result<ConditionalOutcome, HandlerError> {
-    match evaluate(conditions, &validators(selected), RequestKind::Read)
-        .map_err(|rejection| HandlerError::new(rejection.code().clone(), rejection.reason()))?
-    {
+    match evaluate(conditions, &validators(selected), RequestKind::Read).map_err(HandlerError::from_precondition)? {
         outcome @ (ConditionalOutcome::Proceed | ConditionalOutcome::NotModified) => Ok(outcome),
         ConditionalOutcome::PreconditionFailed(failed) => Err(precondition_failed(failed)),
         ConditionalOutcome::Conflict => Err(conflict()),
@@ -112,9 +109,7 @@ pub(super) fn guard_read(
 /// The caller holds the version lock from this check to the publication it guards, so the
 /// representation judged here is the one the write replaces.
 pub(super) fn guard_write(selected: Option<&Representation>, conditions: &Preconditions) -> Result<(), HandlerError> {
-    match evaluate(conditions, &validators(selected), RequestKind::Write)
-        .map_err(|rejection| HandlerError::new(rejection.code().clone(), rejection.reason()))?
-    {
+    match evaluate(conditions, &validators(selected), RequestKind::Write).map_err(HandlerError::from_precondition)? {
         ConditionalOutcome::Proceed => Ok(()),
         ConditionalOutcome::NotModified => Err(precondition_failed(None)),
         ConditionalOutcome::PreconditionFailed(failed) => Err(precondition_failed(failed)),

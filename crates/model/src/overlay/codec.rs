@@ -250,6 +250,8 @@ pub enum ConditionalWriteOrderValue {
 /// Outcome of If-Match when no current representation exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IfMatchAbsentPolicyValue {
+    /// Report that the selected key has no current representation.
+    NoSuchKey,
     /// Refuse the request as a failed precondition.
     PreconditionFailed,
     /// Mutation alternative that lets the request proceed as a create.
@@ -505,6 +507,10 @@ pub(super) fn contract_rule(table: &Toml, id: &str) -> Result<Option<ContractRul
         ("conditional_write_order", "guard_after_mutation") => (
             ContractValue::ConditionalWriteOrder(ConditionalWriteOrderValue::GuardAfterMutation),
             MutationDimension::ConditionalWriteOrder,
+        ),
+        ("if_match_absent_policy", "no_such_key") => (
+            ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::NoSuchKey),
+            MutationDimension::IfMatchAbsentPolicy,
         ),
         ("if_match_absent_policy", "precondition_failed") => (
             ContractValue::IfMatchAbsentPolicy(IfMatchAbsentPolicyValue::PreconditionFailed),

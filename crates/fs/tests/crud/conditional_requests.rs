@@ -162,10 +162,9 @@ async fn n_a_false_if_match_is_412_before_a_date_is_read_and_two_tag_conditions_
     assert_eq!((both.status().as_u16(), code(&both).as_str()), (400, "InvalidRequest"));
 }
 
-/// Negative — a condition is evaluated against absence before absence is reported: `If-Match` on a
-/// key that holds nothing is a `412`, and only the unconditional miss is `404 NoSuchKey`.
+/// A missing read reports the same lookup error with or without an entity-tag condition.
 #[tokio::test]
-async fn n_if_match_on_a_missing_key_is_412_and_an_unconditional_miss_is_404() {
+async fn n_if_match_preserves_the_missing_key_response() {
     let root = TestRoot::new();
     let (service, _e_tag, _modified) = stored(&root, "cond-missing").await;
     let conditional = send(
@@ -176,7 +175,7 @@ async fn n_if_match_on_a_missing_key_is_412_and_an_unconditional_miss_is_404() {
         &[("if-match", "\"ABCORZ\"")],
     )
     .await;
-    assert_eq!(conditional.status(), 412);
+    assert_eq!((conditional.status().as_u16(), code(&conditional).as_str()), (404, "NoSuchKey"));
     let plain = send(&service, http::Method::GET, "/cond-missing/absent.txt", b"", &[]).await;
     assert_eq!((plain.status().as_u16(), code(&plain).as_str()), (404, "NoSuchKey"));
     let other = send(
@@ -188,6 +187,22 @@ async fn n_if_match_on_a_missing_key_is_412_and_an_unconditional_miss_is_404() {
     )
     .await;
     assert_eq!(other.status(), 404, "a condition that holds leaves the miss a miss");
+
+    assert_eq!(
+        super::versioning::set_versioning(&service, "cond-missing", "Enabled")
+            .await
+            .status(),
+        200
+    );
+    let path = "/cond-missing/object.txt";
+    let deleted = send(&service, http::Method::DELETE, path, b"", &[]).await;
+    assert_eq!(text(&deleted, "x-amz-delete-marker"), Some("true"));
+    let plain = send(&service, http::Method::GET, path, b"", &[]).await;
+    let guarded = send(&service, http::Method::GET, path, b"", &[("if-match", "*")]).await;
+    assert_eq!((guarded.status().as_u16(), code(&guarded).as_str()), (404, "NoSuchKey"));
+    assert_eq!(text(&guarded, "x-amz-delete-marker"), Some("true"));
+    assert!(text(&plain, "last-modified").is_some());
+    assert_eq!(text(&guarded, "last-modified"), text(&plain, "last-modified"));
 }
 
 /// Negative — a conditional entity tag the contract cannot parse, such as the list form, is a
@@ -224,7 +239,7 @@ async fn n_a_conditional_write_whose_condition_fails_writes_nothing() {
         &[("if-match", e_tag.as_str())],
     )
     .await;
-    assert_ne!(missing.status(), 200, "If-Match on a key that holds nothing cannot hold");
+    assert_eq!((missing.status().as_u16(), code(&missing).as_str()), (404, "NoSuchKey"));
     let created = send(&service, http::Method::PUT, "/cond-write/fresh.txt", NEW, &[("if-none-match", "*")]).await;
     assert_eq!(created.status(), 200, "{}", String::from_utf8_lossy(created.body()));
     let replaced = send(

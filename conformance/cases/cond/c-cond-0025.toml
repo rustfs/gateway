@@ -5,14 +5,8 @@
 [case]
 id = "c-cond-0025"
 schema_version = 1
-title = "An If-Match of * on a completion fails when the key does not exist yet"
-rationale = """
-Completion is a write, and the entity-tag conditions mean on it exactly what they mean on any \
-other write — which is not obvious, because completion is also the moment the object first comes \
-into existence. An implementation that evaluates the condition against the object it is about to \
-create rather than against the one that is there now inverts this case and reports success, which \
-is precisely the wrong answer for a client using the condition to avoid clobbering a key it does \
-not own."""
+title = "Conditional multipart completion returns NoSuchKey for a missing destination"
+rationale = """The parts belong to an open upload. Completion checks the current destination before it can publish those parts as an object."""
 polarity = "negative"
 operation = "CompleteMultipartUpload"
 tags = ["conditional", "preconditions", "multipart", "error-shape"]
@@ -21,11 +15,11 @@ quirks = ["q-cond-0045"]
 
 [[case.evidence]]
 url = "https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1"
-summary = "An If-Match of asterisk fails whenever the target has no current representation, whatever the request would create."
+summary = "The wildcard refers to the current representation selected by the operation."
 
 [[case.evidence]]
-url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html"
-summary = "Documents the conditional headers accepted on completion and the precondition failure they raise."
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html"
+summary = "S3 applies its missing-destination rule to If-Match on conditional multipart completion."
 
 [clock]
 fixed = "2026-01-02T03:04:05Z"
@@ -57,12 +51,12 @@ sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential
 
 [expect]
 kind = "response"
-status = 412
+status = 404
 headers_absent = ["etag"]
 connection_after = "open"
 
 [expect.error]
-code = "PreconditionFailed"
+code = "NoSuchKey"
 request_id_present = true
 
 [expect.timing]

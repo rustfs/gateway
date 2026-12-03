@@ -317,8 +317,7 @@ impl super::FsBackend {
 
     /// The representation a conditional read serves, or the `304` it answers instead.
     ///
-    /// The conditions are evaluated before absence is reported, so `If-Match` against a missing key
-    /// is a `412` and only an unconditional miss is a `NoSuchKey`.
+    /// A missing read keeps its lookup error and any headers for a current delete marker.
     async fn conditional_read(
         &self,
         bucket: &str,
