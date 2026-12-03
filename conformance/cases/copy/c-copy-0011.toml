@@ -55,5 +55,5 @@ connection_after = "open"
 root = "CopyPartResult"
 
 [expect.body]
-contains_utf8 = ["<CopyPartResult", "<ETag>&quot;5eb63bbbe01eeed093cb22bb8f5acdc3&quot;</ETag>"]
+golden = "goldens/c-copy-0011.xml"
 not_contains_utf8 = ["<UploadPartCopyResult", "<UploadPartCopyOutput"]
