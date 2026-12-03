@@ -59,4 +59,4 @@ connection_after = "open"
 terminate_within_ms = 5000
 
 [expect.body]
-contains_utf8 = ["<CopyPartResult", "<ETag>&quot;d41d8cd98f00b204e9800998ecf8427e&quot;</ETag>"]
+golden = "goldens/c-copy-0015.xml"
