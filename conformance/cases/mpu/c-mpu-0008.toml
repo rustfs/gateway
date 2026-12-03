@@ -61,6 +61,7 @@ name = "part-one"
 [exchanges.request]
 method = "PUT"
 target = "/conf-mpu/checksummed?partNumber=1&uploadId=${capture.upload_id}"
+headers = { "x-amz-checksum-crc32" = "naWZrg==" }
 body = { utf8 = "part one payload" }
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
@@ -70,7 +71,7 @@ status = 200
 connection_after = "open"
 
 [exchanges.expect.headers_present]
-"x-amz-checksum-crc32" = "*"
+"x-amz-checksum-crc32" = "naWZrg=="
 
 [exchanges.expect.capture]
 part1_etag = { header = "etag" }
@@ -96,4 +97,4 @@ connection_after = "open"
 
 [exchanges.expect.body]
 redact = ["Location", "ETag"]
-contains_utf8 = ["-1</ChecksumCRC32>", "<ChecksumType>COMPOSITE</ChecksumType>"]
+contains_utf8 = ["<ChecksumCRC32>IDDGUg==-1</ChecksumCRC32>", "<ChecksumType>COMPOSITE</ChecksumType>"]
