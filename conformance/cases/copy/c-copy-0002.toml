@@ -55,7 +55,7 @@ status = 200
 connection_after = "open"
 
 [exchanges.expect.body]
-contains_utf8 = ["<ETag>&quot;5eb63bbbe01eeed093cb22bb8f5acdc3&quot;</ETag>"]
+golden = "goldens/c-copy-0010.xml"
 
 [[exchanges]]
 name = "without-the-leading-slash"
@@ -72,4 +72,4 @@ status = 200
 connection_after = "open"
 
 [exchanges.expect.body]
-contains_utf8 = ["<ETag>&quot;5eb63bbbe01eeed093cb22bb8f5acdc3&quot;</ETag>"]
+golden = "goldens/c-copy-0010.xml"
