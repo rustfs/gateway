@@ -397,6 +397,16 @@ pub(crate) mod sealed {
                             match handler_with_body_monitor(managed, body_cancellation, cleanup_grace, body_monitor).await {
                                 BodyMonitoredOutcome::Completed(outcome) => (outcome, None),
                                 BodyMonitoredOutcome::Unread { output, body_unfinished } => (output, Some(body_unfinished)),
+                                BodyMonitoredOutcome::Incomplete {
+                                    output: HandlerCancellationOutcome::Completed(Err(refusal)),
+                                    error,
+                                } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
+                                    let settled = unread_body_answer::<()>(Err(refusal), response_kind, error.body_unfinished);
+                                    return Err(StaticDispatchError::Body(E::from(settled)));
+                                }
+                                BodyMonitoredOutcome::Incomplete { error, .. } => {
+                                    return Err(StaticDispatchError::Body(E::from(error)));
+                                }
                                 BodyMonitoredOutcome::Failed(error) => {
                                     return Err(StaticDispatchError::Body(E::from(error)));
                                 }

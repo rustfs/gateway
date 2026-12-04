@@ -41,6 +41,12 @@ pub(crate) enum HandlerCancellationOutcome<T> {
     RequestAborted { cleanup_completed: bool },
 }
 
+enum HandlerBodyRace<T> {
+    Handler(T),
+    Body(BodyEvent),
+    Incomplete { output: T, error: S3Error },
+}
+
 pub(crate) enum BodyMonitoredOutcome<T> {
     Completed(T),
     /// The handler answered, and dropped its body before one octet of it was read; the caller
@@ -48,6 +54,12 @@ pub(crate) enum BodyMonitoredOutcome<T> {
     Unread {
         output: T,
         body_unfinished: Option<RequestBodyUnfinished>,
+    },
+    /// The handler answered before a short body was observed. The caller preserves a handler
+    /// refusal, but still rejects a success because its request body was incomplete.
+    Incomplete {
+        output: T,
+        error: S3Error,
     },
     Failed(S3Error),
 }
@@ -100,21 +112,34 @@ pub(crate) async fn handler_with_body_monitor<T>(
         return BodyMonitoredOutcome::Completed(handler.await);
     };
     let mut body_event = pin!(monitor.next_event());
+    let mut handler_was_pending = false;
     let raced = poll_fn(|context| {
-        // The terminal body verdict wins a wake shared with the handler result. An unread drop is
-        // not a verdict: both orders end in `Unread`, and the handler's answer decides it.
+        // A body verdict keeps precedence over a handler that has not started answering yet. Once
+        // the handler was already polled, capture a completed refusal on the same wake as a short
+        // body; successes and other body failures still follow the terminal verdict.
         if let Poll::Ready(event) = body_event.as_mut().poll(context) {
-            return Poll::Ready(Err(event));
+            if matches!(&event, BodyEvent::Complete(Err(error)) if is_incomplete_body(error)) && handler_was_pending {
+                if let Poll::Ready(output) = handler.as_mut().poll(context) {
+                    if let BodyEvent::Complete(Err(error)) = event {
+                        return Poll::Ready(HandlerBodyRace::Incomplete { output, error });
+                    }
+                }
+            }
+            return Poll::Ready(HandlerBodyRace::Body(event));
         }
-        if let Poll::Ready(output) = handler.as_mut().poll(context) {
-            return Poll::Ready(Ok(output));
+        match handler.as_mut().poll(context) {
+            Poll::Ready(output) => Poll::Ready(HandlerBodyRace::Handler(output)),
+            Poll::Pending => {
+                handler_was_pending = true;
+                Poll::Pending
+            }
         }
-        Poll::Pending
     })
     .await;
     match raced {
-        Ok(output) => match body_event.await {
+        HandlerBodyRace::Handler(output) => match body_event.await {
             BodyEvent::Complete(Ok(_)) => BodyMonitoredOutcome::Completed(output),
+            BodyEvent::Complete(Err(error)) if is_incomplete_body(&error) => BodyMonitoredOutcome::Incomplete { output, error },
             BodyEvent::Complete(Err(error)) => BodyMonitoredOutcome::Failed(error),
             BodyEvent::Unread(progress) => BodyMonitoredOutcome::Unread {
                 output,
@@ -131,13 +156,14 @@ pub(crate) async fn handler_with_body_monitor<T>(
                 BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
             }
         },
-        Err(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
-        Err(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
-        Err(BodyEvent::Unread(progress)) => BodyMonitoredOutcome::Unread {
+        HandlerBodyRace::Incomplete { output, error } => BodyMonitoredOutcome::Incomplete { output, error },
+        HandlerBodyRace::Body(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
+        HandlerBodyRace::Body(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
+        HandlerBodyRace::Body(BodyEvent::Unread(progress)) => BodyMonitoredOutcome::Unread {
             output: handler.await,
             body_unfinished: progress.request_body_unfinished(),
         },
-        Err(BodyEvent::Quota(progress)) => {
+        HandlerBodyRace::Body(BodyEvent::Quota(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyQuota);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -153,7 +179,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Idle(progress)) => {
+        HandlerBodyRace::Body(BodyEvent::Idle(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyIdle);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -169,7 +195,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_idle_timeout(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Throughput(progress)) => {
+        HandlerBodyRace::Body(BodyEvent::Throughput(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyThroughput);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -186,6 +212,9 @@ pub(crate) async fn handler_with_body_monitor<T>(
             BodyMonitoredOutcome::Failed(crate::gate::body_throughput_timeout(progress.request_body_unfinished()))
         }
     }
+}
+fn is_incomplete_body(error: &S3Error) -> bool {
+    error.code() == Some(&rustfs_gateway_types::ErrorCode::INCOMPLETE_BODY)
 }
 
 /// The timer for one configured deadline, or none for [`crate::NO_DEADLINE`]: a deadline the host
@@ -399,6 +428,105 @@ mod tests {
         deadline: Duration,
     ) -> BoxFuture<'static, Result<T, HandlerError>> {
         commit_with_progress_deadline(work, deadline)
+    }
+
+    #[tokio::test]
+    async fn short_body_preserves_a_completed_backend_refusal() {
+        let timeouts =
+            crate::gate::BodyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1)).expect("non-zero body deadlines");
+        let (monitor, terminal, _progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        let handler: BoxFuture<'static, Result<(), HandlerError>> = Box::pin(async move {
+            let _ = started_tx.send(());
+            answer_rx.await.expect("the test supplies the answer")
+        });
+        let task = tokio::spawn(handler_with_body_monitor(
+            handler,
+            HandlerCancellationSource::pair().0,
+            Duration::ZERO,
+            Some(monitor),
+        ));
+        started_rx
+            .await
+            .expect("the handler was polled before the short body verdict");
+        answer_tx
+            .send(Err(HandlerError::new(ErrorCode::SERVICE_UNAVAILABLE, "write quorum unavailable")))
+            .expect("the handler answer is waiting");
+        assert!(
+            terminal
+                .send(crate::request_body::BodyTerminal::Complete(Err(crate::gate::incomplete())))
+                .is_ok()
+        );
+        let outcome = task.await.expect("the monitor task completes");
+
+        let BodyMonitoredOutcome::Incomplete { output, error } = outcome else {
+            panic!("a completed backend refusal must accompany the incomplete-body verdict");
+        };
+        assert_eq!(output.expect_err("backend refusal survives").message(), "write quorum unavailable");
+        assert_eq!(error.code(), Some(&ErrorCode::INCOMPLETE_BODY));
+    }
+
+    #[tokio::test]
+    async fn short_body_still_rejects_a_completed_handler_success() {
+        let timeouts =
+            crate::gate::BodyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1)).expect("non-zero body deadlines");
+        let (monitor, terminal, _progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        let handler: BoxFuture<'static, Result<(), HandlerError>> = Box::pin(async move {
+            let _ = started_tx.send(());
+            answer_rx.await.expect("the test supplies the answer")
+        });
+        let task = tokio::spawn(handler_with_body_monitor(
+            handler,
+            HandlerCancellationSource::pair().0,
+            Duration::ZERO,
+            Some(monitor),
+        ));
+        started_rx
+            .await
+            .expect("the handler was polled before the short body verdict");
+        answer_tx.send(Ok(())).expect("the handler answer is waiting");
+        assert!(
+            terminal
+                .send(crate::request_body::BodyTerminal::Complete(Err(crate::gate::incomplete())))
+                .is_ok()
+        );
+        let outcome = task.await.expect("the monitor task completes");
+
+        let BodyMonitoredOutcome::Incomplete { output, error } = outcome else {
+            panic!("success cannot hide an incomplete body");
+        };
+        assert!(output.is_ok());
+        assert_eq!(error.code(), Some(&ErrorCode::INCOMPLETE_BODY));
+    }
+
+    #[tokio::test]
+    async fn checksum_failure_is_not_replaced_by_a_backend_refusal() {
+        let timeouts =
+            crate::gate::BodyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1)).expect("non-zero body deadlines");
+        let (monitor, terminal, _progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
+        let checksum_failure = crate::render::from_handler(
+            HandlerError::new(ErrorCode::BAD_DIGEST, "checksum mismatch"),
+            ResponseKind::Other,
+            ConnectionIntent::MayKeepAlive,
+        );
+        assert!(
+            terminal
+                .send(crate::request_body::BodyTerminal::Complete(Err(checksum_failure)))
+                .is_ok()
+        );
+        let handler: BoxFuture<'static, Result<(), HandlerError>> =
+            Box::pin(async { Err(HandlerError::new(ErrorCode::SERVICE_UNAVAILABLE, "write quorum unavailable")) });
+
+        let outcome =
+            handler_with_body_monitor(handler, HandlerCancellationSource::pair().0, Duration::ZERO, Some(monitor)).await;
+
+        let BodyMonitoredOutcome::Failed(error) = outcome else {
+            panic!("body integrity failures keep precedence");
+        };
+        assert_eq!(error.code(), Some(&ErrorCode::BAD_DIGEST));
     }
 
     /// Negative — a handler that keeps running without polling its live body receives the body-idle
