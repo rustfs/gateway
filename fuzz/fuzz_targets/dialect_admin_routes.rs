@@ -29,8 +29,10 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, Request, Uri};
 use libfuzzer_sys::fuzz_target;
+use rustfs_gateway::dto::ListBuckets;
 use rustfs_gateway::{
-    Body, Credentials, DenyAllAuthorizer, RegionSet, S3Service, ServiceBuilder, SigV4Authenticator, StaticCredentials,
+    Body, Credentials, DenyAllAuthorizer, Handler, HandlerError, HandlerResult, RegionSet, Req, S3Service, ServiceBuilder,
+    SigV4Authenticator, StaticCredentials,
 };
 use rustfs_gateway_dialect_minio::{MinioLifecycleDialect, replication_dialect};
 use rustfs_gateway_dialect_rustfs_admin::rustfs_admin_dialect;
@@ -64,6 +66,14 @@ struct Harness {
     lifecycle: MinioLifecycleDialect,
 }
 
+struct NoStorage;
+
+impl Handler<ListBuckets> for NoStorage {
+    async fn call(&self, _request: Req<ListBuckets>) -> HandlerResult<ListBuckets> {
+        Err(HandlerError::not_implemented("the fuzz harness has no storage backend"))
+    }
+}
+
 fn harness() -> &'static Harness {
     static HARNESS: OnceLock<Harness> = OnceLock::new();
     HARNESS.get_or_init(|| {
@@ -78,6 +88,8 @@ fn harness() -> &'static Harness {
         let admin = rustfs_admin_dialect().expect("rustfs admin dialect builds");
         let minio = replication_dialect().expect("minio replication dialect builds");
         let service = ServiceBuilder::new()
+            // Assembly needs a registered operation; authorization still refuses every request.
+            .register::<ListBuckets, _>(Arc::new(NoStorage))
             .authenticator(auth)
             .authorizer(DenyAllAuthorizer)
             .dialect(&admin)
