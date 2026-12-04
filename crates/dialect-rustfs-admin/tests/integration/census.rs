@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 421 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 422 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        421
+        422
     );
 
     let status = native::ROUTES
@@ -539,6 +539,28 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(
         <native::ops::post_v3_account_mfa_enroll::PostV3AccountMfaEnroll as OperationCodec>::REQUEST_BODY,
         RequestBodyMode::Streaming
+    );
+
+    let version_check = native::ROUTES
+        .iter()
+        .find(|record| record.operation == "rustfs:GetV3VersionCheck")
+        .expect("version check record");
+    assert_eq!(version_check.method, "GET");
+    assert_eq!(version_check.path, "/rustfs/admin/v3/version-check");
+    assert_eq!(version_check.alias, Some("/minio/admin/v3/version-check"));
+    assert_eq!((version_check.action, version_check.ruled), ("admin:ServerInfo", None));
+    assert_eq!(version_check.request_body, BodyKind::NotRead);
+    assert!(!version_check.caller_secret);
+    assert_eq!(
+        <native::ops::get_v3_version_check::GetV3VersionCheck as OperationCodec>::REQUEST_BODY,
+        RequestBodyMode::None
+    );
+    assert!(
+        native_dialect
+            .claimed_operations()
+            .iter()
+            .any(|claimed| claimed.name() == "rustfs:GetV3VersionCheck"),
+        "rustfs:GetV3VersionCheck not claimed in native dialect"
     );
 }
 

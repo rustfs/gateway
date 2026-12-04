@@ -72,6 +72,7 @@ pub(super) struct Tables {
 
 pub(super) fn group_order(inventory: &Inventory, group: &str) -> Option<u8> {
     match (inventory.native, group) {
+        (true, "version_check") => Some(2),
         (true, "account_permissions") => Some(4),
         (true, "etag_handler" | "hourly_lifecycle") => Some(5),
         _ => None,

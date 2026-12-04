@@ -129,14 +129,14 @@ impl AdminOperation for GetV4HealMrfCluster {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 266,
+    precedence: 267,
     selector: "PathTemplate(\"/rustfs/admin/v4/heal/mrf/cluster\") ∧ Method(GET) ∨ PathTemplate(\"/minio/admin/v4/heal/mrf/cluster\") ∧ Method(GET)",
     action: "admin:Heal",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/533c87053089026b54be33a005c7d2c528b47323/rustfs/src/admin/handlers/heal/mrf_management.rs",
+        "https://github.com/rustfs/rustfs/blob/31692ec5f01671129ba4c114ad81dfbcd6d699c1/rustfs/src/admin/handlers/heal/mrf_management.rs",
         record::ISSUE,
     ],
 };
