@@ -450,7 +450,15 @@ fn routed(router: &crate::Router, method: Method, target: TargetKind, query: &st
     };
     #[allow(clippy::expect_used, reason = "every fixture here is a request the wire accepts")]
     let materialised = shape.materialise().expect("an acceptable request");
-    match router.dispatch(&materialised.parts()) {
+    let request = materialised.parts();
+    if router.selection() == Selection::Table {
+        assert_eq!(
+            router.resolve(&request).map(|entry| entry.op_name),
+            router.resolve_readable(&request).map(|entry| entry.op_name),
+            "compiled and readable route mismatch for {query:?}"
+        );
+    }
+    match router.dispatch(&request) {
         Ok(dispatch) => Ok(dispatch.entry.op_name),
         Err(error) => error.operation().ok_or_else(|| error.code().as_str().to_owned()),
     }
@@ -515,6 +523,34 @@ fn n_the_table_router_is_unchanged() {
     assert_eq!(routed(&table, Method::PUT, TargetKind::Object, "x-id=PutObjectTagging"), Ok("PutObject"));
     assert_eq!(routed(&table, Method::GET, TargetKind::Bucket, "x-id=NoSuchOp"), Ok("ListObjects"));
     assert_eq!(routed(&table, Method::GET, TargetKind::Bucket, "replication-check"), Ok("ListObjects"));
+}
+
+#[test]
+fn n_bucket_configuration_delete_has_no_bucket_delete_route() {
+    for selection in [Selection::Table, Selection::RustfsLegacy] {
+        let router = router(selection);
+        for query in [
+            "notification",
+            "logging",
+            "notification=&x-id=DeleteBucket",
+            "x-id=DeleteBucket&logging=",
+        ] {
+            assert_eq!(
+                routed(&router, Method::DELETE, TargetKind::Bucket, query),
+                Err("NotImplemented".to_owned()),
+                "{selection:?} {query}"
+            );
+        }
+        assert_eq!(
+            routed(&router, Method::DELETE, TargetKind::Bucket, "x-id=DeleteBucket"),
+            Ok("DeleteBucket")
+        );
+        assert_eq!(routed(&router, Method::DELETE, TargetKind::Bucket, ""), Ok("DeleteBucket"));
+        assert_eq!(
+            routed(&router, Method::DELETE, TargetKind::Bucket, "lifecycle"),
+            Ok("DeleteBucketLifecycle")
+        );
+    }
 }
 
 /// Positive — a plain object `PUT` carrying `versionId` (with or without `x-id=PutObject`)
