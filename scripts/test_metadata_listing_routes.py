@@ -111,6 +111,48 @@ class MetadataListingRoutes(unittest.TestCase):
         self.refused(changed, "no authorisation action")
 
 
+class NativeHourlyPermissionTests(unittest.TestCase):
+    def test_requires_exact_bucket_action_and_subject_guards(self):
+        expected = {
+            "get_v4_buckets_by_bucket_lifecycle_hourly": ("GetHourly", ("s3:GetLifecycleConfiguration",), "Bucket", False),
+            "put_v4_buckets_by_bucket_lifecycle_hourly": ("PutHourly", ("s3:PutLifecycleConfiguration",), "Bucket", False),
+        }
+        source = ' '.join('''
+            let lifecycle_action = match request.operation {
+                ops::get_v4_buckets_by_bucket_lifecycle_hourly::NAME => Some("s3:GetLifecycleConfiguration"),
+                ops::put_v4_buckets_by_bucket_lifecycle_hourly::NAME => Some("s3:PutLifecycleConfiguration"),
+                _ => None,
+            };
+            if let Some(action) = lifecycle_action {
+                if request.action != action || request.resource != ResourceShape::Bucket
+                    || request.bucket.is_none() || request.subject.is_some() {
+                    return Err(s3_error!(AccessDenied, "unexpected hourly lifecycle authorization requirement"));
+                }
+                return Ok(Permission::HourlyLifecycle);
+            }
+            remaining_permissions
+        '''.split())
+        remaining, covered = metadata.native_hourly_permissions(source, expected, inventory.fail)
+        self.assertEqual(remaining, "remaining_permissions")
+        self.assertEqual(covered, set(expected))
+
+        for changed, replacement in [
+            ('"s3:GetLifecycleConfiguration"', '"s3:PutLifecycleConfiguration"'),
+            (" || request.bucket.is_none()", ""),
+            (" || request.subject.is_some()", ""),
+            ("ResourceShape::Bucket", "ResourceShape::Service"),
+        ]:
+            with self.subTest(changed=changed):
+                with self.assertRaisesRegex(inventory.InventoryError, "hourly lifecycle"):
+                    metadata.native_hourly_permissions(source.replace(changed, replacement), expected, inventory.fail)
+
+        get_module = "get_v4_buckets_by_bucket_lifecycle_hourly"
+        wrong_dialect = dict(expected)
+        wrong_dialect[get_module] = ("GetHourly", ("s3:ListBucket",), "Bucket", False)
+        with self.assertRaisesRegex(inventory.InventoryError, "hourly lifecycle"):
+            metadata.native_hourly_permissions(source, wrong_dialect, inventory.fail)
+
+
 class NativeMetadataTests(unittest.TestCase):
     def test_published_tables_trace_executed_steps_to_their_typed_overlay(self):
         path = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/extensions.rs"

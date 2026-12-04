@@ -400,6 +400,21 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
+const HOURLY_LIFECYCLE: &[Ruling] = &[
+    ruling(
+        "GET",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:GetLifecycleConfiguration")],
+    ),
+    ruling(
+        "PUT",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:PutLifecycleConfiguration")],
+    ),
+];
+
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
     let mut rulings = RULINGS.to_vec();
@@ -413,6 +428,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
     }
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(POOLS_MAINTENANCE_STATUS);
+    rulings.extend_from_slice(HOURLY_LIFECYCLE);
     rulings
 }
 
