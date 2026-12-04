@@ -19,7 +19,8 @@
 //! Responsible for: showing that wherever both stacks name an operation it is the same one, that
 //! every operation the legacy stack selects and this pairing registers is the one the gateway
 //! reaches, and that an `x-id` the legacy stack refuses the gateway refuses with the same code; and
-//! the control that proves a gateway without the switch is caught.
+//! the control that proves a gateway without the switch is caught. Unsupported bucket
+//! configuration deletes must be refused even when legacy RustFS selects DeleteBucket.
 //! NOT responsible for: the order itself (`rustfs-gateway-core`'s `legacy_rustfs` tests), or an
 //! operation this pairing does not register, which the gateway answers `501` without naming.
 //! Upstream: the RustFS pairing. Downstream: none.
@@ -157,8 +158,18 @@ fn shares_a_key(first: &str, second: &str) -> bool {
 }
 
 /// What is wrong with one comparison, if anything.
-fn problem(diff: &DecodeDiff) -> Option<String> {
+fn problem(request: &RawRequest, diff: &DecodeDiff) -> Option<String> {
     let (gateway, legacy) = (diff.operation.gateway.as_deref(), diff.operation.s3s.as_deref());
+    if legacy == Some("DeleteBucket")
+        && request
+            .target
+            .split_once('?')
+            .is_some_and(|(_, query)| shares_a_key(query, "notification&logging&requestPayment&accelerate"))
+    {
+        let error = diff.error.gateway.as_ref().map(|error| (error.status, error.code.as_deref()));
+        return (gateway.is_some() || error != Some((501, Some("NotImplemented"))))
+            .then(|| format!("expected an unrouted NotImplemented, got operation {gateway:?}, error {error:?}"));
+    }
     let code = |side: &Option<crate::S3ErrorView>| side.as_ref().and_then(|error| error.code.clone());
     match (gateway, legacy) {
         (Some(gateway), Some(legacy)) if gateway != legacy => Some(format!("gateway {gateway}, legacy {legacy}")),
@@ -178,7 +189,8 @@ fn problem(diff: &DecodeDiff) -> Option<String> {
 }
 
 /// Positive — across every pair of keys and every `x-id`, the gateway selects what legacy RustFS
-/// selects wherever this pairing can see the operation, and refuses what it refuses.
+/// selects wherever this pairing can see the operation, except for the explicit bucket-delete
+/// refusal above.
 #[test]
 fn every_pair_of_keys_and_every_x_id_selects_what_legacy_rustfs_selects() {
     let mut problems = Vec::new();
@@ -188,7 +200,7 @@ fn every_pair_of_keys_and_every_x_id_selects_what_legacy_rustfs_selects() {
         if diff.operation.gateway.is_some() && diff.operation.s3s.is_some() {
             compared += 1;
         }
-        if let Some(problem) = problem(&diff) {
+        if let Some(problem) = problem(&request, &diff) {
             problems.push(format!("{} {}: {problem}", request.method, request.target));
         }
     }
@@ -205,7 +217,8 @@ fn n_a_gateway_without_the_legacy_selection_is_caught() {
         "/bkt?location&x-id=GetBucketVersioning",
         "/bkt?x-id=NoSuchOp",
     ] {
-        let diff = differ.diff(&RawRequest::get(target)).expect("a comparison");
-        assert!(problem(&diff).is_some(), "{target}: the default gateway was not caught");
+        let request = RawRequest::get(target);
+        let diff = differ.diff(&request).expect("a comparison");
+        assert!(problem(&request, &diff).is_some(), "{target}: the default gateway was not caught");
     }
 }
