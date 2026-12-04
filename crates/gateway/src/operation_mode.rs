@@ -194,6 +194,15 @@ impl OperationMode for DynamicMode<'_> {
                         let settled = unread_body_answer(output.map_err(hide), response_kind_of(meta.method()), body_unfinished);
                         return Err(StaticDispatchError::Body(E::from(settled)));
                     }
+                    BodyMonitoredOutcome::Incomplete {
+                        output: Err(refusal),
+                        error,
+                    } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
+                        let settled =
+                            unread_body_answer::<()>(Err(hide(refusal)), response_kind_of(meta.method()), error.body_unfinished);
+                        return Err(StaticDispatchError::Body(E::from(settled)));
+                    }
+                    BodyMonitoredOutcome::Incomplete { error, .. } => return Err(StaticDispatchError::Body(E::from(error))),
                     BodyMonitoredOutcome::Failed(error) => return Err(StaticDispatchError::Body(E::from(error))),
                 };
             let (answer, status) = answer.map_err(hide).map_err(StaticDispatchError::Handler)?;
