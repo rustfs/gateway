@@ -288,18 +288,30 @@ impl Router {
                 .resolve(request)
                 .and_then(|op| self.table.entries().get(usize::from(op)))
         };
-        if self.selection == Selection::Table || self.signing_service.is_some() {
-            return Ok(from_table());
+        let entry = if self.selection == Selection::Table || self.signing_service.is_some() {
+            Ok(from_table())
+        } else {
+            match legacy_rustfs_selection(request) {
+                LegacySelection::Table => Ok(from_table()),
+                LegacySelection::Unknown => Ok(None),
+                LegacySelection::Undeclared => Err(PreAuthError::invalid_request(UNDECLARED_OPERATION_MESSAGE)),
+                LegacySelection::Selected(name) => match self.table.entries().iter().find(|entry| entry.op_name == name) {
+                    Some(entry) => Ok(Some(entry)),
+                    None => Err(PreAuthError::not_implemented(NOT_REGISTERED_MESSAGE).about(name)),
+                },
+            }
+        }?;
+        if entry.is_some_and(|entry| unsupported_bucket_configuration_delete(entry, request)) {
+            // A deployment can register configuration-only DELETEs in the RustFS dialect.
+            // On a legacy bucket-delete fallback, only those operations may replace the route.
+            return Ok(from_table().filter(|entry| {
+                matches!(
+                    entry.op_name,
+                    "rustfs:DeleteBucketNotificationConfiguration" | "rustfs:DeleteBucketLogging"
+                )
+            }));
         }
-        match legacy_rustfs_selection(request) {
-            LegacySelection::Table => Ok(from_table()),
-            LegacySelection::Unknown => Ok(None),
-            LegacySelection::Undeclared => Err(PreAuthError::invalid_request(UNDECLARED_OPERATION_MESSAGE)),
-            LegacySelection::Selected(name) => match self.table.entries().iter().find(|entry| entry.op_name == name) {
-                Some(entry) => Ok(Some(entry)),
-                None => Err(PreAuthError::not_implemented(NOT_REGISTERED_MESSAGE).about(name)),
-            },
-        }
+        Ok(entry)
     }
 
     const fn is_non_s3_service(&self) -> bool {
@@ -310,7 +322,10 @@ impl Router {
     #[must_use]
     pub fn resolve_readable(&self, request: &RouteRequestParts<'_>) -> Option<&RouteEntry> {
         match self.claims.lookup(request) {
-            ClaimLookup::Outside => self.table.resolve(request),
+            ClaimLookup::Outside => self
+                .table
+                .resolve(request)
+                .filter(|entry| !unsupported_bucket_configuration_delete(entry, request)),
             inside @ (ClaimLookup::Inside { .. } | ClaimLookup::Form { .. }) => inside.route_entry(),
         }
     }
@@ -359,4 +374,13 @@ impl Router {
             form,
         })
     }
+}
+
+fn unsupported_bucket_configuration_delete(entry: &RouteEntry, request: &RouteRequestParts<'_>) -> bool {
+    // These bucket configurations are disabled through PUT. Reject an accidental match even
+    // when the legacy selector chose DeleteBucket from an explicit operation hint.
+    entry.op_name == "DeleteBucket"
+        && ["notification", "logging", "requestPayment", "accelerate"]
+            .into_iter()
+            .any(|key| request.query.contains(key))
 }
