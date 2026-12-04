@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 419 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 421 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        419
+        421
     );
 
     let status = native::ROUTES
@@ -540,4 +540,28 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
         <native::ops::post_v3_account_mfa_enroll::PostV3AccountMfaEnroll as OperationCodec>::REQUEST_BODY,
         RequestBodyMode::Streaming
     );
+}
+
+#[test]
+fn hourly_lifecycle_routes_require_bucket_permissions_and_only_put_reads_a_body() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let path = "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly";
+    let alias = "/minio/admin/v4/buckets/{bucket}/lifecycle/hourly";
+    let dialect = native::dialect().expect("the native dialect assembles");
+    for (method, action, body) in [
+        ("GET", "s3:GetLifecycleConfiguration", BodyKind::NotRead),
+        ("PUT", "s3:PutLifecycleConfiguration", BodyKind::Buffered),
+    ] {
+        let route = native::ROUTES
+            .iter()
+            .find(|route| route.method == method && route.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        assert_eq!(route.alias, Some(alias));
+        assert_eq!(route.action, action);
+        assert!(route.bucket.is_some(), "{method} must bind the bucket path parameter");
+        assert_eq!(route.request_body, body);
+        assert!(!route.caller_secret);
+        assert!(dialect.claimed_operations().iter().any(|op| op.name() == route.operation));
+    }
 }

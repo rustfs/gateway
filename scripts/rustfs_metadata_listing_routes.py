@@ -264,6 +264,35 @@ def top_block(text, pattern, label, close, fail):
     return " ".join(text[opening + 1:close(text, opening, "{", "}")].split())
 
 
+def native_hourly_permissions(permissions, op_specs, fail):
+    operations = {
+        "get_v4_buckets_by_bucket_lifecycle_hourly": "s3:GetLifecycleConfiguration",
+        "put_v4_buckets_by_bucket_lifecycle_hourly": "s3:PutLifecycleConfiguration",
+    }
+    if not operations.keys() & op_specs.keys():
+        return permissions, set()
+
+    arms = []
+    for module, action in operations.items():
+        spec = op_specs.get(module)
+        if spec is None or spec[1:] != ((action,), "Bucket", False):
+            fail(f"native authority: hourly lifecycle operation {module} must declare {action} on a bucket")
+        arms.append(f'ops::{module}::NAME => Some("{action}"),')
+    prefix = ' '.join(f'''
+        let lifecycle_action = match request.operation {{ {' '.join(arms)} _ => None, }};
+        if let Some(action) = lifecycle_action {{
+            if request.action != action || request.resource != ResourceShape::Bucket
+                || request.bucket.is_none() || request.subject.is_some() {{
+                return Err(s3_error!(AccessDenied, "unexpected hourly lifecycle authorization requirement"));
+            }}
+            return Ok(Permission::HourlyLifecycle);
+        }}
+    '''.split())
+    if not permissions.startswith(prefix + ' '):
+        fail("native authority: missing or unsupported hourly lifecycle bucket permission check")
+    return permissions[len(prefix):].lstrip(), set(operations)
+
+
 def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, admin_actions, strip, close, split, fail):
     """Verify mounted native claimed control-plane routes and their pre-body IAM authority."""
     if split(top_block(routes_src, r"\buse super::\{", "native_routes host imports", close, fail)) != ["Host", "NAME", "ROUTER"]:
@@ -430,6 +459,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail("native authority: missing caller-subject check for post_v4_account_permissions")
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
+    perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
+    covered.update(hourly_covered)
     perm_match = re.fullmatch(
         r"let \(action, shape\) = match request\.operation \{ (.*?) "
         r'_ => return Err\(s3_error!\(InternalError, "[^"]+"\)\),? \}; '
