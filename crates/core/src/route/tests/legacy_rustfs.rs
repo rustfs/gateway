@@ -534,6 +534,10 @@ fn n_bucket_configuration_delete_has_no_bucket_delete_route() {
             "logging",
             "notification=&x-id=DeleteBucket",
             "x-id=DeleteBucket&logging=",
+            "requestPayment",
+            "accelerate",
+            "requestPayment=&x-id=DeleteBucket",
+            "x-id=DeleteBucket&accelerate=",
         ] {
             assert_eq!(
                 routed(&router, Method::DELETE, TargetKind::Bucket, query),

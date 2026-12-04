@@ -164,7 +164,7 @@ fn problem(request: &RawRequest, diff: &DecodeDiff) -> Option<String> {
         && request
             .target
             .split_once('?')
-            .is_some_and(|(_, query)| shares_a_key(query, "notification&logging"))
+            .is_some_and(|(_, query)| shares_a_key(query, "notification&logging&requestPayment&accelerate"))
     {
         let error = diff.error.gateway.as_ref().map(|error| (error.status, error.code.as_deref()));
         return (gateway.is_some() || error != Some((501, Some("NotImplemented"))))

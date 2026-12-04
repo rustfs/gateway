@@ -369,5 +369,8 @@ impl Router {
 fn unsupported_bucket_configuration_delete(entry: &RouteEntry, request: &RouteRequestParts<'_>) -> bool {
     // These bucket configurations are disabled through PUT. Reject an accidental match even
     // when the legacy selector chose DeleteBucket from an explicit operation hint.
-    entry.op_name == "DeleteBucket" && (request.query.contains("notification") || request.query.contains("logging"))
+    entry.op_name == "DeleteBucket"
+        && ["notification", "logging", "requestPayment", "accelerate"]
+            .into_iter()
+            .any(|key| request.query.contains(key))
 }
