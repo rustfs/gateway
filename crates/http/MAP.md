@@ -15,6 +15,8 @@ after it has accepted.
 | `src/limits.rs` | The size ceilings `WireRequest::accept` enforces, and the name of the one that was hit. | A header/query/body ceiling or the chunk overhead limit changes. |
 | `src/reject.rs` | Every way the acceptance layer can refuse a request, and what each refusal is on the wire. | A refusal's status, wording, or connection disposition is wrong. |
 | `src/framing.rs` | Where the body ends, decided once from HTTP's own framing headers. | Content length or chunk framing is selected wrongly. |
+| `src/crypto.rs` | The one request-authentication crypto backend (ADR-0057): SHA-256, HMAC-SHA256, HMAC-SHA1, P-256 ECDSA and the strict DER signature grammar, RustCrypto by default and AWS-LC FIPS under `fips`. | A primitive is needed by `sig`, `ingest` or `rustfs-gateway`, or the backend selection or a FIPS claim is in question. |
+| `src/crypto_tests.rs` | Known-answer vectors (FIPS 180-4, RFC 4231, RFC 2202, RFC 6979) and refusal matrices run unchanged against both backends. | A primitive's output or a P-256 refusal changes. |
 | `src/checksum.rs` | The one authority on request-body integrity: `Content-MD5` and `x-amz-checksum-*` arbitration, the digests, and the `ChecksumVerified` witness. | A digest is claimed and not compared, or two layers disagree about which checksum a request made. |
 | `src/metadata.rs` | User-metadata header rules, including the one that survives decoding. | User metadata is malformed or oversized. |
 | `src/text.rs` | Byte-level predicates and the small ASCII buffer this crate stores strings in. | A character class or a bounded string is judged wrongly. |

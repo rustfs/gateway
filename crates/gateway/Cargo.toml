@@ -24,6 +24,10 @@ external-payload = ["rustfs-gateway-core/external-payload"]
 server = ["dep:rustfs-gateway-server"]
 dangerous-allow-all-authorizer = []
 dangerous-replace-signature-verifier = ["rustfs-gateway-sig/dangerous-replace-signature-verifier"]
+# Inbound request authentication on the AWS-LC FIPS module (ADR-0057): SigV4/SigV4a/SigV2
+# verification, the streaming chunk chain and the signed-body SHA-256 all run through
+# `rustfs_gateway_http::crypto`, whose backend this selects. Off by default.
+fips = ["rustfs-gateway-http/fips", "rustfs-gateway-sig/fips"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -53,7 +57,6 @@ http-body-util = { workspace = true }
 httparse = { workspace = true }
 hyper = { workspace = true }
 pin-project-lite = { workspace = true }
-sha2 = { workspace = true }
 tower = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
 # `Instrument` and `Span::current` only: committed work keeps the span of the request that
@@ -63,6 +66,9 @@ url = { workspace = true }
 
 [dev-dependencies]
 dhat = { workspace = true }
+# RustCrypto as an independent oracle for expected digests; under `fips` the gateway computes its
+# own with AWS-LC, so the suites compare two implementations.
+sha2 = { workspace = true }
 # `tests/unread_body_drain.rs` hosts the service on a plain Hyper HTTP/1 connection, as RustFS does.
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }

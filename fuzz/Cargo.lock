@@ -1443,7 +1443,6 @@ dependencies = [
  "rustfs-gateway-stream",
  "rustfs-gateway-types",
  "rustfs-gateway-xml",
- "sha2",
  "tokio",
  "tower",
  "tracing",
@@ -1581,6 +1580,7 @@ dependencies = [
  "phf",
  "rustfs-gateway-stream",
  "rustfs-gateway-types",
+ "sha1",
  "sha2",
  "smallvec",
  "subtle",
@@ -1626,12 +1626,8 @@ dependencies = [
 name = "rustfs-gateway-sig"
 version = "0.19.0"
 dependencies = [
- "hmac",
  "http",
- "p256",
  "rustfs-gateway-http",
- "sha1",
- "sha2",
  "smallvec",
  "subtle",
  "zeroize",

@@ -24,7 +24,7 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http_body_util::Full;
 use rustfs_gateway_core::BoxFuture;
-use sha2::{Digest as _, Sha256};
+use rustfs_gateway_http::crypto;
 
 use super::{BodyCeilings, BodyDigestObligation, BodyTimeouts, SealedBody};
 use crate::render::S3Error;
@@ -50,7 +50,7 @@ where
                 return result
                     .as_ref()
                     .as_ref()
-                    .map(|bytes| Sha256::digest(bytes).into())
+                    .map(|bytes| crypto::sha256(bytes))
                     .map_err(Clone::clone);
             }
             if let Some(progress) = self.sts_progress.get() {
@@ -90,10 +90,7 @@ where
                 Ok(bytes.freeze())
             }
             .await;
-            let digest = result
-                .as_ref()
-                .map(|bytes| Sha256::digest(bytes).into())
-                .map_err(Clone::clone);
+            let digest = result.as_ref().map(|bytes| crypto::sha256(bytes)).map_err(Clone::clone);
             let _ = self.replay.set(Box::new(result));
             digest
         })
@@ -243,7 +240,9 @@ mod tests {
     use rustfs_gateway_types::ErrorCode;
 
     use super::*;
+    // RustCrypto as an independent oracle: under `fips` the digest above comes from AWS-LC.
     use crate::gate::MetadataAdmission;
+    use sha2::{Digest as _, Sha256};
 
     #[tokio::test]
     async fn a_vector_body_at_the_configured_ceiling_is_digested() {

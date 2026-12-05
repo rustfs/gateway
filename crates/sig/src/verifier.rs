@@ -67,7 +67,7 @@
 
 use core::fmt;
 
-use sha2::{Digest, Sha256};
+use rustfs_gateway_http::crypto::Sha256;
 
 use crate::clock::{ClockChecked, PresignExpiry, RequestNow};
 use crate::floor::WireView;
@@ -529,7 +529,7 @@ impl<'a> SealedAws<'a> {
         } else {
             hasher.update(presented.as_bytes());
         }
-        Some(ReplayFingerprint(hasher.finalize().into()))
+        Some(ReplayFingerprint(hasher.finalize()))
     }
 }
 
