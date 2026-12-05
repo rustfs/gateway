@@ -49,8 +49,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::{Buf, Bytes};
 use futures_timer::Delay;
+use rustfs_gateway_http::crypto::Sha256;
 use rustfs_gateway_stream::{AsyncPayloadRead, PayloadCaps, ReadProgress, StreamError, TrailingHeaders};
-use sha2::{Digest, Sha256};
 
 use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::render::S3Error;
@@ -233,7 +233,7 @@ impl WireProgress {
     pub(crate) fn digest_matches(&self) -> bool {
         let mut state = self.state();
         if let (BodyDigestObligation::Sha256(expected), Some(hasher)) = (state.digest, state.sha256.take()) {
-            let actual: [u8; 32] = hasher.finalize().into();
+            let actual: [u8; 32] = hasher.finalize();
             return actual == expected;
         }
         true

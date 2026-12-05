@@ -34,6 +34,10 @@ rustfs-gateway-xml = { path = "crates/xml", version = "0.4.0" }
 # `aws-sigv4` is deliberately absent: its server-side verification has measured defects; see
 # docs/msrv.md and ADR-0001.
 arc-swap = "1.8"
+# Optional and off by default: the AWS-LC FIPS backend of `rustfs-gateway-http::crypto`, enabled only by
+# the `fips` features (ADR-0057). Default features off so no non-FIPS AWS-LC build is ever pulled in,
+# and `1.19` so a RustFS build resolves the one `aws-lc-rs` it already links.
+aws-lc-rs = { version = "1.19", default-features = false }
 bitflags = "2.13"
 bytes = "1.12"
 command-group = "5.0.1"

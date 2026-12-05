@@ -38,9 +38,7 @@ use conditions::{BucketBinding, BucketRule, Condition, parse_policy};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use hmac::digest::KeyInit;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use rustfs_gateway_http::crypto::hmac_sha256;
 
 use crate::post_policy_json::JsonParser;
 use crate::{
@@ -770,12 +768,6 @@ fn base64_value(byte: u8) -> Result<u8, PostPolicyError> {
         b'/' => Ok(63),
         _ => Err(PostPolicyError::Malformed),
     }
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().into()
 }
 
 #[path = "post_policy_redirect.rs"]
