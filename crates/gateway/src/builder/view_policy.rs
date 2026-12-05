@@ -369,7 +369,7 @@ impl ViewPolicy {
             meta
         };
         let meta = match self.integrity_codes {
-            IntegrityCodes::RustFs => meta.with_checksum_failures_as_bad_digest(),
+            IntegrityCodes::RustFs | IntegrityCodes::RustFsPart(_) => meta.with_checksum_failures_as_bad_digest(),
             IntegrityCodes::Model => meta,
         };
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS ignores a checksum header naming an

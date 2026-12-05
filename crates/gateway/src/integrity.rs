@@ -34,7 +34,7 @@ use rustfs_gateway_http::{
     BodyIntegrity, ChecksumReject, ChecksumSubject, ChunkReject, EmptyIntegrityHeaders, HeaderView, IngestPipeline,
     UnknownChecksumAlgorithms,
 };
-use rustfs_gateway_types::ErrorCode;
+use rustfs_gateway_types::{ChecksumAlgorithm, ErrorCode};
 
 use crate::close::ConnectionIntent;
 use crate::render::{S3Error, from_transport_limit};
@@ -64,14 +64,28 @@ pub(crate) enum IntegrityCodes {
     Model,
     /// Legacy RustFS's: `BadDigest` for every refusal it reports as a checksum mismatch.
     RustFs,
+    /// RustFS UploadPart carries the algorithm of the body checksum in a digest mismatch.
+    RustFsPart(ChecksumAlgorithm),
 }
 
 impl IntegrityCodes {
     /// Renders `reject` under these codes.
     pub(crate) fn refusal(self, reject: ChecksumReject) -> S3Error {
         match (self, reject) {
+            (Self::RustFsPart(algorithm), ChecksumReject::ChecksumMismatch) => {
+                let mut refusal = from_transport_limit(
+                    HandlerError::new(
+                        ErrorCode::BAD_DIGEST,
+                        format!("The {} you specified did not match the calculated checksum.", algorithm.wire_name()),
+                    ),
+                    reject.to_status(),
+                    ConnectionIntent::MayKeepAlive,
+                );
+                refusal.keeps_its_sentence = true;
+                refusal
+            }
             (
-                Self::RustFs,
+                Self::RustFs | Self::RustFsPart(_),
                 ChecksumReject::InvalidChecksumValue | ChecksumReject::ChecksumMismatch | ChecksumReject::TrailerChecksumMissing,
             ) => {
                 // Legacy-compat (rustfs/backlog#2684): legacy RustFS answers an unreadable checksum
@@ -101,7 +115,7 @@ impl IntegrityCodes {
     /// connection stay the decoder's.
     pub(crate) fn chunk_refusal<R>(self, pipeline: &IngestPipeline<R>) -> S3Error {
         match (self, pipeline.reject()) {
-            (Self::RustFs, Some(reject @ ChunkReject::DeclaredTrailerMismatch)) => {
+            (Self::RustFs | Self::RustFsPart(_), Some(reject @ ChunkReject::DeclaredTrailerMismatch)) => {
                 // Legacy-compat (rustfs/backlog#2684): legacy RustFS answers a trailer section that
                 // does not match the head's declaration with the checksum-mismatch code, as though
                 // the digest had been compared and differed. The intended future behaviour is the
@@ -230,6 +244,10 @@ pub(crate) fn resolve_in(
         None => BodyIntegrity::resolve_reading(headers, subject, unknown, empty),
     }
     .map_err(refuse)?;
+    let codes = match (codes, operation, claims.declared_checksum_algorithm()) {
+        (IntegrityCodes::RustFs, "UploadPart", Some(algorithm)) => IntegrityCodes::RustFsPart(algorithm),
+        _ => codes,
+    };
     Ok(Integrity { claims, codes })
 }
 
