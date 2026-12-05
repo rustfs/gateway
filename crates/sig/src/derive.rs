@@ -40,7 +40,8 @@
 //! NOT responsible for: deciding whether a scope is acceptable. That decision is P2-04's and it is
 //! deliberately not expressible here, because the type this module accepts has no constructor in
 //! this crate.
-//! Upstream: [`crate::SecretBytes`], [`crate::SigningKey`], and [`crate::canonical::StringToSign`].
+//! Upstream: [`crate::SecretBytes`], [`crate::SigningKey`], [`crate::canonical::StringToSign`], and
+//! `rustfs_gateway_http::crypto::hmac_sha256`, the one HMAC-SHA256 every step runs through.
 //! Downstream: P2-04's authentication stage.
 //!
 //! # Why the parameter type is the whole design
@@ -64,8 +65,7 @@
 //! let _ = signing_key(&secret, &VerifiedScope::from_presented(&presented));
 //! ```
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use rustfs_gateway_http::crypto::hmac_sha256;
 use zeroize::Zeroizing;
 
 use crate::canonical::StringToSign;
@@ -75,8 +75,6 @@ use crate::signature::{CtBytes, Signature};
 
 /// The prefix the first derivation step puts in front of the secret access key.
 const AWS4: &[u8] = b"AWS4";
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// A credential scope that has been checked against the server's own view of the request.
 ///
@@ -129,14 +127,6 @@ impl VerifiedScope {
     pub fn service(&self) -> &str {
         &self.service
     }
-}
-
-/// One HMAC-SHA256 step.
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    // `Hmac` accepts a key of any length, so `new_from_slice` cannot fail here.
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().into()
 }
 
 /// Derives `kSigning` from a secret access key and a scope that has already been checked.

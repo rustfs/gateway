@@ -28,6 +28,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 [lints]
 workspace = true
 
+[features]
+# Computes every request-authentication primitive — SHA-256, HMAC-SHA256, HMAC-SHA1 and P-256
+# ECDSA — inside the AWS-LC FIPS module instead of the RustCrypto crates (ADR-0057). Off by default;
+# a default build is byte-for-byte the RustCrypto one. The backend is chosen in `src/crypto.rs`
+# and nowhere else. Building it needs the AWS-LC FIPS toolchain (CMake, Go, a C compiler).
+fips = ["dep:aws-lc-rs", "aws-lc-rs/fips"]
+
 [dependencies]
 rustfs-gateway-types = { workspace = true }
 rustfs-gateway-stream = { workspace = true }
@@ -45,12 +52,18 @@ httparse = { workspace = true }
 # here would put one malloc per request back.
 smallvec = { workspace = true }
 
-# The chunk signature chain. `hmac`/`sha2` verify one chunk with one HMAC over a stack-resident
-# string-to-sign; `subtle` compares the raw 32 bytes in constant time — never hex, and never `==`;
-# `zeroize` wipes a derived key when it is dropped or evicted. The four-step key DERIVATION is
-# deliberately absent: it lives once, in `rustfs-gateway-sig`, and this crate adopts its result.
+# The request-authentication primitives, behind `src/crypto.rs` and named nowhere else in the
+# workspace's runtime code. `hmac`/`sha2`/`sha1`/`p256` are the default backend; `aws-lc-rs` is the
+# `fips` backend. `p256` also stays under `fips` for the DER grammar of a SigV4a signature, which is
+# encoding rather than cryptography. The chunk chain verifies one chunk with one HMAC over a
+# stack-resident string-to-sign; `subtle` compares the raw 32 bytes in constant time — never hex,
+# and never `==`; `zeroize` wipes a derived key when it is dropped or evicted. The four-step key
+# DERIVATION is deliberately absent: it lives once, in `rustfs-gateway-sig`, and this crate adopts
+# its result.
+aws-lc-rs = { workspace = true, optional = true }
 hmac = { workspace = true }
 p256 = { workspace = true }
+sha1 = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 zeroize = { workspace = true }

@@ -20,12 +20,11 @@
 //! NOT responsible for: parsing `Authorization` or query parameters ([`crate::sigv4a`]),
 //! canonicalizing requests ([`crate::canonical`]), or streaming chunk framing
 //! (`rustfs-gateway-http`).
-//! Upstream: `hmac`, `sha2`, `p256`, `zeroize`, [`crate::SecretBytes`], [`crate::sigv4a`].
+//! Upstream: `rustfs_gateway_http::crypto` (HMAC-SHA256 for the KDF, P-256 point derivation and
+//! ECDSA verification), `zeroize`, [`crate::SecretBytes`], [`crate::sigv4a`].
 //! Downstream: `rustfs-gateway`'s `SigV4Authenticator` and [`crate::sigv4a_signer`].
 
-use hmac::{Hmac, KeyInit, Mac};
-use p256::ecdsa::signature::Verifier;
-use sha2::Sha256;
+use rustfs_gateway_http::crypto::{HmacSha256, P256DerSignature, P256SigningKey, P256VerifyingKey};
 use zeroize::Zeroizing;
 
 use crate::canonical::StringToSign;
@@ -35,8 +34,6 @@ use crate::secret::SecretBytes;
 use crate::signature::{SignatureMatch, VerifyRejection, ecdsa_signature_match};
 use crate::sigv4a::{EcdsaDerSignature, VerifiedSigV4aScope};
 use crate::verdict::Identity;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// The prefix prepended to the secret access key for the SigV4a SP 800-108 KDF.
 const AWS4A_PREFIX: &[u8] = b"AWS4A";
@@ -62,7 +59,7 @@ const P256_N_MINUS_2_BE: [u8; 32] = [
 /// verification boundary without expanding the secret exposure surface.
 #[derive(Clone, Copy)]
 pub struct SigV4aVerifyingKey {
-    inner: p256::ecdsa::VerifyingKey,
+    inner: P256VerifyingKey,
 }
 
 impl SigV4aVerifyingKey {
@@ -81,7 +78,7 @@ impl SigV4aVerifyingKey {
     /// if the KDF counter exhausts `1..=254` without producing an in-range scalar.
     pub fn derive(access_key_id: &str, secret: &SecretBytes) -> Result<Self, SigParseError> {
         let ephemeral = derive_p256_signing_key(access_key_id, secret)?;
-        let inner = *ephemeral.verifying_key();
+        let inner = ephemeral.verifying_key();
         drop(ephemeral);
         Ok(Self { inner })
     }
@@ -89,17 +86,14 @@ impl SigV4aVerifyingKey {
     /// Exports the 33-byte SEC1 compressed public key encoding for downstream chunk verification.
     #[must_use]
     pub fn compressed_sec1(&self) -> [u8; 33] {
-        let point = self.inner.to_sec1_point(true);
-        let mut out = [0u8; 33];
-        out.copy_from_slice(point.as_bytes());
-        out
+        self.inner.to_sec1_compressed()
     }
 
     /// Exports the uncompressed affine `(X, Y)` coordinates as 32-byte big-endian arrays.
     #[cfg(test)]
     pub(crate) fn uncompressed_xy(&self) -> ([u8; 32], [u8; 32]) {
-        let point = self.inner.to_sec1_point(false);
-        let bytes = point.as_bytes();
+        let point = self.inner.to_sec1_uncompressed();
+        let bytes = point.as_slice();
         let mut x = [0u8; 32];
         let mut y = [0u8; 32];
         x.copy_from_slice(&bytes[1..33]);
@@ -143,29 +137,27 @@ fn be_u256_add_one(value: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// Derives the ephemeral P-256 `SigningKey` (`ZeroizeOnDrop`). Crate-private so private scalars
-/// never leak across the crate boundary; verification callers use [`SigV4aVerifyingKey::derive`].
-pub(crate) fn derive_p256_signing_key(
-    access_key_id: &str,
-    key_material: &SecretBytes,
-) -> Result<p256::ecdsa::SigningKey, SigParseError> {
+/// Derives the ephemeral P-256 signing key. Crate-private so private scalars never leak across the
+/// crate boundary; verification callers use [`SigV4aVerifyingKey::derive`]. The scalar itself lives
+/// only in `Zeroizing` buffers here and inside the backend's key object, which wipes it on drop.
+pub(crate) fn derive_p256_signing_key(access_key_id: &str, key_material: &SecretBytes) -> Result<P256SigningKey, SigParseError> {
     let _ = Identity::new(access_key_id)?;
     let kdf_key = build_kdf_key(key_material.expose());
     let akid = access_key_id.as_bytes();
 
     for counter in 1u8..=254u8 {
-        let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&kdf_key).expect("HMAC-SHA256 accepts any key length");
+        let mut mac = HmacSha256::new(&kdf_key);
         mac.update(&KDF_ITERATION_BE);
         mac.update(ALGORITHM_SIGV4A.as_bytes());
         mac.update(&[0x00]);
         mac.update(akid);
         mac.update(&[counter]);
         mac.update(&KDF_LENGTH_BITS_BE);
-        let candidate: Zeroizing<[u8; 32]> = Zeroizing::new(mac.finalize().into_bytes().into());
+        let candidate: Zeroizing<[u8; 32]> = Zeroizing::new(mac.finalize());
 
         if be_u256_le(&candidate, &P256_N_MINUS_2_BE) {
             let scalar = Zeroizing::new(be_u256_add_one(&candidate));
-            if let Ok(ephemeral) = p256::ecdsa::SigningKey::from_bytes((&*scalar).into()) {
+            if let Some(ephemeral) = P256SigningKey::from_scalar(&scalar) {
                 return Ok(ephemeral);
             }
         }
@@ -191,23 +183,20 @@ pub fn verify_sigv4a_signature(
     string_to_sign: &StringToSign,
     presented: &EcdsaDerSignature,
 ) -> Result<SignatureMatch, VerifyRejection> {
-    verify_der_message(&verifying_key.inner, string_to_sign.as_bytes(), presented.as_der_bytes())
-        .map(|()| ecdsa_signature_match())
-        .map_err(|()| VerifyRejection::Mismatch)
+    if verifying_key
+        .inner
+        .verify_der(string_to_sign.as_bytes(), presented.as_der_bytes())
+    {
+        Ok(ecdsa_signature_match())
+    } else {
+        Err(VerifyRejection::Mismatch)
+    }
 }
 
 /// Normalizes an ASN.1 DER ECDSA P-256 signature to canonical low-S DER so `(r, s)` and
 /// `(r, n - s)` produce identical bytes (preventing presigned replay-fingerprint malleability).
-pub(crate) fn canonical_low_s_der(der_bytes: &[u8]) -> Option<p256::ecdsa::DerSignature> {
-    let parsed = p256::ecdsa::Signature::from_der(der_bytes).ok()?;
-    Some(parsed.normalize_s().to_der())
-}
-
-/// Verifies raw ASN.1 DER bytes against a P-256 verifying key, accepting compliant high-S values.
-pub(crate) fn verify_der_message(verifying_key: &p256::ecdsa::VerifyingKey, message: &[u8], der_bytes: &[u8]) -> Result<(), ()> {
-    let parsed = p256::ecdsa::Signature::from_der(der_bytes).map_err(|_| ())?;
-    let normalized = parsed.normalize_s();
-    verifying_key.verify(message, &normalized).map_err(|_| ())
+pub(crate) fn canonical_low_s_der(der_bytes: &[u8]) -> Option<P256DerSignature> {
+    P256DerSignature::from_der(der_bytes).map(|signature| signature.to_low_s())
 }
 
 #[cfg(test)]
