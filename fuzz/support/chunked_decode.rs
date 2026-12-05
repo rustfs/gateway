@@ -45,7 +45,8 @@
 //!    must be exactly `ChunkSizeTooLarge` for that size, no byte may have been delivered, the window
 //!    must not have grown, and at one byte per read the wire must not have been asked for a single
 //!    byte past that line.
-//! 2. **Residency is bounded.** The window never exceeds one chunk plus two metadata lines.
+//! 2. **Residency is bounded.** The window fits either one chunk plus two metadata lines or the
+//!    declared trailer-section ceiling plus one overflow-detection byte, whichever is larger.
 //! 3. **An accepted body is whole.** Delivered bytes equal the declaration and the decoder's own
 //!    count, and the body is committable.
 //! 4. **A refusal is named and final.** Every refusal of an in-memory wire carries a `ChunkReject`,
@@ -260,9 +261,15 @@ fn run(case: &Case<'_>, body: &[u8]) -> Outcome {
         }
     };
 
-    let ceiling = usize::try_from(case.limits.max_chunk_size()).unwrap_or(usize::MAX)
+    let chunk_ceiling = usize::try_from(case.limits.max_chunk_size()).unwrap_or(usize::MAX)
         + 2 * usize::from(case.limits.max_chunk_meta_size())
         + MIN_CHUNK_META_BYTES;
+    let trailer_ceiling = if case.trailers {
+        usize::from(case.limits.max_trailer_section_bytes()) + 1
+    } else {
+        0
+    };
+    let ceiling = chunk_ceiling.max(trailer_ceiling);
     assert!(
         pipeline.window_bytes() <= ceiling,
         "the window grew to {} bytes past its {ceiling}-byte ceiling",
