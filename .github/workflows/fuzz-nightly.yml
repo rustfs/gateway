@@ -211,7 +211,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          pkgs=(build-essential cmake pkg-config libssl-dev protobuf-compiler flatbuffers-compiler)
+          pkgs=(build-essential cmake pkg-config libssl-dev protobuf-compiler libprotobuf-dev flatbuffers-compiler)
           if [ "$(id -u)" -eq 0 ]; then
             apt-get update && apt-get install -y --no-install-recommends "${pkgs[@]}"
           else
