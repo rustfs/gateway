@@ -461,6 +461,14 @@ impl BodyIntegrity {
         self.checksum.as_ref()
     }
 
+    /// The algorithm of the additional checksum owed by this body, whether in a header or a trailer.
+    #[must_use]
+    pub fn declared_checksum_algorithm(&self) -> Option<ChecksumAlgorithm> {
+        self.declared_checksum()
+            .map(ChecksumSpec::algorithm)
+            .or(self.trailer_checksum)
+    }
+
     /// Whether the request claimed a `Content-MD5`.
     #[must_use]
     pub fn declares_content_md5(&self) -> bool {
@@ -473,10 +481,9 @@ impl BodyIntegrity {
     /// integrity claim is one branch.
     #[must_use]
     pub fn begin(self) -> BodyDigests {
-        let algorithm = self.checksum.map(|spec| spec.algorithm()).or(self.trailer_checksum);
         BodyDigests {
             md5: self.md5.map(|_| ContentMd5::digester()),
-            checksum: algorithm.map(ChecksumAlgorithm::checksummer),
+            checksum: self.declared_checksum_algorithm().map(ChecksumAlgorithm::checksummer),
             expected: self,
             observed_bytes: 0,
         }
