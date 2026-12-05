@@ -20,14 +20,14 @@
 //! and facade consumers.
 //! NOT responsible for: verifying incoming requests ([`crate::sigv4a_derive`]) or decoding chunks
 //! (`rustfs-gateway-http`).
-//! Upstream: `p256`, `sha2`, [`crate::sigv4a`], [`crate::sigv4a_derive`], [`crate::signer`].
+//! Upstream: `rustfs_gateway_http::crypto` (SHA-256, P-256 signing), [`crate::sigv4a`],
+//! [`crate::sigv4a_derive`], [`crate::signer`].
 //! Downstream: `crates/sig` tests, `rustfs-gateway` tests, and facade re-exports.
 
 use std::collections::BTreeSet;
 
 use http::header::{HeaderName, HeaderValue};
-use p256::ecdsa::signature::Signer;
-use sha2::{Digest, Sha256};
+use rustfs_gateway_http::crypto::{self, P256SigningKey};
 
 use crate::canonical::{CanonicalRequestSpec, UriPathCandidates};
 use crate::codec::encode_hex_lower;
@@ -60,7 +60,7 @@ use crate::{X_AMZ_DATE_HEADER, X_AMZ_EXPIRES, X_AMZ_SECURITY_TOKEN, X_AMZ_SECURI
 pub struct SigV4aSigner {
     access_key_id: Box<str>,
     session_token: Option<crate::SessionToken>,
-    key: p256::ecdsa::SigningKey,
+    key: P256SigningKey,
     date: ScopeDate,
     service: SigService,
     region_set: PresentedRegionSet,
@@ -337,7 +337,7 @@ impl SigV4aSigner {
 /// }
 /// ```
 pub struct SigV4aChunkSigner {
-    key: p256::ecdsa::SigningKey,
+    key: P256SigningKey,
     timestamp: AmzDate,
     scope_line: String,
     previous: String,
@@ -352,7 +352,7 @@ impl SigV4aChunkSigner {
 
     /// Signs one chunk (unpadded lowercase hex DER) and advances the chain.
     pub fn sign_chunk(&mut self, data: &[u8]) -> &str {
-        let digest: [u8; 32] = Sha256::digest(data).into();
+        let digest: [u8; 32] = crypto::sha256(data);
         let sts = format!(
             "{SIGV4A_CHUNK_ALGORITHM}\n{}\n{}\n{}\n{EMPTY_PAYLOAD_SHA256_HEX}\n{}",
             self.timestamp.as_str(),
@@ -372,7 +372,7 @@ impl SigV4aChunkSigner {
 
     /// Signs the canonical trailing-header block (`name:value\n` lines) and advances the chain.
     pub fn sign_trailer(&mut self, trailer_block: &str) -> &str {
-        let digest: [u8; 32] = Sha256::digest(trailer_block.as_bytes()).into();
+        let digest: [u8; 32] = crypto::sha256(trailer_block.as_bytes());
         let sts = format!(
             "{SIGV4A_TRAILER_ALGORITHM}\n{}\n{}\n{}\n{}",
             self.timestamp.as_str(),
@@ -412,10 +412,12 @@ fn encode_chunk_frame(size: usize, sig_hex: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sign_der_hex(key: &p256::ecdsa::SigningKey, message: &[u8]) -> String {
-    let sig: p256::ecdsa::Signature = key.sign(message);
-    let der = sig.to_der();
-    encode_slice_hex_lower(der.as_bytes())
+fn sign_der_hex(key: &P256SigningKey, message: &[u8]) -> String {
+    // The backend fails only on an internal error. An empty signature is what no verifier accepts,
+    // so this client-side signer fails closed instead of panicking.
+    key.sign_der(message)
+        .map(|signature| encode_slice_hex_lower(signature.as_bytes()))
+        .unwrap_or_default()
 }
 
 fn encode_slice_hex_lower(bytes: &[u8]) -> String {
