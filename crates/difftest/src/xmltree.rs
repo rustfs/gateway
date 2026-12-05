@@ -68,14 +68,14 @@ fn has_valid_xml_char_refs(text: &str) -> bool {
 /// One element as written.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Element {
-    name: String,
+    pub(crate) name: String,
     /// Attributes in the order written, values raw.
     attributes: Vec<(String, String)>,
     /// Written `<X/>`.
     self_closing: bool,
-    children: Vec<Element>,
+    pub(crate) children: Vec<Element>,
     /// The text directly inside, raw — for an element with children, whatever sits between them.
-    text: String,
+    pub(crate) text: String,
 }
 
 /// One structural difference, at a path such as `ListBucketResult/Contents[1]/ETag`.
@@ -322,8 +322,7 @@ fn collect_values(element: &Element, prefix: &str, out: &mut Vec<(String, String
 
 /// `text` with the five predefined entities and numeric character references resolved; an
 /// unknown or malformed reference is kept as written.
-#[cfg(test)]
-fn resolved(text: &str) -> String {
+pub(crate) fn resolved(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {

@@ -248,6 +248,38 @@ fn a_fixed_sample_of_encode_inputs_passes_the_encode_property() {
     );
 }
 
+/// Negative — the original and minimized nightly artifacts retain their typed cursor refusal.
+#[test]
+fn encode_cursor_nightly_artifacts_retain_the_refusal() {
+    for input in [
+        &include_bytes!("../../../../fuzz/seeds/encode_diff/cursor-backspace-original")[..],
+        &include_bytes!("../../../../fuzz/seeds/encode_diff/cursor-backspace-minimal")[..],
+        &include_bytes!("../../../../fuzz/seeds/encode_diff/cursor-shift-out-original")[..],
+        &include_bytes!("../../../../fuzz/seeds/encode_diff/cursor-shift-out-minimal")[..],
+    ] {
+        check_encode(input).expect("the property must verify the invalid cursor refusal");
+    }
+}
+
+/// Negative — a U+FFFE continuation cursor cannot be written as XML text.
+#[test]
+fn encode_cursor_fffe_retains_the_refusal() {
+    check_encode("\0\0\u{fffe}".as_bytes()).expect("U+FFFE must retain the typed refusal");
+}
+
+/// Negative — a U+FFFF continuation cursor cannot be written as XML text.
+#[test]
+fn encode_cursor_ffff_retains_the_refusal() {
+    check_encode("\0\0\u{ffff}".as_bytes()).expect("U+FFFF must retain the typed refusal");
+}
+
+/// Positive — URL-encoded listing members keep controls while a representable cursor succeeds.
+#[test]
+fn encode_cursor_representable_text_keeps_the_success_checks() {
+    check_encode("p\u{1}\0/\u{2}\0cursor\t\n\r<&>\0start\u{3}\0key\u{4}".as_bytes())
+        .expect("a representable cursor and encoded listing controls must still succeed");
+}
+
 /// Negative — the reader refuses what is not a request both stacks can be handed.
 #[test]
 fn the_reader_refuses_what_is_not_a_request() {

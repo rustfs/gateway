@@ -423,17 +423,21 @@ pub fn endpoint_replay_outputs_of(input: &[u8]) -> Vec<OutputSample> {
     samples
 }
 
-/// Verifies that the gateway itself encodes arbitrary control-character listing members into a
-/// well-formed XML 1.0 document (never emitting illegal XML 1.0 `Char`s).
+/// Verifies well-formed XML for control-character listings. URL-encoded members may retain
+/// controls; an opaque cursor XML 1.0 cannot represent must instead receive its typed refusal.
 fn check_gateway_xml_1_0_controls(differ: &Differ, input: &[u8]) -> Result<(), String> {
     let sample = control_preserving_listing_sample(input);
     let diff = differ.encode(&sample)?;
     if diff.unconvertible.is_some() {
         return Ok(());
     }
-    if diff.status.gateway != 200 {
+    let cursor_is_xml = fields(input, 3)
+        .get(2)
+        .is_none_or(|cursor| cursor.chars().all(crate::xmltree::is_xml_1_0_char));
+    let expected_status = if cursor_is_xml { 200 } else { 400 };
+    if diff.status.gateway != expected_status {
         return Err(format!(
-            "{}: gateway returned HTTP {} on control-character listing",
+            "{}: gateway returned HTTP {} on control-character listing (expected {expected_status})",
             sample.name, diff.status.gateway
         ));
     }
@@ -448,8 +452,20 @@ fn check_gateway_xml_1_0_controls(differ: &Differ, input: &[u8]) -> Result<(), S
     } else {
         trimmed
     };
-    if !body.chars().all(crate::xmltree::is_xml_1_0_char) || crate::xmltree::parse(without_decl).is_none() {
-        return Err(format!("{}: gateway emitted invalid XML 1.0 for control-character listing", sample.name));
+    let root = crate::xmltree::parse(without_decl)
+        .filter(|_| body.chars().all(crate::xmltree::is_xml_1_0_char))
+        .ok_or_else(|| format!("{}: gateway emitted invalid XML 1.0 for control-character listing", sample.name))?;
+    if !cursor_is_xml {
+        let member_is = |name: &str, expected: &str| {
+            root.children
+                .iter()
+                .filter(|child| child.name == name)
+                .map(|child| child.children.is_empty().then(|| crate::xmltree::resolved(&child.text)))
+                .eq([Some(expected.to_owned())])
+        };
+        if root.name != "Error" || !member_is("Code", "InvalidArgument") || !member_is("Resource", "ContinuationToken") {
+            return Err(format!("{}: gateway lost the typed invalid cursor refusal", sample.name));
+        }
     }
     Ok(())
 }
