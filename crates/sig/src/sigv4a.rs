@@ -23,7 +23,8 @@
 //! NOT responsible for: P-256 keypair derivation or ECDSA verification (see
 //! [`crate::sigv4a_derive`]), SigV4 HMAC parsing (`crate::parse`), or HTTP chunk decoding
 //! (`rustfs-gateway-http`).
-//! Upstream: [`crate::parse`], [`crate::query`], [`crate::scope`], [`crate::clock`], `p256`.
+//! Upstream: [`crate::parse`], [`crate::query`], [`crate::scope`], [`crate::clock`], and the DER grammar
+//! of `rustfs_gateway_http::crypto::P256DerSignature`.
 //! Downstream: [`crate::sigv4a_derive`], [`crate::canonical`], and `rustfs-gateway`'s
 //! `SigV4Authenticator`.
 
@@ -115,11 +116,9 @@ impl EcdsaDerSignature {
         if bytes.len() < SIGV4A_MIN_DER_LEN || bytes.len() > SIGV4A_MAX_DER_LEN {
             return Err(AuthError::AuthorizationHeaderMalformed);
         }
-        let parsed = p256::ecdsa::Signature::from_der(bytes).map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
-        // Strict canonical DER check: re-encoding must match the exact presented byte length so
-        // non-canonical BER lengths or trailing bytes are rejected at parse time.
-        let canonical = parsed.to_der();
-        if canonical.as_bytes().len() != bytes.len() {
+        // Strict canonical DER: non-canonical BER lengths, trailing bytes and out-of-range scalars
+        // are rejected at parse time, by the one grammar the chunk chain also uses.
+        if rustfs_gateway_http::crypto::P256DerSignature::from_der(bytes).is_none() {
             return Err(AuthError::AuthorizationHeaderMalformed);
         }
         let mut der = [0u8; SIGV4A_MAX_DER_LEN];
