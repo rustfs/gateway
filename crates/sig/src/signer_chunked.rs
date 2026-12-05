@@ -31,7 +31,7 @@
 //! written twice, and the alternative is a public constructor for a type whose whole value is that
 //! only one function produces it.
 
-use sha2::{Digest, Sha256};
+use rustfs_gateway_http::crypto;
 
 use super::{AmzDate, SigningKey, encode_hex_lower};
 
@@ -136,16 +136,10 @@ impl ChunkSigner {
 }
 
 pub(super) fn sha256_hex(data: &[u8]) -> String {
-    let digest: [u8; 32] = Sha256::digest(data).into();
-    encode_hex_lower(&digest)
+    encode_hex_lower(&crypto::sha256(data))
 }
 
 /// One HMAC-SHA256 under the derived key, rendered as the hex a chunk extension carries.
 pub(super) fn hmac_hex(material: &SigningKey, data: &[u8]) -> String {
-    use hmac::{Hmac, KeyInit, Mac};
-    // `Hmac` accepts a key of any length, so `new_from_slice` cannot fail here.
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(material.expose()).expect("HMAC-SHA256 accepts any key length");
-    mac.update(data);
-    let bytes: [u8; 32] = mac.finalize().into_bytes().into();
-    encode_hex_lower(&bytes)
+    encode_hex_lower(&crypto::hmac_sha256(material.expose(), data))
 }

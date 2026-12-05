@@ -57,7 +57,7 @@ use rustfs_gateway_http::{CanonicalHeadersError, HeaderView, RawHost, SignedHead
 use http::header::HeaderName;
 
 use crate::contracts::{SIGNATURE_CANONICAL_HOST_RAW, SIGNATURE_RAW_PATH_FALLBACK};
-use sha2::{Digest, Sha256};
+use rustfs_gateway_http::crypto;
 use smallvec::SmallVec;
 
 use crate::codec::{append_hex_lower, encode_hex_lower};
@@ -556,7 +556,7 @@ impl CanonicalRequest {
     /// Lowercase hex SHA-256 of the canonical request — the last line of the string-to-sign.
     #[must_use]
     pub fn hash_hex(&self) -> String {
-        let digest: [u8; 32] = Sha256::digest(self.text.as_bytes()).into();
+        let digest: [u8; 32] = crypto::sha256(self.text.as_bytes());
         encode_hex_lower(&digest)
     }
 
@@ -568,7 +568,7 @@ impl CanonicalRequest {
     /// the two is what makes a signature minted for another region or another service replay here.
     #[must_use]
     pub fn string_to_sign(&self, date: &AmzDate, scope: &CredentialScope) -> StringToSign {
-        let digest: [u8; 32] = Sha256::digest(self.text.as_bytes()).into();
+        let digest: [u8; 32] = crypto::sha256(self.text.as_bytes());
         let scope_date = scope.date();
         // Three line breaks and three scope separators; lengths are bytes, including an
         // alternate UTF-8 service name admitted by the caller's scope-reading rule.
@@ -603,7 +603,7 @@ impl CanonicalRequest {
     /// in the signed `x-amz-region-set` header or `X-Amz-Region-Set` query parameter.
     #[must_use]
     pub fn string_to_sign_v4a(&self, date: &AmzDate, scope: &SigV4aCredentialScope) -> StringToSign {
-        let digest: [u8; 32] = Sha256::digest(self.text.as_bytes()).into();
+        let digest: [u8; 32] = crypto::sha256(self.text.as_bytes());
         let scope_date = scope.date();
         let capacity = ALGORITHM_SIGV4A.len()
             + date.as_str().len()

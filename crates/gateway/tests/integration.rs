@@ -113,6 +113,8 @@ mod extra_response_headers;
 mod facade_probe;
 #[path = "file_responses.rs"]
 mod file_responses;
+#[path = "fips_auth_parity.rs"]
+mod fips_auth_parity;
 #[path = "governor_runtime.rs"]
 mod governor_runtime;
 #[path = "governor_streaming.rs"]

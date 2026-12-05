@@ -21,7 +21,7 @@
 //! `rustfs-gateway-sig`'s and stays there — this module holds the *result* and the closure that
 //! produces it, because a security primitive implemented twice is a security primitive that
 //! drifts. Also not responsible for verifying the request signature.
-//! Upstream: `hmac`, `sha2`, `subtle`, `zeroize`. Downstream: `pipeline`.
+//! Upstream: [`crate::crypto`] (SHA-256, HMAC-SHA256), `subtle`, `zeroize`. Downstream: `pipeline`.
 //!
 //! # Why the derivation is cached and the per-frame HMAC is not
 //!
@@ -42,21 +42,18 @@
 
 use core::fmt;
 
-use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderName, HeaderValue};
-use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
+use crate::crypto::{HmacSha256, Sha256};
 use crate::ingest::decoder::ChunkAuth;
 use crate::ingest::reject::ChunkReject;
 use crate::ingest::signer_ecdsa::{
     ChunkVerifyingKey, ECDSA_STRING_TO_SIGN_CAPACITY, EcdsaChunkSeed, EcdsaDerFrame, MAX_ECDSA_DER_HEX_BYTES,
     write_ecdsa_chunk_sts, write_ecdsa_trailer_sts,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// The longest credential-scope line this module will sign with.
 ///
@@ -455,7 +452,7 @@ impl ChunkSigner {
         if bytes.is_empty() {
             return;
         }
-        Digest::update(&mut self.hasher, bytes);
+        self.hasher.update(bytes);
         self.hashed_bytes = self.hashed_bytes.saturating_add(bytes.len() as u64);
     }
 
@@ -474,7 +471,7 @@ impl ChunkSigner {
     /// Verifies a parsed HMAC or ECDSA DER chunk tag against this signer's active algorithm mode.
     pub(crate) fn verify_chunk_auth(&mut self, presented: &ChunkAuth) -> Result<(), ChunkReject> {
         let chunk_index = self.chunk_index;
-        let digest: [u8; 32] = core::mem::take(&mut self.hasher).finalize().into();
+        let digest: [u8; 32] = core::mem::take(&mut self.hasher).finalize();
 
         match (&mut self.mode, presented) {
             (ChainMode::Hmac { key, previous }, ChunkAuth::Hmac(presented_bytes)) => {
@@ -545,12 +542,12 @@ impl ChunkSigner {
         fields.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         let mut canonical = Sha256::new();
         for (name, value) in fields {
-            Digest::update(&mut canonical, name.as_str().as_bytes());
-            Digest::update(&mut canonical, b":");
-            Digest::update(&mut canonical, value.as_bytes());
-            Digest::update(&mut canonical, b"\n");
+            canonical.update(name.as_str().as_bytes());
+            canonical.update(b":");
+            canonical.update(value.as_bytes());
+            canonical.update(b"\n");
         }
-        let digest: [u8; 32] = canonical.finalize().into();
+        let digest: [u8; 32] = canonical.finalize();
 
         match &mut self.mode {
             ChainMode::Hmac { key, previous } => {
@@ -619,8 +616,7 @@ impl ChunkSigner {
 /// Uses only a 64-byte stack hex scratch buffer and performs zero heap allocations regardless of
 /// the credential-scope length.
 fn mac_chunk_string_to_sign(key: &ChunkSigningKey, scope: &ChunkScope, previous: &[u8; 32], chunk_digest: &[u8; 32]) -> [u8; 32] {
-    #[allow(clippy::expect_used)] // HMAC accepts a key of any length, so this construction cannot fail.
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.expose()).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = HmacSha256::new(key.expose());
     mac.update(CHUNK_STRING_TO_SIGN_PREFIX);
     mac.update(scope.amz_date.as_bytes());
     mac.update(b"\n");
@@ -638,7 +634,7 @@ fn mac_chunk_string_to_sign(key: &ChunkSigningKey, scope: &ChunkScope, previous:
     write_hex_lower(chunk_digest, &mut hex);
     mac.update(&hex);
 
-    mac.finalize().into_bytes().into()
+    mac.finalize()
 }
 
 /// Computes the final trailer HMAC by streaming each component directly into the MAC state.
@@ -648,8 +644,7 @@ fn mac_trailer_string_to_sign(
     previous: &[u8; 32],
     trailer_digest: &[u8; 32],
 ) -> [u8; 32] {
-    #[allow(clippy::expect_used)] // HMAC accepts a key of any length, so this construction cannot fail.
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.expose()).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = HmacSha256::new(key.expose());
     mac.update(TRAILER_STRING_TO_SIGN_PREFIX);
     mac.update(scope.amz_date.as_bytes());
     mac.update(b"\n");
@@ -664,7 +659,7 @@ fn mac_trailer_string_to_sign(
     write_hex_lower(trailer_digest, &mut hex);
     mac.update(&hex);
 
-    mac.finalize().into_bytes().into()
+    mac.finalize()
 }
 
 impl fmt::Debug for ChunkSigner {
