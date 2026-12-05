@@ -19546,6 +19546,57 @@ PYEOF
 expect_fail check_no_signing_key_cache.sh \
     'a cache retaining derived signing keys' mut_signing_key_cache
 
+mut_crypto_direct_dependency_in_sig() {
+    python3 - <<'PYEOF'
+import pathlib
+path = pathlib.Path("crates/sig/Cargo.toml")
+path.write_text(path.read_text().replace("http = { workspace = true }\n", "http = { workspace = true }\nsha2 = { workspace = true }\n", 1))
+PYEOF
+}
+expect_fail check_crypto_single_backend.sh \
+    'rustfs-gateway-sig depending on a hash crate directly' mut_crypto_direct_dependency_in_sig \
+    'call rustfs_gateway_http::crypto instead'
+
+mut_crypto_direct_use_in_http() {
+    python3 - <<'PYEOF'
+import pathlib
+path = pathlib.Path("crates/http/src/ingest/signer.rs")
+path.write_text(path.read_text() + "\nfn forged(data: &[u8]) -> [u8; 32] { <sha2::Sha256 as sha2::Digest>::digest(data).into() }\n")
+PYEOF
+}
+expect_fail check_crypto_single_backend.sh \
+    'an http module naming a crypto crate around crate::crypto' mut_crypto_direct_use_in_http \
+    'names a crypto crate directly'
+
+mut_crypto_second_fips_cfg() {
+    python3 - <<'PYEOF'
+import pathlib
+path = pathlib.Path("crates/sig/src/derive.rs")
+path.write_text(path.read_text() + '\n#[cfg(feature = "fips")]\nconst SECOND_SWITCH: () = ();\n')
+PYEOF
+}
+expect_fail check_crypto_single_backend.sh \
+    'a second fips backend switch outside crypto.rs' mut_crypto_second_fips_cfg \
+    'a `fips` cfg outside'
+
+mut_crypto_facade_drops_fips() {
+    python3 - <<'PYEOF'
+import pathlib
+path = pathlib.Path("crates/gateway/Cargo.toml")
+path.write_text(path.read_text().replace('fips = ["rustfs-gateway-http/fips", "rustfs-gateway-sig/fips"]', 'fips = ["rustfs-gateway-http/fips"]', 1))
+PYEOF
+}
+expect_fail check_crypto_single_backend.sh \
+    'the facade fips feature no longer reaching the signature crate' mut_crypto_facade_drops_fips \
+    "rustfs-gateway's \`fips\` feature must forward"
+
+mut_crypto_backend_deleted() {
+    rm -f crates/http/src/crypto.rs
+}
+expect_fail check_crypto_single_backend.sh \
+    "the guard's subject deleted, which must fail rather than skip" mut_crypto_backend_deleted \
+    'the crypto backend check cannot run'
+
 fi
 
 # These workflow mutations parse YAML and shell text without compiling. The general shards own

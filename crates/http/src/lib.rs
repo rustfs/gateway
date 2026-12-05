@@ -68,6 +68,7 @@
 extern crate self as rustfs_gateway_http;
 
 mod checksum;
+pub mod crypto;
 mod form;
 mod framing;
 mod header_view;
