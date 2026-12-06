@@ -28,6 +28,8 @@
 use http::Method;
 use http::header::{CONTENT_TYPE, DATE, HeaderMap, HeaderName};
 
+use rustfs_gateway_http::crypto;
+
 use crate::contracts::{SIGV2_EMPTY_DATE_ON_AMZ_DATE, SIGV2_INCLUDED_QUERY, SIGV2_QUERY_NOT_COVERED};
 use crate::presigned_expiry::PresignedExpiryRule;
 use crate::query::RawQuery;
@@ -35,12 +37,6 @@ use crate::secret::SecretBytes;
 use crate::signature::{CtBytes, Signature};
 use crate::signed_headers::AMZ_HEADER_PREFIX;
 use crate::verdict::AuthError;
-
-use hmac::digest::KeyInit;
-use hmac::{Hmac, Mac};
-use sha1::Sha1;
-
-type HmacSha1 = Hmac<Sha1>;
 
 #[derive(Clone, Copy)]
 struct CanonicalizationPolicy {
@@ -188,10 +184,7 @@ impl SigV2StringToSign {
     /// the URL-safe, unpadded spelling is the rustfs#4456 defect and is rejected on the way in.
     #[must_use]
     pub fn sign(&self, key: &SecretBytes) -> Signature {
-        // `Hmac` accepts a key of any length, so `new_from_slice` cannot fail here.
-        let mut mac = <HmacSha1 as KeyInit>::new_from_slice(key.expose()).expect("HMAC-SHA1 accepts any key length");
-        mac.update(self.as_bytes());
-        Signature::HmacSha1(CtBytes::from_array(mac.finalize().into_bytes().into()))
+        Signature::HmacSha1(CtBytes::from_array(crypto::hmac_sha1(key.expose(), self.as_bytes())))
     }
 }
 

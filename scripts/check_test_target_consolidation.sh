@@ -774,6 +774,7 @@ gateway_modules = (
     "extra_response_headers",
     "facade_probe",
     "file_responses",
+    "fips_auth_parity",
     "governor_runtime",
     "governor_streaming",
     "handler_panic",

@@ -463,7 +463,9 @@ fn rule_to_persisted(value: &LifecycleRule) -> Result<PersistedLifecycleRule, ()
             .expiration
             .as_ref()
             .map(|expiration| {
-                Ok(PersistedLifecycleExpiration {
+                // Spelled out: the `?` inside converts `()` with `From`, and a crate graph that links
+                // AWS-LC (the `fips` feature) offers more than one `From<()>`.
+                Ok::<_, ()>(PersistedLifecycleExpiration {
                     date: expiration
                         .date
                         .map(|date| date.render(TimestampFormat::Iso8601).map_err(|_| ()))
@@ -522,7 +524,9 @@ fn filter_to_persisted(value: &LifecycleRuleFilter) -> Result<PersistedLifecycle
             .and
             .as_ref()
             .map(|and| {
-                Ok(PersistedLifecycleAnd {
+                // Spelled out: the `?` inside converts `()` with `From`, and a crate graph that links
+                // AWS-LC (the `fips` feature) offers more than one `From<()>`.
+                Ok::<_, ()>(PersistedLifecycleAnd {
                     object_size_greater_than: and.object_size_greater_than,
                     object_size_less_than: and.object_size_less_than,
                     prefix: and.prefix.clone(),
@@ -571,7 +575,8 @@ fn rule_from_persisted(value: PersistedLifecycleRule) -> Result<LifecycleRule, (
         expiration: value
             .expiration
             .map(|expiration| {
-                Ok(LifecycleExpiration {
+                // Spelled out for the same reason as the persisted direction above.
+                Ok::<_, ()>(LifecycleExpiration {
                     expired_object_all_versions: expiration.expired_object_all_versions,
                     date: expiration
                         .date

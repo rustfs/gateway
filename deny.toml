@@ -26,6 +26,9 @@ exceptions = [
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
     # Reached only through the test-oracle git revisions allowed under [sources] below.
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+    # AWS-LC's FIPS module carries OpenSSL-licensed code. Linked only by the optional `fips`
+    # feature of rustfs-gateway-http (ADR-0057); no default build contains it.
+    { crate = "aws-lc-fips-sys", allow = ["OpenSSL"] },
 ]
 
 [bans]
