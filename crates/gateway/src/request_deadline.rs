@@ -70,13 +70,13 @@ pub(crate) fn dropped_body_answer<X>(
     partially_read: bool,
 ) -> S3Error {
     match answer {
-        Err(refusal) if partially_read && refusal.preserves_partial_body_refusal() => {
-            let mut refusal = crate::render::from_handler(refusal, response, ConnectionIntent::Close);
-            refusal.answered_by_handler = true;
-            refusal
-        }
-        Err(refusal) if !partially_read => {
-            let mut refusal = crate::render::from_handler(refusal, response, ConnectionIntent::MayKeepAlive);
+        Err(refusal) if !partially_read || refusal.preserves_partial_body_refusal() => {
+            let connection = if partially_read {
+                ConnectionIntent::Close
+            } else {
+                ConnectionIntent::MayKeepAlive
+            };
+            let mut refusal = crate::render::from_handler(refusal, response, connection);
             refusal.body_unfinished = body_unfinished;
             // The handler's own answer, which leaves by the body stage: not a refusal of the
             // gateway's to report (`crate::logging::Refused::reading_the_body`).
@@ -419,11 +419,44 @@ mod tests {
         let handler = Box::pin(async move {
             let reason = context.cancelled().await;
             *handler_observed.lock().expect("the observation lock") = Some(reason);
+            Err::<(), _>(HandlerError::internal_error("the handler abandoned the body").with_partial_body_refusal())
         });
 
         let outcome = handler_with_body_monitor(handler, cancellation, Duration::from_millis(100), Some(monitor)).await;
-        assert!(matches!(outcome, BodyMonitoredOutcome::Failed(_)));
+        let BodyMonitoredOutcome::Failed(error) = outcome else {
+            panic!("the idle verdict must take precedence");
+        };
+        assert_eq!(error.code(), Some(&ErrorCode::REQUEST_TIMEOUT));
         assert_eq!(*observed.lock().expect("the observation lock"), Some(HandlerCancellation::BodyIdle));
+    }
+
+    #[tokio::test]
+    async fn terminal_body_quota_and_digest_refusals_take_precedence_over_handler_opt_in() {
+        use crate::request_body::BodyTerminal;
+
+        let bad_digest = crate::render::from_handler(
+            HandlerError::new(ErrorCode::BAD_DIGEST, "the body digest did not match"),
+            ResponseKind::Other,
+            ConnectionIntent::Close,
+        );
+        for (verdict, expected) in [
+            (BodyTerminal::Quota, ErrorCode::SLOW_DOWN),
+            (BodyTerminal::Complete(Err(bad_digest)), ErrorCode::BAD_DIGEST),
+        ] {
+            let timeouts =
+                crate::gate::BodyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1)).expect("non-zero body deadlines");
+            let (monitor, terminal, _progress) = BodyMonitor::pending_for_test(timeouts);
+            let (cancellation, _) = HandlerCancellationSource::pair();
+            let handler = Box::pin(async move {
+                assert!(terminal.send(verdict).is_ok());
+                Err::<(), _>(HandlerError::internal_error("the handler abandoned the body").with_partial_body_refusal())
+            });
+            let outcome = handler_with_body_monitor(handler, cancellation, Duration::from_millis(100), Some(monitor)).await;
+            let BodyMonitoredOutcome::Failed(error) = outcome else {
+                panic!("the terminal verdict must take precedence");
+            };
+            assert_eq!(error.code(), Some(&expected));
+        }
     }
 
     /// Negative — cleanup can consume the final wire frame after the idle event fired, so the
