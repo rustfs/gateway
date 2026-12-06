@@ -43,11 +43,10 @@ pub(crate) enum HandlerCancellationOutcome<T> {
 
 pub(crate) enum BodyMonitoredOutcome<T> {
     Completed(T),
-    /// The handler answered, and dropped its body before one octet of it was read; the caller
-    /// settles the answer with [`unread_body_answer`].
-    Unread {
+    Dropped {
         output: T,
         body_unfinished: Option<RequestBodyUnfinished>,
+        partially_read: bool,
     },
     Failed(S3Error),
 }
@@ -61,24 +60,22 @@ pub(crate) fn response_kind_of(method: &http::Method) -> ResponseKind {
     }
 }
 
-/// What a handler's answer over a body it dropped unread becomes (rustfs/gateway#794).
-///
-/// A refusal is the answer. The handler made it without reading the body — the bucket is gone,
-/// the caller may not write, a quota is spent — and a `400 IncompleteBody` in its place would
-/// blame the client's framing for octets the server chose not to read, inviting a retry that
-/// fails the same way. It is rendered exactly as the service renders every handler refusal, plus
-/// the proof that the body is still owed, so the transport treats the remainder as it treats any
-/// refusal made before the body: lingering over it rather than reading it as the next request
-/// (`crate::close::attach_lingering_read`, c-object-0051).
-///
-/// A success is refused: nothing may be committed from a body that never arrived (`c-ck-0062`).
-pub(crate) fn unread_body_answer<X>(
+/// Settles the handler's answer after it drops an unverified body. An unread body may
+/// linger as in rustfs/gateway#794. A partially read body always closes the connection
+/// and only an explicit refusal can stand. An unverified body cannot produce success.
+pub(crate) fn dropped_body_answer<X>(
     answer: Result<X, HandlerError>,
     response: ResponseKind,
     body_unfinished: Option<RequestBodyUnfinished>,
+    partially_read: bool,
 ) -> S3Error {
     match answer {
-        Err(refusal) => {
+        Err(refusal) if partially_read && refusal.preserves_partial_body_refusal() => {
+            let mut refusal = crate::render::from_handler(refusal, response, ConnectionIntent::Close);
+            refusal.answered_by_handler = true;
+            refusal
+        }
+        Err(refusal) if !partially_read => {
             let mut refusal = crate::render::from_handler(refusal, response, ConnectionIntent::MayKeepAlive);
             refusal.body_unfinished = body_unfinished;
             // The handler's own answer, which leaves by the body stage: not a refusal of the
@@ -86,7 +83,7 @@ pub(crate) fn unread_body_answer<X>(
             refusal.answered_by_handler = true;
             refusal
         }
-        Ok(_) => crate::gate::incomplete(),
+        Err(_) | Ok(_) => crate::gate::incomplete(),
     }
 }
 
@@ -101,8 +98,8 @@ pub(crate) async fn handler_with_body_monitor<T>(
     };
     let mut body_event = pin!(monitor.next_event());
     let raced = poll_fn(|context| {
-        // The terminal body verdict wins a wake shared with the handler result. An unread drop is
-        // not a verdict: both orders end in `Unread`, and the handler's answer decides it.
+        // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
+        // a handler that stopped reading may still return an intentional refusal.
         if let Poll::Ready(event) = body_event.as_mut().poll(context) {
             return Poll::Ready(Err(event));
         }
@@ -116,9 +113,13 @@ pub(crate) async fn handler_with_body_monitor<T>(
         Ok(output) => match body_event.await {
             BodyEvent::Complete(Ok(_)) => BodyMonitoredOutcome::Completed(output),
             BodyEvent::Complete(Err(error)) => BodyMonitoredOutcome::Failed(error),
-            BodyEvent::Unread(progress) => BodyMonitoredOutcome::Unread {
+            BodyEvent::Dropped {
+                progress,
+                partially_read,
+            } => BodyMonitoredOutcome::Dropped {
                 output,
                 body_unfinished: progress.request_body_unfinished(),
+                partially_read,
             },
             BodyEvent::Idle(progress) => {
                 BodyMonitoredOutcome::Failed(crate::gate::body_idle_timeout(progress.request_body_unfinished()))
@@ -133,9 +134,13 @@ pub(crate) async fn handler_with_body_monitor<T>(
         },
         Err(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
         Err(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
-        Err(BodyEvent::Unread(progress)) => BodyMonitoredOutcome::Unread {
+        Err(BodyEvent::Dropped {
+            progress,
+            partially_read,
+        }) => BodyMonitoredOutcome::Dropped {
             output: handler.await,
             body_unfinished: progress.request_body_unfinished(),
+            partially_read,
         },
         Err(BodyEvent::Quota(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyQuota);

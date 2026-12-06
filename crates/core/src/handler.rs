@@ -463,6 +463,7 @@ pub struct HandlerError {
     headers: Vec<ErrorHeader>,
     details: Vec<ErrorDetail>,
     context: Option<Box<HandlerErrorContext>>,
+    preserve_partial_body_refusal: bool,
 }
 
 impl HandlerError {
@@ -475,6 +476,7 @@ impl HandlerError {
             headers: Vec::new(),
             details: Vec::new(),
             context: None,
+            preserve_partial_body_refusal: false,
         }
     }
 
@@ -582,7 +584,10 @@ impl HandlerError {
     #[must_use]
     pub fn hide_missing_object(mut self) -> Self {
         match self.context.take() {
-            Some(context) => Self::from(context.hide_missing_object()),
+            Some(context) => Self {
+                preserve_partial_body_refusal: self.preserve_partial_body_refusal,
+                ..Self::from(context.hide_missing_object())
+            },
             None => self,
         }
     }
@@ -596,7 +601,10 @@ impl HandlerError {
     #[must_use]
     pub fn as_copy_source_refusal(mut self) -> Self {
         match self.context.take() {
-            Some(context) => Self::from(context.copy_source_marker()),
+            Some(context) => Self {
+                preserve_partial_body_refusal: self.preserve_partial_body_refusal,
+                ..Self::from(context.copy_source_marker())
+            },
             None => self,
         }
     }
@@ -611,6 +619,22 @@ impl HandlerError {
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Preserves this intentional refusal if the handler stopped reading its request body early.
+    ///
+    /// The gateway still closes a connection with a partially read body. A body framing,
+    /// authentication, integrity, or timeout failure already detected by the gateway takes precedence.
+    #[must_use]
+    pub fn with_partial_body_refusal(mut self) -> Self {
+        self.preserve_partial_body_refusal = true;
+        self
+    }
+
+    /// Whether this refusal may stand when the handler dropped a partially read request body.
+    #[must_use]
+    pub const fn preserves_partial_body_refusal(&self) -> bool {
+        self.preserve_partial_body_refusal
     }
 
     pub(crate) fn into_context(mut self) -> Result<ErrorContext, Self> {
@@ -634,6 +658,7 @@ impl From<HandlerErrorContext> for HandlerError {
             headers: resolution.headers().to_vec(),
             details: resolution.details().to_vec(),
             context: Some(Box::new(context)),
+            preserve_partial_body_refusal: false,
         }
     }
 }
