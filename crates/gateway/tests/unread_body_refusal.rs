@@ -79,12 +79,15 @@ impl Handler<StreamingPut> for RefusesUnread {
 }
 
 /// Reads the first frame of its body, then refuses and abandons the rest.
-struct AbandonsMidBody;
+struct AbandonsMidBody {
+    intentional: bool,
+}
 
 impl Handler<StreamingPut> for AbandonsMidBody {
     async fn call(&self, request: Req<StreamingPut>) -> HandlerResult<StreamingPut> {
         let mut body = request.into_input().body.into_body();
         match body.frame().await {
+            Some(Ok(_)) if self.intentional => Err(no_such_bucket().with_partial_body_refusal()),
             Some(Ok(_)) => Err(no_such_bucket()),
             _ => Err(HandlerError::internal_error("the first frame never arrived")),
         }
@@ -216,11 +219,30 @@ async fn the_monomorphic_path_answers_a_refusal_before_the_body_as_itself() {
 async fn a_body_abandoned_after_its_first_frame_is_still_refused_for_the_body() {
     let (parts, _) = unsigned_put(Bytes::from_static(b"first-second")).into_parts();
     let (body, progress) = ObservedBody::new([Bytes::from_static(b"first-"), Bytes::from_static(b"second")]);
-    let response = streaming_service(AbandonsMidBody)
+    let response = streaming_service(AbandonsMidBody { intentional: false })
         .call(http::Request::from_parts(parts, body))
         .await;
     assert_eq!(answer_of(response).await, refused_for_the_body());
     assert_eq!(progress.bytes_read(), 6, "the handler read exactly its first frame");
+}
+
+#[tokio::test]
+async fn an_intentional_refusal_after_the_first_frame_keeps_its_error_and_closes() {
+    let (parts, _) = unsigned_put(Bytes::from_static(b"first-second")).into_parts();
+    let (body, progress) = ObservedBody::new([Bytes::from_static(b"first-"), Bytes::from_static(b"second")]);
+    let response = streaming_service(AbandonsMidBody { intentional: true })
+        .call(http::Request::from_parts(parts, body))
+        .await;
+    assert_eq!(
+        answer_of(response).await,
+        Answer {
+            status: 404,
+            code: Some("NoSuchBucket".to_owned()),
+            intent: Some(ConnectionIntent::Close),
+            body_owed: false,
+        }
+    );
+    assert_eq!(progress.bytes_read(), 6, "the second frame was not drained");
 }
 
 /// Negative control (`c-ck-0062`) — a success over a body the handler never read is still refused:
@@ -347,7 +369,7 @@ async fn both_drivers_answer_a_refusal_before_the_body_as_itself() {
 #[tokio::test]
 async fn both_drivers_still_refuse_a_body_abandoned_mid_read() {
     for driver in [Driver::Hyper, Driver::SelfHeld] {
-        let running = serve(streaming_service(AbandonsMidBody), driver);
+        let running = serve(streaming_service(AbandonsMidBody { intentional: false }), driver);
         let (text, end) = exchange(running.local_addr, 10, tokio::time::sleep(Duration::from_millis(100))).await;
         assert!(text.starts_with("HTTP/1.1 400"), "{driver:?}, {end:?}: {text}");
         assert!(text.contains("<Code>IncompleteBody</Code>"), "{driver:?}, {end:?}: {text}");
