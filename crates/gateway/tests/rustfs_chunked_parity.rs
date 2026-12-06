@@ -472,14 +472,31 @@ async fn n_checksum_and_md5_mismatches_stay_bad_digest_under_the_profile() {
     let object = vec![b'a'; 24];
     let wrong_md5 = base64(&md5_digest(b"something else"));
     let wrong_crc = base64(&[0, 0, 0, 0]);
-    for (name, value) in [
-        ("content-md5", wrong_md5.as_str()),
-        ("x-amz-checksum-crc32", wrong_crc.as_str()),
+    for (target, name, value, sentence) in [
+        (
+            PUT,
+            "x-amz-checksum-crc32",
+            wrong_crc.as_str(),
+            "The Content-Md5 you specified did not match what we received.",
+        ),
+        (
+            PART,
+            "content-md5",
+            wrong_md5.as_str(),
+            "The Content-Md5 you specified did not match what we received.",
+        ),
+        (
+            PART,
+            "x-amz-checksum-crc32",
+            wrong_crc.as_str(),
+            "The CRC32 you specified did not match the calculated checksum.",
+        ),
     ] {
         let (service, stored) = assembled(true);
-        let request = signed_put(PUT, object.clone(), &[(name, value)], Sha256::digest(&object).into());
+        let request = signed_put(target, object.clone(), &[(name, value)], Sha256::digest(&object).into());
         let (status, body) = answer(&service, request).await;
         assert_eq!((status, code(&body)), (400, Some("BadDigest")), "{name}: {body}");
+        assert_eq!(message(&body).as_deref(), Some(sentence), "{target} {name}: {body}");
         assert!(stored.0.lock().expect("not poisoned").is_empty(), "{name}");
     }
 }
