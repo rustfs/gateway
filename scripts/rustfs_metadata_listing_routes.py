@@ -993,12 +993,26 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         if stack_declares_lambda_fallback
         else r"Ok\(Self \{ service, keystone_auth: assembly\.keystone_auth, control_plane: false, \}\)"
     )
+    config_delete_dialect, config_delete_install = "", ""
+    s3_registration = r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
+    if "bucket_config_delete::" in assembly:
+        config_delete_dialect = (
+            r"let config_deletes = bucket_config_delete::dialect\(\)"
+            r"\.map_err\(GatewayAssemblyError::BucketConfigurationDeleteDialect\)\?; "
+        )
+        config_delete_install = r" ?\.dialect\(&config_deletes\)"
+        s3_registration = (
+            r"let builder = register\(OPERATIONS, builder, &backend\); "
+            r"let builder = bucket_config_delete::register\(builder, &backend\); "
+            r"let builder = metadata_listing::register\(builder, &assembly.server_ctx\); "
+        )
     shapes(r"let listings = metadata_listing::dialect\(\)\.map_err\(GatewayAssemblyError::MetadataListingDialect\)\?; "
-           r"let builder = Self::configured_builder\(&assembly, iam, root, authorizer, std::convert::identity\)\? "
-           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\); "
+           + config_delete_dialect
+           + r"let builder = Self::configured_builder\(&assembly, iam, root, authorizer, std::convert::identity\)\? "
+           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\)" + config_delete_install + r"; "
            r"let backend = Arc::new\(GatewayBackend::new\(Arc::clone\(&assembly.server_ctx\)\)\); "
-           r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
-           r"let service = builder.build\(\).map_err\(GatewayAssemblyError::Service\)\?; "
+           + s3_registration
+           + r"let service = builder.build\(\).map_err\(GatewayAssemblyError::Service\)\?; "
            + assemble_with_return, assembly, "S3 service assembly")
     bindings = re.findall(r"use rustfs_gateway_dialect_rustfs_admin::ops::(\w+)::\{\s*self as (\w+),\s*(\w+),?\s*\};", host)
     if len(bindings) != 2 or any(len({b[i] for b in bindings}) != 2 for i in range(3)):
