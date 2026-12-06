@@ -21,12 +21,11 @@
 //! NOT responsible for: P-256 keypair derivation from secrets (that stays in
 //! `rustfs-gateway-sig`), framing state transitions (`decoder.rs`), or HMAC-SHA256 chunk chains
 //! (`signer.rs`).
-//! Upstream: `p256`, [`crate::ingest::reject::ChunkReject`]. Downstream: `decoder.rs`, `signer.rs`.
+//! Upstream: [`crate::crypto`] (P-256 verification, DER grammar), [`crate::ingest::reject::ChunkReject`]. Downstream: `decoder.rs`, `signer.rs`.
 
 use core::fmt;
 
-use p256::ecdsa::signature::Verifier;
-
+use crate::crypto::{P256DerSignature, P256VerifyingKey};
 use crate::ingest::reject::ChunkReject;
 
 /// The fixed prefix of a SigV4a streaming chunk string-to-sign.
@@ -56,7 +55,7 @@ const SIGV4A_PADDING_BYTE: u8 = b'*';
 /// crosses the boundary into `rustfs-gateway-http`.
 #[derive(Clone, Copy)]
 pub struct ChunkVerifyingKey {
-    inner: p256::ecdsa::VerifyingKey,
+    inner: P256VerifyingKey,
 }
 
 impl ChunkVerifyingKey {
@@ -67,18 +66,13 @@ impl ChunkVerifyingKey {
     /// [`ChunkReject::SignatureChainBroken`] for chunk zero if the bytes are not a valid P-256
     /// point.
     pub fn from_sec1_compressed(bytes: [u8; 33]) -> Result<Self, ChunkReject> {
-        let inner = p256::ecdsa::VerifyingKey::from_sec1_bytes(&bytes)
-            .map_err(|_| ChunkReject::SignatureChainBroken { chunk_index: 0 })?;
+        let inner = P256VerifyingKey::from_sec1(&bytes).ok_or(ChunkReject::SignatureChainBroken { chunk_index: 0 })?;
         Ok(Self { inner })
     }
 
     /// Verifies `der_bytes` over `message`, accepting compliant high-S (`s > n/2`) ECDSA values.
     pub(crate) fn verify_der(&self, message: &[u8], der_bytes: &[u8]) -> bool {
-        let Ok(parsed) = p256::ecdsa::Signature::from_der(der_bytes) else {
-            return false;
-        };
-        let normalized = parsed.normalize_s();
-        self.inner.verify(message, &normalized).is_ok()
+        self.inner.verify_der(message, der_bytes)
     }
 }
 
@@ -141,8 +135,7 @@ impl EcdsaChunkSeed {
 /// Stack-resident with no `Debug` and no `PartialEq`.
 #[derive(Clone, Copy)]
 pub(crate) struct EcdsaDerFrame {
-    der: [u8; MAX_ECDSA_DER_BYTES],
-    len: u8,
+    signature: P256DerSignature,
 }
 
 impl EcdsaDerFrame {
@@ -189,19 +182,11 @@ impl EcdsaDerFrame {
         if slice.len() < MIN_ECDSA_DER_BYTES || slice.len() > MAX_ECDSA_DER_BYTES {
             return None;
         }
-        let parsed = p256::ecdsa::Signature::from_der(slice).ok()?;
-        if parsed.to_der().as_bytes().len() != slice.len() {
-            return None;
-        }
-        let mut der = [0u8; MAX_ECDSA_DER_BYTES];
-        der.get_mut(..slice.len())?.copy_from_slice(slice);
-        let len = u8::try_from(slice.len()).ok()?;
-        Some(Self { der, len })
+        P256DerSignature::from_der(slice).map(|signature| Self { signature })
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
-        let len = usize::from(self.len);
-        self.der.get(..len).unwrap_or(&[])
+        self.signature.as_bytes()
     }
 
     pub(crate) fn write_hex_lower(&self, out: &mut [u8; MAX_ECDSA_DER_HEX_BYTES]) -> Option<usize> {
