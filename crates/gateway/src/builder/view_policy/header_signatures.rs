@@ -50,8 +50,9 @@
 //! 7. an `x-amz-content-sha256` that is not a hex or base64 digest or one of the six keywords:
 //!    `403 SignatureDoesNotMatch` "invalid header: x-amz-content-sha256";
 //! 8. no `x-amz-content-sha256` on an `s3`-scoped request: `400 InvalidRequest` "missing header:
-//!    x-amz-content-sha256". An `s3tables`-scoped one is refused with the same answer right after
-//!    the lookup, while `sts`- and `s3vectors`-scoped ones are verified over their body instead.
+//!    x-amz-content-sha256". An `sts` scope on an S3 or unrouted operation, an `s3vectors` scope on
+//!    the S3 Vectors service, and an `s3tables` scope on the S3 Tables service are verified over
+//!    their body instead.
 //!
 //! A header-signed SigV2 request (`AWS <key>:<signature>`) is dated by a single `x-amz-date`,
 //! else by a single `Date`, and refused, before the lookup: without either, `400 InvalidRequest`
@@ -205,7 +206,13 @@ fn sigv4_refusal(
         Some(declared) if is_malformed_payload(declared) => {
             refused(ErrorCode::SIGNATURE_DOES_NOT_MATCH, "invalid header: x-amz-content-sha256")
         }
-        None if !matches!(credential.scope.service, "sts" | "s3vectors") => {
+        None if !matches!(
+            (credential.scope.service, expected_service),
+            ("sts", None | Some(rustfs_gateway_sig::SigService::S3))
+                | ("s3vectors", Some(rustfs_gateway_sig::SigService::S3Vectors))
+                | ("s3tables", Some(rustfs_gateway_sig::SigService::S3Tables))
+        ) =>
+        {
             refused(ErrorCode::INVALID_REQUEST, "missing header: x-amz-content-sha256")
         }
         _ => None,

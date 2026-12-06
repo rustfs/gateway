@@ -496,8 +496,11 @@ mod tests {
             assert_eq!(verified.service(), service);
         }
         let tables = any_service("AKID/20150830/us-east-1/s3tables/aws4_request").expect("a name");
-        assert_eq!(tables.service(), None);
+        assert_eq!(tables.service(), Some(SigService::S3Tables));
         assert_eq!(tables.scope_string(), "20150830/us-east-1/s3tables/aws4_request");
+        let unknown = any_service("AKID/20150830/us-east-1/acme/aws4_request").expect("a name");
+        assert_eq!(unknown.service(), None);
+        assert_eq!(unknown.scope_string(), "20150830/us-east-1/acme/aws4_request");
     }
 
     /// Negative — the default reading refuses a name outside the S3 family, and an expectation that
@@ -505,11 +508,13 @@ mod tests {
     #[test]
     fn n_without_the_list_only_the_routed_service_is_verified() {
         for value in [
-            "AKID/20150830/us-east-1/s3tables/aws4_request",
             "AKID/20150830/us-east-1/foo/aws4_request",
+            "AKID/20150830/us-east-1/acme/aws4_request",
         ] {
             assert!(CredentialScope::parse(value).is_err(), "{value}");
         }
+        let tables = CredentialScope::parse("AKID/20150830/us-east-1/s3tables/aws4_request").expect("a known service");
+        assert_eq!(tables.service(), Some(SigService::S3Tables));
         let regions = RegionSet::new(["us-east-1"]).expect("non-empty");
         let routed = ExpectedScope::new(SigService::S3, &regions);
         for value in [
