@@ -118,12 +118,12 @@ pub(crate) async fn handler_with_body_monitor<T>(
         // the handler was already polled, capture a completed refusal on the same wake as a short
         // body; successes and other body failures still follow the terminal verdict.
         if let Poll::Ready(event) = body_event.as_mut().poll(context) {
-            if matches!(&event, BodyEvent::Complete(Err(error)) if is_incomplete_body(error)) && handler_was_pending {
-                if let Poll::Ready(output) = handler.as_mut().poll(context) {
-                    if let BodyEvent::Complete(Err(error)) = event {
-                        return Poll::Ready(HandlerBodyRace::Incomplete { output, error });
-                    }
-                }
+            if matches!(&event, BodyEvent::Complete(Err(error)) if is_incomplete_body(error))
+                && handler_was_pending
+                && let Poll::Ready(output) = handler.as_mut().poll(context)
+                && let BodyEvent::Complete(Err(error)) = event
+            {
+                return Poll::Ready(HandlerBodyRace::Incomplete { output, error });
             }
             return Poll::Ready(HandlerBodyRace::Body(event));
         }

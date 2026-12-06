@@ -65,8 +65,7 @@ pub struct S3Error {
     connection: ConnectionIntent,
     pub(crate) body_unfinished: Option<crate::wire_read::RequestBodyUnfinished>,
     pub(crate) answered_by_handler: bool,
-    /// Already in the sentence legacy RustFS answers it with, so no legacy rewording applies
-    /// (`crate::builder::legacy_sentences`): a RustFS-profile POST policy refusal.
+    /// Uses its own RustFS-profile sentence and skips the default body-error rewording.
     pub(crate) keeps_its_sentence: bool,
     extras: Option<Box<Extras>>,
 }
