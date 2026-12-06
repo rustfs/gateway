@@ -39,6 +39,11 @@ workspace = true
 # presigned request aimed at a privileged operation. `DangerAck` and `AwsSignatureVerifier` exist
 # only under this feature, so a build that does not enable it cannot name the replacement point.
 dangerous-replace-signature-verifier = []
+# Computes every signature primitive — the SigV4 derivation and signature HMACs, the canonical
+# request SHA-256, the POST policy HMAC, SigV2's HMAC-SHA1, and SigV4a's KDF, P-256 point and ECDSA
+# verification — inside the AWS-LC FIPS module (ADR-0057). This crate names no primitive itself:
+# it calls `rustfs_gateway_http::crypto`, and the feature only selects that module's backend.
+fips = ["rustfs-gateway-http/fips"]
 
 [dependencies]
 # Exactly one internal edge, added when the two `effective_host` drafts were merged into one.
@@ -64,24 +69,25 @@ rustfs-gateway-http = { workspace = true }
 # `Method` of its own, and borrowing them through another crate's re-export would make a
 # third-party version bump invisible here.
 #
-# `hmac` + `sha2` are the SigV4 primitives: four HMAC-SHA256 steps, and one SHA-256 over the
-# canonical request. They are what makes porting the two `aws-sigv4` pure functions into
-# `src/derive.rs` cheaper than depending on the crate they came from. `sha1` is SigV2's only
-# primitive: one HMAC-SHA1 over the string-to-sign, in `src/sig_v2/`.
+# No hash, MAC or curve crate is a dependency: the SigV4 primitives (four HMAC-SHA256 steps and one
+# SHA-256 over the canonical request), SigV2's HMAC-SHA1 and SigV4a's P-256 all come from
+# `rustfs_gateway_http::crypto`, the one module whose backend the `fips` feature selects
+# (ADR-0057). That is what still makes porting the two `aws-sigv4` pure functions into
+# `src/derive.rs` cheaper than depending on the crate they came from.
 #
 # `percent-encoding` is deliberately NOT here: its decoder is lossy on a malformed escape (`%zz`
 # passes through unchanged), and a signature input may never have two spellings. `src/query.rs`
 # hand-rolls a strict codec instead, in the same spirit as `src/codec.rs`.
-hmac = { workspace = true }
 http = { workspace = true }
-p256 = { workspace = true }
-sha1 = { workspace = true }
-sha2 = { workspace = true }
 smallvec = { workspace = true }
 subtle = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# RustCrypto as an independent oracle: the unit suites recompute expected digests and MACs with it,
+# so a `fips` build checks AWS-LC's answers against a second implementation.
+hmac = { workspace = true }
+sha2 = { workspace = true }
 trybuild = { workspace = true }
 
 [[bench]]
