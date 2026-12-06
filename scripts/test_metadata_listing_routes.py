@@ -1292,6 +1292,31 @@ class NativeMetadataTests(unittest.TestCase):
         )
         self._run_extension_inventory(inline_fallback)
 
+    def test_s3_assembly_accepts_the_complete_configuration_delete_dialect(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        files = self._host_fixture_files(pin, with_native_routes=True)
+        stack = files[metadata.NATIVE_STACK].replace(
+            "let builder = Self::configured_builder(&assembly, iam, root, authorizer, std::convert::identity)?",
+            "let config_deletes = bucket_config_delete::dialect().map_err(GatewayAssemblyError::BucketConfigurationDeleteDialect)?;\n"
+            "let builder = Self::configured_builder(&assembly, iam, root, authorizer, std::convert::identity)?",
+        ).replace(
+            ".dialect(&listings);", ".dialect(&listings).dialect(&config_deletes);",
+        ).replace(
+            "let builder = metadata_listing::register(register(OPERATIONS, builder, &backend), &assembly.server_ctx);",
+            "let builder = register(OPERATIONS, builder, &backend);\n"
+            "let builder = bucket_config_delete::register(builder, &backend);\n"
+            "let builder = metadata_listing::register(builder, &assembly.server_ctx);",
+        )
+        files[metadata.NATIVE_STACK] = stack
+        self._run_extension_inventory(files)
+
+        for missing in (".dialect(&config_deletes)", "let builder = bucket_config_delete::register(builder, &backend);"):
+            with self.subTest(missing=missing):
+                files[metadata.NATIVE_STACK] = stack.replace(missing, "")
+                with self.assertRaisesRegex(inventory.InventoryError, "unsupported S3 service assembly"):
+                    self._run_extension_inventory(files)
+
     def test_get_native_routes_and_object_lambda_fallback_fail_closed(self):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
