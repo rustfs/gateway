@@ -257,15 +257,15 @@ impl UriPathCandidates {
 
     /// The canonical path candidates for `service`.
     ///
-    /// [`SigService::S3Vectors`] follows AWS's non-S3 SigV4 double-encoding rule segment by
-    /// segment without a second raw candidate. S3-family services keep single-pass path
-    /// canonicalisation.
+    /// [`SigService::S3Vectors`] and [`SigService::S3Tables`] follow AWS's non-S3 SigV4
+    /// double-encoding rule segment by segment without a second raw candidate. S3-family services
+    /// keep single-pass path canonicalisation.
     ///
     /// # Errors
     ///
     /// [`AuthError::AuthorizationHeaderMalformed`] if `raw_path` cannot be canonicalised.
     pub fn for_service(raw_path: &str, service: SigService) -> Result<Self, AuthError> {
-        if service == SigService::S3Vectors {
+        if matches!(service, SigService::S3Vectors | SigService::S3Tables) {
             Self::double_encoded(raw_path)
         } else {
             Self::new(raw_path)
@@ -410,7 +410,8 @@ impl<'r> CanonicalRequestSpec<'r> {
     /// Uses the signing service's query-list policy.
     ///
     /// Only [`SigService::S3Vectors`] on its `UntagResource` route (`DELETE /tags/{+resourceArn}`)
-    /// admits repeated decoded `tagKeys` names. All their values remain signed, including
+    /// and [`SigService::S3Tables`] on its own (`DELETE /tag/{+resourceArn}`) admit repeated
+    /// decoded `tagKeys` names. All their values remain signed, including
     /// duplicates; other retained query names and every other route remain unique. The default is
     /// [`RawQuery::canonical`]'s duplicate refusal. A verifier supplies the routed service after
     /// scope validation; a signer supplies its own signing scope's service. URI path candidates

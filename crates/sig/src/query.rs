@@ -230,7 +230,8 @@ impl<'q> RawQuery<'q> {
     }
 
     /// Rebuilds the canonical query for one routed request, admitting repeated `tagKeys` values
-    /// only for S3 Vectors' `UntagResource` route (`DELETE /tags/{+resourceArn}`).
+    /// only for S3 Vectors' `UntagResource` route (`DELETE /tags/{+resourceArn}`) and S3 Tables'
+    /// own (`DELETE /tag/{+resourceArn}`).
     ///
     /// Every admitted `tagKeys` value, including repeated values, stays in the encoded tuple sort.
     /// An enabled notification event list retains each `events` value in wire order. All other
@@ -248,11 +249,17 @@ impl<'q> RawQuery<'q> {
         method: &Method,
         raw_path: &str,
     ) -> Result<String, AuthError> {
-        let allow_repeated_tag_keys = service == SigService::S3Vectors
-            && *method == Method::DELETE
-            && raw_path
-                .strip_prefix("/tags/")
-                .is_some_and(|rest| !rest.trim_matches('/').is_empty());
+        let tags_resource_path = |prefix: &str| {
+            raw_path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| !rest.trim_matches('/').is_empty())
+        };
+        let allow_repeated_tag_keys = *method == Method::DELETE
+            && match service {
+                SigService::S3Vectors => tags_resource_path("/tags/"),
+                SigService::S3Tables => tags_resource_path("/tag/"),
+                _ => false,
+            };
         self.canonical_with_lists(exclusion, allow_repeated_tag_keys)
     }
 
@@ -569,6 +576,37 @@ mod tests {
     }
 
     #[test]
+    fn s3tables_untag_route_admits_repeated_tag_keys() {
+        assert_eq!(
+            RawQuery::new("tagKeys=z&tagKeys=a&tagKeys=a").canonical_for_request(
+                QueryExclusion::None,
+                SigService::S3Tables,
+                &Method::DELETE,
+                "/tag/resource"
+            ),
+            Ok("tagKeys=a&tagKeys=a&tagKeys=z".into())
+        );
+        for (method, path) in [
+            (Method::DELETE, "/tags/resource"),
+            (Method::DELETE, "/tag"),
+            (Method::DELETE, "/tag/"),
+            (Method::POST, "/tag/resource"),
+            (Method::GET, "/tag/resource"),
+        ] {
+            assert_eq!(
+                RawQuery::new("tagKeys=a&tagKeys=b").canonical_for_request(
+                    QueryExclusion::None,
+                    SigService::S3Tables,
+                    &method,
+                    path
+                ),
+                Err(AuthError::AuthorizationHeaderMalformed),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
     fn list_contexts_reject_unrelated_duplicate_names() {
         for (query, event_list, service, method, path) in [
             ("events=a&events=b", false, SigService::S3Vectors, Method::DELETE, "/tags/resource"),
@@ -582,6 +620,8 @@ mod tests {
             ("prefix=a&prefix=b", true, SigService::S3, Method::DELETE, "/tags/resource"),
             ("prefix=a&prefix=b", true, SigService::S3Vectors, Method::DELETE, "/tags/resource"),
             ("X-Amz-Date=a&X-Amz-Date=b", true, SigService::S3Vectors, Method::DELETE, "/tags/resource"),
+            ("tagKeys=a&tagKeys=b", true, SigService::S3Vectors, Method::DELETE, "/tag/resource"),
+            ("tagKeys=a&tagKeys=b", true, SigService::S3Tables, Method::DELETE, "/tags/resource"),
         ] {
             assert_eq!(
                 RawQuery::new(query).with_signed_event_list(event_list).canonical_for_request(

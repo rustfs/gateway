@@ -151,6 +151,8 @@ pub enum SigService {
     S3Outposts,
     /// `s3vectors`
     S3Vectors,
+    /// `s3tables`
+    S3Tables,
 }
 
 impl SigService {
@@ -170,14 +172,15 @@ impl SigService {
             "s3-object-lambda" => Ok(Self::S3ObjectLambda),
             "s3-outposts" => Ok(Self::S3Outposts),
             "s3vectors" => Ok(Self::S3Vectors),
+            "s3tables" => Ok(Self::S3Tables),
             _ => Err(SigParseError::UnknownService),
         }
     }
 
     /// The wire spelling, as it appears in the credential scope.
     ///
-    /// These are the same values as the IR's `service` enum
-    /// (`spec/ir.schema.json`), and the cross-check in P2-04 compares the two directly.
+    /// These match the spellings of the IR's `service` enum (`spec/ir.schema.json`) where the IR
+    /// carries the service, and the cross-check in P2-04 compares the two directly.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -187,6 +190,7 @@ impl SigService {
             Self::S3ObjectLambda => "s3-object-lambda",
             Self::S3Outposts => "s3-outposts",
             Self::S3Vectors => "s3vectors",
+            Self::S3Tables => "s3tables",
         }
     }
 }

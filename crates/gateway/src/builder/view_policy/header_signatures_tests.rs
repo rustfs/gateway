@@ -98,6 +98,27 @@ fn legacy(head: &Head) -> Refusal {
     refusal_of(head, HeaderRefusals::LegacyRustfs)
 }
 
+/// The refusal legacy RustFS gives `head` when it is routed to `expected`.
+fn legacy_for_service(head: &Head, expected: rustfs_gateway_sig::SigService) -> Refusal {
+    let (headers, query, method) = head;
+    let head = SignedHead {
+        method,
+        headers,
+        query,
+        now: RequestNow::from_unix_seconds(NOW),
+        window: SkewWindow::DEFAULT,
+    };
+    HeaderRefusals::LegacyRustfs
+        .refusal_for_service(&head, ResponseKind::Other, false, Some(expected))
+        .map(|error| {
+            (
+                error.status().as_u16(),
+                error.code().map(|code| code.as_str().to_owned()).unwrap_or_default(),
+                error.message().unwrap_or_default().to_owned(),
+            )
+        })
+}
+
 fn answer(status: u16, code: &str, sentence: &str) -> Refusal {
     Some((status, code.to_owned(), sentence.to_owned()))
 }
@@ -208,7 +229,24 @@ fn n_each_rule_alone_is_answered_as_legacy_rustfs_answers_it() {
     });
     assert_eq!(
         legacy(&tables_without_digest),
-        answer(400, "InvalidRequest", "missing header: x-amz-content-sha256")
+        answer(400, "InvalidRequest", "missing header: x-amz-content-sha256"),
+        "an s3tables scope on an S3 operation keeps legacy RustFS's refusal"
+    );
+}
+
+/// Positive — an `s3tables`-scoped header signature routed to the S3 Tables service is verified
+/// over its body instead of refused for the absent payload declaration.
+#[test]
+fn s3tables_scope_without_a_payload_declaration_is_left_to_the_s3_tables_pipeline() {
+    let without_digest = signed(|pairs| {
+        set(pairs, "authorization", &authorization("s3tables", "20150830"));
+        remove(pairs, "x-amz-content-sha256");
+    });
+    assert_eq!(legacy_for_service(&without_digest, rustfs_gateway_sig::SigService::S3Tables), None);
+    assert_eq!(
+        legacy(&without_digest),
+        answer(400, "InvalidRequest", "missing header: x-amz-content-sha256"),
+        "the S3 assembly keeps the refusal"
     );
 }
 
@@ -439,13 +477,18 @@ fn n_a_sigv2_date_legacy_rustfs_refuses_is_answered_as_it_answers() {
 #[test]
 fn s3vectors_scope_with_and_without_payload_declaration_is_left_to_the_pipeline() {
     let with_digest = signed(|pairs| set(pairs, "authorization", &authorization("s3vectors", "20150830")));
-    assert_eq!(legacy(&with_digest), None);
+    assert_eq!(legacy_for_service(&with_digest, rustfs_gateway_sig::SigService::S3Vectors), None);
 
     let without_digest = signed(|pairs| {
         set(pairs, "authorization", &authorization("s3vectors", "20150830"));
         remove(pairs, "x-amz-content-sha256");
     });
-    assert_eq!(legacy(&without_digest), None);
+    assert_eq!(legacy_for_service(&without_digest, rustfs_gateway_sig::SigService::S3Vectors), None);
+    assert_eq!(
+        legacy(&without_digest),
+        answer(400, "InvalidRequest", "missing header: x-amz-content-sha256"),
+        "an s3vectors scope on an S3 operation keeps the refusal"
+    );
 }
 
 /// Negative — an `s3vectors`-scoped request still receives legacy date, skew, and malformed
