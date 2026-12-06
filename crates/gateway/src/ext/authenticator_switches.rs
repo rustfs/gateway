@@ -131,7 +131,9 @@ impl ScopePolicy {
         } else {
             expected
         };
-        if self.legacy_services && !matches!(expected.service(), SigService::S3Vectors | SigService::S3Express) {
+        if self.legacy_services
+            && !matches!(expected.service(), SigService::S3Vectors | SigService::S3Tables | SigService::S3Express)
+        {
             expected.accepting_services(&LEGACY_RUSTFS_SIGNING_SERVICES)
         } else {
             expected
@@ -143,7 +145,7 @@ impl ScopePolicy {
     pub(super) fn service_refusal(self, scope: &CredentialScope, expected: SigService) -> Option<LegacyRefusal> {
         let service = scope.service_name();
         if !self.legacy_services
-            || matches!(expected, SigService::S3Vectors | SigService::S3Express)
+            || matches!(expected, SigService::S3Vectors | SigService::S3Tables | SigService::S3Express)
             || LEGACY_RUSTFS_SIGNING_SERVICES.contains(&service)
         {
             return None;
@@ -578,18 +580,21 @@ impl SigV4Authenticator {
     }
 
     /// The canonical paths a SigV4 signature over `raw_path` is tried against, as this
-    /// authenticator's path switches and `service` choose them: [`SigService::S3Vectors`] always
-    /// uses AWS's doubly encoded canonical URI without requiring a prefix opt-in; otherwise a
-    /// `claimed` request under a prefix [`Self::verify_paths_double_encoded_under`] names uses the
-    /// doubly encoded one alone; else legacy RustFS's candidates; else the S3 candidates with this
-    /// authenticator's raw-path fallback.
+    /// authenticator's path switches and `service` choose them: [`SigService::S3Vectors`] and
+    /// [`SigService::S3Tables`] always use AWS's doubly encoded canonical URI without requiring a
+    /// prefix opt-in; otherwise a `claimed` request under a prefix
+    /// [`Self::verify_paths_double_encoded_under`] names uses the doubly encoded one alone; else
+    /// legacy RustFS's candidates; else the S3 candidates with this authenticator's raw-path
+    /// fallback.
     pub(super) fn path_candidates(
         &self,
         raw_path: &str,
         claimed: bool,
         service: SigService,
     ) -> Result<UriPathCandidates, AuthError> {
-        if service == SigService::S3Vectors || (claimed && under_any(self.double_encoded_prefixes, raw_path)) {
+        if matches!(service, SigService::S3Vectors | SigService::S3Tables)
+            || (claimed && under_any(self.double_encoded_prefixes, raw_path))
+        {
             UriPathCandidates::double_encoded(raw_path)
         } else if self.legacy_paths {
             UriPathCandidates::for_legacy_rustfs(raw_path)
@@ -686,6 +691,32 @@ mod tests {
         }
         for prefixes in [&[""][..], &["/"], &["iceberg/v1"], &["/iceberg/v1/"]] {
             assert!(!super::under_any(prefixes, "/iceberg/v1/config"), "{prefixes:?}");
+        }
+    }
+
+    /// Positive — an S3 Tables assembly verifies a signature against AWS's doubly encoded canonical
+    /// URI alone, exactly as an S3 Vectors assembly does, with no prefix opt-in.
+    #[test]
+    #[allow(clippy::expect_used, reason = "fixed test fixtures; a failure aborts the test")]
+    fn s3tables_and_s3vectors_verify_the_double_encoded_path_alone() {
+        use std::sync::Arc;
+
+        use crate::ext::credentials::{Credentials, StaticCredentials};
+
+        let authenticator = super::SigV4Authenticator::new(
+            Arc::new(StaticCredentials::new().with(Credentials::new("AKIDEXAMPLE", b"secret").expect("fixture"))),
+            super::RegionSet::new(["us-east-1"]).expect("a region"),
+        );
+        for service in [super::SigService::S3Vectors, super::SigService::S3Tables] {
+            let paths = authenticator
+                .path_candidates("/tag/arn%3Aaws%3As3tables%3Aus-east-1%3A1%3Abucket%2Fb", false, service)
+                .expect("a valid path");
+            assert_eq!(
+                paths.decoded(),
+                "/tag/arn%253Aaws%253As3tables%253Aus-east-1%253A1%253Abucket%252Fb",
+                "{service}"
+            );
+            assert_eq!(paths.raw(), "/tag/arn%3Aaws%3As3tables%3Aus-east-1%3A1%3Abucket%2Fb", "{service}");
         }
     }
 }
