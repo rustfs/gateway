@@ -391,7 +391,7 @@ fixtures = {
     "crates/core/tests/compile_fail/error_resolution_handler_payload.rs": (
         "let _error = HandlerError {",
         "error[E0451]",
-        "fields `code`, `message`, `headers`, `details` and `context`",
+        "fields `code`, `message`, `headers`, `details`, `context` and `preserve_partial_body_refusal`",
     ),
     "crates/gateway/tests/compile_fail/error_resolution_s3_closing.rs": (
         ".closing(ConnectionIntent::Close)",

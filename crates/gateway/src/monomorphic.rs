@@ -129,8 +129,8 @@ pub(crate) mod sealed {
     use crate::render::S3Error;
     use crate::request_config::{Authorized, RequestConfig};
     use crate::request_deadline::{
-        BodyMonitoredOutcome, HandlerCancellationOutcome, commit_with_progress_deadline, handler_with_body_monitor,
-        handler_with_request_cancellation, response_kind_of, unread_body_answer,
+        BodyMonitoredOutcome, HandlerCancellationOutcome, commit_with_progress_deadline, dropped_body_answer,
+        handler_with_body_monitor, handler_with_request_cancellation, response_kind_of,
     };
 
     pub trait HandlerDeadlinePolicy: Send {
@@ -393,15 +393,24 @@ pub(crate) mod sealed {
                             )
                             .await
                         });
-                        let (managed, unread) =
+                        let (managed, dropped) =
                             match handler_with_body_monitor(managed, body_cancellation, cleanup_grace, body_monitor).await {
                                 BodyMonitoredOutcome::Completed(outcome) => (outcome, None),
-                                BodyMonitoredOutcome::Unread { output, body_unfinished } => (output, Some(body_unfinished)),
+                                BodyMonitoredOutcome::Dropped {
+                                    output,
+                                    body_unfinished,
+                                    partially_read,
+                                } => (output, Some((body_unfinished, partially_read))),
                                 BodyMonitoredOutcome::Incomplete {
                                     output: HandlerCancellationOutcome::Completed(Err(refusal)),
                                     error,
                                 } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
-                                    let settled = unread_body_answer::<()>(Err(refusal), response_kind, error.body_unfinished);
+                                    let settled = dropped_body_answer::<()>(
+                                        Err(refusal),
+                                        response_kind,
+                                        error.body_unfinished,
+                                        false,
+                                    );
                                     return Err(StaticDispatchError::Body(E::from(settled)));
                                 }
                                 BodyMonitoredOutcome::Incomplete { error, .. } => {
@@ -439,8 +448,8 @@ pub(crate) mod sealed {
                                 error
                             }
                         });
-                        if let Some(body_unfinished) = unread {
-                            let settled = unread_body_answer(response, response_kind, body_unfinished);
+                        if let Some((body_unfinished, partially_read)) = dropped {
+                            let settled = dropped_body_answer(response, response_kind, body_unfinished, partially_read);
                             return Err(StaticDispatchError::Body(E::from(settled)));
                         }
                         response

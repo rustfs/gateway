@@ -31,7 +31,7 @@ use crate::dispatch::{DispatchTable, ErasedAnswer};
 use crate::monomorphic::sealed::Set as StaticSet;
 use crate::render::S3Error;
 use crate::request_config::{Authorized, RequestConfig};
-use crate::request_deadline::{BodyMonitoredOutcome, handler_with_body_monitor, response_kind_of, unread_body_answer};
+use crate::request_deadline::{BodyMonitoredOutcome, dropped_body_answer, handler_with_body_monitor, response_kind_of};
 
 pub(crate) trait OperationMode {
     type Entry: Send;
@@ -190,16 +190,29 @@ impl OperationMode for DynamicMode<'_> {
             let answer =
                 match handler_with_body_monitor(Box::pin(invocation), body_cancellation, cleanup_grace, body_monitor).await {
                     BodyMonitoredOutcome::Completed(answer) => answer,
-                    BodyMonitoredOutcome::Unread { output, body_unfinished } => {
-                        let settled = unread_body_answer(output.map_err(hide), response_kind_of(meta.method()), body_unfinished);
+                    BodyMonitoredOutcome::Dropped {
+                        output,
+                        body_unfinished,
+                        partially_read,
+                    } => {
+                        let settled = dropped_body_answer(
+                            output.map_err(hide),
+                            response_kind_of(meta.method()),
+                            body_unfinished,
+                            partially_read,
+                        );
                         return Err(StaticDispatchError::Body(E::from(settled)));
                     }
                     BodyMonitoredOutcome::Incomplete {
                         output: Err(refusal),
                         error,
                     } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
-                        let settled =
-                            unread_body_answer::<()>(Err(hide(refusal)), response_kind_of(meta.method()), error.body_unfinished);
+                        let settled = dropped_body_answer::<()>(
+                            Err(hide(refusal)),
+                            response_kind_of(meta.method()),
+                            error.body_unfinished,
+                            false,
+                        );
                         return Err(StaticDispatchError::Body(E::from(settled)));
                     }
                     BodyMonitoredOutcome::Incomplete { error, .. } => return Err(StaticDispatchError::Body(E::from(error))),
