@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Native AWS REST-JSON error rendering for non-S3 services such as S3 Vectors.
+//! Native AWS REST-JSON error rendering for non-S3 services such as S3 Vectors and S3 Tables.
 //!
 //! Responsible for: [`ErrorFormat`], [`AMZN_ERROR_TYPE_HEADER`], [`render_for_format`],
 //! [`render_rest_json`], and RFC 8259 JSON error document serialisation without external crates.
@@ -48,7 +48,7 @@ impl ErrorFormat {
     /// Selects the wire error format for an assembled signing service.
     pub(crate) const fn for_service(service: Option<SigService>) -> Self {
         match service {
-            Some(SigService::S3Vectors) => Self::RestJson,
+            Some(SigService::S3Vectors | SigService::S3Tables) => Self::RestJson,
             _ => Self::S3Xml,
         }
     }
@@ -158,8 +158,9 @@ mod tests {
     }
 
     #[test]
-    fn error_format_selects_rest_json_only_for_s3vectors() {
+    fn error_format_selects_rest_json_only_for_s3vectors_and_s3tables() {
         assert_eq!(ErrorFormat::for_service(Some(SigService::S3Vectors)), ErrorFormat::RestJson);
+        assert_eq!(ErrorFormat::for_service(Some(SigService::S3Tables)), ErrorFormat::RestJson);
         assert_eq!(ErrorFormat::for_service(None), ErrorFormat::S3Xml);
         assert_eq!(ErrorFormat::for_service(Some(SigService::S3)), ErrorFormat::S3Xml);
         assert_eq!(ErrorFormat::for_service(Some(SigService::S3Express)), ErrorFormat::S3Xml);

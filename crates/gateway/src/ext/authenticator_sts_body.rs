@@ -111,9 +111,10 @@ impl SigV4Authenticator {
         session_refusal: Option<&super::super::session_answer::PendingSessionRefusal>,
     ) -> Result<Option<PayloadMode>, VerificationFailure> {
         let vectors = request.sealed().expected_service() == rustfs_gateway_sig::SigService::S3Vectors;
+        let tables = request.sealed().expected_service() == rustfs_gateway_sig::SigService::S3Tables;
         let legacy_sts =
             self.scope_policy.legacy_services && presented.scope().service() == Some(rustfs_gateway_sig::SigService::Sts);
-        if (!vectors && !legacy_sts)
+        if (!vectors && !tables && !legacy_sts)
             || request.sealed().marker().location() != SigLocation::Header
             || request.sealed().view().headers().contains_key("x-amz-content-sha256")
         {
@@ -134,7 +135,7 @@ impl SigV4Authenticator {
         let reading = request.sts_body.as_ref().ok_or(AuthError::SignatureDoesNotMatch)?;
         let digest = reading
             .reader
-            .digest(reading.timeouts, vectors.then_some(reading.ceilings))
+            .digest(reading.timeouts, (vectors || tables).then_some(reading.ceilings))
             .await
             .map_err(VerificationFailure::Body)?;
         let _ = reading.digested.set(digest);

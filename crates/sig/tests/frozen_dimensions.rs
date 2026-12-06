@@ -145,6 +145,7 @@ fn services_round_trip_through_their_wire_spelling() {
         ("s3-object-lambda", SigService::S3ObjectLambda),
         ("s3-outposts", SigService::S3Outposts),
         ("s3vectors", SigService::S3Vectors),
+        ("s3tables", SigService::S3Tables),
     ] {
         let parsed = SigService::parse(text).expect("known service");
         assert_eq!(parsed, expected);

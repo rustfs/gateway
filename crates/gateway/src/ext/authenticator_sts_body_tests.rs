@@ -104,6 +104,10 @@ fn vectors_service() -> SigService {
     SigService::parse("s3vectors").expect("S3 Vectors has a typed signing service")
 }
 
+fn tables_service() -> SigService {
+    SigService::parse("s3tables").expect("S3 Tables has a typed signing service")
+}
+
 fn hmac_sha256(key: &[u8], value: &[u8]) -> [u8; 32] {
     let mut block = [0_u8; 64];
     block
@@ -215,6 +219,59 @@ async fn s3vectors_missing_payload_hash_authenticates_the_received_body() {
         let result = vectors_verdict(vectors_service(), "s3vectors", b"{}", b"{}", false, legacy_services, b"secret").await;
         assert_eq!(result, (true, true), "legacy service switch: {legacy_services}");
     }
+}
+
+#[tokio::test]
+async fn s3tables_missing_payload_hash_authenticates_the_received_body() {
+    let body = br#"{"name":"tables"}"#;
+    for legacy_services in [false, true] {
+        let result = vectors_verdict(tables_service(), "s3tables", body, body, false, legacy_services, b"secret").await;
+        assert_eq!(result, (true, true), "legacy service switch: {legacy_services}");
+    }
+}
+
+#[tokio::test]
+async fn n_s3tables_operation_refuses_other_signing_services() {
+    for legacy_services in [false, true] {
+        for service in ["s3", "sts", "s3vectors"] {
+            let (authenticated, _) =
+                vectors_verdict(tables_service(), service, b"{}", b"{}", true, legacy_services, b"secret").await;
+            assert!(!authenticated, "service {service}, legacy service switch: {legacy_services}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn n_s3tables_missing_payload_hash_refuses_a_changed_body() {
+    let result = vectors_verdict(
+        tables_service(),
+        "s3tables",
+        br#"{"name":"tables"}"#,
+        br#"{"name":"other"}"#,
+        false,
+        false,
+        b"secret",
+    )
+    .await;
+    assert_eq!(result, (false, false));
+}
+
+#[tokio::test]
+async fn s3tables_missing_payload_hash_accepts_the_exact_configured_body_limit() {
+    let body = vec![b' '; 16384];
+    assert_eq!(
+        vectors_verdict(tables_service(), "s3tables", &body, &body, false, false, b"secret").await,
+        (true, true)
+    );
+}
+
+#[tokio::test]
+async fn n_s3tables_missing_payload_hash_refuses_one_byte_above_the_configured_limit() {
+    let body = vec![b' '; 16385];
+    assert_eq!(
+        vectors_verdict(tables_service(), "s3tables", &body, &body, false, false, b"secret").await,
+        (false, false)
+    );
 }
 
 #[tokio::test]
@@ -420,6 +477,79 @@ async fn n_s3vectors_unknown_key_does_not_read_body_and_returns_invalid_access_k
 async fn n_s3vectors_store_fault_does_not_read_body() {
     let headers = vectors_head("s3vectors", b"{}", false, ("POST", "/PutVectors", ""));
     let floor = OperationFloor::builtin("example:PutVectors", vectors_service()).require_sigv4_under_every_policy();
+    let admitted = SecurityFloor::new()
+        .admit(WireView::new(&headers, RawQuery::new("")), &floor, RequestNow::from_unix_seconds(NOW))
+        .expect("the header signature is structurally valid");
+    let Admission::Sealed(sealed) = admitted else { panic!("a header signature is sealed") };
+    let host = RawHost::from_host_header(b"s3.example.com").expect("a valid host");
+    let payload = PayloadMode::Empty;
+    let body = Body(Mutex::new(0));
+    let request = Authentication::new(&sealed, &Method::POST, "/PutVectors", &host, &payload, Some(1024)).with_sts_body_reader(
+        Some(&body),
+        "example:PutVectors",
+        &crate::ServiceConfig::new(16384),
+    );
+    let default_auth = SigV4Authenticator::new(Arc::new(FailingCredentials), RegionSet::new(["us-east-1"]).expect("non-empty"));
+    let outcome = default_auth.authenticate(&request).await.expect("uniform rejection");
+    assert!(
+        matches!(
+            outcome.verdict(),
+            rustfs_gateway_sig::Verdict::Reject(rustfs_gateway_sig::AuthError::InvalidAccessKeyId)
+        ),
+        "store fault without switch must return InvalidAccessKeyId, got {:?}",
+        outcome.verdict()
+    );
+    let unavailable_auth =
+        SigV4Authenticator::new(Arc::new(FailingCredentials), RegionSet::new(["us-east-1"]).expect("non-empty"))
+            .answer_credential_store_faults_as_unavailable();
+    assert!(unavailable_auth.authenticate(&request).await.is_err());
+    assert_eq!(
+        *body.0.lock().expect("uncontended"),
+        0,
+        "a credential store fault must never trigger a pre-auth body read"
+    );
+}
+
+/// Negative — an unknown access key on an S3 Tables request without `x-amz-content-sha256` must
+/// not trigger any body read or hashing, and must return `InvalidAccessKeyId`.
+#[tokio::test]
+async fn n_s3tables_unknown_key_does_not_read_body_and_returns_invalid_access_key() {
+    let headers = vectors_head("s3tables", b"{}", false, ("POST", "/PutVectors", ""));
+    let floor = OperationFloor::builtin("example:PutVectors", tables_service()).require_sigv4_under_every_policy();
+    let admitted = SecurityFloor::new()
+        .admit(WireView::new(&headers, RawQuery::new("")), &floor, RequestNow::from_unix_seconds(NOW))
+        .expect("the header signature is structurally valid");
+    let Admission::Sealed(sealed) = admitted else { panic!("a header signature is sealed") };
+    let host = RawHost::from_host_header(b"s3.example.com").expect("a valid host");
+    let payload = PayloadMode::Empty;
+    let body = Body(Mutex::new(0));
+    let request = Authentication::new(&sealed, &Method::POST, "/PutVectors", &host, &payload, Some(64 * 1024 * 1024))
+        .with_sts_body_reader(Some(&body), "example:PutVectors", &crate::ServiceConfig::new(64 * 1024 * 1024));
+    let authenticator =
+        SigV4Authenticator::new(Arc::new(StaticCredentials::new()), RegionSet::new(["us-east-1"]).expect("non-empty"));
+    let outcome = authenticator.authenticate(&request).await.expect("an authentication answer");
+    assert!(
+        matches!(
+            outcome.verdict(),
+            rustfs_gateway_sig::Verdict::Reject(rustfs_gateway_sig::AuthError::InvalidAccessKeyId)
+        ),
+        "unknown key must fail with InvalidAccessKeyId, got {:?}",
+        outcome.verdict()
+    );
+    assert_eq!(
+        *body.0.lock().expect("uncontended"),
+        0,
+        "an unknown access key must never trigger a pre-auth body read"
+    );
+    assert!(!request.signs_its_body());
+}
+
+/// Negative — a credential store fault on an S3 Tables request without `x-amz-content-sha256`
+/// must not trigger any body read.
+#[tokio::test]
+async fn n_s3tables_store_fault_does_not_read_body() {
+    let headers = vectors_head("s3tables", b"{}", false, ("POST", "/PutVectors", ""));
+    let floor = OperationFloor::builtin("example:PutVectors", tables_service()).require_sigv4_under_every_policy();
     let admitted = SecurityFloor::new()
         .admit(WireView::new(&headers, RawQuery::new("")), &floor, RequestNow::from_unix_seconds(NOW))
         .expect("the header signature is structurally valid");

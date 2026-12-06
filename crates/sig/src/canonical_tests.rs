@@ -294,12 +294,15 @@ fn n_respelled_only_path_with_unencoded_bytes_fallback_never_yields_raw_candidat
 }
 
 #[test]
-fn n_double_encoded_and_s3vectors_paths_never_yield_raw_fallback_even_with_unencoded_bytes() {
+fn n_double_encoded_and_non_s3_service_paths_never_yield_raw_fallback_even_with_unencoded_bytes() {
     for paths in [
         UriPathCandidates::double_encoded("/bucket/a b%7E")
             .expect("valid")
             .with_raw_fallback(RawPathFallback::WhenRespelled),
         UriPathCandidates::for_service("/bucket/a b%7E", SigService::S3Vectors)
+            .expect("valid")
+            .with_raw_fallback(RawPathFallback::WhenRespelled),
+        UriPathCandidates::for_service("/bucket/a b%7E", SigService::S3Tables)
             .expect("valid")
             .with_raw_fallback(RawPathFallback::WhenRespelled),
     ] {
