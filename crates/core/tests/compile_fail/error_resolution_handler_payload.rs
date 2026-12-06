@@ -28,5 +28,6 @@ fn main() {
         headers: Vec::new(),
         details: Vec::new(),
         context: Some(Box::new(ErrorContext::missing_bucket())),
+        preserve_partial_body_refusal: true,
     };
 }
