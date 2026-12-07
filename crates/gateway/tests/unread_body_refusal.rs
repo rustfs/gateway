@@ -36,11 +36,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use rustfs_gateway::{
-    ConnectionIntent, Handler, HandlerError, HandlerErrorContext, HandlerResult, ObservedBody, OperationSetEnd, OperationSetNode,
-    Req, RequestBodyDeadlineConfig, Resp, RunningServer, S3Service, SelfHeldHttp1Driver, dto,
+    ByteStream, ConnectionIntent, Handler, HandlerError, HandlerErrorContext, HandlerResult, ObservedBody, OperationSetEnd,
+    OperationSetNode, Req, RequestBodyDeadlineConfig, Resp, RunningServer, S3Service, SelfHeldHttp1Driver, dto,
 };
 use rustfs_gateway_server::{Server, ServerConfig, UnfinishedRequestBody};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 fn no_such_bucket() -> HandlerError {
@@ -79,15 +79,31 @@ impl Handler<StreamingPut> for RefusesUnread {
 }
 
 /// Reads the first frame of its body, then refuses and abandons the rest.
-struct AbandonsMidBody;
+struct AbandonsMidBody {
+    intentional: bool,
+}
+
+impl AbandonsMidBody {
+    async fn refusal(&self, stream: ByteStream) -> HandlerError {
+        let mut body = stream.into_body();
+        match body.frame().await {
+            Some(Ok(_)) if self.intentional => no_such_bucket().with_partial_body_refusal(),
+            Some(Ok(_)) => no_such_bucket(),
+            _ => HandlerError::internal_error("the first frame never arrived"),
+        }
+    }
+}
 
 impl Handler<StreamingPut> for AbandonsMidBody {
     async fn call(&self, request: Req<StreamingPut>) -> HandlerResult<StreamingPut> {
-        let mut body = request.into_input().body.into_body();
-        match body.frame().await {
-            Some(Ok(_)) => Err(no_such_bucket()),
-            _ => Err(HandlerError::internal_error("the first frame never arrived")),
-        }
+        Err(self.refusal(request.into_input().body).await)
+    }
+}
+
+impl Handler<dto::PutObject> for AbandonsMidBody {
+    async fn call(&self, request: Req<dto::PutObject>) -> HandlerResult<dto::PutObject> {
+        let stream = request.into_input().body.expect("PutObject carries a body");
+        Err(self.refusal(stream).await)
     }
 }
 
@@ -97,6 +113,16 @@ struct SucceedsUnread;
 impl Handler<StreamingPut> for SucceedsUnread {
     async fn call(&self, request: Req<StreamingPut>) -> HandlerResult<StreamingPut> {
         drop(request.into_input());
+        Ok(Resp::new(StreamingOutput))
+    }
+}
+
+struct SucceedsAfterFirstFrame;
+
+impl Handler<StreamingPut> for SucceedsAfterFirstFrame {
+    async fn call(&self, request: Req<StreamingPut>) -> HandlerResult<StreamingPut> {
+        let mut body = request.into_input().body.into_body();
+        assert!(matches!(body.frame().await, Some(Ok(_))));
         Ok(Resp::new(StreamingOutput))
     }
 }
@@ -145,6 +171,13 @@ fn refused_as_itself() -> Answer {
         code: Some("NoSuchBucket".to_owned()),
         intent: Some(ConnectionIntent::MayKeepAlive),
         body_owed: true,
+    }
+}
+
+fn refused_after_partial_read() -> Answer {
+    Answer {
+        intent: Some(ConnectionIntent::Close),
+        ..refused_as_itself()
     }
 }
 
@@ -216,11 +249,48 @@ async fn the_monomorphic_path_answers_a_refusal_before_the_body_as_itself() {
 async fn a_body_abandoned_after_its_first_frame_is_still_refused_for_the_body() {
     let (parts, _) = unsigned_put(Bytes::from_static(b"first-second")).into_parts();
     let (body, progress) = ObservedBody::new([Bytes::from_static(b"first-"), Bytes::from_static(b"second")]);
-    let response = streaming_service(AbandonsMidBody)
+    let response = streaming_service(AbandonsMidBody { intentional: false })
         .call(http::Request::from_parts(parts, body))
         .await;
     assert_eq!(answer_of(response).await, refused_for_the_body());
     assert_eq!(progress.bytes_read(), 6, "the handler read exactly its first frame");
+}
+
+#[tokio::test]
+async fn an_intentional_refusal_after_the_first_frame_keeps_its_error_and_closes() {
+    let (parts, _) = unsigned_put(Bytes::from_static(b"first-second")).into_parts();
+    let (body, progress) = ObservedBody::new([Bytes::from_static(b"first-"), Bytes::from_static(b"second")]);
+    let response = streaming_service(AbandonsMidBody { intentional: true })
+        .call(http::Request::from_parts(parts, body))
+        .await;
+    assert_eq!(answer_of(response).await, refused_after_partial_read());
+    assert_eq!(progress.bytes_read(), 6, "the second frame was not drained");
+}
+
+#[tokio::test]
+async fn the_monomorphic_path_retains_a_partially_read_refusal_and_the_unfinished_body() {
+    type Operations = OperationSetNode<dto::PutObject, OperationSetEnd>;
+    let backend = Arc::new(AbandonsMidBody { intentional: true });
+    let service = support::wired_at_signed_time()
+        .register::<dto::PutObject, _>(Arc::clone(&backend))
+        .build_monomorphic::<_, Operations>(backend)
+        .expect("a static PutObject assembly");
+    let (parts, _) = signed_put("/bucket/key").into_parts();
+    let (body, progress) = ObservedBody::new([Bytes::from_static(b"he"), Bytes::from_static(b"llo")]);
+    let response = service.call(http::Request::from_parts(parts, body)).await;
+    assert_eq!(answer_of(response).await, refused_after_partial_read());
+    assert_eq!(progress.bytes_read(), 2, "the second frame was not drained");
+}
+
+#[tokio::test]
+async fn a_success_over_a_partially_read_body_is_still_refused() {
+    let (parts, _) = unsigned_put(Bytes::from_static(b"first-second")).into_parts();
+    let (body, progress) = ObservedBody::new([Bytes::from_static(b"first-"), Bytes::from_static(b"second")]);
+    let response = streaming_service(SucceedsAfterFirstFrame)
+        .call(http::Request::from_parts(parts, body))
+        .await;
+    assert_eq!(answer_of(response).await, refused_for_the_body());
+    assert_eq!(progress.bytes_read(), 6, "the handler left the second frame unread");
 }
 
 /// Negative control (`c-ck-0062`) — a success over a body the handler never read is still refused:
@@ -347,7 +417,7 @@ async fn both_drivers_answer_a_refusal_before_the_body_as_itself() {
 #[tokio::test]
 async fn both_drivers_still_refuse_a_body_abandoned_mid_read() {
     for driver in [Driver::Hyper, Driver::SelfHeld] {
-        let running = serve(streaming_service(AbandonsMidBody), driver);
+        let running = serve(streaming_service(AbandonsMidBody { intentional: false }), driver);
         let (text, end) = exchange(running.local_addr, 10, tokio::time::sleep(Duration::from_millis(100))).await;
         assert!(text.starts_with("HTTP/1.1 400"), "{driver:?}, {end:?}: {text}");
         assert!(text.contains("<Code>IncompleteBody</Code>"), "{driver:?}, {end:?}: {text}");
@@ -356,6 +426,33 @@ async fn both_drivers_still_refuse_a_body_abandoned_mid_read() {
             end != ReadEnd::Timeout,
             "{driver:?}, {end:?}: the connection outlived a body in an unknown state"
         );
+        halt(running).await;
+    }
+}
+
+#[tokio::test]
+async fn both_drivers_send_an_intentional_partial_refusal_before_the_remaining_body() {
+    for driver in [Driver::Hyper, Driver::SelfHeld] {
+        let running = serve(streaming_service(AbandonsMidBody { intentional: true }), driver);
+        let mut client = BufReader::new(TcpStream::connect(running.local_addr).await.expect("the client connects"));
+        client
+            .get_mut()
+            .write_all(b"PUT / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\nfirst-")
+            .await
+            .expect("the request head and the first body frame write");
+
+        let mut status = String::new();
+        tokio::time::timeout(Duration::from_secs(3), client.read_line(&mut status))
+            .await
+            .expect("the server answers before the remaining frame arrives")
+            .expect("the status line is readable");
+        assert!(status.starts_with("HTTP/1.1 404"), "{driver:?}: {status}");
+
+        let _ = client.get_mut().write_all(b"second").await;
+        let (rest, end) = observe_response(&mut client).await;
+        assert!(rest.contains("<Code>NoSuchBucket</Code>"), "{driver:?}, {end:?}: {rest}");
+        assert!(rest.to_ascii_lowercase().contains("connection: close"), "{driver:?}, {end:?}: {rest}");
+        assert_ne!(end, ReadEnd::Timeout, "{driver:?}: the connection was not closed");
         halt(running).await;
     }
 }
