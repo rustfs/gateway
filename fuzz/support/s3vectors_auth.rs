@@ -103,46 +103,46 @@ impl<const N: usize> Handler<S3VectorsOp<N>> for StubBackend {
 }
 
 fn s3vectors_router() -> &'static Router {
+    static ACTION_OVERLAY: DialectOverlay = DialectOverlay {
+        name: "s3vectors-fuzz-action",
+        vendor: "s3vectors",
+        claims: &[],
+        operations: &[OverlayRow {
+            name: OP_NAMES[0],
+            precedence: 50,
+            selector: "Method(POST) ∧ PathLiteral(\"/PutVectors\")",
+            action: "s3vectors:PutVectors",
+            resource: ResourceShape::Service,
+            success_status: 200,
+            anonymous: false,
+            evidence: EVIDENCE,
+        }],
+    };
+    static TAG_SELECTOR: OnceLock<String> = OnceLock::new();
+    static TAG_OPERATIONS: OnceLock<[OverlayRow; 1]> = OnceLock::new();
+    static TAG_OVERLAY: OnceLock<DialectOverlay> = OnceLock::new();
     static ROUTER: OnceLock<Router> = OnceLock::new();
     ROUTER.get_or_init(|| {
-        let action_overlay: &'static DialectOverlay = Box::leak(Box::new(DialectOverlay {
-            name: "s3vectors-fuzz-action",
-            vendor: "s3vectors",
-            claims: &[],
-            operations: Box::leak(
-                vec![OverlayRow {
-                    name: OP_NAMES[0],
-                    precedence: 50,
-                    selector: "Method(POST) ∧ PathLiteral(\"/PutVectors\")",
-                    action: "s3vectors:PutVectors",
-                    resource: ResourceShape::Service,
-                    success_status: 200,
-                    anonymous: false,
-                    evidence: EVIDENCE,
-                }]
-                .into_boxed_slice(),
-            ),
-        }));
-        let tag_selector: &'static str = Box::leak(rustfs_gateway_core::dialect::render_claimed_rows(TAG_ROWS).into_boxed_str());
-        let tags_overlay: &'static DialectOverlay = Box::leak(Box::new(DialectOverlay {
+        let tag_selector = TAG_SELECTOR.get_or_init(|| rustfs_gateway_core::dialect::render_claimed_rows(TAG_ROWS));
+        let tag_operations = TAG_OPERATIONS.get_or_init(|| {
+            [OverlayRow {
+                name: OP_NAMES[1],
+                precedence: 50,
+                selector: tag_selector,
+                action: "s3vectors:PutVectors",
+                resource: ResourceShape::Service,
+                success_status: 200,
+                anonymous: false,
+                evidence: EVIDENCE,
+            }]
+        });
+        let tags_overlay = TAG_OVERLAY.get_or_init(|| DialectOverlay {
             name: "s3vectors-fuzz-tags",
             vendor: "s3vectors",
             claims: &[TAG_CLAIM],
-            operations: Box::leak(
-                vec![OverlayRow {
-                    name: OP_NAMES[1],
-                    precedence: 50,
-                    selector: tag_selector,
-                    action: "s3vectors:PutVectors",
-                    resource: ResourceShape::Service,
-                    success_status: 200,
-                    anonymous: false,
-                    evidence: EVIDENCE,
-                }]
-                .into_boxed_slice(),
-            ),
-        }));
-        let action_dialect = Dialect::assemble_for_service(action_overlay, SigService::S3Vectors)
+            operations: tag_operations,
+        });
+        let action_dialect = Dialect::assemble_for_service(&ACTION_OVERLAY, SigService::S3Vectors)
             .declare::<S3VectorsOp<0>>(DialectRoute {
                 precedence: 50,
                 selector: ACTION_PREDICATES,
