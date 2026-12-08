@@ -250,7 +250,8 @@ pub(super) fn generate(root: &Path, text: &str, installed: bool) -> Result<BTree
         routes,
         extension_routes: vec![],
     };
-    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, STAYS, FORMS, &[])?;
+    let stays = [STAYS, rulings::NATIVE_REPLICA_REPAIR_STAYS].concat();
+    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, &stays, FORMS, &[])?;
     retain(&mut native.declared, &rulings::native_retained())?;
     // Keep the public combined tables backed by their independent v1 inventory.
     super::unique_operations(&native.declared, &legacy.extensions)?;
