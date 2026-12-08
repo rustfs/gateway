@@ -142,7 +142,7 @@ impl AdminOperation for PutV4BucketsByBucketLifecycleHourly {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 457,
+    precedence: 459,
     selector: "PathTemplate(\"/rustfs/admin/v4/buckets/{+bucket}/lifecycle/hourly\") ∧ Method(PUT) ∨ PathTemplate(\"/minio/admin/v4/buckets/{+bucket}/lifecycle/hourly\") ∧ Method(PUT) ⇒ BucketParam(\"bucket\")",
     action: "s3:PutLifecycleConfiguration",
     resource: ResourceShape::Bucket,
