@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 419 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 426 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        420
+        426
     );
 
     let status = native::ROUTES
@@ -562,4 +562,58 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
             .any(|claimed| claimed.name() == "rustfs:GetV3VersionCheck"),
         "rustfs:GetV3VersionCheck not claimed in native dialect"
     );
+}
+
+/// Replica repair keeps the evidence and version-specific authorization in RustFS.
+#[test]
+fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let routes = [
+        (
+            "GET",
+            "/rustfs/admin/v3/replication/legacy-metadata",
+            "admin:ReplicationDiff",
+            None,
+            BodyKind::NotRead,
+            &[][..],
+        ),
+        (
+            "POST",
+            "/rustfs/admin/v3/replication/legacy-metadata",
+            "admin:RepairReplicationMetadata",
+            None,
+            BodyKind::Buffered,
+            &["signed-repair-evidence"][..],
+        ),
+    ];
+    for (method, path, action, ruling, body, retained) in routes {
+        let row = native::ROUTES
+            .iter()
+            .find(|record| record.method == method && record.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        let alias = path.replacen("/rustfs/", "/minio/", 1);
+        assert_eq!(row.alias, Some(alias.as_str()));
+        assert_eq!((row.action, row.ruled), (action, ruling));
+        assert_eq!(row.request_body, body);
+        assert_eq!(row.retained, retained);
+        assert!(!row.anonymous);
+        assert!(!row.caller_secret);
+        assert!(dialect.claimed_operations().iter().any(|op| op.name() == row.operation));
+    }
+    for (path, operation) in [
+        (
+            "/rustfs/admin/v3/replication/replica-tags/{bucket}",
+            "rustfs:PostV3ReplicationReplicaTagsByBucket",
+        ),
+        (
+            "/rustfs/admin/v3/replication/replica-metadata/{bucket}",
+            "rustfs:PostV3ReplicationReplicaMetadataByBucket",
+        ),
+    ] {
+        assert!(native::STAYING.iter().any(|row| row.method == "POST" && row.path == path));
+        assert!(native::ROUTES.iter().all(|row| row.path != path));
+        assert!(dialect.claimed_operations().iter().all(|op| op.name() != operation));
+    }
 }

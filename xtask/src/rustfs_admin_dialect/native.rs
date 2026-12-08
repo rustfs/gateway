@@ -74,7 +74,7 @@ pub(super) fn group_order(inventory: &Inventory, group: &str) -> Option<u8> {
     match (inventory.native, group) {
         (true, "version_check") => Some(2),
         (true, "account_permissions") => Some(4),
-        (true, "etag_handler") => Some(5),
+        (true, "etag_handler" | "hourly_lifecycle") => Some(5),
         _ => None,
     }
 }
@@ -250,7 +250,8 @@ pub(super) fn generate(root: &Path, text: &str, installed: bool) -> Result<BTree
         routes,
         extension_routes: vec![],
     };
-    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, STAYS, FORMS, &[])?;
+    let stays = [STAYS, rulings::NATIVE_REPLICA_REPAIR_STAYS].concat();
+    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, &stays, FORMS, &[])?;
     retain(&mut native.declared, &rulings::native_retained())?;
     // Keep the public combined tables backed by their independent v1 inventory.
     super::unique_operations(&native.declared, &legacy.extensions)?;

@@ -400,6 +400,46 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
+const REPLICA_TAG_REPAIR: &str = "/rustfs/admin/v3/replication/replica-tags/{bucket}";
+const AUDITED_REPLICA_REPAIR: &str = "/rustfs/admin/v3/replication/replica-metadata/{bucket}";
+
+const HOURLY_LIFECYCLE: &[Ruling] = &[
+    ruling(
+        "GET",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:GetLifecycleConfiguration")],
+    ),
+    ruling(
+        "PUT",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:PutLifecycleConfiguration")],
+    ),
+];
+
+/// The signed control-plane handlers own the object and version encoded in the body.
+pub(super) const NATIVE_REPLICA_REPAIR_STAYS: &[(&str, &str, &str)] = &[
+    (
+        "POST",
+        REPLICA_TAG_REPAIR,
+        "RustFS checks signed evidence and s3:ReplicateTags for the exact object version in the body. The control-plane handler owns that authorization.",
+    ),
+    (
+        "POST",
+        AUDITED_REPLICA_REPAIR,
+        "RustFS verifies signed evidence and authorizes the exact version with admin:RepairReplicationMetadata and the S3 action selected by the repair kind. The control-plane handler owns those checks.",
+    ),
+];
+
+const NATIVE_REPLICA_REPAIR_CHECKS: &[Retained] = &[Retained {
+    method: "POST",
+    path: "/rustfs/admin/v3/replication/legacy-metadata",
+    checks: &["signed-repair-evidence"],
+    hand_on_body: true,
+    note: "RustFS authorizes the named source object before reading repair evidence and checks the signed digest and exact version when evidence is supplied.",
+}];
+
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
     let mut rulings = RULINGS.to_vec();
@@ -413,12 +453,13 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
     }
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(POOLS_MAINTENANCE_STATUS);
+    rulings.extend_from_slice(HOURLY_LIFECYCLE);
     rulings
 }
 
 /// Checks enforced by the handlers in the native inventory.
 pub(super) fn native_retained() -> Vec<Retained> {
-    [RETAINED, NATIVE_MUTATIONS].concat()
+    [RETAINED, NATIVE_MUTATIONS, NATIVE_REPLICA_REPAIR_CHECKS].concat()
 }
 
 /// The rulings for the migrated groups' custom-auth routes, in the inventory's order within each
