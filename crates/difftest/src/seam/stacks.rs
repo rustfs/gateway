@@ -187,7 +187,6 @@ impl GatewaySeam {
             // answers this diff replaces by design; `tests/seam.rs` holds this chain to the preset
             // (rustfs/backlog#2751).
             .accept_all_checksum_omissions()
-            .clamp_oversized_max_keys()
             .accept_minio_body_literals()
             .refuse_unsigned_amz_headers_before_routing()
             .leave_anonymous_streaming_payloads_undecoded()
