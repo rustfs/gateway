@@ -112,6 +112,42 @@ class MetadataListingRoutes(unittest.TestCase):
 
 
 class NativeMetadataTests(unittest.TestCase):
+    def test_replica_repair_requires_each_exact_route_floor(self):
+        specs = {
+            "get_v3_replication_legacy_metadata": ("Get", ("admin:ReplicationDiff",), "Service", False),
+            "post_v3_replication_legacy_metadata": ("Repair", ("admin:RepairReplicationMetadata",), "Service", False),
+            "post_v3_replication_replica_metadata_by_bucket": ("Metadata", ("admin:RepairReplicationMetadata",), "Bucket", False),
+            "post_v3_replication_replica_tags_by_bucket": ("Tags", ("s3:ReplicateTags",), "Bucket", False),
+        }
+        arms = " ".join(
+            f'ops::{module}::NAME => Some(("{actions[0]}", ResourceShape::{shape})),'
+            for module, (_, actions, shape, _) in specs.items()
+        )
+        permission = " ".join(f"""
+            let replica_repair = match request.operation {{ {arms} _ => None, }};
+            if let Some((action, shape)) = replica_repair {{
+                if request.action != action || request.resource != shape
+                    || (shape == ResourceShape::Bucket && request.bucket.is_none()) || request.subject.is_some() {{
+                    return Err(s3_error!(AccessDenied, "wrong replica repair requirement"));
+                }}
+                return Ok(Permission::ReplicaRepair);
+            }}
+            tail
+        """.split())
+        self.assertEqual(metadata.native_replica_repair_permissions(permission, specs, inventory.fail), ("tail", set(specs)))
+        for replacement in (
+            permission.replace("request.bucket.is_none()", "false"),
+            permission.replace('"s3:ReplicateTags"', '"s3:PutObjectTagging"'),
+            permission.replace("ResourceShape::Bucket", "ResourceShape::Service", 1),
+            permission.replace("return Ok(Permission::ReplicaRepair);", "return Ok(Permission::Caller);"),
+        ):
+            with self.assertRaisesRegex(inventory.InventoryError, "replica repair"):
+                metadata.native_replica_repair_permissions(replacement, specs, inventory.fail)
+        partial = dict(specs)
+        del partial["post_v3_replication_replica_tags_by_bucket"]
+        with self.assertRaisesRegex(inventory.InventoryError, "replica repair"):
+            metadata.native_replica_repair_permissions(permission, partial, inventory.fail)
+
     def test_published_tables_trace_executed_steps_to_their_typed_overlay(self):
         path = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/extensions.rs"
         source = inventory.strip_comments(path.read_text(encoding="utf-8"))
