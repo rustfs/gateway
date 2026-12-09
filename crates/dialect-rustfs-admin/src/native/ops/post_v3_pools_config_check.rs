@@ -122,7 +122,7 @@ impl AdminOperation for PostV3PoolsConfigCheck {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 364,
+    precedence: 363,
     selector: "PathTemplate(\"/rustfs/admin/v3/pools/config/check\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/pools/config/check\") ∧ Method(POST)",
     action: "admin:Decommission",
     resource: ResourceShape::Service,

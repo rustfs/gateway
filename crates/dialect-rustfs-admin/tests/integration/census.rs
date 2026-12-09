@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 426 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 424 routes in the main inventory accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        426
+        424
     );
 
     let status = native::ROUTES
@@ -567,9 +567,22 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
 /// Replica repair keeps the evidence and version-specific authorization in RustFS.
 #[test]
 fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
-    use rustfs_gateway_dialect_rustfs_admin::native;
+    use rustfs_gateway_core::codec::OperationCodec;
+    use rustfs_gateway_dialect_rustfs_admin::native::{self, ops};
 
     let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = super::resolver(Some(&dialect));
+    assert_eq!(
+        ops::get_v3_replication_legacy_metadata::GetV3ReplicationLegacyMetadata::REQUEST_BODY,
+        RequestBodyMode::None
+    );
+    for mode in [
+        ops::post_v3_replication_legacy_metadata::PostV3ReplicationLegacyMetadata::REQUEST_BODY,
+        ops::post_v3_replication_replica_metadata_by_bucket::PostV3ReplicationReplicaMetadataByBucket::REQUEST_BODY,
+        ops::post_v3_replication_replica_tags_by_bucket::PostV3ReplicationReplicaTagsByBucket::REQUEST_BODY,
+    ] {
+        assert_eq!(mode, RequestBodyMode::Streaming, "signed evidence must reach the host unread");
+    }
     let routes = [
         (
             "GET",
@@ -587,6 +600,22 @@ fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
             BodyKind::Buffered,
             &["signed-repair-evidence"][..],
         ),
+        (
+            "POST",
+            "/rustfs/admin/v3/replication/replica-tags/{bucket}",
+            "s3:ReplicateTags",
+            Some("S3Action"),
+            BodyKind::Buffered,
+            &["signed-repair-evidence", "replica-version-policy"][..],
+        ),
+        (
+            "POST",
+            "/rustfs/admin/v3/replication/replica-metadata/{bucket}",
+            "admin:RepairReplicationMetadata",
+            Some("MultipleActions"),
+            BodyKind::Buffered,
+            &["signed-repair-evidence", "replica-version-policy"][..],
+        ),
     ];
     for (method, path, action, ruling, body, retained) in routes {
         let row = native::ROUTES
@@ -600,20 +629,14 @@ fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
         assert_eq!(row.retained, retained);
         assert!(!row.anonymous);
         assert!(!row.caller_secret);
-        assert!(dialect.claimed_operations().iter().any(|op| op.name() == row.operation));
-    }
-    for (path, operation) in [
-        (
-            "/rustfs/admin/v3/replication/replica-tags/{bucket}",
-            "rustfs:PostV3ReplicationReplicaTagsByBucket",
-        ),
-        (
-            "/rustfs/admin/v3/replication/replica-metadata/{bucket}",
-            "rustfs:PostV3ReplicationReplicaMetadataByBucket",
-        ),
-    ] {
-        assert!(native::STAYING.iter().any(|row| row.method == "POST" && row.path == path));
-        assert!(native::ROUTES.iter().all(|row| row.path != path));
-        assert!(dialect.claimed_operations().iter().all(|op| op.name() != operation));
+        assert_eq!(row.bucket, ruling.map(|_| BucketParam::Path("bucket")));
+        for spelling in [path, &alias] {
+            let target = spelling.replace("{bucket}", "destination");
+            assert_eq!(resolve(method, &target), Some(row.operation));
+            if ruling.is_some() {
+                assert_ne!(resolve("GET", &target), Some(row.operation));
+                assert_ne!(resolve(method, &target.replace("/destination", "")), Some(row.operation));
+            }
+        }
     }
 }

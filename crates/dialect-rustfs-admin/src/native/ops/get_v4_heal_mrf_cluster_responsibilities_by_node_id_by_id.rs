@@ -132,7 +132,7 @@ impl AdminOperation for GetV4HealMrfClusterResponsibilitiesByNodeIdById {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 270,
+    precedence: 269,
     selector: "PathTemplate(\"/rustfs/admin/v4/heal/mrf/cluster/responsibilities/{+node_id}/{+id}\") ∧ Method(GET) ∨ PathTemplate(\"/minio/admin/v4/heal/mrf/cluster/responsibilities/{+node_id}/{+id}\") ∧ Method(GET)",
     action: "admin:Heal",
     resource: ResourceShape::Service,

@@ -39,7 +39,6 @@ pub mod get_v3_pools_maintenance_status;
 pub mod get_v3_replication_legacy_metadata;
 pub mod get_v3_site_replication_remove_v2_capabilities;
 pub mod get_v3_version_check;
-pub mod get_v4_buckets_by_bucket_lifecycle_hourly;
 pub mod get_v4_heal_mrf_cluster;
 pub mod get_v4_heal_mrf_cluster_responsibilities;
 pub mod get_v4_heal_mrf_cluster_responsibilities_by_node_id_by_id;
@@ -54,6 +53,8 @@ pub mod post_v3_pools_maintenance_exit;
 pub mod post_v3_pools_preflight;
 pub mod post_v3_pools_reload;
 pub mod post_v3_replication_legacy_metadata;
+pub mod post_v3_replication_replica_metadata_by_bucket;
+pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
@@ -69,7 +70,6 @@ pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
 pub mod put_v3_bucket_etag_by_bucket;
 pub mod put_v3_site_replication_peer_remove_v2;
 pub mod put_v3_site_replication_remove_v2;
-pub mod put_v4_buckets_by_bucket_lifecycle_hourly;
 pub(super) static EVIDENCE: &[&[&str]] = &[
     &[
         "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/table_catalog/config.rs",
@@ -475,13 +475,6 @@ pub(super) static EVIDENCE: &[&[&str]] = &[
         record::ISSUE,
     ],
     &[
-        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/hourly_lifecycle.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
         "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/cluster_snapshot.rs",
         record::ISSUE,
     ],
@@ -550,6 +543,13 @@ pub(super) static EVIDENCE: &[&[&str]] = &[
     ],
     &[
         "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/bucket_recovery.rs",
+        record::ADR_0027,
+        record::ADR_0030,
+        record::ISSUE,
+    ],
+    &[
+        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/replication/metadata_repair.rs",
+        record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

@@ -403,42 +403,41 @@ const NATIVE_MUTATIONS: &[Retained] = &[
 const REPLICA_TAG_REPAIR: &str = "/rustfs/admin/v3/replication/replica-tags/{bucket}";
 const AUDITED_REPLICA_REPAIR: &str = "/rustfs/admin/v3/replication/replica-metadata/{bucket}";
 
-const HOURLY_LIFECYCLE: &[Ruling] = &[
-    ruling(
-        "GET",
-        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
-        "S3Action",
-        &[one("s3:GetLifecycleConfiguration")],
-    ),
-    ruling(
-        "PUT",
-        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
-        "S3Action",
-        &[one("s3:PutLifecycleConfiguration")],
-    ),
-];
+const LEGACY_REPLICA_REPAIR: &str = "/rustfs/admin/v3/replication/legacy-metadata";
 
-/// The signed control-plane handlers own the object and version encoded in the body.
-pub(super) const NATIVE_REPLICA_REPAIR_STAYS: &[(&str, &str, &str)] = &[
-    (
-        "POST",
-        REPLICA_TAG_REPAIR,
-        "RustFS checks signed evidence and s3:ReplicateTags for the exact object version in the body. The control-plane handler owns that authorization.",
-    ),
-    (
+const NATIVE_REPLICA_REPAIR_RULES: &[Ruling] = &[
+    ruling("POST", REPLICA_TAG_REPAIR, "S3Action", &[one("s3:ReplicateTags")]),
+    ruling(
         "POST",
         AUDITED_REPLICA_REPAIR,
-        "RustFS verifies signed evidence and authorizes the exact version with admin:RepairReplicationMetadata and the S3 action selected by the repair kind. The control-plane handler owns those checks.",
+        "MultipleActions",
+        &[one("admin:RepairReplicationMetadata")],
     ),
 ];
 
-const NATIVE_REPLICA_REPAIR_CHECKS: &[Retained] = &[Retained {
-    method: "POST",
-    path: "/rustfs/admin/v3/replication/legacy-metadata",
-    checks: &["signed-repair-evidence"],
-    hand_on_body: true,
-    note: "RustFS authorizes the named source object before reading repair evidence and checks the signed digest and exact version when evidence is supplied.",
-}];
+const NATIVE_REPLICA_REPAIR_CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: LEGACY_REPLICA_REPAIR,
+        checks: &["signed-repair-evidence"],
+        hand_on_body: true,
+        note: "RustFS authorizes the named source object and verifies any supplied evidence against the exact source version.",
+    },
+    Retained {
+        method: "POST",
+        path: REPLICA_TAG_REPAIR,
+        checks: &["signed-repair-evidence", "replica-version-policy"],
+        hand_on_body: true,
+        note: "RustFS verifies signed evidence and authorizes s3:ReplicateTags on the exact destination object and version.",
+    },
+    Retained {
+        method: "POST",
+        path: AUDITED_REPLICA_REPAIR,
+        checks: &["signed-repair-evidence", "replica-version-policy"],
+        hand_on_body: true,
+        note: "RustFS verifies signed evidence and authorizes the exact destination object and version with the admin action and the S3 action required by the repair kind.",
+    },
+];
 
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
@@ -453,7 +452,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
     }
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(POOLS_MAINTENANCE_STATUS);
-    rulings.extend_from_slice(HOURLY_LIFECYCLE);
+    rulings.extend_from_slice(NATIVE_REPLICA_REPAIR_RULES);
     rulings
 }
 

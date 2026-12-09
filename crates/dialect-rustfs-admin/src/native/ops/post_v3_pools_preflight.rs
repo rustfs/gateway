@@ -122,7 +122,7 @@ impl AdminOperation for PostV3PoolsPreflight {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 368,
+    precedence: 367,
     selector: "PathTemplate(\"/rustfs/admin/v3/pools/preflight\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/pools/preflight\") ∧ Method(POST)",
     action: "admin:Decommission",
     resource: ResourceShape::Service,
