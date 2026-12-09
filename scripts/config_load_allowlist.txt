@@ -31,7 +31,7 @@ crates/gateway/src/ext/authz_audit.rs | mod tests / fn n_a_sink_sees_all_three_s
 crates/gateway/src/ext/cors.rs | impl CorsSource for Arc<T> / fn load | (**self).load(bucket)
 crates/gateway/src/ext/cors.rs | impl CachedCorsSource / fn get | let outcome = flight.load.await;
 crates/gateway/src/ext/cors.rs | impl CachedCorsSource / fn lookup | load: flight.load.clone(),
-crates/gateway/src/ext/cors.rs | fn load_before_deadline | let mut future = std::pin::pin!(crate::panic_boundary::catch_boxed_future(|| inner.load(bucket)));
+crates/gateway/src/ext/cors.rs | fn load_before_deadline | let future = std::pin::pin!(crate::panic_boundary::catch_boxed_future(|| inner.load(bucket)));
 crates/gateway/src/ext/cors.rs | mod tests / impl Counting / fn reads | self.reads.load(Ordering::SeqCst)
 crates/gateway/src/ext/cors.rs | mod tests / fn n_a_failing_source_does_not_become_a_per_request_read | assert_eq!(source.0.load(Ordering::SeqCst), 1);
 crates/gateway/src/ext/cors.rs | mod tests / fn n_a_never_resolving_source_is_cut_off_and_negative_cached | assert_eq!(source.0.load(Ordering::SeqCst), 1, "a timed-out source was retried");
@@ -41,6 +41,7 @@ crates/gateway/src/ext/cors.rs | mod tests / fn n_cancelling_the_last_waiter_all
 crates/gateway/src/ext/cors.rs | mod tests / fn n_cancelling_one_waiter_keeps_the_shared_flight | assert_eq!(source.0.load(Ordering::SeqCst), 1, "one cancellation discarded a live flight");
 crates/gateway/src/ext/cors.rs | mod tests | /// Negative — panicking `CorsSource::load` (sync or async) must not poison `Shared` waiters.
 crates/gateway/src/ext/cors.rs | mod tests / fn n_panicking_cors_source_does_not_poison_shared_concurrent_waiters / impl CorsSource for Panicking / fn load | match self.mode.load(Ordering::SeqCst) {
+crates/gateway/src/ext/credential_guard.rs | impl GuardedCredentialProvider / fn is_fresh_negative | if !self.has_negative_entries.load(Ordering::Acquire) {
 crates/gateway/src/ext/credential_guard.rs | impl GuardedCredentialProvider / fn metrics | backend_errors: self.metrics.backend_errors.load(Ordering::Relaxed),
 crates/gateway/src/ext/credential_guard.rs | impl GuardedCredentialProvider / fn metrics | timeouts: self.metrics.timeouts.load(Ordering::Relaxed),
 crates/gateway/src/ext/credential_guard.rs | impl GuardedCredentialProvider / fn metrics | panics: self.metrics.panics.load(Ordering::Relaxed),
