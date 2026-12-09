@@ -122,14 +122,14 @@ impl AdminOperation for PostV3PoolsMaintenanceExit {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 367,
+    precedence: 368,
     selector: "PathTemplate(\"/rustfs/admin/v3/pools/maintenance/exit\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/pools/maintenance/exit\") ∧ Method(POST)",
     action: "admin:Decommission",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/pools.rs",
+        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/admin/handlers/pools.rs",
         record::ISSUE,
     ],
 };

@@ -116,6 +116,15 @@ def read_with(call):
 
 
 class VariantTests(unittest.TestCase):
+    def test_pool_json_helpers_are_buffered_without_secret_handoff(self):
+        for helper in ("parse_optional_json_body", "parse_required_json_body"):
+            with self.subTest(helper=helper):
+                self.assertEqual(
+                    inventory.body_facts(f'{helper}(&mut req, "maintenance").await?', set()),
+                    ("none", "buffered", "buffered"),
+                )
+        self.assertEqual(inventory.body_facts("return ready();", set()), ("none", "not-read", "buffered"))
+
     def test_loop_records_each_constructor_binding(self):
         sites = inventory.insert_sites(Source())
         self.assertEqual(

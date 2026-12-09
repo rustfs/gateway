@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read RustFS's metadata listing selector, and refuse every shape the reader cannot vouch for."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -151,6 +152,126 @@ class NativeHourlyPermissionTests(unittest.TestCase):
         wrong_dialect[get_module] = ("GetHourly", ("s3:ListBucket",), "Bucket", False)
         with self.assertRaisesRegex(inventory.InventoryError, "hourly lifecycle"):
             metadata.native_hourly_permissions(source, wrong_dialect, inventory.fail)
+
+
+class NativeStorageUnitsPermissionTests(unittest.TestCase):
+    def test_requires_both_operations_with_exact_dialect_actions(self):
+        units = metadata.storage_units
+        get = ("GetV3StorageUnits", ("rustfs:ReadStorageUnits",), "Service", True)
+        put = ("PutV3StorageUnits", ("admin:ConfigUpdate",), "Service", False)
+        actions = {"ConfigUpdateAdminAction": "admin:ConfigUpdate"}
+        self.assertFalse(units.enabled([], inventory.fail))
+        self.assertTrue(units.enabled(units.OPS, inventory.fail))
+        units.dialect_contract({units.READ: get, units.WRITE: put}, actions, inventory.fail)
+        for module in units.OPS:
+            with self.subTest(module=module), self.assertRaisesRegex(inventory.InventoryError, "requires both"):
+                units.enabled([module], inventory.fail)
+        for wrong in (("admin:ServerInfo",), ("admin:ConfigUpdate", "admin:ServerInfo")):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(inventory.InventoryError, "route requirements"):
+                units.dialect_contract({units.READ: get, units.WRITE: (put[0], wrong, "Service", False)},
+                                       actions, inventory.fail)
+        with self.assertRaisesRegex(inventory.InventoryError, "requires ConfigUpdate"):
+            units.dialect_contract({units.READ: get, units.WRITE: put},
+                                   {"ConfigUpdateAdminAction": "admin:ServerInfo"}, inventory.fail)
+
+    def test_scope_branch_rejects_ambient_authorization_and_fallthrough(self):
+        pattern = re.compile(metadata.storage_units.auth_branch())
+        source = """
+            if request.operation == ops::get_v3_storage_units::NAME || request.operation == ops::put_v3_storage_units::NAME {
+                let permission = permission(request)?;
+                let transport = context.server_extensions();
+                let mut extensions = Extensions::new();
+                extensions.insert(Arc::clone(server_ctx));
+                if let Some(peer) = transport.get::<Option<RemoteAddr>>() {
+                    extensions.insert(*peer);
+                }
+                if let Some(client) = transport.get::<ClientInfo>() {
+                    extensions.insert(client.clone());
+                }
+                let envelope = RequestEnvelope::from_parts(
+                    RequestHead {
+                        method: head.method.clone(),
+                        uri: head.uri.clone(),
+                        headers,
+                        credentials: Some(credentials),
+                        region: None,
+                        service: Some("s3".to_owned()),
+                    },
+                    extensions,
+                );
+                match permission {
+                    Permission::StorageUnitsRead => {
+                        authenticate_envelope_credentials_with_context(
+                            envelope
+                                .credentials()
+                                .ok_or_else(|| s3_error!(AccessDenied, "authentication required"))?,
+                            &envelope,
+                        )
+                        .await?;
+                    }
+                    Permission::Admin { action, bucket: None } => {
+                        authorize_admin_envelope_with_context_and_scope(
+                            &envelope,
+                            vec![action],
+                            AdminResourceScope::bucket_object("", ""),
+                        )
+                        .await?;
+                    }
+                    _ => return Err(s3_error!(InternalError, "unexpected storage units authorization")),
+                }
+                return Ok(());
+            }
+        """.strip()
+        self.assertIsNotNone(pattern.fullmatch(source))
+        for before, after in [
+            ("Arc::clone(server_ctx)", "ServerContextSlot::new()"),
+            ("authorize_admin_envelope_with_context_and_scope", "authorize_admin_envelope_with_scope"),
+            ("authenticate_envelope_credentials_with_context", "authenticate_envelope_credentials"),
+            ("== ops::put_v3_storage_units::NAME", "!= ops::put_v3_storage_units::NAME"),
+            ("return Ok(());", ""),
+        ]:
+            with self.subTest(before=before):
+                self.assertIn(before, source)
+                self.assertIsNone(pattern.fullmatch(source.replace(before, after, 1)))
+
+    def test_requires_caller_bound_read_and_service_write_without_a_client_resource(self):
+        units = metadata.storage_units
+        read = """
+            if request.operation == ops::get_v3_storage_units::NAME {
+                if request.action == ops::get_v3_storage_units::AUTH.action
+                    && request.resource == ResourceShape::Service && matches!(request.subject, Some(Subject::Caller))
+                    && request.bucket.is_none() && request.key.is_none() && request.version_id.is_none()
+                    && request.route_bucket.is_none() && request.route_key.is_none() && request.copy_source_identity.is_none()
+                { return Ok(Permission::StorageUnitsRead); }
+                return Err(s3_error!(AccessDenied, "unexpected storage units read authorization requirement"));
+            }
+        """
+        write = """
+            if request.operation == ops::put_v3_storage_units::NAME {
+                if request.action == ops::put_v3_storage_units::AUTH.action
+                    && request.resource == ResourceShape::Service && request.subject.is_none()
+                    && request.bucket.is_none() && request.key.is_none() && request.version_id.is_none()
+                    && request.route_bucket.is_none() && request.route_key.is_none() && request.copy_source_identity.is_none()
+                {
+                    return Ok(Permission::Admin {
+                        action: Action::AdminAction(AdminAction::ConfigUpdateAdminAction), bucket: None,
+                    });
+                }
+                return Err(s3_error!(AccessDenied, "unexpected storage units update authorization requirement"));
+            }
+        """
+        self.assertEqual(units.permissions_prefix((read + write + "tail").strip(), inventory.fail), "tail")
+        for before, after in [
+            ("matches!(request.subject, Some(Subject::Caller))", "request.subject.is_some()"),
+            ("request.subject.is_none()", "request.subject.is_some()"),
+            *((f"request.{field}.is_none()", "true")
+              for field in ("bucket", "key", "version_id", "route_bucket", "route_key", "copy_source_identity")),
+            ("ConfigUpdateAdminAction", "ServerInfoAdminAction"),
+            ("AccessDenied", "InternalError"),
+        ]:
+            candidate = (read + write).strip().replace(before, after, 1)
+            with self.subTest(before=before), self.assertRaisesRegex(inventory.InventoryError, "unsupported storage units"):
+                units.permissions_prefix(candidate, inventory.fail)
 
 
 class NativeMetadataTests(unittest.TestCase):

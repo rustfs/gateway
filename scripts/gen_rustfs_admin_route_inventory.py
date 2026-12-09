@@ -53,6 +53,8 @@ BUFFERED_READS = (
     "read_compatible_admin_body",
     "read_body(",
     "read_json_body",
+    "parse_optional_json_body",
+    "parse_required_json_body",
     "read_plain_admin_body",
 )
 STREAMED_READS = ("drain_client_devnull", "drain_site_replication_devnull")
