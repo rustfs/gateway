@@ -293,6 +293,52 @@ def native_hourly_permissions(permissions, op_specs, fail):
     return permissions[len(prefix):].lstrip(), set(operations)
 
 
+def native_replica_repair_permissions(permissions, op_specs, fail):
+    operations = {
+        "get_v3_replication_legacy_metadata": ("admin:ReplicationDiff", "Service"),
+        "post_v3_replication_legacy_metadata": ("admin:RepairReplicationMetadata", "Service"),
+        "post_v3_replication_replica_metadata_by_bucket": ("admin:RepairReplicationMetadata", "Bucket"),
+        "post_v3_replication_replica_tags_by_bucket": ("s3:ReplicateTags", "Bucket"),
+    }
+    if not operations.keys() & op_specs.keys():
+        return permissions, set()
+
+    for module, (action, shape) in operations.items():
+        spec = op_specs.get(module)
+        if spec is None or spec[1:] != ((action,), shape, False):
+            fail(f"native authority: replica repair operation {module} must declare {action} on {shape}")
+
+    permission = re.match(
+        r'let replica_repair = match request\.operation \{ (.*?) _ => None,? \}; '
+        r'if let Some\(\(action, shape\)\) = replica_repair \{ '
+        r'if request\.action != action \|\| request\.resource != shape '
+        r'\|\| \(shape == ResourceShape::Bucket && request\.bucket\.is_none\(\)\) '
+        r'\|\| request\.subject\.is_some\(\) \{ '
+        r'return Err\(s3_error!\(AccessDenied, "[^"]+"\)\); \} '
+        r'return Ok\(Permission::ReplicaRepair\); \}\s*',
+        permissions,
+    )
+    if not permission:
+        fail("native authority: missing or unsupported replica repair permission check")
+    arms = permission[1]
+    arm = re.compile(
+        r'ops::([a-z0-9_]+)::NAME => '
+        r'(?:\{ Some\(\("([\w:-]+)", ResourceShape::(\w+)\)\) \},?'
+        r'|Some\(\("([\w:-]+)", ResourceShape::(\w+)\)\),?)\s*'
+    )
+    declared = {}
+    cursor = 0
+    while cursor < len(arms):
+        parsed = arm.match(arms, cursor)
+        if not parsed or parsed[1] in declared:
+            fail("native authority: unreadable or duplicate replica repair permission arm")
+        declared[parsed[1]] = (parsed[2] or parsed[4], parsed[3] or parsed[5])
+        cursor = parsed.end()
+    if declared != operations:
+        fail("native authority: replica repair requirements disagree with the declared operations")
+    return permissions[permission.end():], set(operations)
+
+
 def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, admin_actions, strip, close, split, fail):
     """Verify mounted native claimed control-plane routes and their pre-body IAM authority."""
     if split(top_block(routes_src, r"\buse super::\{", "native_routes host imports", close, fail)) != ["Host", "NAME", "ROUTER"]:
@@ -461,6 +507,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         covered.add("post_v4_account_permissions")
     perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
     covered.update(hourly_covered)
+    perm_fn, replica_covered = native_replica_repair_permissions(perm_fn, op_specs, fail)
+    covered.update(replica_covered)
     perm_match = re.fullmatch(
         r"let \(action, shape\) = match request\.operation \{ (.*?) "
         r'_ => return Err\(s3_error!\(InternalError, "[^"]+"\)\),? \}; '

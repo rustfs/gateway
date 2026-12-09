@@ -54,6 +54,8 @@ pub mod post_v3_pools_maintenance_exit;
 pub mod post_v3_pools_preflight;
 pub mod post_v3_pools_reload;
 pub mod post_v3_replication_legacy_metadata;
+pub mod post_v3_replication_replica_metadata_by_bucket;
+pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
@@ -550,6 +552,13 @@ pub(super) static EVIDENCE: &[&[&str]] = &[
     ],
     &[
         "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/bucket_recovery.rs",
+        record::ADR_0027,
+        record::ADR_0030,
+        record::ISSUE,
+    ],
+    &[
+        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/replication/metadata_repair.rs",
+        record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,
