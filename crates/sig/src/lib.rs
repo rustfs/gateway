@@ -87,6 +87,7 @@
 
 mod bearer;
 mod canonical;
+mod inline_str;
 mod contracts {
     include!("../../../generated/signature_contracts.rs");
 }

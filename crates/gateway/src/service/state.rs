@@ -108,16 +108,16 @@ impl S3Service {
 }
 
 pub(super) struct AuthorizedRoute {
-    pub(super) policy: Arc<PolicySnapshot>,
     pub(super) config: RequestConfig<RouteAuthorized>,
+    pub(super) headers: http::HeaderMap,
     /// The index of the question that decided the route stage, which the input stage re-asks
     /// (ADR-0025, ADR-0026).
     pub(super) deciding: usize,
 }
 
 pub(super) struct ReadForDecode {
-    pub(super) policy: Arc<PolicySnapshot>,
     pub(super) config: RequestConfig<Guarded>,
+    pub(super) headers: http::HeaderMap,
     pub(super) deciding: usize,
 }
 

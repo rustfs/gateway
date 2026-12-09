@@ -53,53 +53,44 @@
 #[cfg(feature = "external-payload")]
 mod external_payload;
 pub(crate) mod post_object_handler;
+mod typed;
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use rustfs_gateway_core::registry::erase_authorized_handler_with_context;
+use rustfs_gateway_core::registry::invoke_erased_typed;
 use rustfs_gateway_core::{
-    Answer as CoreAnswer, AuthRequirement, BoxFuture, CodecError, Decision, Denied, EncodedResponse, ErasedCodec, ErasedDecoded,
-    ErasedRequest, Handler, HandlerCancellationSource, HandlerContext, HandlerError, MetaView, OperationCodec, OwnedResource,
-    Req, RequestBody, RequestBodyMode, RequestContextView, Resp, RouteEntry, StaticCommittedResponse, TargetKind,
+    AuthRequirement, BoxFuture, CodecError, Decision, Denied, ErasedCodec, ErasedDecoded, ErasedRequest, Handler,
+    HandlerCancellationSource, HandlerContext, HandlerError, MetaView, OperationCodec, OwnedResource, Req, RequestBody,
+    RequestBodyMode, RequestContextView, Resp, StaticDispatchOutcome,
 };
 use rustfs_gateway_sig::OperationFloor;
-use rustfs_gateway_stream::ByteStream;
 
+use self::typed::finalize_typed_response;
+pub(crate) use self::typed::target_of;
 use crate::ext::{Next, OpLayer, Terminal};
 use crate::request_config::{Authorized, RequestConfig};
-use crate::request_deadline::{HandlerCancellationOutcome, commit_with_progress_deadline, handler_with_request_cancellation};
+use crate::request_deadline::{HandlerCancellationOutcome, handler_with_request_cancellation};
 
-/// A `Resp<O>`'s output whose `O` this table has forgotten.
-type ErasedOutput = Box<dyn std::any::Any + Send>;
-
-/// What a backend answered with, once the operation type is gone.
-///
-/// The distinction survives erasure on purpose: it is the difference between a response whose head
-/// has not been written and one whose head is already on the wire, and the facade writes the two
-/// differently.
-pub(crate) enum ErasedAnswer {
-    /// The output is here, with the handler's extra response headers; the response can be encoded
-    /// whole.
-    Settled(ErasedOutput, http::HeaderMap),
-    /// The status is committed and the outcome is still running.
-    Committed(StaticCommittedResponse),
-    /// An already framed event stream, with no generated output document to encode.
-    EventStream(ByteStream),
+/// A handler or codec refusal produced inside a fused erased invocation.
+#[derive(Debug)]
+pub(crate) enum DispatchInvokeError {
+    Handler(HandlerError),
+    Codec(CodecError),
 }
 
-/// The answer a backend produced, and the status it goes out with.
-type Answer = Result<(ErasedAnswer, u16), HandlerError>;
+/// The answer a fused invocation produced.
+type Answer = Result<StaticDispatchOutcome, DispatchInvokeError>;
 
 /// A backend call in flight and the framework-owned half of its cancellation signal.
-pub(crate) struct Invocation {
-    inner: BoxFuture<'static, Answer>,
+pub(crate) struct Invocation<'a> {
+    inner: BoxFuture<'a, Answer>,
     _cancellation: HandlerCancellationSource,
 }
 
-impl Invocation {
+impl Invocation<'_> {
     /// Signals this handler invocation once.
     #[cfg(test)]
     pub(crate) fn cancel(&self, reason: rustfs_gateway_core::HandlerCancellation) -> bool {
@@ -111,7 +102,7 @@ impl Invocation {
     }
 }
 
-impl Future for Invocation {
+impl Future for Invocation<'_> {
     type Output = Answer;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
@@ -119,13 +110,19 @@ impl Future for Invocation {
     }
 }
 
-/// Call the backend with input that carries the authorization proof, and the request context the
-/// pipeline built for the same request (ADR-0022).
-type Invoke =
-    Arc<dyn Fn(ErasedRequest, RequestConfig<Authorized>, RequestContextView) -> Result<Invocation, HandlerError> + Send + Sync>;
-
-/// Write the answer back to the wire.
-type Encode = Arc<dyn Fn(ErasedOutput, &MetaView<'_>, u16, http::HeaderMap) -> Result<EncodedResponse, CodecError> + Send + Sync>;
+/// Calls the backend with authorized input, runs deadline/cancellation monitoring, and encodes any
+/// settled output directly on the stack without boxing intermediate `Resp<O>` or `O::Output`.
+type Invoke = Arc<
+    dyn for<'a> Fn(
+            ErasedRequest,
+            RequestConfig<Authorized>,
+            RequestContextView,
+            &'a MetaView<'a>,
+            bool,
+        ) -> Result<Invocation<'a>, HandlerError>
+        + Send
+        + Sync,
+>;
 
 /// Everything the service needs about one registered operation, with `O` erased.
 #[derive(Clone)]
@@ -135,7 +132,6 @@ pub(crate) struct OperationDispatch {
     codec: ErasedCodec,
     pub(crate) decode_error_mapping: Option<Arc<(CodecError, CodecError)>>,
     invoke: Invoke,
-    encode: Encode,
     floor: &'static OperationFloor,
     auth: Option<AuthRequirement>,
     extra_permissions: &'static [rustfs_gateway_core::ExtraPermission],
@@ -167,15 +163,17 @@ impl OperationDispatch {
 
         let codec = ErasedCodec::for_operation::<O>();
 
-        let handler = erase_authorized_handler_with_context::<O, _>(Arc::new(LayeredBackend {
+        let layered = Arc::new(LayeredBackend {
             backend,
             layers,
             operation: core::marker::PhantomData,
-        }));
+        });
         let invoke: Invoke = Arc::new(
-            move |request: ErasedRequest, request_config: RequestConfig<Authorized>, request_context| {
-                let (cancellation, context) = HandlerCancellationSource::pair();
-                let call = handler(request, context, request_config.sse()?.clone(), request_context);
+            move |request: ErasedRequest,
+                  request_config: RequestConfig<Authorized>,
+                  request_context: RequestContextView,
+                  meta: &MetaView<'_>,
+                  has_body_monitor: bool| {
                 let deadline_class = O::spec()
                     .deadline_class()
                     .ok_or_else(|| HandlerError::internal_error("registered operation is missing its handler deadline class"))?;
@@ -183,13 +181,31 @@ impl OperationDispatch {
                 let cleanup_grace = request_config.config().handler_cleanup_grace();
                 let commit_progress = request_config.config().commit_progress_deadline();
                 let request_cancellation = request_config.request_cancellation();
+                let sse = request_config.sse()?.clone();
+                let (cancellation, context) =
+                    if deadline == crate::NO_DEADLINE && request_cancellation.is_none() && !has_body_monitor {
+                        HandlerCancellationSource::inactive_pair()
+                    } else {
+                        HandlerCancellationSource::pair()
+                    };
                 let deadline_cancellation = cancellation.clone();
-                Ok(Invocation {
-                    _cancellation: cancellation,
-                    inner: Box::pin(async move {
+                let layered = Arc::clone(&layered);
+                let inner: BoxFuture<'_, Answer> = if deadline == crate::NO_DEADLINE && request_cancellation.is_none() {
+                    // Separate future without deadline/abort/grace state shrinks the boxed frame
+                    // when deadlines are lifted (ADR-0034).
+                    Box::pin(async move {
+                        let _request_config = request_config;
+                        let response = invoke_erased_typed::<O, _>(layered.as_ref(), request, context, sse, request_context)
+                            .await
+                            .map_err(DispatchInvokeError::Handler)?;
+                        finalize_typed_response::<O>(response, meta, commit_progress)
+                    })
+                } else {
+                    Box::pin(async move {
                         // Keep the request's one configuration snapshot alive through the backend call.
                         // No dispatch implementation can load or substitute another snapshot.
                         let _request_config = request_config;
+                        let call = invoke_erased_typed::<O, _>(layered.as_ref(), request, context, sse, request_context);
                         let response = match handler_with_request_cancellation(
                             call,
                             deadline_cancellation,
@@ -199,16 +215,20 @@ impl OperationDispatch {
                         )
                         .await
                         {
-                            HandlerCancellationOutcome::Completed(response) => response?,
+                            HandlerCancellationOutcome::Completed(response) => response.map_err(DispatchInvokeError::Handler)?,
                             HandlerCancellationOutcome::Expired { cleanup_completed: true } => {
                                 _request_config.record_handler_deadline(true);
-                                return Err(HandlerError::internal_error("handler deadline exceeded after cleanup completed"));
+                                return Err(DispatchInvokeError::Handler(HandlerError::internal_error(
+                                    "handler deadline exceeded after cleanup completed",
+                                )));
                             }
                             HandlerCancellationOutcome::Expired {
                                 cleanup_completed: false,
                             } => {
                                 _request_config.record_handler_deadline(false);
-                                return Err(HandlerError::internal_error("handler deadline exceeded before cleanup completed"));
+                                return Err(DispatchInvokeError::Handler(HandlerError::internal_error(
+                                    "handler deadline exceeded before cleanup completed",
+                                )));
                             }
                             HandlerCancellationOutcome::RequestAborted { cleanup_completed } => {
                                 let message = if cleanup_completed {
@@ -216,42 +236,18 @@ impl OperationDispatch {
                                 } else {
                                     "request ended before handler cleanup completed"
                                 };
-                                return Err(HandlerError::internal_error(message));
+                                return Err(DispatchInvokeError::Handler(HandlerError::internal_error(message)));
                             }
                         };
-                        let response = response.downcast::<Resp<O>>().map_err(|_| {
-                            HandlerError::internal_error("the registered dispatch received another operation's response")
-                        })?;
-                        let response = response.map_commit_work(|work| commit_with_progress_deadline(work, commit_progress));
-                        let (answer, status, extra_headers) = response.into_parts();
-                        if !extra_headers.is_empty() && !matches!(answer, CoreAnswer::Settled(_)) {
-                            return Err(HandlerError::internal_error("extra response headers apply only to a settled answer"));
-                        }
-                        let answer = match answer {
-                            CoreAnswer::Settled(output) => ErasedAnswer::Settled(Box::new(output) as ErasedOutput, extra_headers),
-                            CoreAnswer::Committed(committed) => {
-                                ErasedAnswer::Committed(StaticCommittedResponse::erase(committed))
-                            }
-                            CoreAnswer::EventStream(stream) => ErasedAnswer::EventStream(stream),
-                        };
-                        Ok((answer, status))
-                    }),
+                        finalize_typed_response::<O>(response, meta, commit_progress)
+                    })
+                };
+                Ok(Invocation {
+                    _cancellation: cancellation,
+                    inner,
                 })
             },
         );
-
-        let encode: Encode = Arc::new(|output: ErasedOutput, meta: &MetaView<'_>, status: u16, extra: http::HeaderMap| {
-            // Unreachable through the service, which looks the entry up by the same name it
-            // invoked. Answered rather than panicked: a table bug must not take the process down.
-            let output = output
-                .downcast::<O::Output>()
-                .map_err(|_| CodecError::internal("the registered codec was handed another operation's output"))?;
-            let mut encoded = O::encode(*output, meta, status)?;
-            encoded.apply_response_overrides(meta, O::RESPONSE_OVERRIDES);
-            encoded.append_extra_headers(extra)?;
-            encoded.enforce_http_invariants(meta.method());
-            Ok(encoded)
-        });
 
         Self {
             #[cfg(feature = "external-payload")]
@@ -259,7 +255,6 @@ impl OperationDispatch {
             codec,
             decode_error_mapping: None,
             invoke,
-            encode,
             floor: O::floor(),
             auth: O::spec().auth,
             extra_permissions: O::spec().extra_permission_set(),
@@ -315,30 +310,16 @@ impl OperationDispatch {
         self.codec.authorize(decoded, decisions)
     }
 
-    /// Calls the backend with authorized input and the request context built for the same request.
-    pub(crate) fn invoke(
+    /// Calls the backend with authorized input and encodes any settled response directly.
+    pub(crate) fn invoke_and_encode<'a>(
         &self,
         request: ErasedRequest,
         config: RequestConfig<Authorized>,
         context: RequestContextView,
-    ) -> Result<Invocation, HandlerError> {
-        (self.invoke)(request, config, context)
-    }
-
-    /// Encodes the answer.
-    ///
-    /// # Errors
-    ///
-    /// [`CodecError::internal`] for an output with no wire form. Nothing a caller sends reaches it.
-    /// Also for extra response headers the gateway owns or the encoder already wrote.
-    pub(crate) fn encode(
-        &self,
-        output: ErasedOutput,
-        meta: &MetaView<'_>,
-        status: u16,
-        extra_headers: http::HeaderMap,
-    ) -> Result<EncodedResponse, CodecError> {
-        (self.encode)(output, meta, status, extra_headers)
+        meta: &'a MetaView<'a>,
+        has_body_monitor: bool,
+    ) -> Result<Invocation<'a>, HandlerError> {
+        (self.invoke)(request, config, context, meta, has_body_monitor)
     }
 }
 
@@ -405,8 +386,6 @@ where
 }
 
 /// Runs one operation's layer chain, outermost first, with the backend as the terminal.
-///
-/// Reached only when at least one layer is registered; see [`OperationDispatch::layered`].
 async fn run_layered<O, B>(
     backend: &B,
     layers: &[Arc<dyn OpLayer<O>>],
@@ -451,8 +430,7 @@ pub(crate) struct DispatchTable {
 }
 
 impl DispatchTable {
-    /// Stores one erased operation. Reports whether the name was free; the builder treats a taken
-    /// name as a duplicate, exactly as the core registry does, and never as an overwrite.
+    /// Stores one erased operation; refuses duplicate names rather than overwriting.
     pub(crate) fn insert(&mut self, name: &'static str, dispatch: OperationDispatch) -> bool {
         if self.entries.contains_key(name) {
             return false;
@@ -461,53 +439,25 @@ impl DispatchTable {
         true
     }
 
-    /// The entry for an operation, when one is registered.
     pub(crate) fn get(&self, name: &str) -> Option<&OperationDispatch> {
         self.entries.get(name)
     }
 
-    /// Whether an operation has an entry.
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
     }
 
-    /// How many operations are registered.
-    ///
-    /// Test-only since assembly moved to a deferred registration map: `build` counts the pending
-    /// registrations, because that is the set that exists before the erasure runs.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Every registered name, sorted.
     pub(crate) fn names(&self) -> impl Iterator<Item = &'static str> {
         self.entries.keys().copied().collect::<Vec<_>>().into_iter()
     }
 
-    /// Every registered operation floor, for the one startup posture report.
     pub(crate) fn floors(&self) -> impl Iterator<Item = &'static OperationFloor> + '_ {
         self.entries.values().map(OperationDispatch::floor)
-    }
-}
-
-/// What the path of a routed request addresses.
-///
-/// Read from the entry's own selector, which is where the route table records it, with the path
-/// shape as the fallback for a hand-written entry that omitted the predicate. Deriving it from the
-/// path a second time would be a second component answering the [`crate::HostResolver`]'s
-/// question.
-pub(crate) fn target_of(entry: &RouteEntry) -> TargetKind {
-    for predicate in entry.selector.predicates() {
-        if let rustfs_gateway_core::Predicate::Target(kind) = predicate {
-            return *kind;
-        }
-    }
-    match entry.path_shape.matches('/').count() {
-        0 => TargetKind::Service,
-        1 if entry.path_shape == "/" => TargetKind::Service,
-        1 => TargetKind::Bucket,
-        _ => TargetKind::Object,
     }
 }
 
@@ -516,7 +466,7 @@ pub(crate) fn target_of(entry: &RouteEntry) -> TargetKind {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use rustfs_gateway_core::{Predicate, RouteSelector};
+    use rustfs_gateway_core::{Predicate, RouteEntry, RouteSelector, TargetKind};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -593,9 +543,11 @@ mod tests {
             observed: Arc::clone(&observed),
             behavior: ContextBehavior::ObserveCancellation,
         });
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("a service-level view");
 
         let dispatch = OperationDispatch::of::<rustfs_gateway_types::dto::ListBuckets, _>(Arc::clone(&backend));
-        let invocation = invocation_once(&dispatch).expect("dispatchable");
+        let invocation = invocation_once(&dispatch, &meta).expect("dispatchable");
         assert!(invocation.cancel(rustfs_gateway_core::HandlerCancellation::Deadline));
         let _ = invocation.await;
         assert!(observed.swap(false, Ordering::AcqRel), "the erased path discarded HandlerContext");
@@ -605,7 +557,7 @@ mod tests {
                 next.run(request)
             }));
         let dispatch = OperationDispatch::layered::<rustfs_gateway_types::dto::ListBuckets, _>(backend, vec![layer]);
-        let invocation = invocation_once(&dispatch).expect("dispatchable");
+        let invocation = invocation_once(&dispatch, &meta).expect("dispatchable");
         assert!(invocation.cancel(rustfs_gateway_core::HandlerCancellation::Deadline));
         let _ = invocation.await;
         assert!(observed.swap(false, Ordering::AcqRel), "the operation layer discarded HandlerContext");
@@ -620,13 +572,15 @@ mod tests {
             observed: Arc::clone(&cleaned),
             behavior: ContextBehavior::Cleanup,
         }));
-        let invocation =
-            invocation_with_deadline(&dispatch, Duration::from_millis(20), Duration::from_millis(100)).expect("dispatchable");
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("a service-level view");
+        let invocation = invocation_with_deadline(&dispatch, &meta, Duration::from_millis(20), Duration::from_millis(100))
+            .expect("dispatchable");
 
         let result = tokio::time::timeout(Duration::from_secs(1), invocation)
             .await
             .expect("the handler deadline is bounded");
-        let Err(error) = result else {
+        let Err(DispatchInvokeError::Handler(error)) = result else {
             panic!("a success completed after the deadline");
         };
         assert_eq!(error.message(), "handler deadline exceeded after cleanup completed");
@@ -641,13 +595,15 @@ mod tests {
             observed: Arc::new(AtomicBool::new(false)),
             behavior: ContextBehavior::NeverCompletes,
         }));
-        let invocation =
-            invocation_with_deadline(&dispatch, Duration::from_millis(20), Duration::from_millis(40)).expect("dispatchable");
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("a service-level view");
+        let invocation = invocation_with_deadline(&dispatch, &meta, Duration::from_millis(20), Duration::from_millis(40))
+            .expect("dispatchable");
 
         let result = tokio::time::timeout(Duration::from_secs(1), invocation)
             .await
             .expect("deadline plus cleanup grace is bounded");
-        let Err(error) = result else {
+        let Err(DispatchInvokeError::Handler(error)) = result else {
             panic!("an uncooperative handler produced a response");
         };
         assert_eq!(error.message(), "handler deadline exceeded before cleanup completed");
@@ -660,11 +616,13 @@ mod tests {
             observed: Arc::new(AtomicBool::new(false)),
             behavior: ContextBehavior::Immediate,
         }));
-        let invocation =
-            invocation_with_deadline(&dispatch, Duration::from_millis(100), Duration::from_millis(20)).expect("dispatchable");
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("a service-level view");
+        let invocation = invocation_with_deadline(&dispatch, &meta, Duration::from_millis(100), Duration::from_millis(20))
+            .expect("dispatchable");
 
         let result = invocation.await;
-        assert!(matches!(result, Ok((ErasedAnswer::Settled(_, _), 200))));
+        assert!(matches!(result, Ok(StaticDispatchOutcome::Settled(encoded)) if encoded.status == http::StatusCode::OK));
     }
 
     /// Positive — the other direction. One registered layer does enter the chain, so the counter
@@ -681,44 +639,49 @@ mod tests {
         assert_eq!(layered_invocations(), before + 1);
     }
 
-    /// Drives one invocation of an already-erased operation, with an empty body.
-    async fn invoke_once(dispatch: &OperationDispatch) -> Result<(ErasedAnswer, u16), HandlerError> {
-        invocation_once(dispatch)?.await
-    }
-
-    fn invocation_once(dispatch: &OperationDispatch) -> Result<Invocation, HandlerError> {
-        invocation_with_config(dispatch, crate::ServiceConfig::new(1))
-    }
-
-    fn invocation_with_deadline(
-        dispatch: &OperationDispatch,
-        deadline: Duration,
-        cleanup_grace: Duration,
-    ) -> Result<Invocation, HandlerError> {
-        let deadlines = crate::HandlerDeadlineConfig::new(deadline, deadline)
-            .expect("non-zero deadlines")
-            .try_with_cleanup_grace(cleanup_grace)
-            .expect("a non-zero cleanup grace");
-        invocation_with_config(dispatch, crate::ServiceConfig::new(1).with_handler_deadlines(deadlines))
-    }
-
-    fn invocation_with_config(dispatch: &OperationDispatch, config: crate::ServiceConfig) -> Result<Invocation, HandlerError> {
-        let request = http::Request::builder()
-            .method(http::Method::GET)
+    fn service_wire() -> rustfs_gateway_http::WireRequest<Bytes> {
+        let req = http::Request::builder()
             .uri("/")
             .header("host", "s3.example.com")
             .body(Bytes::new())
-            .expect("a valid request");
-        let wire = rustfs_gateway_http::WireRequest::accept(request, &rustfs_gateway_http::Limits::default())
-            .expect("an acceptable request");
-        let meta = MetaView::of(&wire, TargetKind::Service).expect("a service-level view");
-        let decoded = dispatch
-            .decode(&meta, RequestBody::Buffered(Bytes::new()))
-            .expect("a decodable request");
-        let resources = dispatch.resources(&decoded).expect("derived resources");
-        let decisions = vec![Decision::Allow; resources.len()];
-        let authorized = dispatch.authorize(decoded, &decisions).expect("authorized");
-        let config = RequestConfig::enter(Arc::new(config))
+            .expect("valid");
+        rustfs_gateway_http::WireRequest::accept(req, &rustfs_gateway_http::Limits::default()).expect("acceptable")
+    }
+
+    async fn invoke_once(dispatch: &OperationDispatch) -> Result<StaticDispatchOutcome, DispatchInvokeError> {
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("service view");
+        invocation_once(dispatch, &meta).map_err(DispatchInvokeError::Handler)?.await
+    }
+
+    fn invocation_once<'a>(dispatch: &OperationDispatch, meta: &'a MetaView<'a>) -> Result<Invocation<'a>, HandlerError> {
+        invocation_with_config(dispatch, meta, crate::ServiceConfig::new(1))
+    }
+
+    fn invocation_with_deadline<'a>(
+        dispatch: &OperationDispatch,
+        meta: &'a MetaView<'a>,
+        deadline: Duration,
+        grace: Duration,
+    ) -> Result<Invocation<'a>, HandlerError> {
+        let d = crate::HandlerDeadlineConfig::new(deadline, deadline)
+            .expect("nz")
+            .try_with_cleanup_grace(grace)
+            .expect("nz");
+        invocation_with_config(dispatch, meta, crate::ServiceConfig::new(1).with_handler_deadlines(d))
+    }
+
+    fn invocation_with_config<'a>(
+        dispatch: &OperationDispatch,
+        meta: &'a MetaView<'a>,
+        config: crate::ServiceConfig,
+    ) -> Result<Invocation<'a>, HandlerError> {
+        let decoded = dispatch.decode(meta, RequestBody::Buffered(Bytes::new())).expect("decode");
+        let resources = dispatch.resources(&decoded).expect("resources");
+        let authorized = dispatch
+            .authorize(decoded, &vec![Decision::Allow; resources.len()])
+            .expect("authz");
+        let cfg = RequestConfig::enter(Arc::new(config))
             .wire()
             .targeted()
             .routed()
@@ -728,7 +691,7 @@ mod tests {
             .guarded(crate::request_config::sse_proof_for_test())
             .decoded()
             .authorized();
-        dispatch.invoke(authorized, config, RequestContextView::detached("ListBuckets"))
+        dispatch.invoke_and_encode(authorized, cfg, RequestContextView::detached("ListBuckets"), meta, false)
     }
 
     struct NoBackend;

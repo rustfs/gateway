@@ -112,7 +112,7 @@ pub struct SignedHeaderRules {
 /// one for the borrowed HTTP writer's input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedHeaderSet {
-    raw: String,
+    raw: crate::inline_str::InlineStr<[u8; 64]>,
     names: SmallVec<[HeaderName; 8]>,
     reading: ListReading,
 }
@@ -219,12 +219,15 @@ impl SignedHeaderSet {
                     return Err(AuthError::AuthorizationHeaderMalformed);
                 }
             }
-            let name = HeaderName::from_bytes(token.as_bytes()).map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
+            let name = match static_signed_header_name(token) {
+                Some(name) => name,
+                None => HeaderName::from_bytes(token.as_bytes()).map_err(|_| AuthError::AuthorizationHeaderMalformed)?,
+            };
             names.push(name);
         }
 
         let set = Self {
-            raw: raw.to_owned(),
+            raw: crate::inline_str::InlineStr::from_str(raw),
             names,
             reading: ListReading::Aws,
         };
@@ -311,7 +314,7 @@ impl SignedHeaderSet {
             }
         }
         let set = Self {
-            raw: raw.to_owned(),
+            raw: crate::inline_str::InlineStr::from_str(raw),
             names,
             reading: ListReading::LegacyRustfs,
         };
@@ -411,13 +414,13 @@ impl SignedHeaderSet {
     /// The validated `SignedHeaders` line exactly as supplied.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.raw
+        self.raw.as_str()
     }
 
     /// An owned `SignedHeaders` line for callers that need to retain it independently.
     #[must_use]
     pub fn canonical_list(&self) -> String {
-        self.raw.clone()
+        self.as_str().to_owned()
     }
 
     /// Whether a header may be left unsigned. See [`UNSIGNED_HEADER_EXEMPTIONS`].
@@ -427,17 +430,65 @@ impl SignedHeaderSet {
     }
 }
 
-fn is_lowercase_token(token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    token.bytes().all(|byte| {
-        byte.is_ascii_lowercase()
-            || byte.is_ascii_digit()
+const LOWER_TCHAR_LUT: [bool; 256] = {
+    let mut lut = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        lut[i] = b.is_ascii_lowercase()
+            || b.is_ascii_digit()
             || matches!(
-                byte,
+                b,
                 b'-' | b'_' | b'.' | b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'^' | b'`' | b'|' | b'~'
-            )
+            );
+        i += 1;
+    }
+    lut
+};
+
+fn is_lowercase_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| LOWER_TCHAR_LUT[usize::from(byte)])
+}
+
+fn static_signed_header_name(token: &str) -> Option<HeaderName> {
+    use http::header;
+    Some(match token {
+        "host" => header::HOST,
+        "content-length" => header::CONTENT_LENGTH,
+        "content-type" => header::CONTENT_TYPE,
+        "content-encoding" => header::CONTENT_ENCODING,
+        "date" => header::DATE,
+        "expect" => header::EXPECT,
+        "range" => header::RANGE,
+        "content-md5" => HeaderName::from_static("content-md5"),
+        "x-amz-date" => HeaderName::from_static("x-amz-date"),
+        "x-amz-content-sha256" => HeaderName::from_static("x-amz-content-sha256"),
+        "x-amz-security-token" => HeaderName::from_static("x-amz-security-token"),
+        "x-amz-decoded-content-length" => HeaderName::from_static("x-amz-decoded-content-length"),
+        "x-amz-trailer" => HeaderName::from_static("x-amz-trailer"),
+        "x-amz-user-agent" => HeaderName::from_static("x-amz-user-agent"),
+        "x-amz-sdk-checksum-algorithm" => HeaderName::from_static("x-amz-sdk-checksum-algorithm"),
+        "x-amz-checksum-crc32" => HeaderName::from_static("x-amz-checksum-crc32"),
+        "x-amz-checksum-crc32c" => HeaderName::from_static("x-amz-checksum-crc32c"),
+        "x-amz-checksum-crc64nvme" => HeaderName::from_static("x-amz-checksum-crc64nvme"),
+        "x-amz-checksum-sha1" => HeaderName::from_static("x-amz-checksum-sha1"),
+        "x-amz-checksum-sha256" => HeaderName::from_static("x-amz-checksum-sha256"),
+        "x-amz-copy-source" => HeaderName::from_static("x-amz-copy-source"),
+        "x-amz-metadata-directive" => HeaderName::from_static("x-amz-metadata-directive"),
+        "x-amz-tagging" => HeaderName::from_static("x-amz-tagging"),
+        "x-amz-acl" => HeaderName::from_static("x-amz-acl"),
+        "x-amz-storage-class" => HeaderName::from_static("x-amz-storage-class"),
+        "x-amz-server-side-encryption" => HeaderName::from_static("x-amz-server-side-encryption"),
+        "x-amz-server-side-encryption-customer-algorithm" => {
+            HeaderName::from_static("x-amz-server-side-encryption-customer-algorithm")
+        }
+        "x-amz-server-side-encryption-customer-key" => HeaderName::from_static("x-amz-server-side-encryption-customer-key"),
+        "x-amz-server-side-encryption-customer-key-md5" => {
+            HeaderName::from_static("x-amz-server-side-encryption-customer-key-md5")
+        }
+        "amz-sdk-invocation-id" => HeaderName::from_static("amz-sdk-invocation-id"),
+        "amz-sdk-request" => HeaderName::from_static("amz-sdk-request"),
+        _ => return None,
     })
 }
 
@@ -452,6 +503,47 @@ mod tests {
             map.append(name, value.parse().expect("test header value"));
         }
         map
+    }
+
+    #[test]
+    fn static_signed_header_table_matches_from_bytes_verbatim() {
+        for raw in [
+            "host",
+            "content-length",
+            "content-type",
+            "content-encoding",
+            "date",
+            "expect",
+            "range",
+            "content-md5",
+            "x-amz-date",
+            "x-amz-content-sha256",
+            "x-amz-security-token",
+            "x-amz-decoded-content-length",
+            "x-amz-trailer",
+            "x-amz-user-agent",
+            "x-amz-sdk-checksum-algorithm",
+            "x-amz-checksum-crc32",
+            "x-amz-checksum-crc32c",
+            "x-amz-checksum-crc64nvme",
+            "x-amz-checksum-sha1",
+            "x-amz-checksum-sha256",
+            "x-amz-copy-source",
+            "x-amz-metadata-directive",
+            "x-amz-tagging",
+            "x-amz-acl",
+            "x-amz-storage-class",
+            "x-amz-server-side-encryption",
+            "x-amz-server-side-encryption-customer-algorithm",
+            "x-amz-server-side-encryption-customer-key",
+            "x-amz-server-side-encryption-customer-key-md5",
+            "amz-sdk-invocation-id",
+            "amz-sdk-request",
+        ] {
+            let expected = HeaderName::from_bytes(raw.as_bytes()).expect("valid header name");
+            assert_eq!(static_signed_header_name(raw), Some(expected), "drift on {raw}");
+        }
+        assert_eq!(static_signed_header_name("x-amz-custom-unlisted"), None);
     }
 
     #[test]

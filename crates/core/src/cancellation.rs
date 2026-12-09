@@ -132,7 +132,7 @@ impl Drop for HandlerCancellationRegistration {
 /// without giving the backend authority to manufacture one.
 #[derive(Clone, Debug)]
 pub struct HandlerCancellationSource {
-    state: Arc<HandlerCancellationState>,
+    state: Option<Arc<HandlerCancellationState>>,
 }
 
 impl HandlerCancellationSource {
@@ -145,18 +145,29 @@ impl HandlerCancellationSource {
         });
         (
             Self {
-                state: Arc::clone(&state),
+                state: Some(Arc::clone(&state)),
             },
-            HandlerContext { state },
+            HandlerContext { state: Some(state) },
         )
+    }
+
+    /// Creates an inert handle and context when no cancellation signal can fire for this request.
+    ///
+    /// A context built this way reports no cancellation and keeps [`HandlerContext::cancelled`]
+    /// pending forever, without allocating shared waiter state on the heap.
+    #[must_use]
+    pub const fn inactive_pair() -> (Self, HandlerContext) {
+        (Self { state: None }, HandlerContext { state: None })
     }
 
     /// Signals cancellation once and wakes every registered handler waiter.
     ///
     /// Returns `true` only for the first signal. Later calls cannot replace the first reason.
     pub fn cancel(&self, reason: HandlerCancellation) -> bool {
-        if self
-            .state
+        let Some(state) = self.state.as_ref() else {
+            return false;
+        };
+        if state
             .reason
             .compare_exchange(HandlerCancellation::NONE, reason.code(), Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -164,7 +175,7 @@ impl HandlerCancellationSource {
             return false;
         }
         let waiters = {
-            let mut registered = self.state.waiters();
+            let mut registered = state.waiters();
             std::mem::take(&mut *registered)
         };
         for (registration, waiter) in waiters {
@@ -183,26 +194,29 @@ impl HandlerCancellationSource {
 /// same monotonic signal and may await it from separate handler tasks.
 #[derive(Clone, Debug)]
 pub struct HandlerContext {
-    state: Arc<HandlerCancellationState>,
+    state: Option<Arc<HandlerCancellationState>>,
 }
 
 impl HandlerContext {
     /// Whether the framework has asked this handler to stop.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.state.reason().is_some()
+        self.state.as_ref().is_some_and(|state| state.reason().is_some())
     }
 
     /// The first cancellation reason, if one has been signalled.
     #[must_use]
     pub fn cancellation_reason(&self) -> Option<HandlerCancellation> {
-        self.state.reason()
+        self.state.as_ref().and_then(|state| state.reason())
     }
 
     /// Waits until the framework asks this handler to stop and returns the reason.
     pub async fn cancelled(&self) -> HandlerCancellation {
+        let Some(state) = self.state.as_ref() else {
+            return core::future::pending().await;
+        };
         let mut registration = HandlerCancellationRegistration {
-            state: Arc::clone(&self.state),
+            state: Arc::clone(state),
             key: Arc::new(()),
         };
         poll_fn(|context| registration.poll(context)).await
@@ -319,5 +333,18 @@ mod tests {
         let (source, context) = HandlerCancellationSource::pair();
         assert!(source.cancel(HandlerCancellation::BodyThroughput));
         assert_eq!(context.cancellation_reason(), Some(HandlerCancellation::BodyThroughput));
+    }
+
+    /// Negative — an inactive cancellation pair must ignore signals and stay pending without allocating.
+    #[test]
+    fn n_inactive_pair_ignores_cancellation_and_stays_pending() {
+        let (source, context) = HandlerCancellationSource::inactive_pair();
+        assert!(!source.cancel(HandlerCancellation::Deadline));
+        assert!(!context.is_cancelled());
+        assert_eq!(context.cancellation_reason(), None);
+        let (_count, waker) = counting_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut cancelled = std::pin::pin!(context.cancelled());
+        assert_eq!(cancelled.as_mut().poll(&mut cx), Poll::Pending);
     }
 }

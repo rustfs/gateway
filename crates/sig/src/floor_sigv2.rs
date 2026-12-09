@@ -36,7 +36,7 @@ use crate::mode::{
 /// [`AuthError::NotImplemented`] carrying [`crate::error::Unimplemented::StreamingSigV2`], and
 /// [`AuthError::AuthorizationHeaderMalformed`] for a declaration that is not even text.
 fn refuse_framed_sigv2_payload(view: &WireView<'_>) -> Result<(), AuthError> {
-    let Some(raw) = view.headers().get(X_AMZ_CONTENT_SHA256_HEADER) else {
+    let Some(raw) = view.headers().get(&X_AMZ_CONTENT_SHA256_NAME) else {
         return Ok(());
     };
     let token = raw.to_str().map_err(|_| AuthError::AuthorizationHeaderMalformed)?;

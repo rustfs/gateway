@@ -82,11 +82,17 @@ impl PlaintextCustomerKeys {
         if self != Self::BeforeRouting || connection != TransportSecurity::Plaintext {
             return None;
         }
-        let present = |names: [&str; 3]| names.iter().any(|name| headers.contains_key(*name));
-        let target = !sse.allows_customer_keys_over_plaintext() && present([SSEC_ALGORITHM, SSEC_KEY, SSEC_KEY_MD5]);
-        let copy_source =
-            !sse.allows_copy_source_keys_over_plaintext() && present([COPY_SSEC_ALGORITHM, COPY_SSEC_KEY, COPY_SSEC_KEY_MD5]);
-        (target || copy_source).then(|| {
+        let check_target = !sse.allows_customer_keys_over_plaintext();
+        let check_copy_source = !sse.allows_copy_source_keys_over_plaintext();
+        if !check_target && !check_copy_source {
+            return None;
+        }
+        let present = headers.keys().any(|name| {
+            let s = name.as_str();
+            (check_target && matches!(s, SSEC_ALGORITHM | SSEC_KEY | SSEC_KEY_MD5))
+                || (check_copy_source && matches!(s, COPY_SSEC_ALGORITHM | COPY_SSEC_KEY | COPY_SSEC_KEY_MD5))
+        });
+        present.then(|| {
             from_handler(
                 HandlerError::new(ErrorCode::INVALID_REQUEST, RUSTFS_PLAINTEXT_CUSTOMER_KEY),
                 response,

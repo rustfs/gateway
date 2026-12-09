@@ -117,8 +117,8 @@ pub use crate::scalar::{
     Checksummer, ContentMd5, ETag, ErrorCode, EtagRender, KeyFloor, LegacyRustfsNameValidator, Md5Digest, NamePolicy,
     NameRejection, NameValidator, ObjectKey, OpaqueString, ParseError, PathSplit, RangeOutcome, RangeParse, RangeSpec,
     RecordedUpload, ResolvedUploadId, SlashPolicy, Stricter, Timestamp, TimestampFormat, UploadIdClaim, UploadRejection,
-    aws_bucket_rules, decode_once, floor_check_bucket, floor_check_key, is_xml_representable, legacy_rustfs_request_checksum,
-    names_unknown_checksum_algorithm, parse_request_checksum, resolve_upload, resolve_upload_async, rules, validate_bucket_name,
-    validate_object_key,
+    aws_bucket_rules, decode_once, decode_once_cow, floor_check_bucket, floor_check_key, is_xml_representable,
+    legacy_rustfs_request_checksum, names_unknown_checksum_algorithm, parse_request_checksum, resolve_upload,
+    resolve_upload_async, rules, validate_bucket_name, validate_object_key,
 };
 pub use crate::secret::SseCustomerKey;

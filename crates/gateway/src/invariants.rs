@@ -72,7 +72,7 @@
 //! one that leaks; putting it in `crate::stamp::is_reserved` would cover a refusal's extra
 //! headers and not an encoder's, which is the half of the surface that matters here.
 
-use http::{HeaderName, Method, Response};
+use http::{Method, Response};
 use rustfs_gateway_core::{HandlerError, RedirectTarget, response_body_allowed, response_framing_allowed};
 use rustfs_gateway_stream::Body;
 
@@ -240,20 +240,16 @@ fn reconcile_length(response: &mut Response<Body>) {
 /// Removes every header naming a customer-provided encryption key.
 ///
 /// One `remove` per name, and that is enough: `HeaderMap::remove` drops **every** value stored
-/// under the name and returns only the first of them. This was written as a `while` loop on the
-/// strength of the return value alone; the mutation that replaced the loop with a single call left
-/// every assertion green, which is how the second iteration turned out to be unreachable. The
-/// repeated-header test below stays, because "both lines are gone" is the property — it is now
-/// pinned against a rewrite to `get_mut` or `entry`, which would keep the second line.
+/// under the name and returns only the first of them. Passing `&str` uses `http`'s stack-buffered
+/// header-name parser rather than heap-allocating a `HeaderName` via `from_bytes` per response.
+/// This was written as a `while` loop on the strength of the return value alone; the mutation that
+/// replaced the loop with a single call left every assertion green, which is how the second
+/// iteration turned out to be unreachable. The repeated-header test below stays, because "both
+/// lines are gone" is the property — it is now pinned against a rewrite to `get_mut` or `entry`,
+/// which would keep the second line.
 fn strip_customer_keys(headers: &mut http::HeaderMap) {
     for name in rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
-            // Unreachable: the names are ASCII constants in this workspace. Skipped rather than
-            // unwrapped, because a panic in the last writer of every response is worse than a
-            // header that a source guard also refuses to let exist.
-            continue;
-        };
-        headers.remove(&name);
+        headers.remove(*name);
     }
 }
 

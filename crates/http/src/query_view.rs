@@ -286,20 +286,29 @@ impl<'a> QueryView<'a> {
     }
 
     /// The first value for a name, still percent-encoded.
+    #[inline]
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&'a str> {
+        if self.index.is_empty() {
+            return None;
+        }
         self.iter().find(|(name, _)| *name == key).map(|(_, value)| value)
     }
 
     /// Whether a name is present.
+    #[inline]
     #[must_use]
     pub fn contains(&self, key: &str) -> bool {
-        self.iter().any(|(name, _)| name == key)
+        !self.index.is_empty() && self.iter().any(|(name, _)| name == key)
     }
 
     /// How many times a name appears.
+    #[inline]
     #[must_use]
     pub fn count(&self, key: &str) -> usize {
+        if self.index.is_empty() {
+            return 0;
+        }
         self.iter().filter(|(name, _)| *name == key).count()
     }
 
