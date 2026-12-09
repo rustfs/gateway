@@ -204,6 +204,25 @@ fn n_a_header_that_cannot_be_honoured_is_still_quotable() {
     }
 }
 
+/// Negative — optional whitespace is allowed around the header value, not inside a range spec.
+/// Live S3 treats `bytes=0 - 4` and `bytes= 0-4` as unusable and answers the whole object. The
+/// space after a list comma is list whitespace and remains valid; a space inside the next spec
+/// is still malformed.
+#[test]
+fn n_whitespace_inside_a_range_spec_is_ignored() {
+    for header in [
+        "bytes= 0-4",
+        "bytes=0 -4",
+        "bytes=0- 4",
+        "bytes=0 - 4",
+        "bytes=- 5",
+        "bytes=0-1, 5 -6",
+    ] {
+        assert_eq!(RangeParse::parse(header), RangeParse::Ignore, "{header:?}");
+        assert_eq!(RangeSpec::new(header).resolve(100), RangeOutcome::Full, "{header:?}");
+    }
+}
+
 /// Negative — the source is verbatim, not the parser's tidied reading of it. A `<RangeRequested>`
 /// built from a normalised value reports the server's reading back as though it were the request.
 #[test]
