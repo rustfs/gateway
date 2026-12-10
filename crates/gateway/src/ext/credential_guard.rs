@@ -283,11 +283,16 @@ async fn lookup_before_deadline(
         return Err(ProviderError::Timeout);
     }
     let mut lookup = PanicBoundary { inner: future };
-    let mut deadline = Box::pin(Delay::new(timeout));
+    // Armed on the first `Pending` only: a lookup answered from memory (the usual case) completes on
+    // its first poll, and a `futures_timer::Delay` costs a wake of the global timer thread to
+    // register and another to cancel on drop. The first `Pending` is on the first poll, so the
+    // budget still starts when the lookup does.
+    let mut deadline: Option<Pin<Box<Delay>>> = None;
     poll_fn(move |cx| {
         if let Poll::Ready(result) = Pin::new(&mut lookup).poll(cx) {
             return Poll::Ready(result);
         }
+        let deadline = deadline.get_or_insert_with(|| Box::pin(Delay::new(timeout)));
         if deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(ProviderError::Timeout));
         }
