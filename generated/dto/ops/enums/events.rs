@@ -96,6 +96,14 @@ impl Events {
     pub const S3_OBJECTANNOTATION_DELETE: Self = Self(Cow::Borrowed("s3:ObjectAnnotation:Delete"));
     /// `s3:ObjectRetention:Put`
     pub const S3_OBJECTRETENTION_PUT: Self = Self(Cow::Borrowed("s3:ObjectRetention:Put"));
+    /// `s3:MultipartUpload:*`
+    pub const S3_MULTIPARTUPLOAD: Self = Self(Cow::Borrowed("s3:MultipartUpload:*"));
+    /// `s3:MultipartUpload:PartUploaded`
+    pub const S3_MULTIPARTUPLOAD_PARTUPLOADED: Self = Self(Cow::Borrowed("s3:MultipartUpload:PartUploaded"));
+    /// `s3:MultipartUpload:PartCopied`
+    pub const S3_MULTIPARTUPLOAD_PARTCOPIED: Self = Self(Cow::Borrowed("s3:MultipartUpload:PartCopied"));
+    /// `s3:MultipartUpload:Aborted`
+    pub const S3_MULTIPARTUPLOAD_ABORTED: Self = Self(Cow::Borrowed("s3:MultipartUpload:Aborted"));
 
     /// Every value the pinned model declares, in model order.
     pub const VALUES: &'static [&'static str] = &[
@@ -130,6 +138,10 @@ impl Events {
         "s3:ObjectAnnotation:Put",
         "s3:ObjectAnnotation:Delete",
         "s3:ObjectRetention:Put",
+        "s3:MultipartUpload:*",
+        "s3:MultipartUpload:PartUploaded",
+        "s3:MultipartUpload:PartCopied",
+        "s3:MultipartUpload:Aborted",
     ];
 
     /// Wraps a value this build has no constant for.

@@ -598,6 +598,11 @@ constant = "NO_SUCH_OBJECT_LOCK_CONFIGURATION"
 status = 404
 
 [[code]]
+name = "NoSuchPart"
+constant = "NO_SUCH_PART"
+status = 404
+
+[[code]]
 name = "NoSuchPublicAccessBlockConfiguration"
 constant = "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION"
 status = 404

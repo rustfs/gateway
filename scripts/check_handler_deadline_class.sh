@@ -369,8 +369,8 @@ for path in sorted(ops_dir.glob("*.rs")):
         fail(f"standard operation name is duplicated: {name}")
     operations.add(name)
 
-if len(operations) != 112:
-    fail(f"standard operation census is {len(operations)}, expected 112")
+if len(operations) != 113:
+    fail(f"standard operation census is {len(operations)}, expected 113")
 missing = sorted(operations - declared.keys())
 extra = sorted(declared.keys() - operations)
 if missing or extra:
@@ -509,14 +509,14 @@ for path in sorted((root / "crates").rglob("*.rs")):
 # declares Standard on its custom operation spec alongside the existing service-routing fixtures.
 # explicit=56: the bearer-download hardening fixture in
 # crates/gateway/tests/hardening_auth_and_owner.rs declares Standard on its custom operation spec.
-if central_builders != 122 or explicit_builders != 56:
+if central_builders != 123 or explicit_builders != 56:
     fail(
         "repository builder census drifted: "
-        f"central={central_builders} explicit={explicit_builders}, expected central=122 explicit=56"
+        f"central={central_builders} explicit={explicit_builders}, expected central=123 explicit=56"
     )
 
 print(
-    "check_handler_deadline_class: 183 repository builder sites are inventoried "
-    "(178 classified: 122 central standard, 56 explicit; 5 authority tests)"
+    "check_handler_deadline_class: 184 repository builder sites are inventoried "
+    "(179 classified: 123 central standard, 56 explicit; 5 authority tests)"
 )
 PY

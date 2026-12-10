@@ -165,6 +165,7 @@
                                                 "status": 404,
                                                 "server_fault": false
                                               },
+             "NoSuchPart": { "constant": "NO_SUCH_PART", "status": 404, "server_fault": false },
              "NoSuchPublicAccessBlockConfiguration": {
                                                        "constant": "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION",
                                                        "status": 404,
@@ -348,6 +349,7 @@
                    "NO_SUCH_KEY": ["NoSuchKey"],
                    "NO_SUCH_LIFECYCLE_CONFIGURATION": ["NoSuchLifecycleConfiguration"],
                    "NO_SUCH_OBJECT_LOCK_CONFIGURATION": ["NoSuchObjectLockConfiguration"],
+                   "NO_SUCH_PART": ["NoSuchPart"],
                    "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION": ["NoSuchPublicAccessBlockConfiguration"],
                    "NO_SUCH_TAG_SET": ["NoSuchTagSet"],
                    "NO_SUCH_UPLOAD": ["NoSuchUpload"],
@@ -485,6 +487,7 @@
                           "NoSuchKey",
                           "NoSuchLifecycleConfiguration",
                           "NoSuchObjectLockConfiguration",
+                          "NoSuchPart",
                           "NoSuchPublicAccessBlockConfiguration",
                           "NoSuchTagSet",
                           "NoSuchUpload",
@@ -597,6 +600,7 @@
                                   "NoSuchKey",
                                   "NoSuchLifecycleConfiguration",
                                   "NoSuchObjectLockConfiguration",
+                                  "NoSuchPart",
                                   "NoSuchPublicAccessBlockConfiguration",
                                   "NoSuchTagSet",
                                   "NoSuchUpload",

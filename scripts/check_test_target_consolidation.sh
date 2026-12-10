@@ -217,6 +217,7 @@ core_modules = (
     "express_and_bucket_ops",
     "ext_field_policy",
     "extra_permissions",
+    "get_part",
     "golden",
     "hot_path",
     "legacy_rustfs_refusal",

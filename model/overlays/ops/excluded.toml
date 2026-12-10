@@ -23,3 +23,10 @@ reason = "Out of scope for the gateway: S3 Object Lambda, which requires the Obj
 operations = [
   "WriteGetObjectResponse",
 ]
+
+[[deferred]]
+reason = "New in the 81e275e75 model. The bucket default-storage-class operations are re-pinned only and not yet scheduled."
+operations = [
+  "GetBucketDefaultStorageClass",
+  "PutBucketDefaultStorageClass",
+]

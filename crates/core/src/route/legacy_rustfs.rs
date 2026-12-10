@@ -260,6 +260,8 @@ const GET_OBJECT: Partition = Partition {
         when("GetObjectRetention", &[Key("retention")]),
         when("GetObjectTagging", &[Key("tagging")]),
         when("GetObjectTorrent", &[Key("torrent")]),
+        // Not measured: legacy RustFS predates GetPart (rustfs/gateway#1716) and lists the parts.
+        when("GetPart", &[Key("part"), Key("partNumber"), Key("uploadId")]),
         when("ListObjectAnnotations", &[Key("annotation"), NoKey("annotationName")]),
         when("ListParts", &[Key("uploadId")]),
     ],
