@@ -21,7 +21,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | `accelerate` | [CreateBucket](#createbucket) (absent), [GetBucketAccelerateConfiguration](#getbucketaccelerateconfiguration), [PutBucketAccelerateConfiguration](#putbucketaccelerateconfiguration) |
 | `acl` | [CreateBucket](#createbucket) (absent), [GetBucketAcl](#getbucketacl), [GetObjectAcl](#getobjectacl), [GetObjectAnnotation](#getobjectannotation) (absent), [GetObjectTorrent](#getobjecttorrent) (absent), [GetPart](#getpart) (absent), [ListObjectAnnotations](#listobjectannotations) (absent), [PutBucketAcl](#putbucketacl), [PutObjectAcl](#putobjectacl), [PutObjectAnnotation](#putobjectannotation) (absent) |
 | `analytics` | [CreateBucket](#createbucket) (absent), [DeleteBucket](#deletebucket) (absent), [DeleteBucketAnalyticsConfiguration](#deletebucketanalyticsconfiguration), [GetBucketAnalyticsConfiguration](#getbucketanalyticsconfiguration), [ListBucketAnalyticsConfigurations](#listbucketanalyticsconfigurations), [PutBucketAnalyticsConfiguration](#putbucketanalyticsconfiguration) |
-| `annotation` | [DeleteObjectAnnotation](#deleteobjectannotation), [GetObjectAnnotation](#getobjectannotation), [GetObjectTorrent](#getobjecttorrent) (absent), [ListObjectAnnotations](#listobjectannotations), [PutObjectAnnotation](#putobjectannotation), [UpdateObjectEncryption](#updateobjectencryption) (absent) |
+| `annotation` | [DeleteObjectAnnotation](#deleteobjectannotation), [GetObjectAnnotation](#getobjectannotation), [GetObjectTorrent](#getobjecttorrent) (absent), [GetPart](#getpart) (absent), [ListObjectAnnotations](#listobjectannotations), [PutObjectAnnotation](#putobjectannotation), [UpdateObjectEncryption](#updateobjectencryption) (absent) |
 | `annotation-prefix` | [ListObjectAnnotations](#listobjectannotations) |
 | `annotationName` | [DeleteObjectAnnotation](#deleteobjectannotation), [GetObjectAnnotation](#getobjectannotation), [ListObjectAnnotations](#listobjectannotations) (absent), [PutObjectAnnotation](#putobjectannotation) |
 | `attributes` | [GetObjectAnnotation](#getobjectannotation) (absent), [GetObjectAttributes](#getobjectattributes), [GetObjectTorrent](#getobjecttorrent) (absent), [GetPart](#getpart) (absent), [ListObjectAnnotations](#listobjectannotations) (absent), [PutObjectAnnotation](#putobjectannotation) (absent) |
@@ -81,7 +81,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | `session` | [CreateSession](#createsession) |
 | `start-after` | [ListObjectsV2](#listobjectsv2) |
 | `tagging` | [CreateBucket](#createbucket) (absent), [DeleteBucket](#deletebucket) (absent), [DeleteBucketTagging](#deletebuckettagging), [DeleteObjectTagging](#deleteobjecttagging), [GetBucketTagging](#getbuckettagging), [GetObjectAnnotation](#getobjectannotation) (absent), [GetObjectTagging](#getobjecttagging), [GetObjectTorrent](#getobjecttorrent) (absent), [GetPart](#getpart) (absent), [ListObjectAnnotations](#listobjectannotations) (absent), [PutBucketTagging](#putbuckettagging), [PutObjectAnnotation](#putobjectannotation) (absent), [PutObjectTagging](#putobjecttagging) |
-| `torrent` | [GetObjectTorrent](#getobjecttorrent) |
+| `torrent` | [GetObjectTorrent](#getobjecttorrent), [GetPart](#getpart) (absent) |
 | `upload-id-marker` | [ListMultipartUploads](#listmultipartuploads) |
 | `uploadId` | [AbortMultipartUpload](#abortmultipartupload), [CompleteMultipartUpload](#completemultipartupload), [GetObjectAnnotation](#getobjectannotation) (absent), [GetObjectTorrent](#getobjecttorrent) (absent), [GetPart](#getpart), [ListObjectAnnotations](#listobjectannotations) (absent), [ListParts](#listparts), [PutObjectAnnotation](#putobjectannotation) (absent), [UploadPart](#uploadpart), [UploadPartCopy](#uploadpartcopy) |
 | `uploads` | [CreateMultipartUpload](#createmultipartupload), [ListMultipartUploads](#listmultipartuploads) |
@@ -352,7 +352,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | [GetObjectRetention](#getobjectretention) | GET | `/{Bucket}/{Key+}` | `retention`, `versionId` | — | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `NoSuchObjectLockConfiguration` | `q-lock-0002`, `q-lock-0004` |
 | [GetObjectTagging](#getobjecttagging) | GET | `/{Bucket}/{Key+}` | `tagging`, `versionId` | — | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidArgument` | `q-tag-wrapped-0088`, `q-tag-object-unconfigured-0090` |
 | [GetObjectTorrent](#getobjecttorrent) | GET | `/{Bucket}/{Key+}` | `acl`, `annotation`, `attributes`, `legal-hold`, `retention`, `tagging`, `torrent`, `uploadId` | — | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidRequest` | — |
-| [GetPart](#getpart) | GET | `/{Bucket}/{Key+}` | `acl`, `attributes`, `legal-hold`, `part`, `partNumber`, `retention`, `tagging`, `uploadId` | — | 200 | `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`, `AccessDenied`, `InvalidArgument`, `InvalidObjectState`, `InvalidRange`, `InvalidRequest` | `q-mpu-upload-id-0037` |
+| [GetPart](#getpart) | GET | `/{Bucket}/{Key+}` | `acl`, `annotation`, `attributes`, `legal-hold`, `part`, `partNumber`, `retention`, `tagging`, `torrent`, `uploadId` | — | 200 | `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`, `AccessDenied`, `InvalidArgument`, `InvalidObjectState`, `InvalidRange`, `InvalidRequest` | `q-mpu-upload-id-0037` |
 | [GetPublicAccessBlock](#getpublicaccessblock) | GET | `/{Bucket}` | `publicAccessBlock` | — | 200 | `NoSuchBucket`, `AccessDenied`, `NoSuchPublicAccessBlockConfiguration` | `q-pab-0001`, `q-pab-0004` |
 | [HeadBucket](#headbucket) | HEAD | `/{Bucket}` | — | `x-amz-bucket-region` | 200 | `NoSuchBucket`, `AccessDenied`, `PermanentRedirect`, `NotFound` | `q-bkt-0009`, `q-bkt-0010` |
 | [HeadObject](#headobject) | HEAD | `/{Bucket}/{Key+}` | `partNumber`, `response-cache-control`, `response-content-disposition`, `response-content-encoding`, `response-content-language`, `response-content-type`, `response-expires`, `versionId` | `x-amz-meta-` | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `NotFound`, `PreconditionFailed`, `NotModified`, `MethodNotAllowed`, `NoSuchVersion` | `q-storageclass-0024`, `q-head-0025`, `q-tag-count-omit-0095` |
@@ -492,7 +492,7 @@ First match wins; lower precedence is tried first.
 | 410 | [UploadPart](#uploadpart) | `Method PUT` AND `Target Object` AND `QueryPresent ?partNumber` AND `QueryPresent ?uploadId` |
 | 420 | [CompleteMultipartUpload](#completemultipartupload) | `Method POST` AND `Target Object` AND `QueryPresent ?uploadId` |
 | 430 | [AbortMultipartUpload](#abortmultipartupload) | `Method DELETE` AND `Target Object` AND `QueryPresent ?uploadId` |
-| 435 | [GetPart](#getpart) | `Method GET` AND `Target Object` AND `QueryPresent ?part` AND `QueryPresent ?partNumber` AND `QueryPresent ?uploadId` AND `QueryAbsent ?acl` AND `QueryAbsent ?attributes` AND `QueryAbsent ?legal-hold` AND `QueryAbsent ?retention` AND `QueryAbsent ?tagging` |
+| 435 | [GetPart](#getpart) | `Method GET` AND `Target Object` AND `QueryPresent ?part` AND `QueryPresent ?partNumber` AND `QueryPresent ?uploadId` AND `QueryAbsent ?acl` AND `QueryAbsent ?annotation` AND `QueryAbsent ?attributes` AND `QueryAbsent ?legal-hold` AND `QueryAbsent ?retention` AND `QueryAbsent ?tagging` AND `QueryAbsent ?torrent` |
 | 440 | [ListParts](#listparts) | `Method GET` AND `Target Object` AND `QueryPresent ?uploadId` |
 | 450 | [CreateMultipartUpload](#createmultipartupload) | `Method POST` AND `Target Object` AND `QueryPresent ?uploads` |
 | 460 | [ListMultipartUploads](#listmultipartuploads) | `Method GET` AND `Target Bucket` AND `QueryPresent ?uploads` |
@@ -3140,16 +3140,18 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `QueryPresent ?partNumber`
 - `QueryPresent ?uploadId`
 - `QueryAbsent ?acl`
+- `QueryAbsent ?annotation`
 - `QueryAbsent ?attributes`
 - `QueryAbsent ?legal-hold`
 - `QueryAbsent ?retention`
 - `QueryAbsent ?tagging`
+- `QueryAbsent ?torrent`
 
 **Query keys**
 
 - routed on, present: `part`, `partNumber`, `uploadId`
 - routed on, exact value: —
-- routed on, absent: `acl`, `attributes`, `legal-hold`, `retention`, `tagging`
+- routed on, absent: `acl`, `annotation`, `attributes`, `legal-hold`, `retention`, `tagging`, `torrent`
 - read as parameters: `partNumber`, `uploadId`
 
 **Headers**
@@ -3170,6 +3172,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 **Quirks**
 
 - `q-mpu-upload-id-0037` (capability_token on `UploadPart.UploadId`) — An upload id is a server-minted capability, not a name the caller chose: it is resolved against the bucket and key of the request before anything is written, an unknown id answers the not-found code, and one belonging to another resource is refused rather than honoured.
+- `q-part-number-0072` (bounded_range on `UploadPart.PartNumber`) — A part number runs from one to ten thousand inclusive, and one outside that range is refused before any byte is stored, because a part above the ceiling can never be completed and no abort enumerates it.
 
 Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 

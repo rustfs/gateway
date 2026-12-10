@@ -12,10 +12,12 @@
                             { "kind": "QueryPresent", "key": "partNumber" },
                             { "kind": "QueryPresent", "key": "uploadId" },
                             { "kind": "QueryAbsent", "key": "acl" },
+                            { "kind": "QueryAbsent", "key": "annotation" },
                             { "kind": "QueryAbsent", "key": "attributes" },
                             { "kind": "QueryAbsent", "key": "legal-hold" },
                             { "kind": "QueryAbsent", "key": "retention" },
-                            { "kind": "QueryAbsent", "key": "tagging" }
+                            { "kind": "QueryAbsent", "key": "tagging" },
+                            { "kind": "QueryAbsent", "key": "torrent" }
                           ],
             "success_status": 200,
             "alt_success_statuses": [],
@@ -70,9 +72,9 @@
                            "wire_name": "uploadId",
                            "required": true,
                            "binding": { "kind": "Query" },
-                           "type": { "kind": "String" },
+                           "type": { "kind": "Capability", "exchange": "upload_id" },
                            "hot": true,
-                           "quirk_refs": []
+                           "quirk_refs": ["q-mpu-upload-id-0037"]
                          },
                          {
                            "name": "PartNumber",
@@ -81,7 +83,7 @@
                            "binding": { "kind": "Query" },
                            "type": { "kind": "Integer" },
                            "hot": true,
-                           "quirk_refs": []
+                           "quirk_refs": ["q-part-number-0072"]
                          },
                          {
                            "name": "ExpectedBucketOwner",
@@ -388,6 +390,25 @@
                            "c-mpu-0051",
                            "c-mpu-0052"
                          ]
+              },
+              {
+                "id": "q-part-number-0072",
+                "kind": "bounded_range",
+                "target": "UploadPart.PartNumber",
+                "summary": "A part number runs from one to ten thousand inclusive, and one outside that range is refused before any byte is stored, because a part above the ceiling can never be completed and no abort enumerates it.",
+                "evidence": [
+                              {
+                                "kind": "aws-doc",
+                                "ref": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html",
+                                "summary": "States the part-number range as one through ten thousand inclusive."
+                              },
+                              {
+                                "kind": "s3s-pr",
+                                "ref": "https://github.com/s3s-project/s3s/pull/281",
+                                "summary": "Upstream did not enforce the multipart limits, so an upload could exceed the part ceiling and fail only at assembly."
+                              }
+                            ],
+                "cases": ["c-mpu-0024"]
               }
             ],
   "ext_points": []

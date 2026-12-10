@@ -75,7 +75,7 @@
   410  UploadPart                               /{Bucket}/{Key+}     Method(PUT) ∧ Target(Object) ∧ QueryPresent("partNumber") ∧ QueryPresent("uploadId")
   420  CompleteMultipartUpload                  /{Bucket}/{Key+}     Method(POST) ∧ Target(Object) ∧ QueryPresent("uploadId")
   430  AbortMultipartUpload                     /{Bucket}/{Key+}     Method(DELETE) ∧ Target(Object) ∧ QueryPresent("uploadId")
-  435  GetPart                                  /{Bucket}/{Key+}     Method(GET) ∧ Target(Object) ∧ QueryPresent("part") ∧ QueryPresent("partNumber") ∧ QueryPresent("uploadId") ∧ QueryAbsent("acl") ∧ QueryAbsent("attributes") ∧ QueryAbsent("legal-hold") ∧ QueryAbsent("retention") ∧ QueryAbsent("tagging")
+  435  GetPart                                  /{Bucket}/{Key+}     Method(GET) ∧ Target(Object) ∧ QueryPresent("part") ∧ QueryPresent("partNumber") ∧ QueryPresent("uploadId") ∧ QueryAbsent("acl") ∧ QueryAbsent("annotation") ∧ QueryAbsent("attributes") ∧ QueryAbsent("legal-hold") ∧ QueryAbsent("retention") ∧ QueryAbsent("tagging") ∧ QueryAbsent("torrent")
   440  ListParts                                /{Bucket}/{Key+}     Method(GET) ∧ Target(Object) ∧ QueryPresent("uploadId")
   450  CreateMultipartUpload                    /{Bucket}/{Key+}     Method(POST) ∧ Target(Object) ∧ QueryPresent("uploads")
   460  ListMultipartUploads                     /{Bucket}            Method(GET) ∧ Target(Bucket) ∧ QueryPresent("uploads")

@@ -541,15 +541,13 @@ quirks = ["q-timestamp-0011"]
 # object's bytes instead of the part. `Range` here addresses bytes within the part, so the
 # GetObject rule that rejects `Range` together with `partNumber` does not apply.
 #
-# The route-level action is `s3:GetObject`. Reading a part of an upload that is still in progress
-# additionally needs `s3:GetIncompleteUpload`, which only the backend can decide, because the
-# upload's state is not on the request.
+# Authorization asks for both `s3:GetObject` and `s3:GetIncompleteUpload` (see ops/get_part.rs).
 # =============================================================================================
 [op.GetPart]
 precedence = 435
 auth_action = "s3:GetObject"
 query_present = ["partNumber", "uploadId"]
-query_absent = ["acl", "attributes", "legal-hold", "retention", "tagging"]
+query_absent = ["acl", "annotation", "attributes", "legal-hold", "retention", "tagging", "torrent"]
 error_codes = [
   "NoSuchBucket",
   "NoSuchPart",
@@ -564,6 +562,17 @@ quirk_refs = ["q-mpu-upload-id-0037"]
 input_hot = ["Key", "PartNumber", "UploadId", "Range"]
 output_hot = ["Body", "ContentLength", "ETag", "MultipartUploadStatus"]
 url_encoded_fields = []
+
+[[op.GetPart.field]]
+side = "input"
+name = "PartNumber"
+quirks = ["q-part-number-0072"]
+
+[[op.GetPart.field]]
+side = "input"
+name = "UploadId"
+type = "Capability:upload_id"
+quirks = ["q-mpu-upload-id-0037"]
 
 # =============================================================================================
 # ListParts

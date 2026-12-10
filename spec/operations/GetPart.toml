@@ -10,7 +10,7 @@ path_shape = "/{Bucket}/{Key+}"
 precedence = 435
 success_status = 200
 alt_success_statuses = []
-predicates = ["Method GET", "Target Object", "QueryPresent ?part", "QueryPresent ?partNumber", "QueryPresent ?uploadId", "QueryAbsent ?acl", "QueryAbsent ?attributes", "QueryAbsent ?legal-hold", "QueryAbsent ?retention", "QueryAbsent ?tagging"]
+predicates = ["Method GET", "Target Object", "QueryPresent ?part", "QueryPresent ?partNumber", "QueryPresent ?uploadId", "QueryAbsent ?acl", "QueryAbsent ?annotation", "QueryAbsent ?attributes", "QueryAbsent ?legal-hold", "QueryAbsent ?retention", "QueryAbsent ?tagging", "QueryAbsent ?torrent"]
 quirks = ["q-mpu-upload-id-0037"]
 
 [auth]
@@ -90,10 +90,10 @@ quirks = []
 name = "UploadId"
 wire_name = "uploadId"
 binding = "Query"
-type = "String"
+type = "Capability(upload_id)"
 required = true
 hot = true
-quirks = []
+quirks = ["q-mpu-upload-id-0037"]
 
 [[input]]
 name = "PartNumber"
@@ -102,7 +102,7 @@ binding = "Query"
 type = "Integer"
 required = true
 hot = true
-quirks = []
+quirks = ["q-part-number-0072"]
 
 [[input]]
 name = "ExpectedBucketOwner"

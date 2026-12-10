@@ -735,12 +735,14 @@
                                "path_shape": "/{Bucket}/{Key+}",
                                "query_keys": [
                                                "acl",
+                                               "annotation",
                                                "attributes",
                                                "legal-hold",
                                                "part",
                                                "partNumber",
                                                "retention",
                                                "tagging",
+                                               "torrent",
                                                "uploadId"
                                              ],
                                "key_headers": [],
@@ -1834,6 +1836,7 @@
                                     "DeleteObjectAnnotation",
                                     "GetObjectAnnotation",
                                     "GetObjectTorrent",
+                                    "GetPart",
                                     "ListObjectAnnotations",
                                     "PutObjectAnnotation",
                                     "UpdateObjectEncryption"
@@ -2039,7 +2042,7 @@
                                  "PutObjectAnnotation",
                                  "PutObjectTagging"
                                ],
-                    "torrent": ["GetObjectTorrent"],
+                    "torrent": ["GetObjectTorrent", "GetPart"],
                     "upload-id-marker": ["ListMultipartUploads"],
                     "uploadId": [
                                   "AbortMultipartUpload",

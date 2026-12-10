@@ -29,6 +29,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use http::{Request, StatusCode};
+use rustfs_gateway_core::ActionRule;
 use rustfs_gateway_core::codec::{MetaView, OperationCodec, RequestBody};
 use rustfs_gateway_core::dispatch::{NOT_REGISTERED_MESSAGE, Router};
 use rustfs_gateway_core::op::{Operation, ResourceShape};
@@ -80,14 +81,17 @@ fn a_part_read_routes_to_get_part() {
     assert_eq!(routed(&generated_table(), PART_READ), Some("GetPart"));
 }
 
-/// The contract a registered backend inherits: object-scoped `s3:GetObject`, S3 signing.
+/// Both actions are required, on the object; SigV2 is refused; a registered backend is reached.
 #[test]
-fn get_part_declares_an_object_read_under_s3_signing() {
+fn get_part_requires_both_actions_and_refuses_sigv2() {
     let spec = <dto::GetPart as Operation>::spec();
     let auth = spec.auth.expect("GetPart declares an action");
-    assert_eq!(auth.actions(), ["s3:GetObject"]);
+    assert!(matches!(auth.rule(), ActionRule::AllOf(_)));
+    assert_eq!(auth.actions(), ["s3:GetObject", "s3:GetIncompleteUpload"]);
     assert_eq!(auth.resource, ResourceShape::Object);
-    assert_eq!(<dto::GetPart as Operation>::floor().service(), SigService::S3);
+    let floor = <dto::GetPart as Operation>::floor();
+    assert_eq!(floor.service(), SigService::S3);
+    assert!(floor.refuses_sigv2_under_every_policy());
 
     let mut registry = Registry::new();
     registry.register(spec).expect("a registrable spec");
@@ -96,22 +100,32 @@ fn get_part_declares_an_object_read_under_s3_signing() {
     assert_eq!(dispatch.entry.op_name, "GetPart");
 }
 
-/// The codec keeps `Range` as bytes inside the part: no `Range`-with-`partNumber` refusal here,
-/// unlike GetObject, where the same pair is a conflict.
+/// `Range` stays bytes inside the part (no GetObject-style conflict with `partNumber`), and the
+/// upload id is a capability claim, not a plain string.
 #[test]
 fn the_codec_keeps_a_range_within_the_part() {
     let request = accepted("/bucket/key?part&partNumber=2&uploadId=upload-1", &[("range", "bytes=0-3")]);
     let view = MetaView::of(&request, TargetKind::Object).expect("view");
     let input = dto::GetPart::decode(&view, RequestBody::None).expect("a ranged part read decodes");
     assert_eq!(input.part_number, 2);
-    assert_eq!(input.upload_id, "upload-1");
+    assert!(!input.upload_id.is_explicitly_empty());
     assert_eq!(input.range.as_ref().map(|range| range.as_str()), Some("bytes=0-3"));
+}
+
+/// Both ends of the part-number range decode.
+#[test]
+fn part_numbers_one_and_ten_thousand_decode() {
+    for number in [1, 10_000] {
+        let request = accepted(&format!("/bucket/key?part&partNumber={number}&uploadId=u"), &[]);
+        let view = MetaView::of(&request, TargetKind::Object).expect("view");
+        let input = dto::GetPart::decode(&view, RequestBody::None).expect("an in-range part number");
+        assert_eq!(input.part_number, number);
+    }
 }
 
 // ── negative ─────────────────────────────────────────────────────────────────────────────────
 
-/// Without a handler the part read is refused by name — never a part listing, never the
-/// committed object's bytes.
+/// Without a handler the part read is refused by name: never a listing, never the object.
 #[test]
 fn n_an_unhandled_part_read_is_refused_instead_of_reaching_a_neighbour() {
     let router = Router::from_generated(neighbours_only()).expect("the generated table builds");
@@ -124,65 +138,71 @@ fn n_an_unhandled_part_read_is_refused_instead_of_reaching_a_neighbour() {
     assert_eq!(error.operation(), Some("GetPart"));
 }
 
-/// The neighbours keep their own requests once GetPart has a row.
+/// Each line resolves to exactly its own operation once GetPart has a row.
 #[test]
-fn n_neighbour_requests_stay_with_their_own_operations() {
-    let router = Router::from_generated(neighbours_only()).expect("the generated table builds");
+fn n_requests_that_are_not_part_reads_keep_their_operation() {
+    let table = generated_table();
     for (line, expected) in [
-        ("GET /bucket/key?uploadId=upload-1", "ListParts"),
-        ("GET /bucket/key?uploadId=upload-1&partNumber=2", "ListParts"),
+        ("GET /bucket/key?uploadId=u", "ListParts"),
+        ("GET /bucket/key?partNumber=2&uploadId=u", "ListParts"),
+        ("GET /bucket/key?part&uploadId=u", "ListParts"),
+        ("GET /bucket/key?part&partNumber=2", "GetObject"),
+        ("GET /bucket/key?part", "GetObject"),
         ("GET /bucket/key?partNumber=2", "GetObject"),
-        ("GET /bucket/key", "GetObject"),
+        ("HEAD /bucket/key?part&partNumber=2&uploadId=u", "HeadObject"),
+        ("PUT /bucket/key?part&partNumber=2&uploadId=u", "UploadPart"),
+        ("POST /bucket/key?part&partNumber=2&uploadId=u", "CompleteMultipartUpload"),
+        ("DELETE /bucket/key?part&partNumber=2&uploadId=u", "AbortMultipartUpload"),
+        ("GET /bucket?part&partNumber=2&uploadId=u", "ListObjects"),
     ] {
-        let dispatch = router.dispatch(&Req::new(line).parts()).expect("a neighbour serves it");
-        assert_eq!(dispatch.entry.op_name, expected, "{line}");
+        assert_eq!(routed(&table, line), Some(expected), "{line}");
     }
 }
 
-/// Each discriminator is required: drop any one and the request is not a part read.
-#[test]
-fn n_a_missing_discriminator_leaves_the_part_row() {
-    let table = generated_table();
-    for line in [
-        "GET /bucket/key?partNumber=2&uploadId=upload-1",
-        "GET /bucket/key?part&uploadId=upload-1",
-        "GET /bucket/key?part&partNumber=2",
-        "GET /bucket/key?part",
-    ] {
-        assert_ne!(routed(&table, line), Some("GetPart"), "{line}");
-    }
-}
-
-/// Only an object GET is a part read: other methods and the bucket target never select it.
-#[test]
-fn n_other_methods_and_the_bucket_target_do_not_select_get_part() {
-    let table = generated_table();
-    for line in [
-        "HEAD /bucket/key?part&partNumber=2&uploadId=upload-1",
-        "PUT /bucket/key?part&partNumber=2&uploadId=upload-1",
-        "POST /bucket/key?part&partNumber=2&uploadId=upload-1",
-        "DELETE /bucket/key?part&partNumber=2&uploadId=upload-1",
-        "GET /bucket?part&partNumber=2&uploadId=upload-1",
-    ] {
-        assert_ne!(routed(&table, line), Some("GetPart"), "{line}");
-    }
-}
-
-/// An object subresource that ListParts already outranks is not claimed by the part row.
+/// An object subresource next to the three keys is that subresource's request (ListParts
+/// outranks the five it already shadowed), never a part read.
 #[test]
 fn n_an_object_subresource_alongside_the_part_keys_is_not_a_part_read() {
     let table = generated_table();
-    for key in ["acl", "attributes", "legal-hold", "retention", "tagging"] {
+    for (key, expected) in [
+        ("acl", "ListParts"),
+        ("attributes", "ListParts"),
+        ("legal-hold", "ListParts"),
+        ("retention", "ListParts"),
+        ("tagging", "ListParts"),
+        ("torrent", "ListParts"),
+        ("annotation&annotationName=a", "ListParts"),
+    ] {
         let line = format!("{PART_READ}&{key}");
-        assert_ne!(routed(&table, &line), Some("GetPart"), "{line}");
+        assert_eq!(routed(&table, &line), Some(expected), "{line}");
     }
 }
 
-/// A part number the wire cannot carry as an integer is refused by the codec.
+/// Part numbers outside one to ten thousand are refused by the codec, naming the member.
 #[test]
-fn n_a_non_numeric_part_number_is_refused_by_the_codec() {
-    let request = accepted("/bucket/key?part&partNumber=two&uploadId=upload-1", &[]);
-    let view = MetaView::of(&request, TargetKind::Object).expect("view");
-    let error = dto::GetPart::decode(&view, RequestBody::None).expect_err("partNumber must be an integer");
-    assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{error}");
+fn n_an_out_of_range_part_number_is_refused_by_the_codec() {
+    for number in ["0", "-1", "10001", "two"] {
+        let request = accepted(&format!("/bucket/key?part&partNumber={number}&uploadId=u"), &[]);
+        let view = MetaView::of(&request, TargetKind::Object).expect("view");
+        let error = dto::GetPart::decode(&view, RequestBody::None).expect_err("an out-of-range part number");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{number}: {error}");
+        assert_eq!(error.code(), &ErrorCode::INVALID_ARGUMENT, "{number}: {error}");
+        assert_eq!(error.member(), Some("PartNumber"), "{number}: {error}");
+    }
+}
+
+/// A request that reaches GetPart without one of its required keys (only possible through the
+/// legacy `x-id`) is refused by the codec, not served with a default.
+#[test]
+fn n_a_missing_part_number_or_upload_id_is_refused_by_the_codec() {
+    for (target, member) in [
+        ("/bucket/key?part&uploadId=u", "PartNumber"),
+        ("/bucket/key?part&partNumber=2", "UploadId"),
+    ] {
+        let request = accepted(target, &[]);
+        let view = MetaView::of(&request, TargetKind::Object).expect("view");
+        let error = dto::GetPart::decode(&view, RequestBody::None).expect_err("a required key is missing");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{target}: {error}");
+        assert_eq!(error.member(), Some(member), "{target}: {error}");
+    }
 }

@@ -1196,10 +1196,12 @@ pub const ROUTES: &[RouteRow] = &[
             RoutePredicate::QueryPresent("partNumber"),
             RoutePredicate::QueryPresent("uploadId"),
             RoutePredicate::QueryAbsent("acl"),
+            RoutePredicate::QueryAbsent("annotation"),
             RoutePredicate::QueryAbsent("attributes"),
             RoutePredicate::QueryAbsent("legal-hold"),
             RoutePredicate::QueryAbsent("retention"),
             RoutePredicate::QueryAbsent("tagging"),
+            RoutePredicate::QueryAbsent("torrent"),
         ],
     },
     RouteRow {

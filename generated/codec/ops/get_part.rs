@@ -55,14 +55,14 @@ impl OperationCodec for dto::GetPart {
         // UploadId — query `uploadId`, percent-decoded once.
         if let Some(raw) = value::query(request, "uploadId", "UploadId")? {
             let raw = raw.as_ref();
-            input.upload_id = raw.to_owned();
+            input.upload_id = rustfs_gateway_types::UploadIdClaim::from_wire(raw);
         } else {
             return Err(value::missing(ErrorCode::INVALID_ARGUMENT, "UploadId"));
         }
         // PartNumber — query `partNumber`, percent-decoded once.
         if let Some(raw) = value::query(request, "partNumber", "PartNumber")? {
             let raw = raw.as_ref();
-            input.part_number = value::integer(raw, "PartNumber")?;
+            input.part_number = value::integer_in_range(raw, "PartNumber", 1, 10000)?;
         } else {
             return Err(value::missing(ErrorCode::INVALID_ARGUMENT, "PartNumber"));
         }

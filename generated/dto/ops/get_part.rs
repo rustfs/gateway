@@ -58,7 +58,7 @@ impl GetPart {
 /// read off the type instead of unwrapped. `Default` fills a required member with a
 /// wire-invalid placeholder (P10), and [`Input::check_required`] is what keeps one from
 /// leaving the decode path.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Input {
     /// Wire `Bucket`, bound as UriLabel. Required.
     pub bucket: crate::BucketName,
@@ -68,8 +68,8 @@ pub struct Input {
     pub range: Option<crate::RangeSpec>,
     /// Wire `x-amz-request-payer`, bound as Header. Optional.
     pub request_payer: Option<crate::ops::enums::RequestPayer>,
-    /// Wire `uploadId`, bound as Query. Required.
-    pub upload_id: String,
+    /// Wire `uploadId`, bound as Query. Required. Secret: `Debug` prints a placeholder.
+    pub upload_id: crate::UploadIdClaim,
     /// Wire `partNumber`, bound as Query. Required.
     pub part_number: i32,
     /// Wire `x-amz-expected-bucket-owner`, bound as Header. Optional.
@@ -99,6 +99,21 @@ impl Input {
         crate::reject_placeholder("GetPartInput", "UploadId", &self.upload_id)?;
         crate::reject_placeholder("GetPartInput", "PartNumber", &self.part_number)?;
         Ok(())
+    }
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Input")
+            .field("bucket", &self.bucket)
+            .field("key", &self.key)
+            .field("range", &self.range)
+            .field("request_payer", &self.request_payer)
+            .field("upload_id", &"<redacted>")
+            .field("part_number", &self.part_number)
+            .field("expected_bucket_owner", &self.expected_bucket_owner)
+            .field("checksum_mode", &self.checksum_mode)
+            .finish()
     }
 }
 
@@ -264,7 +279,7 @@ impl InputBuilder {
 
     /// Sets `UploadId`.
     #[must_use]
-    pub fn upload_id(mut self, value: String) -> Self {
+    pub fn upload_id(mut self, value: crate::UploadIdClaim) -> Self {
         self.input.upload_id = value;
         self
     }

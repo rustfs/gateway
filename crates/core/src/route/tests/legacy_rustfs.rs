@@ -102,6 +102,9 @@ fn a_part_read_needs_all_three_keys_and_yields_to_earlier_subresources() {
         select(Method::HEAD, TargetKind::Object, "part&partNumber=2&uploadId=u", &[]),
         op("HeadObject")
     );
+    assert_eq!(get("part&partNumber=2&uploadId=u&torrent"), op("GetObjectTorrent"));
+    assert_eq!(get("x-id=GetPart"), op("GetPart"), "the codec then refuses the missing keys");
+    assert_eq!(get("part&partNumber=2&uploadId=u&x-id=ListParts"), op("ListParts"));
 }
 
 /// An `x-id` named once is the operation, whatever else the query names.

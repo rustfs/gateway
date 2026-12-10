@@ -19,16 +19,11 @@
 //! reserve `GET /{Bucket}/{Key+}?part&partNumber=N&uploadId=X`, plus the [`HasOperation`]
 //! reverse mapping from its input type.
 //! NOT responsible for: the wire bindings, generated into `generated/codec/ops/get_part.rs` from
-//! `generated/ir/GetPart.json`; reading the part, reporting the upload's status, or deciding
-//! `s3:GetIncompleteUpload` — those need the upload's state, which only the backend holds.
+//! `generated/ir/GetPart.json`; reading the part or reporting the upload's status.
 //! Upstream: `rustfs-gateway-types`' generated dto. Downstream: `crate::registry` and routing.
 //!
-//! # Why the route matters before any backend implements it
-//!
-//! A part read carries `uploadId`, which ListParts accepts, and `partNumber`, which GetObject
-//! accepts. Without its own row the request would be answered with the upload's part listing,
-//! or — for a backend that routes on `partNumber` alone — with the committed object's bytes.
-//! The row lets a backend that has no handler answer `NotImplemented` instead.
+//! Without its own row the request is ListParts (`uploadId`) or GetObject (`partNumber`), so a
+//! backend with no handler would answer with a part listing or the committed object.
 
 use rustfs_gateway_sig::{OperationFloor, SigService};
 use rustfs_gateway_types::dto::{GetPart, GetPartInput, GetPartOutput};
@@ -36,19 +31,20 @@ use rustfs_gateway_types::dto::{GetPart, GetPartInput, GetPartOutput};
 use crate::op::{AuthRequirement, HasOperation, Operation, OperationOrigin, ResourceShape, StandardOperation};
 use crate::registry::OperationSpec;
 
-/// What this operation requires once routing has selected the part subresource.
-///
-/// `partNumber` and `uploadId` are routing discriminators, so a request without them never
-/// reaches this spec. `s3:GetObject` is the floor every part read needs; a read of an upload that
-/// is still in progress also needs `s3:GetIncompleteUpload`, which the backend checks because the
-/// upload's state is not on the request.
+/// Both actions, always. AWS needs `s3:GetIncompleteUpload` only while the upload is in
+/// progress, but the gateway cannot see that state, so it asks for both rather than trust every
+/// backend to check: stricter than AWS for completed uploads, never weaker.
 static SPEC: OperationSpec = OperationSpec::standard("GetPart")
     .required_params(&[])
-    .auth(AuthRequirement::new("s3:GetObject", ResourceShape::Object))
+    .auth(AuthRequirement::all_of(
+        &["s3:GetObject", "s3:GetIncompleteUpload"],
+        ResourceShape::Object,
+    ))
     .build();
 
-/// Part reads use the S3 signature service and stream their binary response.
-static FLOOR: OperationFloor = OperationFloor::builtin("GetPart", SigService::S3);
+/// SigV2 does not sign `part`, so a SigV2 request could gain or lose it in flight and switch
+/// between GetPart and ListParts. GetPart is new and has no SigV2 clients.
+static FLOOR: OperationFloor = OperationFloor::builtin("GetPart", SigService::S3).refuse_sigv2_under_every_policy();
 
 impl Operation for GetPart {
     const NAME: &'static str = "GetPart";
