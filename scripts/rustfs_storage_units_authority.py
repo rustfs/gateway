@@ -33,10 +33,19 @@ def _pattern(source):
     return r"\s*".join(re.escape(token) for token in re.findall(r'"[^"]*"|\w+|[^\s]', source))
 
 
+def auth_read_branch():
+    return _pattern("""
+        if request.operation == ops::get_v3_storage_units::NAME {
+            permission(request)?;
+            return Ok(());
+        }
+    """) + r"\s*"
+
+
 def auth_branch():
     return _pattern("""
-        if request.operation == ops::get_v3_storage_units::NAME || request.operation == ops::put_v3_storage_units::NAME {
-            let permission = permission(request)?;
+        if request.operation == ops::put_v3_storage_units::NAME {
+            permission(request)?;
             let transport = context.server_extensions();
             let mut extensions = Extensions::new();
             extensions.insert(Arc::clone(server_ctx));
@@ -49,23 +58,69 @@ def auth_branch():
                 },
                 extensions,
             );
-            match permission {
-                Permission::StorageUnitsRead => {
-                    authenticate_envelope_credentials_with_context(
-                        envelope.credentials().ok_or_else(|| s3_error!(AccessDenied, "authentication required"))?,
-                        &envelope,
-                    ).await?;
-                }
-                Permission::Admin { action, bucket: None } => {
-                    authorize_admin_envelope_with_context_and_scope(
-                        &envelope, vec![action], AdminResourceScope::bucket_object("", ""),
-                    ).await?;
-                }
-                _ => return Err(s3_error!(InternalError, "unexpected storage units authorization")),
-            }
-            return Ok(());
+            let permit = AuthorizedStorageUnitsUpdate::authorize(&envelope).await?;
+            return head.record_storage_units_update(permit);
         }
     """) + r"\s*"
+
+
+def handoff_contract(sources, fail):
+    """Attest the scoped permit producer and the native handler that consumes it."""
+    fragments = {
+        "slot": """
+            storage_units_update: (request.method() == Method::PUT
+                && matches!(request.uri().path(), "/rustfs/admin/v3/storage-units" | "/minio/admin/v3/storage-units"))
+            .then(|| Arc::new(OnceLock::new())),
+        """,
+        "record": """
+            self.storage_units_update.as_deref()
+                .ok_or_else(|| s3_error!(InternalError, "storage units admission was not attached"))?
+                .set(Mutex::new(Some(permit)))
+                .map_err(|_| s3_error!(InternalError, "storage units update was already admitted"))
+        """,
+        "take": """
+            self.storage_units_update.as_deref().and_then(OnceLock::get)
+                .ok_or_else(|| s3_error!(AccessDenied, "storage units update was not admitted"))?
+                .lock().map_err(|_| s3_error!(InternalError, "storage units admission is unavailable"))?
+                .take().ok_or_else(|| s3_error!(AccessDenied, "storage units update was not admitted"))
+        """,
+        "dispatch": """
+            if O::NAME == rustfs_gateway_dialect_rustfs_admin::native::ops::put_v3_storage_units::NAME {
+                let head = request.context().transport_extensions().get::<ClaimedHead>()
+                    .ok_or_else(|| handler_error(s3_error!(InternalError, "storage units request head is unavailable")))?;
+                let update = head.take_storage_units_update().map_err(handler_error)?;
+                let response = update.apply(request.into_input().into_admin_body(), envelope.headers().get("x-request-id"))
+                    .await.map_err(handler_error)?;
+                return respond(response, false);
+            }
+        """,
+        "read": """
+            let (caller, is_owner) = authenticate_envelope_credentials_with_context(credentials, req.envelope()).await?;
+            let can_update = match authorize_authenticated_admin_envelope_with_context_and_scope(
+                req.envelope(), &caller, is_owner, vec![Action::AdminAction(AdminAction::ConfigUpdateAdminAction)],
+                AdminResourceScope::bucket_object("", ""),
+            ).await { Ok(_) => true, Err(error) if error.code() == &S3ErrorCode::AccessDenied => false,
+                Err(error) => return Err(error), };
+        """,
+        "write": """
+            let context = app_context_from_envelope(envelope);
+            authorize_admin_envelope_with_context_and_scope(envelope,
+                vec![Action::AdminAction(AdminAction::ConfigUpdateAdminAction)],
+                AdminResourceScope::bucket_object("", ""),
+            ).await?;
+        """,
+    }
+    for name, expected in fragments.items():
+        source = sources[name].strip()
+        pattern = _pattern(expected)
+        if name in ("record", "take"):
+            valid = re.fullmatch(pattern, source) is not None
+        else:
+            valid = len(re.findall(pattern, source)) == 1
+        if name == "read":
+            valid = valid and source.count("authenticate_envelope_credentials_with_context(") == 1
+        if not valid:
+            fail(f"native authority: unsupported storage units {name} handoff")
 
 
 def permissions_prefix(body, fail):

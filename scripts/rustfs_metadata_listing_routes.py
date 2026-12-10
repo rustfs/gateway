@@ -466,7 +466,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
         r'\.ok_or_else\(\|\| s3_error!\(AccessDenied, "[^"]+"\)\)\?; '
-        r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
+        + (storage_units.auth_read_branch() if scoped else "")
+        + r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
         r"let mut headers = HeaderMap::new\(\); "
         r"for \(name, value\) in accepted\.iter_raw\(\) \{ headers\.append\(name\.clone\(\), value\.clone\(\)\); \} "
         r"if !headers\.contains_key\(header::HOST\) && let Some\(authority\) = head\.uri\.authority\(\) \{ "
@@ -1209,6 +1210,17 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         mounted_modules = native_claimed_routes(
             routes_src, authority_src, blob, has_lambda_fallback, admin_actions, strip, close, split, fail
         )
+        if storage_units.enabled(mounted_modules, fail):
+            storage_handler = read("rustfs/src/admin/handlers/storage_units.rs")
+            storage_units.handoff_contract({
+                "slot": function(control, "attach_head"),
+                "record": function(control, "record_storage_units_update"),
+                "take": function(control, "take_storage_units_update"),
+                "dispatch": function(control, "call"),
+                "read": top_block(storage_handler, r"#\[async_trait::async_trait\]\s*impl Operation for GetStorageUnitsHandler\s*\{",
+                                  "storage units read handler", close, fail),
+                "write": function(storage_handler, "authorize"),
+            }, fail)
         if "delete_v3_target_by_target_type_by_target_name" in mounted_modules:
             shapes(
                 r"let key = route_key_canonical\(method, uri\.path\(\)\); "
