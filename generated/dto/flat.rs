@@ -26,9 +26,9 @@
 pub use crate::ops::enums::{
     AccessTier, Acl, ArchiveStatus, CannedAcl, ChecksumAlgorithm, ChecksumMode, ChecksumType, CompressionType,
     ConfigurationState, EncodingType, EncryptionType, EventHold, Events, Expiration, ExpressionType, FileHeaderInfo, Format,
-    Frequency, IncludedObjectVersions, LocationConstraint, MetadataDirective, MfaDelete, Mode, Name, ObjectAttributes,
-    ObjectLockEnabled, ObjectLockEventHold, ObjectLockLegalHoldStatus, ObjectLockMode, ObjectOwnership, OptionalFields,
-    OptionalObjectAttributes, OutputSchemaVersion, PartitionDateSource, Payer, Permission, Protocol, QuoteFields,
+    Frequency, IncludedObjectVersions, LocationConstraint, MetadataDirective, MfaDelete, Mode, MultipartUploadStatus, Name,
+    ObjectAttributes, ObjectLockEnabled, ObjectLockEventHold, ObjectLockLegalHoldStatus, ObjectLockMode, ObjectOwnership,
+    OptionalFields, OptionalObjectAttributes, OutputSchemaVersion, PartitionDateSource, Payer, Permission, Protocol, QuoteFields,
     ReplicationStatus, RequestCharged, RequestPayer, ServerSideEncryption, SessionMode, SseAlgorithm, Status, StorageClass,
     TableBucketType, TaggingDirective, Tier, TransitionDefaultMinimumObjectSize, Type,
 };
@@ -295,6 +295,7 @@ pub use crate::ops::get_object_torrent::{
     GetObjectTorrent, Input as GetObjectTorrentInput, InputBuilder as GetObjectTorrentInputBuilder,
     Output as GetObjectTorrentOutput,
 };
+pub use crate::ops::get_part::{GetPart, Input as GetPartInput, InputBuilder as GetPartInputBuilder, Output as GetPartOutput};
 pub use crate::ops::get_public_access_block::{
     GetPublicAccessBlock, Input as GetPublicAccessBlockInput, InputBuilder as GetPublicAccessBlockInputBuilder,
     Output as GetPublicAccessBlockOutput,

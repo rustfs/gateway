@@ -76,6 +76,12 @@ pub static SELECTOR: &[Predicate] = &[
 pub static SHADOWS: &[ShadowingDecl] = &[
     ShadowingDecl {
         winner: NAME,
+        shadowed: "GetPart",
+        reason: CLAIM,
+        evidence: &[ROUTER],
+    },
+    ShadowingDecl {
+        winner: NAME,
         shadowed: "ListParts",
         reason: CLAIM,
         evidence: &[ROUTER],

@@ -169,6 +169,8 @@ GetObjectTaggingInput 5
 GetObjectTaggingOutput 2
 GetObjectTorrentInput 4
 GetObjectTorrentOutput 2
+GetPartInput 8
+GetPartOutput 22
 GetPublicAccessBlockInput 2
 GetPublicAccessBlockOutput 1
 GlacierJobParameters 1

@@ -541,6 +541,7 @@ pub mod control_plane {
         pub(super) const ROUTE: DialectRoute = DialectRoute {
             precedence: ROW.precedence,
             shadows: &[
+                shadows("GetPart", REASON_0),
                 shadows("ListParts", REASON_0),
                 shadows("GetObjectAttributes", REASON_0),
                 shadows("GetObjectTagging", REASON_0),

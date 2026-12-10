@@ -260,6 +260,7 @@ const GET_OBJECT: Partition = Partition {
         when("GetObjectRetention", &[Key("retention")]),
         when("GetObjectTagging", &[Key("tagging")]),
         when("GetObjectTorrent", &[Key("torrent")]),
+        when("GetPart", &[Key("part"), Key("partNumber"), Key("uploadId")]),
         when("ListObjectAnnotations", &[Key("annotation"), NoKey("annotationName")]),
         when("ListParts", &[Key("uploadId")]),
     ],

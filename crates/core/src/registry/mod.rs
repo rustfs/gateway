@@ -357,9 +357,7 @@ impl OperationSpec {
         self.caller_secret
     }
 
-    /// Finishes the specification.
-    ///
-    /// Registration remains the validation boundary and may reject the result.
+    /// Finishes the specification; registration remains the validation boundary and may reject it.
     #[must_use]
     pub const fn build(self) -> Self {
         self
@@ -423,6 +421,7 @@ fn standard_handler_deadline_class(name: &str) -> Option<HandlerDeadlineClass> {
         | "GetObjectAnnotation"
         | "GetObjectAcl"
         | "GetObjectTorrent"
+        | "GetPart"
         | "GetObjectAttributes"
         | "GetObjectLegalHold"
         | "GetObjectLockConfiguration"

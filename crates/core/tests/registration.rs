@@ -686,7 +686,7 @@ fn require_reports_the_missing_operations_on_one_line() {
         text,
         "backend is missing handlers for: AbortMultipartUpload, CompleteMultipartUpload, CopyObject, \
          CreateBucket, CreateBucketMetadataConfiguration, CreateBucketMetadataTableConfiguration, CreateMultipartUpload, \
-         CreateSession, DeleteBucket, DeleteBucketAnalyticsConfiguration, ... and 101 more (111 of 112)"
+         CreateSession, DeleteBucket, DeleteBucketAnalyticsConfiguration, ... and 102 more (112 of 113)"
     );
     assert_eq!(
         missing.missing(),
@@ -751,6 +751,7 @@ fn require_reports_the_missing_operations_on_one_line() {
             "GetObjectRetention",
             "GetObjectTagging",
             "GetObjectTorrent",
+            "GetPart",
             "GetPublicAccessBlock",
             "HeadBucket",
             "HeadObject",
@@ -804,7 +805,7 @@ fn require_reports_the_missing_operations_on_one_line() {
             "UploadPartCopy"
         ]
     );
-    assert_eq!(missing.required(), 112);
+    assert_eq!(missing.required(), 113);
 }
 
 /// Negative — a long list is truncated and still says how much is missing in total.

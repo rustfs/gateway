@@ -87,6 +87,23 @@ fn two_operation_keys_select_the_first_in_legacy_order() {
     assert_eq!(object(Method::POST, "uploadId=u&uploads"), op("CreateMultipartUpload"));
 }
 
+/// A part read (rustfs/gateway#1716) needs all three of `part`, `partNumber` and `uploadId`; it
+/// is tried before ListParts, and an object subresource earlier in the order still wins.
+#[test]
+fn a_part_read_needs_all_three_keys_and_yields_to_earlier_subresources() {
+    let get = |query| select(Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(get("part&partNumber=2&uploadId=u"), op("GetPart"));
+    assert_eq!(get("partNumber=2&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&partNumber=2"), op("GetObject"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&tagging"), op("GetObjectTagging"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&acl"), op("GetObjectAcl"));
+    assert_eq!(
+        select(Method::HEAD, TargetKind::Object, "part&partNumber=2&uploadId=u", &[]),
+        op("HeadObject")
+    );
+}
+
 /// An `x-id` named once is the operation, whatever else the query names.
 #[test]
 fn an_x_id_named_once_is_the_operation() {

@@ -241,6 +241,10 @@ name = "GetObjectTorrent"
 cases = ""
 
 [[operation]]
+name = "GetPart"
+cases = ""
+
+[[operation]]
 name = "GetPublicAccessBlock"
 cases = "c-bucketconfig-0021,c-bucketconfig-0031,c-bucketconfig-0055"
 

@@ -3135,6 +3135,24 @@ pub const SHADOWING: &[ShadowingDecl] = &[
         ],
     },
     ShadowingDecl {
+        winner: "GetPart",
+        shadowed: "ListParts",
+        reason: "A part read is a GET to the object key plus ?part, ?partNumber and ?uploadId, and ListParts accepts every request that carries uploadId. GetPart is tried first (435 before 440); the opposite order would answer a request for a part's bytes with the upload's part listing.",
+        evidence: &[
+            "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPart.html — a part read is a GET to the object key carrying the bare part key together with partNumber and uploadId, and it answers with that part's bytes.",
+            "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html — a part listing is a GET to the object key carrying the upload id as a query parameter.",
+        ],
+    },
+    ShadowingDecl {
+        winner: "GetPart",
+        shadowed: "GetObject",
+        reason: "A part read is a GET to the object key plus ?part, ?partNumber and ?uploadId, and GetObject accepts every such request. GetPart is tried first (435 before 900); the opposite order would return the committed object's bytes, or a not-found error while the upload is still in progress, instead of the requested part.",
+        evidence: &[
+            "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPart.html — a part read is a GET to the object key carrying the bare part key together with partNumber and uploadId, and it answers with that part's bytes.",
+            "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html — an object read is the same method and path with no upload id.",
+        ],
+    },
+    ShadowingDecl {
         winner: "ListParts",
         shadowed: "GetObject",
         reason: "Listing the parts of an upload is a GET to the object key plus ?uploadId, and GetObject accepts every such request. ListParts is tried first (440 before 900). The other order would answer a listing request with the object's bytes — or, in the common case where the object does not exist yet, with a not-found error.",

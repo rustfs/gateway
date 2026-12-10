@@ -325,6 +325,10 @@ summary = "ListObjects is what a GET on a bucket means when no other subresource
 url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html"
 summary = "ListObjectsV2 is selected by list-type=2 and treats unrecognised query keys as inert."
 
+[evidence.get-part]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPart.html"
+summary = "a part read is a GET to the object key carrying the bare part key together with partNumber and uploadId, and it answers with that part's bytes."
+
 [evidence.list-parts]
 url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html"
 summary = "a part listing is a GET to the object key carrying the upload id as a query parameter."
@@ -2581,6 +2585,18 @@ winner   = "AbortMultipartUpload"
 shadowed = "DeleteObject"
 reason   = "The same refinement as UploadPart over PutObject, in the DELETE method: an abort is a DELETE to the object key plus ?uploadId, and DeleteObject accepts every such request. Abort is tried first (430 before 1000). The other order would delete the object the upload was never merged into, and answer a success for it."
 evidence = ["abort-multipart-upload", "delete-object"]
+
+[[shadowing]]
+winner   = "GetPart"
+shadowed = "ListParts"
+reason   = "A part read is a GET to the object key plus ?part, ?partNumber and ?uploadId, and ListParts accepts every request that carries uploadId. GetPart is tried first (435 before 440); the opposite order would answer a request for a part's bytes with the upload's part listing."
+evidence = ["get-part", "list-parts"]
+
+[[shadowing]]
+winner   = "GetPart"
+shadowed = "GetObject"
+reason   = "A part read is a GET to the object key plus ?part, ?partNumber and ?uploadId, and GetObject accepts every such request. GetPart is tried first (435 before 900); the opposite order would return the committed object's bytes, or a not-found error while the upload is still in progress, instead of the requested part."
+evidence = ["get-part", "get-object"]
 
 [[shadowing]]
 winner   = "ListParts"
