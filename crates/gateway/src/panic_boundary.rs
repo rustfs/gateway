@@ -22,36 +22,59 @@
 //! Upstream: a boxed deployment future, or a report callback. Downstream: `crate::service` failure
 //! settlement, `crate::ext::authz_audit`, `crate::ext::observer`.
 
-use std::future::poll_fn;
+use core::future::Future;
+use core::pin::Pin;
 use std::panic::AssertUnwindSafe;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
+use pin_project_lite::pin_project;
 use rustfs_gateway_core::BoxFuture;
 
 use crate::logging::Throttle;
 
-pub(crate) async fn catch_boxed_future<'a, T, F>(build: F) -> Result<T, ()>
-where
-    F: FnOnce() -> BoxFuture<'a, T>,
-{
-    let mut future = match std::panic::catch_unwind(AssertUnwindSafe(build)) {
-        Ok(future) => future,
-        Err(payload) => {
-            drop_payload_safely(payload);
-            return Err(());
-        }
-    };
-    poll_fn(
-        move |context| match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(context))) {
+pin_project! {
+    struct CatchFuture<Fut> {
+        #[pin]
+        inner: Fut,
+    }
+}
+
+impl<Fut: Future> Future for CatchFuture<Fut> {
+    type Output = Result<Fut::Output, ()>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let inner = self.project().inner;
+        match std::panic::catch_unwind(AssertUnwindSafe(|| inner.poll(context))) {
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
             Ok(Poll::Pending) => Poll::Pending,
             Err(payload) => {
                 drop_payload_safely(payload);
                 Poll::Ready(Err(()))
             }
-        },
-    )
-    .await
+        }
+    }
+}
+
+pub(crate) async fn catch_boxed_future<'a, T, F>(build: F) -> Result<T, ()>
+where
+    F: FnOnce() -> BoxFuture<'a, T>,
+{
+    catch_future(build).await
+}
+
+pub(crate) async fn catch_future<T, Fut, F>(build: F) -> Result<T, ()>
+where
+    Fut: Future<Output = T>,
+    F: FnOnce() -> Fut,
+{
+    let future = match std::panic::catch_unwind(AssertUnwindSafe(build)) {
+        Ok(future) => future,
+        Err(payload) => {
+            drop_payload_safely(payload);
+            return Err(());
+        }
+    };
+    CatchFuture { inner: future }.await
 }
 
 fn drop_payload_safely(payload: Box<dyn std::any::Any + Send>) {

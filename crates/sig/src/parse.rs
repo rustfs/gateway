@@ -283,7 +283,7 @@ impl From<EmptyRegion> for RegionRule {
 pub struct CredentialScope {
     access_key_id: Identity,
     date: ScopeDate,
-    region: Box<str>,
+    region: crate::inline_str::InlineStr<[u8; 32]>,
     service: ScopeService,
 }
 
@@ -343,7 +343,7 @@ impl CredentialScope {
         Ok(Self {
             access_key_id: Identity::new(access_key_id).map_err(AuthError::from)?,
             date: ScopeDate::parse(date)?,
-            region: Box::from(*region),
+            region: crate::inline_str::InlineStr::from_str(region),
             service,
         })
     }
@@ -363,7 +363,7 @@ impl CredentialScope {
     /// The region the client scoped to. P2-04 checks it against the configured set.
     #[must_use]
     pub fn region(&self) -> &str {
-        &self.region
+        self.region.as_str()
     }
 
     /// The service the client scoped to, when it is one [`SigService`] names. P2-04 checks it
@@ -392,7 +392,7 @@ impl CredentialScope {
     /// parsed can only render one way.
     #[must_use]
     pub fn scope_string(&self) -> String {
-        format!("{}/{}/{}/{SCOPE_TERMINATOR}", self.date, self.region, self.service_name())
+        format!("{}/{}/{}/{SCOPE_TERMINATOR}", self.date, self.region(), self.service_name())
     }
 }
 
@@ -402,7 +402,7 @@ impl CredentialScope {
 /// propagates — so an `Authorization` header cannot reach a log line through this type.
 pub struct SigV4Authorization {
     scope: CredentialScope,
-    signed_headers: Box<str>,
+    signed_headers: crate::inline_str::InlineStr<[u8; 64]>,
     signature: Signature,
 }
 
@@ -469,7 +469,7 @@ impl SigV4Authorization {
 
         Ok(Self {
             scope: CredentialScope::parse_with(credential, rule)?,
-            signed_headers: Box::from(signed_headers),
+            signed_headers: crate::inline_str::InlineStr::from_str(signed_headers),
             signature: parse_hex_signature(signature)?,
         })
     }
@@ -483,7 +483,7 @@ impl SigV4Authorization {
     /// The raw `SignedHeaders` value, for [`crate::SignedHeaderSet::parse_and_enforce`].
     #[must_use]
     pub fn signed_headers(&self) -> &str {
-        &self.signed_headers
+        self.signed_headers.as_str()
     }
 
     /// The signature the client presented, for [`crate::Signature::ct_verify`].

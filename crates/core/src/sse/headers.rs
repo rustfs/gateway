@@ -242,15 +242,49 @@ pub struct SseHeaders<'a> {
     pub copy_source: CustomerTrio<'a>,
 }
 
+/// The two namespace prefixes covering every S3 SSE header read by [`SseHeaders::read_with`].
+const SSE_HEADER_PREFIXES: [&str; 2] = [SSE_ALGORITHM, "x-amz-copy-source-server-side-encryption"];
+
+pub(super) fn matches_sse_header_prefix(name: &str) -> bool {
+    SSE_HEADER_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
 impl<'a> SseHeaders<'a> {
+    const EMPTY: Self = Self {
+        managed: ManagedChannel {
+            algorithm: None,
+            kms_key_id: None,
+            context: None,
+            bucket_key_enabled: None,
+        },
+        target: CustomerTrio {
+            algorithm: None,
+            key: None,
+            digest: None,
+        },
+        copy_source: CustomerTrio {
+            algorithm: None,
+            key: None,
+            digest: None,
+        },
+    };
+
     /// Reads the family off a request head.
     ///
-    /// Ten exact lookups, never a prefix scan: `…-customer-key` is a prefix of
-    /// `…-customer-key-md5`, so a prefix match would read one header as the other. Repeated field
-    /// lines arrive joined by `MetaView::header`, which is what makes a duplicated key header a
-    /// value the strict decoders refuse rather than a value one of two spellings of.
+    /// Returns an empty `SseHeaders` immediately when no accepted request header starts with
+    /// either `x-amz-server-side-encryption` or `x-amz-copy-source-server-side-encryption`.
+    /// Otherwise performs the ten exact lookups via [`Self::read_with`], never a prefix match for
+    /// field assignment: `…-customer-key` is a prefix of `…-customer-key-md5`, so exact lookup
+    /// keeps every header distinct and preserves `MetaView::header`'s duplicate-line joining.
     #[must_use]
     pub fn read(request: &MetaView<'a>) -> Self {
+        if !request
+            .headers()
+            .iter_raw()
+            .any(|(name, _)| matches_sse_header_prefix(name.as_str()))
+        {
+            return Self::EMPTY;
+        }
         Self::read_with(|name| request.header(name))
     }
 

@@ -176,3 +176,85 @@ fn a_refused_transport_returns_the_obligated_body_without_a_lossy_tuple() {
     assert_eq!(refused.reason(), NoZeroCopy::VerificationObligationPresent);
     assert_eq!(refused.into_body().verification_obligation(), VerificationObligation::Present);
 }
+
+/// Negative — inline `ByteStream::from_bytes` preserves `MemoryStream` caps, does not replay
+/// bytes once polled, surfaces `polled_after_eof` after EOF, and keeps two-poll `is_end_stream`
+/// semantics on unread `into_body()` so HTTP/2 send deadlines still arm on the data frame.
+#[test]
+fn n_polled_inline_byte_stream_does_not_replay_bytes_after_into_body() {
+    use core::pin::Pin;
+    use core::task::{Context, Poll, Waker};
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // Unread fast path: preserves vectored view, exact size_hint, and two-poll is_end_stream.
+    let unread = ByteStream::from_bytes(Bytes::from_static(b"hello"));
+    assert_eq!(
+        unread.caps(),
+        PayloadCaps::IN_MEMORY | PayloadCaps::KNOWN_LENGTH | PayloadCaps::VECTORED | PayloadCaps::PUSH
+    );
+    assert!(!unread.caps().contains(PayloadCaps::SEEKABLE));
+    assert!(!unread.caps().contains(PayloadCaps::REPLAYABLE));
+    let mut fast_body = unread.into_body();
+    assert_eq!(fast_body.try_as_vectored().map(<[Bytes]>::len), Some(1));
+    assert_eq!(fast_body.size_hint().exact(), Some(5));
+    assert!(!fast_body.is_end_stream());
+    let frame = match Pin::new(&mut fast_body).poll_frame(&mut cx) {
+        Poll::Ready(Some(Ok(frame))) => frame,
+        other => panic!("expected first data frame, got {other:?}"),
+    };
+    assert_eq!(frame.into_data().expect("data frame").as_ref(), b"hello");
+    assert!(
+        !fast_body.is_end_stream(),
+        "data frame must not set is_end_stream before the terminal None poll"
+    );
+    assert_eq!(fast_body.size_hint().exact(), Some(0));
+    assert!(matches!(Pin::new(&mut fast_body).poll_frame(&mut cx), Poll::Ready(None)));
+    assert!(fast_body.is_end_stream());
+    assert!(matches!(Pin::new(&mut fast_body).poll_frame(&mut cx), Poll::Ready(None)));
+
+    // Partially read (chunk consumed, observed > 0, !ended): into_body yields EOF without replay.
+    let mut partial = ByteStream::from_bytes(Bytes::from_static(b"hello"));
+    assert!(matches!(
+        Pin::new(&mut partial).poll_read(&mut cx),
+        Poll::Ready(Ok(crate::stream::PayloadRead::Chunk(ref c))) if c.as_ref() == b"hello"
+    ));
+    assert_eq!(partial.observed_length(), 5);
+    let mut partial_body = partial.into_body();
+    assert!(matches!(Pin::new(&mut partial_body).poll_frame(&mut cx), Poll::Ready(None)));
+    assert!(partial_body.is_end_stream());
+
+    // Already at EOF (empty inline stream polled once: observed == 0, ended == true): into_body
+    // preserves polled-after-EOF failure rather than resetting to a fresh empty payload.
+    let mut drained = ByteStream::from_bytes(Bytes::new());
+    assert!(matches!(
+        Pin::new(&mut drained).poll_read(&mut cx),
+        Poll::Ready(Ok(crate::stream::PayloadRead::Eof { .. }))
+    ));
+    assert_eq!(drained.observed_length(), 0);
+    let mut drained_body = drained.into_body();
+    assert!(matches!(
+        Pin::new(&mut drained_body).poll_frame(&mut cx),
+        Poll::Ready(Some(Err(err))) if matches!(err.kind(), crate::error::StreamErrorKind::PolledAfterEof)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn n_body_from_bytes_lazily_records_zero_copy_refusal_on_stream_metrics() {
+    use crate::zero_copy::{NoZeroCopy, TransportCaps};
+
+    let refused = Body::from_bytes(Bytes::from_static(b"inline"))
+        .into_transport()
+        .try_into_file_region_for(TransportCaps::SENDFILE)
+        .expect_err("in-memory bytes cannot use sendfile");
+    assert_eq!(refused.reason(), NoZeroCopy::NotFileBacked);
+    assert_eq!(
+        refused
+            .into_body()
+            .stream_metrics()
+            .zero_copy_refusals(NoZeroCopy::NotFileBacked),
+        1
+    );
+}

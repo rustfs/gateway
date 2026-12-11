@@ -189,7 +189,7 @@ fn check_session_handle(value: &str) -> Result<&str, SessionBindingError> {
 /// injection, and one containing a control character can corrupt an audit record.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
-    access_key_id: Box<str>,
+    access_key_id: crate::inline_str::InlineStr<[u8; 32]>,
     session: Option<SessionBinding>,
     origin: IdentityOrigin,
 }
@@ -224,7 +224,7 @@ impl Identity {
             return Err(SigParseError::InvalidAccessKeyId);
         }
         Ok(Self {
-            access_key_id: Box::from(access_key_id),
+            access_key_id: crate::inline_str::InlineStr::from_str(access_key_id),
             session: None,
             origin: IdentityOrigin::AccessKey,
         })
@@ -249,7 +249,7 @@ impl Identity {
     /// reported. A public identifier, safe in a log line and in an audit record.
     #[must_use]
     pub fn access_key_id(&self) -> &str {
-        &self.access_key_id
+        self.access_key_id.as_str()
     }
 
     /// Attaches the non-secret identity context of a verified temporary credential.

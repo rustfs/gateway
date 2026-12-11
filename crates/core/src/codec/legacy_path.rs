@@ -32,7 +32,7 @@
 //! decoded on its own, and the key half still reaches `ObjectKey::materialize` undecoded and is
 //! decoded there exactly once, keeping the spelling a signature covers.
 
-use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey, decode_once};
+use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey};
 
 use super::error::CodecError;
 use super::view::key_rejected;
@@ -77,7 +77,7 @@ pub fn legacy_rustfs_decodable(path: &str) -> Result<(), CodecError> {
 }
 
 fn decodable(path: &str) -> Result<(), CodecError> {
-    decode_once(path)
+    rustfs_gateway_types::decode_once_cow(path)
         .map(drop)
         .map_err(|_| CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI."))
 }
@@ -86,16 +86,23 @@ fn decodable(path: &str) -> Result<(), CodecError> {
 /// nothing else. Every other rule — a NUL, and whatever the key floor refuses — is the view's,
 /// after routing, as RustFS's own storage refuses those keys after routing too.
 fn legacy_key_length(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
-    match ObjectKey::materialize(label, names) {
+    match ObjectKey::validate_encoded(label, names) {
         Err(NameRejection::TooLong) => Err(key_rejected(NameRejection::TooLong)),
-        Ok(_) | Err(_) => Ok(()),
+        Ok(()) | Err(_) => Ok(()),
     }
+}
+
+/// Validates a bucket label without allocating a [`BucketName`] before routing.
+fn legacy_bucket_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
+    let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
+    BucketName::validate(&decoded, names).map_err(|_| invalid())
 }
 
 /// A bucket label, decoded, under the deployment's naming rules.
 fn legacy_bucket(label: &str, names: &NamePolicy) -> Result<BucketName, CodecError> {
     let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
-    let decoded = decode_once(label).map_err(|_| invalid())?;
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
     BucketName::materialize(&decoded, names).map_err(|_| invalid())
 }
 
@@ -128,9 +135,9 @@ pub fn legacy_rustfs_target(path: &str, host_named_bucket: bool, names: &NamePol
     }
     match legacy_split(path) {
         LegacySplit::Service => Ok(TargetKind::Service),
-        LegacySplit::Bucket(label) => legacy_bucket(label, names).map(|_| TargetKind::Bucket),
+        LegacySplit::Bucket(label) => legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket),
         LegacySplit::Object(bucket, key) => {
-            legacy_bucket(bucket, names)?;
+            legacy_bucket_valid(bucket, names)?;
             legacy_key_length(key, names)?;
             Ok(TargetKind::Object)
         }

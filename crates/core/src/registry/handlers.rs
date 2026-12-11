@@ -114,9 +114,9 @@ where
 
 /// Erases an operation and backend while preserving one caller-created handler context.
 ///
-/// This is the bounded ADR-0011 migration entry used by the facade. The original
-/// [`erase_authorized_handler`] remains source-compatible until every handler implementation and
-/// the monomorphic path have migrated.
+/// Retained alongside [`erase_authorized_handler`] for source compatibility with callers that
+/// hold a boxed [`ErasedResponse`] seam rather than the facade's fused [`invoke_erased_typed`]
+/// path.
 pub fn erase_authorized_handler_with_context<O, B>(
     implementation: Arc<B>,
 ) -> Arc<impl Fn(ErasedRequest, HandlerContext, SseEnforced, RequestContextView) -> ErasedFuture + Send + Sync>
@@ -134,6 +134,33 @@ where
             erase_request::<O, B>(implementation, request, sse, request_context, Some(context))
         },
     )
+}
+
+/// Invokes a concrete backend directly with an erased authorized request, returning the typed
+/// response without boxing the inner future or response.
+///
+/// Hidden cross-crate facade bridge called by `rustfs-gateway`'s `OperationDispatch`;
+/// `ErasedRequest` stays opaque outside this module and its parameter list is pinned by
+/// `scripts/check_authz_consumption.sh` alongside `dispatch`.
+#[doc(hidden)]
+pub async fn invoke_erased_typed<O, B>(
+    implementation: &B,
+    request: ErasedRequest,
+    context: HandlerContext,
+    sse: SseEnforced,
+    request_context: RequestContextView,
+) -> Result<Resp<O>, HandlerError>
+where
+    O: Operation,
+    B: Handler<O>,
+{
+    let authorized = request
+        .into_inner()
+        .downcast::<Authorized<O>>()
+        .map_err(|_| mismatch::<O>())?;
+    implementation
+        .call_with_context(authorized.into_request(sse, request_context), context)
+        .await
 }
 
 fn erase_request<O, B>(
@@ -159,10 +186,11 @@ where
     })
 }
 
-/// The only typed transition from authorization into a backend call.
+/// Typed transition from authorization into a backend call for the erased-response seam.
 ///
-/// It consumes the authorization proof itself; the SSE proof and, since ADR-0022, the request
-/// context are the only other inputs, and `Req<O>` is built here, never before.
+/// Together with [`invoke_erased_typed`], it consumes the authorization proof itself; the SSE
+/// proof and, since ADR-0022, the request context are the only other inputs, and `Req<O>` is
+/// built here, never before.
 async fn dispatch<O, B>(
     implementation: Arc<B>,
     authorized: Authorized<O>,

@@ -38,7 +38,7 @@ use crate::floor::WireView;
 use crate::parse::X_AMZ_ALGORITHM;
 use crate::query::X_AMZ_SIGNATURE;
 use crate::scheme::{ALGORITHM_SIGV4A, SigFamily, SigLocation};
-use crate::verifier::{AUTHORIZATION_HEADER, AwsCredentialMarker, SIGV2_SIGNATURE_PARAM, detect_aws_credential_marker};
+use crate::verifier::{AwsCredentialMarker, SIGV2_SIGNATURE_PARAM, detect_aws_credential_marker};
 
 /// Which requests the floor treats as AWS-signed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl SecurityFloor {
     /// requests ahead of [`Self::admit`] must use the same recognition policy. Registered custom
     /// schemes and isolated security tokens must be identified separately.
     pub fn credential_marker(&self, view: &WireView<'_>) -> Option<AwsCredentialMarker> {
-        if self.recognition == Recognition::Aws || view.headers().contains_key(AUTHORIZATION_HEADER) {
+        if self.recognition == Recognition::Aws || view.headers().contains_key(http::header::AUTHORIZATION) {
             return detect_aws_credential_marker(view);
         }
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS reads presigned parameters without
@@ -124,6 +124,7 @@ mod tests {
 
     use super::*;
     use crate::query::RawQuery;
+    use crate::verifier::AUTHORIZATION_HEADER;
 
     fn marker(floor: &SecurityFloor, query: &str, form: Option<&[(&str, &str)]>) -> Option<(SigFamily, SigLocation)> {
         let headers = HeaderMap::new();
