@@ -200,9 +200,20 @@ pub(crate) async fn handler_with_body_monitor<T>(
 /// avoiding timer registration on synchronous completions; the timeout starts when the deadline is
 /// armed after that first pending poll. Returns `Err(())` immediately without polling `future` or
 /// calling `make_deadline` when `timeout` is zero.
-pub(crate) async fn race_after_first_poll<T, F, D, B>(
+pub(crate) async fn race_after_first_poll<T, F, D, B>(future: Pin<&mut F>, timeout: Duration, make_deadline: B) -> Result<T, ()>
+where
+    F: Future<Output = T>,
+    D: Future<Output = ()> + Unpin,
+    B: FnMut(Duration) -> D,
+{
+    race_after_first_poll_with_elapsed(future, timeout, || Duration::ZERO, make_deadline).await
+}
+
+/// Like [`race_after_first_poll`], but subtracts elapsed work before arming the timer.
+pub(crate) async fn race_after_first_poll_with_elapsed<T, F, D, B>(
     mut future: Pin<&mut F>,
     timeout: Duration,
+    mut elapsed: impl FnMut() -> Duration,
     mut make_deadline: B,
 ) -> Result<T, ()>
 where
@@ -218,7 +229,16 @@ where
         if let Poll::Ready(result) = future.as_mut().poll(cx) {
             return Poll::Ready(Ok(result));
         }
-        let delay = deadline.get_or_insert_with(|| make_deadline(timeout));
+        let delay = match &mut deadline {
+            Some(delay) => delay,
+            None => {
+                let remaining = timeout.saturating_sub(elapsed());
+                if remaining.is_zero() {
+                    return Poll::Ready(Err(()));
+                }
+                deadline.insert(make_deadline(remaining))
+            }
+        };
         if Pin::new(delay).poll(cx).is_ready() {
             return Poll::Ready(Err(()));
         }

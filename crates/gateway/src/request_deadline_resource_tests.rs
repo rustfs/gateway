@@ -526,3 +526,28 @@ fn n_immediate_commit_continuation_does_not_spawn_timer_thread() {
         );
     });
 }
+
+/// A budgeted race charges the first pending poll even though it has not created a timer.
+#[tokio::test]
+async fn first_pending_poll_is_charged_to_the_budget() {
+    for (spent_ms, expected_timer_ms) in [(400, Some(600)), (1_000, None), (1_200, None)] {
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let armed = std::cell::Cell::new(None);
+        let work = std::pin::pin!(std::future::poll_fn(|_| {
+            elapsed.set(Duration::from_millis(spent_ms));
+            Poll::<()>::Pending
+        }));
+        let result = super::race_after_first_poll_with_elapsed(
+            work,
+            Duration::from_secs(1),
+            || elapsed.get(),
+            |remaining| {
+                armed.set(Some(remaining));
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(result, Err(()));
+        assert_eq!(armed.get(), expected_timer_ms.map(Duration::from_millis));
+    }
+}
