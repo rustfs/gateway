@@ -121,14 +121,14 @@ impl AdminOperation for GetV3VersionCheck {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 263,
+    precedence: 264,
     selector: "PathTemplate(\"/rustfs/admin/v3/version-check\") ∧ Method(GET) ∨ PathTemplate(\"/minio/admin/v3/version-check\") ∧ Method(GET)",
     action: "admin:ServerInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/version_check.rs",
+        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/admin/handlers/version_check.rs",
         record::ISSUE,
     ],
 };

@@ -133,14 +133,14 @@ impl AdminOperation for PostV3AccountMfaDisable {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 305,
+    precedence: 306,
     selector: "PathTemplate(\"/rustfs/admin/v3/account/mfa/disable\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/account/mfa/disable\") ∧ Method(POST)",
     action: "rustfs:AccountMfaDisable about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1829abc7743853722d3fabcc60c6218f526b0251/rustfs/src/admin/handlers/mfa.rs",
+        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/admin/handlers/mfa.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

@@ -17,6 +17,7 @@ import subprocess
 import tomllib
 
 import rustfs_listing_handler as listing_handler
+import rustfs_storage_units_authority as storage_units
 
 METADATA_ROUTE = "rustfs/src/app/metadata_route.rs"
 SELECTOR = "metadata_operation"
@@ -443,9 +444,14 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             has_caller_subject = False
         op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
+    scoped = storage_units.enabled(op_specs, fail)
+    if scoped:
+        storage_units.dialect_contract(op_specs, admin_actions, fail)
+    slot_arg = r",\s*server_ctx: &Arc<ServerContextSlot>,?" if scoped else ""
     auth_fn = top_block(
         authority_src,
-        r"\bpub\(super\) async fn authorize\(context: &RequestContext<'_>, request: &AuthzRequest<'_>, head: &ClaimedHead\) -> S3Result<\(\)>\s*\{",
+        r"\bpub\(super\) async fn authorize\(\s*context: &RequestContext<'_>,\s*"
+        r"request: &AuthzRequest<'_>,\s*head: &ClaimedHead" + slot_arg + r"\s*\) -> S3Result<\(\)>\s*\{",
         "native_authority::authorize",
         close,
         fail,
@@ -460,7 +466,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
         r'\.ok_or_else\(\|\| s3_error!\(AccessDenied, "[^"]+"\)\)\?; '
-        r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
+        + (storage_units.auth_read_branch() if scoped else "")
+        + r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
         r"let mut headers = HeaderMap::new\(\); "
         r"for \(name, value\) in accepted\.iter_raw\(\) \{ headers\.append\(name\.clone\(\), value\.clone\(\)\); \} "
         r"if !headers\.contains_key\(header::HOST\) && let Some\(authority\) = head\.uri\.authority\(\) \{ "
@@ -468,7 +475,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'\.map_err\(\|_\| s3_error!\(InternalError, "[^"]+"\)\)\?,? \); \} '
         r"let session = get_session_token\(&head\.uri, &headers\)\.map\(str::to_owned\); "
         r"let credentials = RequestCredentials::without_secret_key\(identity\.access_key_id\(\)\.to_owned\(\), session\); "
-        r"let \(credentials, owner\) = authenticate_envelope_credentials\(&credentials\)\.await\?; "
+        + (storage_units.auth_branch() if scoped else "")
+        + r"let \(credentials, owner\) = authenticate_envelope_credentials\(&credentials\)\.await\?; "
         r"let Permission::Admin \{ action, bucket \} = permission\(request\)\? else \{ return Ok\(\(\)\); \}; "
         r"let extensions = context\.server_extensions\(\); "
         r"let peer = extensions\.get::<Option<RemoteAddr>>\(\)\.copied\(\)\.flatten\(\)\.map\(\|peer\| peer\.0\); "
@@ -491,6 +499,9 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         fail,
     )
     covered = set()
+    if scoped:
+        perm_fn = storage_units.permissions_prefix(perm_fn, fail)
+        covered.update(storage_units.OPS)
     if "post_v4_account_permissions" in op_specs:
         caller_match = re.match(
             r'if request\.operation == ops::post_v4_account_permissions::NAME \{ '
@@ -774,7 +785,7 @@ def verify_object_lambda_dialect(control, close, fail):
         fail("control plane: object_lambda_dialect cache bindings disagree")
 
 
-def verify_assemble_object_lambda_fallback(control, registered, close, fail):
+def verify_assemble_object_lambda_fallback(control, registered, close, fail, *, scoped=False):
     """Verify `control_plane::assemble_object_lambda_fallback` builds the fallback service without `native_routes`."""
     match = direct_item(
         control,
@@ -800,7 +811,9 @@ def verify_assemble_object_lambda_fallback(control, registered, close, fail):
         + r"\s*\.build\(\)\s*\.map_err\(GatewayAssemblyError::Service\)"
     )
     pattern = (
-        r"let gate = Admission \{\s*(?:router:\s*Arc::clone\(&router\)|router),?\s*\};\s*"
+        r"let gate = Admission \{\s*(?:router:\s*Arc::clone\(&router\)|router)"
+        + (r",\s*server_ctx: Arc::clone\(&assembly\.server_ctx\)" if scoped else "")
+        + r",?\s*\};\s*"
         r"let authenticator = \|authenticator: SigV4Authenticator\| \{\s*"
         r"authenticator\s*\.hand_caller_secret_to_handlers\(\)\s*"
         r"\.verify_paths_double_encoded_under\(TABLE_CATALOG_PREFIXES\)\s*"
@@ -814,7 +827,7 @@ def verify_assemble_object_lambda_fallback(control, registered, close, fail):
         fail("control plane: unsupported assemble_object_lambda_fallback implementation")
 
 
-def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallback, fail):
+def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallback, fail, *, scoped=False):
     """Verify the control-plane assembly prefix; return True iff `object_lambda_fallback` is bound before `let service`."""
     prefix_part = assembly.split("let service = builder", 1)[0].strip()
     if not has_lambda_fallback:
@@ -829,7 +842,8 @@ def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallb
             fail("control plane: service must install the host admission and handlers")
         return False
 
-    gate_stmt = r"let gate = Admission \{\s*router: Arc::clone\(&router\),?\s*\};"
+    slot_init = r",\s*server_ctx: Arc::clone\(&assembly\.server_ctx\)" if scoped else ""
+    gate_stmt = r"let gate = Admission \{\s*router: Arc::clone\(&router\)" + slot_init + r",?\s*\};"
     auth_stmt = (
         r"let authenticator = \|authenticator: SigV4Authenticator\| \{\s*"
         r"authenticator\s*\.hand_caller_secret_to_handlers\(\)\s*"
@@ -1157,6 +1171,8 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     )
     if has_native_routes and control_table is None:
         fail("control plane: native routes require the published control_plane table")
+    routes_src = read(NATIVE_ROUTES) if has_native_routes else ""
+    scoped = storage_units.enabled(re.findall(r"\b([a-z0-9_]+)::[A-Z][A-Za-z0-9]*", routes_src), fail)
     control_dialect = function(control, "dialect")
     control_assemble = function(control, "assemble")
     if stack_declares_lambda_fallback:
@@ -1164,7 +1180,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
             fail("control plane: object_lambda_fallback requires the published control_plane table")
         verify_gateway_stack_call_lambda_fallback(stack, close, split, fail)
         verify_object_lambda_dialect(control, close, fail)
-        fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail)
+        fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail, scoped=scoped)
         bindings = control_bindings(
             control,
             control_dialect,
@@ -1177,7 +1193,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
             fallback_in_prefix=fallback_in_prefix,
         )
         registered = ["ControlPlane", "PostV3SpeedtestClientDevnull", "StsForm", *[kind for _, kind in bindings]]
-        verify_assemble_object_lambda_fallback(control, registered, close, fail)
+        verify_assemble_object_lambda_fallback(control, registered, close, fail, scoped=scoped)
         has_lambda_fallback = True
     else:
         if re.search(r"\b(?:object_lambda_dialect|assemble_object_lambda_fallback)\b", control):
@@ -1190,11 +1206,21 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     if has_native_routes:
         direct_item(control, r"\bmod\s+native_authority\s*;", "control native_authority module", close, fail)
         direct_item(control, r"\bmod\s+native_routes\s*;", "control native_routes module", close, fail)
-        routes_src = read(NATIVE_ROUTES)
         authority_src = read(NATIVE_AUTHORITY)
         mounted_modules = native_claimed_routes(
             routes_src, authority_src, blob, has_lambda_fallback, admin_actions, strip, close, split, fail
         )
+        if storage_units.enabled(mounted_modules, fail):
+            storage_handler = read("rustfs/src/admin/handlers/storage_units.rs")
+            storage_units.handoff_contract({
+                "slot": function(control, "attach_head"),
+                "record": function(control, "record_storage_units_update"),
+                "take": function(control, "take_storage_units_update"),
+                "dispatch": function(control, "call"),
+                "read": top_block(storage_handler, r"#\[async_trait::async_trait\]\s*impl Operation for GetStorageUnitsHandler\s*\{",
+                                  "storage units read handler", close, fail),
+                "write": function(storage_handler, "authorize"),
+            }, fail)
         if "delete_v3_target_by_target_type_by_target_name" in mounted_modules:
             shapes(
                 r"let key = route_key_canonical\(method, uri\.path\(\)\); "
@@ -1227,7 +1253,9 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 r"if head\.repeated_authorization \{ return Ok\(Decision::Deny\); \} "
                 r"if native_routes::contains\(request\.operation\) \{ "
                 + target_check
-                + r"if let Err\(error\) = native_authority::authorize\(context, request, head\)\.await \{ "
+                + r"if let Err\(error\) = native_authority::authorize\(context, request, head"
+                + (r", &self\.server_ctx" if scoped else "")
+                + r"\)\.await \{ "
                 r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
                 r"return Err\(handler_error\(error\)\); \} \} "
                 r"Ok\(Decision::Allow\)",
