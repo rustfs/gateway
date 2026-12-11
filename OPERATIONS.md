@@ -5713,4 +5713,7 @@ in none of the included, route-only or deferred lists, so these tables are exhau
 
 | Operation | Reason |
 | --- | --- |
+| GetBucketDefaultStorageClass | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
+| GetPart | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
+| PutBucketDefaultStorageClass | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
 | WriteGetObjectResponse | Out of scope for the gateway: S3 Object Lambda, which requires the Object Lambda access point host class. |
