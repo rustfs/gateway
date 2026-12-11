@@ -26,6 +26,8 @@ include = ["DeleteObject", "DeleteObjects", "GetObject", "HeadObject", "PutObjec
 # GetObject
 # =============================================================================================
 [op.GetObject]
+# An unimplemented part subresource must not return the complete object (#1735).
+query_absent = ["part"]
 precedence = 900
 auth_action = "s3:GetObject"
 error_codes = [

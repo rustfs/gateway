@@ -204,6 +204,7 @@ core_modules = (
     "configuration_error_declarations",
     "copy_source_input",
     "cors_roundtrip",
+    "deferred_selectors",
     "dialect",
     "dialect_claims",
     "dialect_claims_refusals",

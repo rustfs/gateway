@@ -5,7 +5,11 @@
             "method": "GET",
             "target": "Bucket",
             "precedence": 700,
-            "predicates": [{ "kind": "Method", "method": "GET" }, { "kind": "Target", "target": "Bucket" }],
+            "predicates": [
+                            { "kind": "Method", "method": "GET" },
+                            { "kind": "Target", "target": "Bucket" },
+                            { "kind": "QueryAbsent", "key": "default-storage-class" }
+                          ],
             "success_status": 200,
             "alt_success_statuses": [],
             "path_shape": "/{Bucket}"

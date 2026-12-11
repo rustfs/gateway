@@ -50,6 +50,9 @@ mod copy_source_input;
 #[path = "cors_roundtrip.rs"]
 mod cors_roundtrip;
 
+#[path = "deferred_selectors.rs"]
+mod deferred_selectors;
+
 #[path = "dialect.rs"]
 mod dialect;
 

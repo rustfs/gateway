@@ -1193,6 +1193,7 @@ pub const ROUTES: &[RouteRow] = &[
             RoutePredicate::Method("GET"),
             RoutePredicate::Target("Object"),
             RoutePredicate::QueryPresent("uploadId"),
+            RoutePredicate::QueryAbsent("part"),
         ],
     },
     RouteRow {
@@ -1583,6 +1584,7 @@ pub const ROUTES: &[RouteRow] = &[
         predicates: &[
             RoutePredicate::Method("GET"),
             RoutePredicate::Target("Bucket"),
+            RoutePredicate::QueryAbsent("default-storage-class"),
         ],
     },
     RouteRow {
@@ -1617,6 +1619,7 @@ pub const ROUTES: &[RouteRow] = &[
             RoutePredicate::QueryAbsent("acl"),
             RoutePredicate::QueryAbsent("analytics"),
             RoutePredicate::QueryAbsent("cors"),
+            RoutePredicate::QueryAbsent("default-storage-class"),
             RoutePredicate::QueryAbsent("encryption"),
             RoutePredicate::QueryAbsent("intelligent-tiering"),
             RoutePredicate::QueryAbsent("inventory"),
@@ -1740,6 +1743,7 @@ pub const ROUTES: &[RouteRow] = &[
         predicates: &[
             RoutePredicate::Method("GET"),
             RoutePredicate::Target("Object"),
+            RoutePredicate::QueryAbsent("part"),
         ],
     },
     RouteRow {

@@ -8,7 +8,8 @@
             "predicates": [
                             { "kind": "Method", "method": "GET" },
                             { "kind": "Target", "target": "Object" },
-                            { "kind": "QueryPresent", "key": "uploadId" }
+                            { "kind": "QueryPresent", "key": "uploadId" },
+                            { "kind": "QueryAbsent", "key": "part" }
                           ],
             "success_status": 200,
             "alt_success_statuses": [],

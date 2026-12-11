@@ -28,6 +28,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | `bucket-region` | [ListBuckets](#listbuckets) |
 | `continuation-token` | [ListBucketAnalyticsConfigurations](#listbucketanalyticsconfigurations), [ListBucketIntelligentTieringConfigurations](#listbucketintelligenttieringconfigurations), [ListBucketInventoryConfigurations](#listbucketinventoryconfigurations), [ListBucketMetricsConfigurations](#listbucketmetricsconfigurations), [ListBuckets](#listbuckets), [ListDirectoryBuckets](#listdirectorybuckets), [ListObjectAnnotations](#listobjectannotations), [ListObjectsV2](#listobjectsv2) |
 | `cors` | [CreateBucket](#createbucket) (absent), [DeleteBucket](#deletebucket) (absent), [DeleteBucketCors](#deletebucketcors), [GetBucketCors](#getbucketcors), [PutBucketCors](#putbucketcors) |
+| `default-storage-class` | [CreateBucket](#createbucket) (absent), [ListObjects](#listobjects) (absent) |
 | `delete` | [DeleteObjects](#deleteobjects) |
 | `delimiter` | [ListMultipartUploads](#listmultipartuploads), [ListObjectVersions](#listobjectversions), [ListObjects](#listobjects), [ListObjectsV2](#listobjectsv2) |
 | `encoding-type` | [ListMultipartUploads](#listmultipartuploads), [ListObjectVersions](#listobjectversions), [ListObjects](#listobjects), [ListObjectsV2](#listobjectsv2) |
@@ -58,6 +59,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | `notification` | [CreateBucket](#createbucket) (absent), [GetBucketNotificationConfiguration](#getbucketnotificationconfiguration), [PutBucketNotificationConfiguration](#putbucketnotificationconfiguration) |
 | `object-lock` | [CreateBucket](#createbucket) (absent), [GetObjectLockConfiguration](#getobjectlockconfiguration), [PutObjectLockConfiguration](#putobjectlockconfiguration) |
 | `ownershipControls` | [CreateBucket](#createbucket) (absent), [DeleteBucket](#deletebucket) (absent), [DeleteBucketOwnershipControls](#deletebucketownershipcontrols), [GetBucketOwnershipControls](#getbucketownershipcontrols), [PutBucketOwnershipControls](#putbucketownershipcontrols) |
+| `part` | [GetObject](#getobject) (absent), [ListParts](#listparts) (absent) |
 | `part-number-marker` | [ListParts](#listparts) |
 | `partNumber` | [GetObject](#getobject), [HeadObject](#headobject), [UploadPart](#uploadpart), [UploadPartCopy](#uploadpartcopy) |
 | `policy` | [CreateBucket](#createbucket) (absent), [DeleteBucket](#deletebucket) (absent), [DeleteBucketPolicy](#deletebucketpolicy), [GetBucketPolicy](#getbucketpolicy), [PutBucketPolicy](#putbucketpolicy) |
@@ -292,7 +294,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | [AbortMultipartUpload](#abortmultipartupload) | DELETE | `/{Bucket}/{Key+}` | `uploadId` | — | 204 | `NoSuchBucket`, `NoSuchUpload`, `AccessDenied`, `InvalidArgument` | `q-mpu-abort-0035`, `q-mpu-upload-id-0037` |
 | [CompleteMultipartUpload](#completemultipartupload) | POST | `/{Bucket}/{Key+}` | `uploadId` | `x-amz-checksum-` | 200 | `NoSuchBucket`, `NoSuchUpload`, `AccessDenied`, `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`, `MalformedXML`, `InvalidArgument`, `InvalidRequest`, `PreconditionFailed`, `ConditionalRequestConflict` | `q-mpu-etag-0028`, `q-mpu-request-root-0030`, `q-mpu-late-error-0033`, `q-mpu-trailer-0034`, `q-mpu-upload-id-0037`, `q-mpu-limits-0038`, `q-mpu-metadata-0039` |
 | [CopyObject](#copyobject) | PUT | `/{Bucket}/{Key+}` | `renameObject` | `x-amz-copy-source`, `x-amz-meta-` | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidRequest`, `InvalidArgument`, `PreconditionFailed`, `MethodNotAllowed`, `EntityTooLarge`, `ObjectNotInActiveTierError` | `q-copy-source-split-0077`, `q-copy-source-arn-0078`, `q-copy-directive-0079`, `q-copy-self-0080`, `q-copy-error-after-200-0082`, `q-copy-source-version-0083` |
-| [CreateBucket](#createbucket) | PUT | `/{Bucket}` | `abac`, `accelerate`, `acl`, `analytics`, `cors`, `encryption`, `intelligent-tiering`, `inventory`, `lifecycle`, `logging`, `metadataAnnotationTable`, `metadataInventoryTable`, `metadataJournalTable`, `metrics`, `notification`, `object-lock`, `ownershipControls`, `policy`, `publicAccessBlock`, `replication`, `requestPayment`, `tagging`, `versioning`, `website` | — | 200 | `InvalidLocationConstraint`, `MalformedXML`, `InvalidBucketName`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect`, `BucketAlreadyExists`, `BucketAlreadyOwnedByYou` | `q-bkt-0001`, `q-bkt-0002`, `q-bkt-0003`, `q-bkt-0004`, `q-bkt-0005`, `q-bkt-0006`, `q-bkt-0011` |
+| [CreateBucket](#createbucket) | PUT | `/{Bucket}` | `abac`, `accelerate`, `acl`, `analytics`, `cors`, `default-storage-class`, `encryption`, `intelligent-tiering`, `inventory`, `lifecycle`, `logging`, `metadataAnnotationTable`, `metadataInventoryTable`, `metadataJournalTable`, `metrics`, `notification`, `object-lock`, `ownershipControls`, `policy`, `publicAccessBlock`, `replication`, `requestPayment`, `tagging`, `versioning`, `website` | — | 200 | `InvalidLocationConstraint`, `MalformedXML`, `InvalidBucketName`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect`, `BucketAlreadyExists`, `BucketAlreadyOwnedByYou` | `q-bkt-0001`, `q-bkt-0002`, `q-bkt-0003`, `q-bkt-0004`, `q-bkt-0005`, `q-bkt-0006`, `q-bkt-0011` |
 | [CreateBucketMetadataConfiguration](#createbucketmetadataconfiguration) | POST | `/{Bucket}` | `metadataConfiguration` | — | 200 | `NoSuchBucket`, `AccessDenied`, `MalformedXML`, `InvalidArgument` | — |
 | [CreateBucketMetadataTableConfiguration](#createbucketmetadatatableconfiguration) | POST | `/{Bucket}` | `metadataTable` | — | 200 | `NoSuchBucket`, `AccessDenied`, `MalformedXML`, `InvalidArgument` | — |
 | [CreateMultipartUpload](#createmultipartupload) | POST | `/{Bucket}/{Key+}` | `uploads` | `x-amz-meta-` | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `InvalidRequest`, `InvalidStorageClass` | `q-mpu-root-0029`, `q-mpu-metadata-0039` |
@@ -340,7 +342,7 @@ such a row as though the key selected the operation is the opposite of what the 
 | [GetBucketTagging](#getbuckettagging) | GET | `/{Bucket}` | `tagging` | — | 200 | `NoSuchBucket`, `NoSuchTagSet`, `AccessDenied`, `InvalidArgument` | `q-tag-wrapped-0088`, `q-tag-bucket-unconfigured-0089` |
 | [GetBucketVersioning](#getbucketversioning) | GET | `/{Bucket}` | `versioning` | — | 200 | `NoSuchBucket`, `AccessDenied` | `q-ver-0001`, `q-ver-0004` |
 | [GetBucketWebsite](#getbucketwebsite) | GET | `/{Bucket}` | `website` | — | 200 | `NoSuchBucket`, `AccessDenied`, `NoSuchWebsiteConfiguration` | `q-web-0001`, `q-web-0002` |
-| [GetObject](#getobject) | GET | `/{Bucket}/{Key+}` | `partNumber`, `response-cache-control`, `response-content-disposition`, `response-content-encoding`, `response-content-language`, `response-content-type`, `response-expires`, `versionId` | `x-amz-meta-` | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidObjectState`, `InvalidArgument`, `InvalidRange`, `PreconditionFailed`, `NotModified`, `MethodNotAllowed`, `NoSuchVersion` | `q-response-0023`, `q-storageclass-0024`, `q-tag-count-omit-0095` |
+| [GetObject](#getobject) | GET | `/{Bucket}/{Key+}` | `part`, `partNumber`, `response-cache-control`, `response-content-disposition`, `response-content-encoding`, `response-content-language`, `response-content-type`, `response-expires`, `versionId` | `x-amz-meta-` | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidObjectState`, `InvalidArgument`, `InvalidRange`, `PreconditionFailed`, `NotModified`, `MethodNotAllowed`, `NoSuchVersion` | `q-response-0023`, `q-storageclass-0024`, `q-tag-count-omit-0095` |
 | [GetObjectAcl](#getobjectacl) | GET | `/{Bucket}/{Key+}` | `acl`, `versionId` | — | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied` | `q-acl-0001`, `q-acl-0002`, `q-acl-0003`, `q-acl-0008` |
 | [GetObjectAnnotation](#getobjectannotation) | GET | `/{Bucket}/{Key+}` | `acl`, `annotation`, `annotationName`, `attributes`, `legal-hold`, `retention`, `tagging`, `uploadId`, `versionId` | — | 200 | `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey` | — |
 | [GetObjectAttributes](#getobjectattributes) | GET | `/{Bucket}/{Key+}` | `attributes`, `versionId` | `x-amz-object-attributes` | 200 | `NoSuchBucket`, `NoSuchKey`, `AccessDenied`, `InvalidArgument` | `q-mpu-attributes-etag-0036`, `q-attributes-root-0087` |
@@ -361,9 +363,9 @@ such a row as though the key selected the operation is the opposite of what the 
 | [ListMultipartUploads](#listmultipartuploads) | GET | `/{Bucket}` | `delimiter`, `encoding-type`, `key-marker`, `max-uploads`, `prefix`, `upload-id-marker`, `uploads` | — | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect` | `q-encoding-0015`, `q-mpu-upload-0032`, `q-mpu-marker-0040` |
 | [ListObjectAnnotations](#listobjectannotations) | GET | `/{Bucket}/{Key+}` | `acl`, `annotation`, `annotation-prefix`, `annotationName`, `attributes`, `continuation-token`, `legal-hold`, `max-annotation-results`, `retention`, `tagging`, `uploadId`, `versionId` | — | 200 | `InvalidPrefix`, `NoSuchBucket`, `NoSuchKey` | — |
 | [ListObjectVersions](#listobjectversions) | GET | `/{Bucket}` | `delimiter`, `encoding-type`, `key-marker`, `max-keys`, `prefix`, `version-id-marker`, `versions` | — | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect` | `q-root-0060`, `q-version-0061`, `q-order-0066`, `q-encoding-0067`, `q-maxkeys-0068`, `q-interleave-0069`, `q-marker-0070` |
-| [ListObjects](#listobjects) | GET | `/{Bucket}` | `delimiter`, `encoding-type`, `marker`, `max-keys`, `prefix` | — | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect` | `q-root-0013`, `q-empty-0063`, `q-marker-0064`, `q-owner-0065`, `q-order-0066`, `q-encoding-0067`, `q-maxkeys-0068` |
+| [ListObjects](#listobjects) | GET | `/{Bucket}` | `default-storage-class`, `delimiter`, `encoding-type`, `marker`, `max-keys`, `prefix` | — | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect` | `q-root-0013`, `q-empty-0063`, `q-marker-0064`, `q-owner-0065`, `q-order-0066`, `q-encoding-0067`, `q-maxkeys-0068` |
 | [ListObjectsV2](#listobjectsv2) | GET | `/{Bucket}` | `continuation-token`, `delimiter`, `encoding-type`, `fetch-owner`, `list-type`, `max-keys`, `prefix`, `start-after` | — | 200 | `NoSuchBucket`, `AccessDenied`, `InvalidArgument`, `PermanentRedirect` | `q-root-0013`, `q-order-0014`, `q-encoding-0015` |
-| [ListParts](#listparts) | GET | `/{Bucket}/{Key+}` | `max-parts`, `part-number-marker`, `uploadId` | — | 200 | `NoSuchBucket`, `NoSuchUpload`, `AccessDenied`, `InvalidArgument` | `q-mpu-part-0031`, `q-mpu-upload-id-0037`, `q-mpu-marker-0040` |
+| [ListParts](#listparts) | GET | `/{Bucket}/{Key+}` | `max-parts`, `part`, `part-number-marker`, `uploadId` | — | 200 | `NoSuchBucket`, `NoSuchUpload`, `AccessDenied`, `InvalidArgument` | `q-mpu-part-0031`, `q-mpu-upload-id-0037`, `q-mpu-marker-0040` |
 | [PutBucketAbac](#putbucketabac) | PUT | `/{Bucket}` | `abac` | — | 200 | `NoSuchBucket`, `AccessDenied`, `MalformedXML`, `InvalidArgument` | — |
 | [PutBucketAccelerateConfiguration](#putbucketaccelerateconfiguration) | PUT | `/{Bucket}` | `accelerate` | — | 200 | `NoSuchBucket`, `AccessDenied`, `MalformedXML`, `InvalidArgument` | `q-acc-0002`, `q-acc-0003` |
 | [PutBucketAcl](#putbucketacl) | PUT | `/{Bucket}` | `acl` | — | 200 | `NoSuchBucket`, `AccessDenied`, `MalformedXML`, `InvalidRequest`, `InvalidArgument`, `BadDigest` | `q-acl-0002`, `q-acl-0003`, `q-acl-0004`, `q-acl-0005`, `q-acl-0006`, `q-acl-0007`, `q-acl-0009`, `q-acl-0010`, `q-acl-0011`, `q-acl-0012`, `q-acl-0013` |
@@ -488,7 +490,7 @@ First match wins; lower precedence is tried first.
 | 410 | [UploadPart](#uploadpart) | `Method PUT` AND `Target Object` AND `QueryPresent ?partNumber` AND `QueryPresent ?uploadId` |
 | 420 | [CompleteMultipartUpload](#completemultipartupload) | `Method POST` AND `Target Object` AND `QueryPresent ?uploadId` |
 | 430 | [AbortMultipartUpload](#abortmultipartupload) | `Method DELETE` AND `Target Object` AND `QueryPresent ?uploadId` |
-| 440 | [ListParts](#listparts) | `Method GET` AND `Target Object` AND `QueryPresent ?uploadId` |
+| 440 | [ListParts](#listparts) | `Method GET` AND `Target Object` AND `QueryPresent ?uploadId` AND `QueryAbsent ?part` |
 | 450 | [CreateMultipartUpload](#createmultipartupload) | `Method POST` AND `Target Object` AND `QueryPresent ?uploads` |
 | 460 | [ListMultipartUploads](#listmultipartuploads) | `Method GET` AND `Target Bucket` AND `QueryPresent ?uploads` |
 | 470 | [GetObjectAttributes](#getobjectattributes) | `Method GET` AND `Target Object` AND `QueryPresent ?attributes` |
@@ -512,14 +514,14 @@ First match wins; lower precedence is tried first.
 | 600 | [ListObjectsV2](#listobjectsv2) | `Method GET` AND `Target Bucket` AND `QueryEquals ?list-type=2` |
 | 610 | [ListObjectVersions](#listobjectversions) | `Method GET` AND `Target Bucket` AND `QueryPresent ?versions` |
 | 650 | [DeleteObjects](#deleteobjects) | `Method POST` AND `Target Bucket` AND `QueryPresent ?delete` |
-| 700 | [ListObjects](#listobjects) | `Method GET` AND `Target Bucket` |
-| 710 | [CreateBucket](#createbucket) | `Method PUT` AND `Target Bucket` AND `QueryAbsent ?abac` AND `QueryAbsent ?accelerate` AND `QueryAbsent ?acl` AND `QueryAbsent ?analytics` AND `QueryAbsent ?cors` AND `QueryAbsent ?encryption` AND `QueryAbsent ?intelligent-tiering` AND `QueryAbsent ?inventory` AND `QueryAbsent ?lifecycle` AND `QueryAbsent ?logging` AND `QueryAbsent ?metadataAnnotationTable` AND `QueryAbsent ?metadataInventoryTable` AND `QueryAbsent ?metadataJournalTable` AND `QueryAbsent ?metrics` AND `QueryAbsent ?notification` AND `QueryAbsent ?object-lock` AND `QueryAbsent ?ownershipControls` AND `QueryAbsent ?policy` AND `QueryAbsent ?publicAccessBlock` AND `QueryAbsent ?replication` AND `QueryAbsent ?requestPayment` AND `QueryAbsent ?tagging` AND `QueryAbsent ?versioning` AND `QueryAbsent ?website` |
+| 700 | [ListObjects](#listobjects) | `Method GET` AND `Target Bucket` AND `QueryAbsent ?default-storage-class` |
+| 710 | [CreateBucket](#createbucket) | `Method PUT` AND `Target Bucket` AND `QueryAbsent ?abac` AND `QueryAbsent ?accelerate` AND `QueryAbsent ?acl` AND `QueryAbsent ?analytics` AND `QueryAbsent ?cors` AND `QueryAbsent ?default-storage-class` AND `QueryAbsent ?encryption` AND `QueryAbsent ?intelligent-tiering` AND `QueryAbsent ?inventory` AND `QueryAbsent ?lifecycle` AND `QueryAbsent ?logging` AND `QueryAbsent ?metadataAnnotationTable` AND `QueryAbsent ?metadataInventoryTable` AND `QueryAbsent ?metadataJournalTable` AND `QueryAbsent ?metrics` AND `QueryAbsent ?notification` AND `QueryAbsent ?object-lock` AND `QueryAbsent ?ownershipControls` AND `QueryAbsent ?policy` AND `QueryAbsent ?publicAccessBlock` AND `QueryAbsent ?replication` AND `QueryAbsent ?requestPayment` AND `QueryAbsent ?tagging` AND `QueryAbsent ?versioning` AND `QueryAbsent ?website` |
 | 720 | [DeleteBucket](#deletebucket) | `Method DELETE` AND `Target Bucket` AND `QueryAbsent ?analytics` AND `QueryAbsent ?cors` AND `QueryAbsent ?encryption` AND `QueryAbsent ?intelligent-tiering` AND `QueryAbsent ?inventory` AND `QueryAbsent ?lifecycle` AND `QueryAbsent ?metadataConfiguration` AND `QueryAbsent ?metadataTable` AND `QueryAbsent ?metrics` AND `QueryAbsent ?ownershipControls` AND `QueryAbsent ?policy` AND `QueryAbsent ?publicAccessBlock` AND `QueryAbsent ?replication` AND `QueryAbsent ?tagging` AND `QueryAbsent ?website` |
 | 730 | [HeadBucket](#headbucket) | `Method HEAD` AND `Target Bucket` |
 | 780 | [RenameObject](#renameobject) | `Method PUT` AND `Target Object` AND `QueryPresent ?renameObject` AND `HostClass S3Express` |
 | 790 | [CopyObject](#copyobject) | `Method PUT` AND `Target Object` AND `QueryAbsent ?renameObject` AND `HeaderPresent x-amz-copy-source` |
 | 800 | [PutObject](#putobject) | `Method PUT` AND `Target Object` AND `QueryAbsent ?renameObject` |
-| 900 | [GetObject](#getobject) | `Method GET` AND `Target Object` |
+| 900 | [GetObject](#getobject) | `Method GET` AND `Target Object` AND `QueryAbsent ?part` |
 | 950 | [HeadObject](#headobject) | `Method HEAD` AND `Target Object` |
 | 1000 | [DeleteObject](#deleteobject) | `Method DELETE` AND `Target Object` |
 
@@ -694,6 +696,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `QueryAbsent ?acl`
 - `QueryAbsent ?analytics`
 - `QueryAbsent ?cors`
+- `QueryAbsent ?default-storage-class`
 - `QueryAbsent ?encryption`
 - `QueryAbsent ?intelligent-tiering`
 - `QueryAbsent ?inventory`
@@ -718,7 +721,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 
 - routed on, present: —
 - routed on, exact value: —
-- routed on, absent: `abac`, `accelerate`, `acl`, `analytics`, `cors`, `encryption`, `intelligent-tiering`, `inventory`, `lifecycle`, `logging`, `metadataAnnotationTable`, `metadataInventoryTable`, `metadataJournalTable`, `metrics`, `notification`, `object-lock`, `ownershipControls`, `policy`, `publicAccessBlock`, `replication`, `requestPayment`, `tagging`, `versioning`, `website`
+- routed on, absent: `abac`, `accelerate`, `acl`, `analytics`, `cors`, `default-storage-class`, `encryption`, `intelligent-tiering`, `inventory`, `lifecycle`, `logging`, `metadataAnnotationTable`, `metadataInventoryTable`, `metadataJournalTable`, `metrics`, `notification`, `object-lock`, `ownershipControls`, `policy`, `publicAccessBlock`, `replication`, `requestPayment`, `tagging`, `versioning`, `website`
 - read as parameters: —
 
 **Headers**
@@ -2721,12 +2724,13 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 
 - `Method GET`
 - `Target Object`
+- `QueryAbsent ?part`
 
 **Query keys**
 
 - routed on, present: —
 - routed on, exact value: —
-- routed on, absent: —
+- routed on, absent: `part`
 - read as parameters: `partNumber`, `response-cache-control`, `response-content-disposition`, `response-content-encoding`, `response-content-language`, `response-content-type`, `response-expires`, `versionId`
 
 **Headers**
@@ -3683,12 +3687,13 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 
 - `Method GET`
 - `Target Bucket`
+- `QueryAbsent ?default-storage-class`
 
 **Query keys**
 
 - routed on, present: —
 - routed on, exact value: —
-- routed on, absent: —
+- routed on, absent: `default-storage-class`
 - read as parameters: `delimiter`, `encoding-type`, `marker`, `max-keys`, `prefix`
 
 **Headers**
@@ -3802,12 +3807,13 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `Method GET`
 - `Target Object`
 - `QueryPresent ?uploadId`
+- `QueryAbsent ?part`
 
 **Query keys**
 
 - routed on, present: `uploadId`
 - routed on, exact value: —
-- routed on, absent: —
+- routed on, absent: `part`
 - read as parameters: `max-parts`, `part-number-marker`, `uploadId`
 
 **Headers**

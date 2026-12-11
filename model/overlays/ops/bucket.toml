@@ -76,6 +76,7 @@ query_absent = [
   "acl",
   "analytics",
   "cors",
+  "default-storage-class",
   "encryption",
   "intelligent-tiering",
   "inventory",

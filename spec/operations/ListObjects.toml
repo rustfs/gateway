@@ -10,7 +10,7 @@ path_shape = "/{Bucket}"
 precedence = 700
 success_status = 200
 alt_success_statuses = []
-predicates = ["Method GET", "Target Bucket"]
+predicates = ["Method GET", "Target Bucket", "QueryAbsent ?default-storage-class"]
 quirks = ["q-root-0013", "q-empty-0063", "q-marker-0064", "q-owner-0065", "q-order-0066", "q-encoding-0067", "q-maxkeys-0068"]
 
 [auth]
