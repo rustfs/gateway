@@ -92,4 +92,100 @@ fn writing_canonical_headers_does_not_grow_the_callers_buffer() {
     // And nothing was sorted: the output order is the signed-header order, verbatim.
     let names: Vec<&str> = out.lines().filter_map(|line| line.split(':').next()).collect();
     assert_eq!(names, signed.iter().collect::<Vec<&str>>());
+
+    let parsed_names = [
+        HeaderName::from_static("content-type"),
+        HeaderName::from_static("host"),
+        HeaderName::from_static("x-amz-content-sha256"),
+        HeaderName::from_static("x-amz-date"),
+    ];
+    let mut by_names = String::with_capacity(512);
+    let cap_names = by_names.capacity();
+    accepted
+        .headers()
+        .write_canonical_headers_for_names(&parsed_names, &"b.example.com", &mut by_names)
+        .expect("every signed header is present");
+    assert_eq!(by_names.capacity(), cap_names, "write_canonical_headers_for_names must not allocate");
+    assert_eq!(by_names, out);
+}
+
+#[test]
+fn write_canonical_headers_for_names_enforces_missing_non_utf8_and_whitespace_rules() {
+    use rustfs_gateway_http::CanonicalHeadersError;
+
+    // Non-UTF-8 signed header fails closed.
+    let mut bad_utf8 = Request::builder()
+        .method(http::Method::PUT)
+        .uri("/bucket/key")
+        .header(http::header::HOST, "b.example.com")
+        .body("")
+        .expect("request");
+    bad_utf8
+        .headers_mut()
+        .append(HeaderName::from_static("x-proxy-tag"), raw_value(&[0xFF]));
+    let accepted_bad = accept(bad_utf8).expect("unrelated header accepted");
+    let mut out = String::new();
+    assert_eq!(
+        accepted_bad.headers().write_canonical_headers_for_names(
+            &[HeaderName::from_static("host"), HeaderName::from_static("x-proxy-tag")],
+            &"b.example.com",
+            &mut out,
+        ),
+        Err(CanonicalHeadersError::NonUtf8SignedHeader)
+    );
+
+    // Absent signed header fails closed even when host is supplied.
+    let absent = Request::builder()
+        .method(http::Method::PUT)
+        .uri("/bucket/key")
+        .header(http::header::HOST, "b.example.com")
+        .body("")
+        .expect("request");
+    let accepted_absent = accept(absent).expect("valid request");
+    out.clear();
+    assert_eq!(
+        accepted_absent.headers().write_canonical_headers_for_names(
+            &[HeaderName::from_static("host"), HeaderName::from_static("x-amz-date")],
+            &"b.example.com",
+            &mut out,
+        ),
+        Err(CanonicalHeadersError::MissingSignedHeader)
+    );
+
+    // Host override, OWS trimming, internal whitespace collapsing, and multi-value joining match list writer.
+    let mut multi = Request::builder()
+        .method(http::Method::PUT)
+        .uri("/bucket/key")
+        .header(http::header::HOST, "b.example.com")
+        .body("")
+        .expect("request");
+    for (n, v) in [
+        ("x-amz-date", b"  20260102T030405Z \t".as_slice()),
+        ("x-custom", b" one   two ".as_slice()),
+        ("x-custom", b"\tthree  ".as_slice()),
+    ] {
+        multi.headers_mut().append(HeaderName::from_static(n), raw_value(v));
+    }
+    let accepted_multi = accept(multi).expect("valid request");
+    let signed = SignedHeaderList::parse("host;x-amz-date;x-custom").expect("ascending");
+    let parsed_names = [
+        HeaderName::from_static("host"),
+        HeaderName::from_static("x-amz-date"),
+        HeaderName::from_static("x-custom"),
+    ];
+    let mut by_list = String::new();
+    accepted_multi
+        .headers()
+        .write_canonical_headers_with_host(&signed, &"override.example.com", &mut by_list)
+        .expect("list writer");
+    let mut by_names = String::new();
+    accepted_multi
+        .headers()
+        .write_canonical_headers_for_names(&parsed_names, &"override.example.com", &mut by_names)
+        .expect("names writer");
+    assert_eq!(by_names, by_list);
+    assert_eq!(
+        by_names,
+        "host:override.example.com\nx-amz-date:20260102T030405Z\nx-custom:one two,three\n"
+    );
 }

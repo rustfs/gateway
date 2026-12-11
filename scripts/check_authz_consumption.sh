@@ -56,6 +56,34 @@ if parameters != DISPATCH_PARAMETERS:
         + f"), the ADR-0022 request context being the only addition; found {parameters}"
     )
 
+INVOKE_ERASED_TYPED_PARAMETERS = [
+    "implementation: &B",
+    "request: ErasedRequest",
+    "context: HandlerContext",
+    "sse: SseEnforced",
+    "request_context: RequestContextView",
+]
+invoke_sig = re.search(r"\bfn\s+invoke_erased_typed\s*<O,\s*B>\s*\(", dispatch)
+invoke_parameters = None
+if invoke_sig is not None:
+    depth, index = 1, invoke_sig.end()
+    while index < len(dispatch) and depth:
+        depth += {"(": 1, ")": -1}.get(dispatch[index], 0)
+        index += 1
+    if depth == 0:
+        invoke_parameters = [
+            re.sub(r"\s*:\s*", ": ", " ".join(part.split()))
+            for part in dispatch[invoke_sig.end() : index - 1].split(",")
+            if part.strip()
+        ]
+if invoke_parameters != INVOKE_ERASED_TYPED_PARAMETERS:
+    failures.append(
+        "invoke_erased_typed must accept opaque ErasedRequest, never Decoded<O>, ErasedDecoded, or Req<O>: "
+        "its parameters must be exactly ("
+        + ", ".join(INVOKE_ERASED_TYPED_PARAMETERS)
+        + f"); found {invoke_parameters}"
+    )
+
 start = authz.find("impl<O: Operation> Authorized<O>")
 if start < 0:
     failures.append("Authorized<O> impl is missing")

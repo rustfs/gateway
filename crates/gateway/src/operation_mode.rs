@@ -27,7 +27,7 @@ use rustfs_gateway_core::{
     StaticDispatchOutcome,
 };
 
-use crate::dispatch::{DispatchTable, ErasedAnswer};
+use crate::dispatch::{DispatchTable, OperationDispatch};
 use crate::monomorphic::sealed::Set as StaticSet;
 use crate::render::S3Error;
 use crate::request_config::{Authorized, RequestConfig};
@@ -53,6 +53,10 @@ pub(crate) trait OperationMode {
     #[cfg(feature = "external-payload")]
     fn supports_external_payload(_entry: &Self::Entry) -> bool {
         false
+    }
+
+    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+        Err(entry)
     }
 
     fn dispatch<'a, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
@@ -97,7 +101,11 @@ impl OperationMode for DynamicMode<'_> {
         entry.supports_external_payload()
     }
 
-    type Entry = crate::dispatch::OperationDispatch;
+    type Entry = OperationDispatch;
+
+    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+        Ok(entry)
+    }
 
     fn entry(&self, operation: &str) -> Option<Self::Entry> {
         self.dispatch.get(operation).cloned()
@@ -154,67 +162,142 @@ impl OperationMode for DynamicMode<'_> {
             > + Send
             + 'a,
     {
-        Box::pin(async move {
-            let route_state = authorize_route().await.map_err(StaticDispatchError::Route)?;
-            let (body_state, body) = read_body(route_state).await.map_err(StaticDispatchError::Body)?;
-            let decoded = entry.decode(meta, body).map_err(StaticDispatchError::Codec)?;
-            let resources = entry.resources(&decoded).map_err(StaticDispatchError::Codec)?;
-            let (decisions, mut request_config, _sse, request_context) = authorize_input_callback(body_state, resources)
-                .await
-                .map_err(StaticDispatchError::Input)?;
-            let authorized = entry.authorize(decoded, &decisions).map_err(StaticDispatchError::Denied)?;
-            #[cfg(feature = "external-payload")]
-            if let Some(query) =
-                crate::external_payload::dispatch_control(&request_context, &request_config, entry.control_deadline_class())
-            {
-                let response = query.await;
-                drop(authorized);
-                return response
-                    .map(StaticDispatchOutcome::Settled)
-                    .map_err(StaticDispatchError::Handler);
-            }
-            let hide_missing_object = request_config.hide_missing_object();
-            let body_monitor = request_config.take_body_monitor();
-            let cleanup_grace = request_config.config().handler_cleanup_grace();
-            let invocation = entry
-                .invoke(authorized, request_config, request_context)
-                .map_err(StaticDispatchError::Handler)?;
-            let body_cancellation = invocation.cancellation_source();
-            let hide = |error: rustfs_gateway_core::HandlerError| {
-                if hide_missing_object {
-                    error.hide_missing_object()
-                } else {
-                    error
-                }
+        Box::pin(dispatch_dynamic(entry, meta, authorize_route, read_body, authorize_input_callback))
+    }
+}
+
+/// Runs the dynamic-dispatch operation pipeline without boxing the outer pipeline future.
+pub(crate) async fn dispatch_dynamic<S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
+    entry: OperationDispatch,
+    meta: &MetaView<'_>,
+    authorize_route: Route,
+    read_body: Read,
+    authorize_input_callback: Input,
+) -> Result<StaticDispatchOutcome, StaticDispatchError<E>>
+where
+    E: From<S3Error>,
+    Route: FnOnce() -> RouteFuture,
+    RouteFuture: Future<Output = Result<S, E>>,
+    Read: FnOnce(S) -> ReadFuture,
+    ReadFuture: Future<Output = Result<(T, RequestBody), E>>,
+    Input: FnOnce(T, Vec<OwnedResource>) -> InputFuture,
+    InputFuture: Future<
+        Output = Result<
+            (
+                Vec<Decision>,
+                RequestConfig<Authorized>,
+                rustfs_gateway_core::SseEnforced,
+                rustfs_gateway_core::RequestContextView,
+            ),
+            E,
+        >,
+    >,
+{
+    let route_state = authorize_route().await.map_err(StaticDispatchError::Route)?;
+    let (body_state, body) = read_body(route_state).await.map_err(StaticDispatchError::Body)?;
+    let decoded = entry.decode(meta, body).map_err(StaticDispatchError::Codec)?;
+    let resources = entry.resources(&decoded).map_err(StaticDispatchError::Codec)?;
+    let (decisions, mut request_config, _sse, request_context) = authorize_input_callback(body_state, resources)
+        .await
+        .map_err(StaticDispatchError::Input)?;
+    let authorized = entry.authorize(decoded, &decisions).map_err(StaticDispatchError::Denied)?;
+    #[cfg(feature = "external-payload")]
+    if let Some(query) =
+        crate::external_payload::dispatch_control(&request_context, &request_config, entry.control_deadline_class())
+    {
+        let response = query.await;
+        drop(authorized);
+        return response
+            .map(StaticDispatchOutcome::Settled)
+            .map_err(StaticDispatchError::Handler);
+    }
+    let hide_missing_object = request_config.hide_missing_object();
+    let body_monitor = request_config.take_body_monitor();
+    let cleanup_grace = request_config.config().handler_cleanup_grace();
+    let has_body_monitor = body_monitor.is_some();
+    let invocation = entry
+        .invoke_and_encode(authorized, request_config, request_context, meta, has_body_monitor)
+        .map_err(StaticDispatchError::Handler)?;
+    let body_cancellation = invocation.cancellation_source();
+    let hide = |error: rustfs_gateway_core::HandlerError| {
+        if hide_missing_object {
+            error.hide_missing_object()
+        } else {
+            error
+        }
+    };
+    let answer = match handler_with_body_monitor(invocation, body_cancellation, cleanup_grace, body_monitor).await {
+        BodyMonitoredOutcome::Completed(answer) => answer,
+        BodyMonitoredOutcome::Dropped {
+            output,
+            body_unfinished,
+            partially_read,
+        } => {
+            let handler_result = match output {
+                Ok(_) | Err(crate::dispatch::DispatchInvokeError::Codec(_)) => Ok(()),
+                Err(crate::dispatch::DispatchInvokeError::Handler(error)) => Err(hide(error)),
             };
-            let answer =
-                match handler_with_body_monitor(Box::pin(invocation), body_cancellation, cleanup_grace, body_monitor).await {
-                    BodyMonitoredOutcome::Completed(answer) => answer,
-                    BodyMonitoredOutcome::Dropped {
-                        output,
-                        body_unfinished,
-                        partially_read,
-                    } => {
-                        let settled = dropped_body_answer(
-                            output.map_err(hide),
-                            response_kind_of(meta.method()),
-                            body_unfinished,
-                            partially_read,
-                        );
-                        return Err(StaticDispatchError::Body(E::from(settled)));
-                    }
-                    BodyMonitoredOutcome::Failed(error) => return Err(StaticDispatchError::Body(E::from(error))),
-                };
-            let (answer, status) = answer.map_err(hide).map_err(StaticDispatchError::Handler)?;
-            match answer {
-                ErasedAnswer::Settled(output, extra_headers) => entry
-                    .encode(output, meta, status, extra_headers)
-                    .map(StaticDispatchOutcome::Settled)
-                    .map_err(StaticDispatchError::Codec),
-                ErasedAnswer::Committed(response) => Ok(StaticDispatchOutcome::Committed { status, response }),
-                ErasedAnswer::EventStream(stream) => Ok(StaticDispatchOutcome::EventStream { status, stream }),
-            }
-        })
+            let settled = dropped_body_answer(handler_result, response_kind_of(meta.method()), body_unfinished, partially_read);
+            return Err(StaticDispatchError::Body(E::from(settled)));
+        }
+        BodyMonitoredOutcome::Failed(error) => return Err(StaticDispatchError::Body(E::from(error))),
+    };
+    answer.map_err(|error| match error {
+        crate::dispatch::DispatchInvokeError::Handler(error) => StaticDispatchError::Handler(hide(error)),
+        crate::dispatch::DispatchInvokeError::Codec(error) => StaticDispatchError::Codec(error),
+    })
+}
+
+/// Runs one operation mode inside the service panic boundary, avoiding an outer `Box::pin` on
+/// dynamic dispatch while keeping monomorphic dispatch on its boxed `StaticSet` entry.
+pub(crate) async fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
+    mode: &'a M,
+    op: M::Entry,
+    operation: &'a str,
+    meta: &'a MetaView<'a>,
+    authorize_route: Route,
+    read_body: Read,
+    authorize_input: Input,
+) -> Result<Result<StaticDispatchOutcome, StaticDispatchError<E>>, ()>
+where
+    M: OperationMode,
+    S: Send + 'a,
+    T: Send + 'a,
+    E: From<S3Error> + Send + 'a,
+    Route: FnOnce() -> RouteFuture + Send + 'a,
+    RouteFuture: Future<Output = Result<S, E>> + Send + 'a,
+    Read: FnOnce(S) -> ReadFuture + Send + 'a,
+    ReadFuture: Future<Output = Result<(T, RequestBody), E>> + Send + 'a,
+    Input: FnOnce(T, Vec<OwnedResource>) -> InputFuture + Send + 'a,
+    InputFuture: Future<
+            Output = Result<
+                (
+                    Vec<Decision>,
+                    RequestConfig<Authorized>,
+                    rustfs_gateway_core::SseEnforced,
+                    rustfs_gateway_core::RequestContextView,
+                ),
+                E,
+            >,
+        > + Send
+        + 'a,
+{
+    match M::into_dynamic_entry(op) {
+        Ok(dynamic_op) => {
+            crate::panic_boundary::catch_future(|| {
+                dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
+            })
+            .await
+        }
+        Err(op) => {
+            let execution = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                mode.dispatch(op, operation, meta, authorize_route, read_body, authorize_input)
+            })) {
+                Ok(execution) => execution,
+                Err(_) => return Err(()),
+            };
+            crate::panic_boundary::catch_boxed_future(|| execution).await
+        }
     }
 }
 

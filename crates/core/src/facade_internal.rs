@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Sealed cross-crate facade bridge for bearer handler-context attachment (ADR-0056).
+//! Sealed cross-crate facade bridge for handler-context assembly and bearer attachment (ADR-0056).
 //!
-//! Responsible for: forwarding `rustfs-gateway` to the crate-private signed-bearer context
-//! attachment helper behind a zero-sized capability token.
+//! Responsible for: forwarding `rustfs-gateway` to crate-private [`RequestContextView`] helpers
+//! behind a zero-sized capability token, including signed-bearer attachment and moving an already
+//! accepted, unmodified [`http::HeaderMap`] into [`RequestContextView`] without re-cloning it.
 //! NOT responsible for: any public API contract; `rustfs-gateway` never re-exports this module or
 //! [`FacadeSeal`], and `scripts/check_token_sealing_surface.sh` rejects workspace references outside
 //! `crates/gateway/src/service.rs` and unit tests.
 //! Upstream: `rustfs-gateway`. Downstream: `crate::request_context::RequestContextView`.
 
-use rustfs_gateway_sig::BearerReceipt;
+use http::HeaderMap;
+use rustfs_gateway_http::WireRequest;
+use rustfs_gateway_sig::{BearerReceipt, SecretBytes, Verdict};
 
-use crate::request_context::RequestContextView;
+use crate::request_context::{Addressed, RequestContextView};
 
 /// Zero-sized capability token gating the facade-only core context bridge (ADR-0056).
 ///
@@ -55,4 +58,21 @@ pub fn attach_signed_bearer_receipt(
     receipt: &BearerReceipt,
 ) -> RequestContextView {
     context.attach_signed_bearer_receipt_inner(receipt)
+}
+
+/// Builds a [`RequestContextView`] from pipeline state, reusing the already-owned unmodified
+/// accepted header map when the facade proves no `external-payload` head rewrite, pre-acceptance
+/// wire filter, or claimed header-token removal mutated the wire headers.
+#[doc(hidden)]
+#[must_use]
+pub fn from_pipeline_with_headers<B>(
+    _seal: FacadeSeal,
+    operation: &'static str,
+    wire: &WireRequest<B>,
+    addressed: Addressed,
+    verdict: &Verdict,
+    caller_secret: Option<SecretBytes>,
+    accepted_headers: Option<HeaderMap>,
+) -> Option<RequestContextView> {
+    RequestContextView::from_pipeline_inner(operation, wire, addressed, verdict, caller_secret, accepted_headers)
 }

@@ -48,6 +48,8 @@
 //! — the signature canonicalisation needs it, and re-encoding a decoded key is not guaranteed to
 //! reproduce it.
 
+use std::sync::Arc;
+
 use super::naming::{
     MAX_KEY_BYTES, NamePolicy, NameRejection, aws_bucket_rules, check_bucket, floor_check_bucket, normalize_decoded_key,
     normalize_key, stored_key_rejects_control,
@@ -58,12 +60,71 @@ use crate::placeholder::WirePlaceholder;
 #[cfg(doc)]
 use super::naming::{NameValidator, SlashPolicy};
 
+/// Reference-counted UTF-8 text whose empty value needs neither heap allocation nor atomic
+/// refcount traffic (`Option<Arc<str>>` is niche-optimized to 16 bytes).
+#[derive(Clone, Default)]
+struct SharedText(Option<Arc<str>>);
+
+impl SharedText {
+    fn from_str(text: &str) -> Self {
+        if text.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Arc::from(text)))
+        }
+    }
+
+    fn from_string(text: String) -> Self {
+        if text.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Arc::from(text)))
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_deref().unwrap_or("")
+    }
+}
+
+impl core::fmt::Debug for SharedText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq for SharedText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for SharedText {}
+
+impl PartialOrd for SharedText {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SharedText {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl core::hash::Hash for SharedText {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
 /// An object key: 1..=1024 UTF-8 bytes, never normalised.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectKey {
-    key: Box<str>,
+    key: SharedText,
     /// The original percent-encoded spelling, kept only when it differs from `key`.
-    encoded: Option<Box<str>>,
+    encoded: Option<Arc<str>>,
 }
 
 impl ObjectKey {
@@ -76,7 +137,7 @@ impl ObjectKey {
         let key = key.into();
         validate_object_key(&key)?;
         Ok(Self {
-            key: key.into_boxed_str(),
+            key: SharedText::from_string(key),
             encoded: None,
         })
     }
@@ -97,15 +158,24 @@ impl ObjectKey {
     /// The [`NameRejection`] naming the first rule that refused the label.
     pub fn materialize(encoded: &str, policy: &NamePolicy) -> Result<Self, NameRejection> {
         let key = normalize_key(encoded, policy)?;
-        let encoded = if key == encoded {
+        let encoded = if key.as_ref() == encoded {
             None
         } else {
-            Some(encoded.to_owned().into_boxed_str())
+            Some(Arc::from(encoded))
         };
         Ok(Self {
-            key: key.into_boxed_str(),
+            key: SharedText::from_str(key.as_ref()),
             encoded,
         })
+    }
+
+    /// Validates an encoded key label against `policy` without allocating an [`ObjectKey`].
+    ///
+    /// # Errors
+    ///
+    /// The [`NameRejection`] naming the first rule that refused the label.
+    pub fn validate_encoded(encoded: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
+        normalize_key(encoded, policy).map(|_| ())
     }
 
     /// The ingress for a key some other reader has already decoded — a body element or a query
@@ -121,7 +191,7 @@ impl ObjectKey {
     pub fn materialize_decoded(decoded: &str, policy: &NamePolicy) -> Result<Self, NameRejection> {
         let key = normalize_decoded_key(decoded, policy)?;
         Ok(Self {
-            key: key.into_boxed_str(),
+            key: SharedText::from_str(key.as_ref()),
             encoded: None,
         })
     }
@@ -144,19 +214,19 @@ impl ObjectKey {
     /// use; there is no second, differently normalised spelling to choose from.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.key
+        self.key.as_str()
     }
 
     /// The encoded spelling the request carried, for signature canonicalisation.
     #[must_use]
     pub fn as_encoded(&self) -> &str {
-        self.encoded.as_deref().unwrap_or(&self.key)
+        self.encoded.as_deref().unwrap_or_else(|| self.key.as_str())
     }
 
     /// The key's length in UTF-8 bytes.
     #[must_use]
     pub fn len_bytes(&self) -> usize {
-        self.key.len()
+        self.key.as_str().len()
     }
 
     /// Whether a response listing this key must percent-encode it even when the request did not
@@ -172,7 +242,8 @@ impl ObjectKey {
     /// key every client can already read.
     #[must_use]
     pub fn needs_url_encoding(&self) -> bool {
-        !is_xml_representable(&self.key) || self.key.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
+        let key = self.key.as_str();
+        !is_xml_representable(key) || key.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
     }
 }
 
@@ -201,7 +272,7 @@ impl Default for ObjectKey {
     /// slips through. Treat a value that compares equal to this one as a bug, never as a key.
     fn default() -> Self {
         Self {
-            key: Box::from(""),
+            key: SharedText::default(),
             encoded: None,
         }
     }
@@ -209,7 +280,7 @@ impl Default for ObjectKey {
 
 impl WirePlaceholder for ObjectKey {
     fn is_wire_placeholder(&self) -> bool {
-        self.key.is_empty()
+        self.key.as_str().is_empty()
     }
 }
 
@@ -238,7 +309,7 @@ pub fn validate_object_key(key: &str) -> Result<(), ParseError> {
 
 /// A bucket name that satisfies the default AWS rules.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BucketName(Box<str>);
+pub struct BucketName(SharedText);
 
 impl BucketName {
     /// Validates and wraps a bucket name.
@@ -250,7 +321,7 @@ impl BucketName {
     pub fn new(name: impl Into<String>) -> Result<Self, ParseError> {
         let name = name.into();
         validate_bucket_name(&name)?;
-        Ok(Self(name.into_boxed_str()))
+        Ok(Self(SharedText::from_string(name)))
     }
 
     /// **The single ingress.** Validates a bucket label against the floor and then the
@@ -264,13 +335,22 @@ impl BucketName {
     /// The [`NameRejection`] naming the rule that refused it.
     pub fn materialize(name: &str, policy: &NamePolicy) -> Result<Self, NameRejection> {
         check_bucket(name, policy)?;
-        Ok(Self(name.to_owned().into_boxed_str()))
+        Ok(Self(SharedText::from_str(name)))
+    }
+
+    /// Validates a bucket label against `policy` without allocating a [`BucketName`].
+    ///
+    /// # Errors
+    ///
+    /// The [`NameRejection`] naming the rule that refused it.
+    pub fn validate(name: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
+        check_bucket(name, policy)
     }
 
     /// The name.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 
     /// Whether the name is safe to use in a virtual-hosted-style HTTPS URL.
@@ -282,7 +362,7 @@ impl BucketName {
     /// unreachable.
     #[must_use]
     pub fn is_vhost_safe(&self) -> bool {
-        !self.0.contains('.')
+        !self.0.as_str().contains('.')
     }
 }
 
@@ -300,13 +380,13 @@ impl Default for BucketName {
     /// slips through. Treat a value that compares equal to this one as a bug, never as a bucket —
     /// in particular, never let one reach an authorization check.
     fn default() -> Self {
-        Self(Box::from(""))
+        Self(SharedText::default())
     }
 }
 
 impl WirePlaceholder for BucketName {
     fn is_wire_placeholder(&self) -> bool {
-        self.0.is_empty()
+        self.0.as_str().is_empty()
     }
 }
 

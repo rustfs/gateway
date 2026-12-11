@@ -24,13 +24,12 @@
 //! decoder (P3-02), the ingest pipeline (P3-03), and P2-03's canonical request builder.
 
 use core::fmt;
-use std::borrow::Cow;
 
 use crate::contracts::SIGNATURE_PAYLOAD_TOKEN_VERBATIM;
 
 use smallvec::SmallVec;
 
-use crate::codec::{decode_base64_sha256, decode_hex_lower, encode_base64_sha256, encode_hex_lower};
+use crate::codec::{decode_base64_sha256, decode_hex_lower, encode_base64_sha256, encode_hex_lower_32};
 use crate::error::SigParseError;
 
 /// The `x-amz-content-sha256` value that means "do not verify the payload".
@@ -190,26 +189,51 @@ impl TrailerSet {
     }
 }
 
+#[derive(Clone)]
+enum PayloadTokenRepr {
+    Borrowed(&'static str),
+    Hex64([u8; 64]),
+    Owned(String),
+}
+
 /// The exact string the client signed in the canonical request for this payload mode.
 ///
 /// [`PayloadMode::Base64Sha256`] and [`PayloadMode::ExactSha256`] can hold the same 32 bytes and
 /// still produce different tokens here — the canonical request must reproduce what the client
 /// sent, not a re-spelling of it. Both spellings are canonicalised on parse (lowercase hex,
 /// canonical standard base64), so re-encoding is byte-identical to the original header value.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CanonicalPayloadToken(Cow<'static, str>);
+#[derive(Clone)]
+pub struct CanonicalPayloadToken(PayloadTokenRepr);
 
 impl CanonicalPayloadToken {
     /// The token as it appears in the canonical request.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            PayloadTokenRepr::Borrowed(s) => s,
+            PayloadTokenRepr::Hex64(buf) => core::str::from_utf8(buf).unwrap_or(""),
+            PayloadTokenRepr::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+impl PartialEq for CanonicalPayloadToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for CanonicalPayloadToken {}
+
+impl fmt::Debug for CanonicalPayloadToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CanonicalPayloadToken").field(&self.as_str()).finish()
     }
 }
 
 impl fmt::Display for CanonicalPayloadToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -400,22 +424,24 @@ impl PayloadMode {
     #[must_use]
     pub fn canonical_payload_token(&self) -> CanonicalPayloadToken {
         let token = match self {
-            Self::Empty => Cow::Borrowed(EMPTY_PAYLOAD_SHA256_HEX),
-            Self::ExactSha256(digest) => Cow::Owned(encode_hex_lower(digest)),
-            Self::Base64Sha256(digest) if SIGNATURE_PAYLOAD_TOKEN_VERBATIM => Cow::Owned(encode_base64_sha256(digest)),
-            Self::Base64Sha256(digest) => Cow::Owned(encode_hex_lower(digest)),
-            Self::Unsigned => Cow::Borrowed(UNSIGNED_PAYLOAD),
-            Self::StreamingSigned { trailer } => Cow::Borrowed(if trailer.is_declared() {
+            Self::Empty => PayloadTokenRepr::Borrowed(EMPTY_PAYLOAD_SHA256_HEX),
+            Self::ExactSha256(digest) => PayloadTokenRepr::Hex64(encode_hex_lower_32(digest)),
+            Self::Base64Sha256(digest) if SIGNATURE_PAYLOAD_TOKEN_VERBATIM => {
+                PayloadTokenRepr::Owned(encode_base64_sha256(digest))
+            }
+            Self::Base64Sha256(digest) => PayloadTokenRepr::Hex64(encode_hex_lower_32(digest)),
+            Self::Unsigned => PayloadTokenRepr::Borrowed(UNSIGNED_PAYLOAD),
+            Self::StreamingSigned { trailer } => PayloadTokenRepr::Borrowed(if trailer.is_declared() {
                 STREAMING_SIGNED_TRAILER
             } else {
                 STREAMING_SIGNED
             }),
-            Self::StreamingEcdsa { trailer } => Cow::Borrowed(if trailer.is_declared() {
+            Self::StreamingEcdsa { trailer } => PayloadTokenRepr::Borrowed(if trailer.is_declared() {
                 STREAMING_ECDSA_TRAILER
             } else {
                 STREAMING_ECDSA
             }),
-            Self::StreamingUnsigned { .. } => Cow::Borrowed(STREAMING_UNSIGNED_TRAILER),
+            Self::StreamingUnsigned { .. } => PayloadTokenRepr::Borrowed(STREAMING_UNSIGNED_TRAILER),
         };
         CanonicalPayloadToken(token)
     }

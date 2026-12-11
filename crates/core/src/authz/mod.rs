@@ -432,7 +432,7 @@ impl DerivedResourceSet for NoDerived {
 
 /// A decoded request that has not passed input authorization.
 pub(crate) struct Decoded<O: Operation> {
-    input: O::Input,
+    input: Box<O::Input>,
     resources: O::DerivedResources,
     lifecycle_request_dates: Option<Arc<LifecycleRequestDates>>,
     retention_offset_seconds: Option<i32>,
@@ -462,9 +462,10 @@ pub(crate) fn prepare_input<O: Operation>(input: O::Input) -> Result<Decoded<O>,
 /// [`prepare_input`] under the naming policy the request's own names were materialised under: the
 /// one the pipeline calls, so a derived object key is held to the request path's key floor.
 pub(crate) fn prepare_input_under<O: Operation>(
-    mut input: O::Input,
+    input: O::Input,
     names: &rustfs_gateway_types::NamePolicy,
 ) -> Result<Decoded<O>, DerivedResourceError> {
+    let mut input = Box::new(input);
     let resources = O::derive_resources_under(&input, names)?;
     O::seal_derived_input(&mut input);
     Ok(Decoded {
@@ -480,7 +481,7 @@ pub(crate) fn prepare_input_under<O: Operation>(
 /// All fields are private and there is no `new`, `Default`, `From<Decoded<_>>`, or public function
 /// returning `Self`. The crate-private authorization transition is the only constructor.
 pub struct Authorized<O: Operation> {
-    input: O::Input,
+    input: Box<O::Input>,
     resources: O::DerivedResources,
     read: AuthorizedRead,
     lifecycle_request_dates: Option<Arc<LifecycleRequestDates>>,
@@ -516,7 +517,7 @@ impl<O: Operation> Authorized<O> {
     pub(crate) fn into_parts(
         self,
         context: crate::RequestContextView,
-    ) -> (O::Input, O::DerivedResources, AuthorizedRead, crate::RequestContextView) {
+    ) -> (Box<O::Input>, O::DerivedResources, AuthorizedRead, crate::RequestContextView) {
         let context = context.with_request_dates(self.lifecycle_request_dates, self.retention_offset_seconds);
         (self.input, self.resources, self.read, context)
     }

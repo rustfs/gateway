@@ -62,12 +62,37 @@ pub fn decode_hex_lower<const N: usize>(input: &str) -> Result<[u8; N], SigParse
     Ok(out)
 }
 
-fn hex_nibble(byte: u8) -> Result<u8, SigParseError> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => Err(SigParseError::MalformedHex),
+const HEX_LOWER_DECODE: [u8; 256] = {
+    let mut lut = [0xFF; 256];
+    let mut i = 0;
+    while i < 10 {
+        lut[(b'0' as usize) + i] = i as u8;
+        i += 1;
     }
+    let mut j = 0;
+    while j < 6 {
+        lut[(b'a' as usize) + j] = (10 + j) as u8;
+        j += 1;
+    }
+    lut
+};
+
+const HEX_LOWER_ENCODE: &[u8; 16] = b"0123456789abcdef";
+
+fn hex_nibble(byte: u8) -> Result<u8, SigParseError> {
+    let v = HEX_LOWER_DECODE[usize::from(byte)];
+    if v == 0xFF { Err(SigParseError::MalformedHex) } else { Ok(v) }
+}
+
+/// Encodes 32 bytes as lowercase hex into a stack array without heap allocation.
+#[must_use]
+pub(crate) fn encode_hex_lower_32(bytes: &[u8; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    for (idx, &byte) in bytes.iter().enumerate() {
+        out[idx * 2] = HEX_LOWER_ENCODE[usize::from(byte >> 4)];
+        out[idx * 2 + 1] = HEX_LOWER_ENCODE[usize::from(byte & 0x0f)];
+    }
+    out
 }
 
 /// Encodes `N` bytes as lowercase hex.
@@ -80,16 +105,9 @@ pub fn encode_hex_lower<const N: usize>(bytes: &[u8; N]) -> String {
 
 /// Appends lowercase hex without allocating a second output string.
 pub(crate) fn append_hex_lower<const N: usize>(out: &mut String, bytes: &[u8; N]) {
-    for byte in bytes {
-        out.push(char::from(nibble_to_hex(byte >> 4)));
-        out.push(char::from(nibble_to_hex(byte & 0x0f)));
-    }
-}
-
-fn nibble_to_hex(nibble: u8) -> u8 {
-    match nibble {
-        0..=9 => b'0' + nibble,
-        _ => b'a' + (nibble & 0x0f) - 10,
+    for &byte in bytes {
+        out.push(char::from(HEX_LOWER_ENCODE[usize::from(byte >> 4)]));
+        out.push(char::from(HEX_LOWER_ENCODE[usize::from(byte & 0x0f)]));
     }
 }
 

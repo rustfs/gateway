@@ -305,11 +305,15 @@ impl<'a> MetaView<'a> {
     /// empty line this view reads as absent.
     #[must_use]
     pub fn has_header(&self, name: &str) -> bool {
-        header_name::parse(name).is_ok_and(|name| self.headers.count(&name) > 0 && !self.reads_as_absent(&name))
+        header_name::parse(name).is_ok_and(|n| {
+            self.headers
+                .get_bytes(&n)
+                .is_some_and(|v| !self.empty_headers_absent || !v.is_empty() || self.headers.is_multi(&n))
+        })
     }
 
-    fn reads_as_absent(&self, name: &http::HeaderName) -> bool {
-        self.empty_headers_absent && !self.headers.is_multi(name) && self.headers.get_bytes(name).is_some_and(<[u8]>::is_empty)
+    pub(crate) const fn headers(&self) -> HeaderView<'a> {
+        self.headers
     }
 
     /// This view, for a deployment that ignores an `x-amz-checksum-*` header naming an algorithm
@@ -482,38 +486,33 @@ impl<'a> MetaView<'a> {
             return Some(Cow::Owned(length.to_string()));
         }
         if self.framed_content_length.is_some() && name == http::header::CONTENT_ENCODING {
-            return without_aws_chunked(&self.header_text(&name)?);
+            return without_aws_chunked(&self.header_text(&name, false)?);
         }
         if self.ended_empty && name == http::header::CONTENT_LENGTH {
-            return self.header_text(&name).or(Some(Cow::Borrowed("0")));
+            return self.header_text(&name, false).or(Some(Cow::Borrowed("0")));
         }
-        if self.reads_as_absent(&name) {
-            return None;
-        }
-        self.header_text(&name)
+        self.header_text(&name, self.empty_headers_absent)
     }
 
     /// One header as the wire carries it, multi-line values joined with `, `.
-    fn header_text(&self, name: &http::HeaderName) -> Option<Cow<'a, str>> {
+    fn header_text(&self, name: &http::HeaderName, empty_absent: bool) -> Option<Cow<'a, str>> {
+        let first = self.headers.get_bytes(name)?;
         if !self.headers.is_multi(name) {
-            return self.headers.get_str(name).map(Cow::Borrowed);
+            if empty_absent && first.is_empty() {
+                return None;
+            }
+            return core::str::from_utf8(first).ok().map(Cow::Borrowed);
         }
         let mut joined = String::new();
         let mut lines = 0usize;
-        for (each, value) in self.headers.iter_text() {
-            if each != name {
-                continue;
-            }
+        for (_, value) in self.headers.iter_text().filter(|(each, _)| *each == name) {
             if lines > 0 {
                 joined.push_str(", ");
             }
             joined.push_str(value);
             lines = lines.saturating_add(1);
         }
-        if lines == 0 {
-            return None;
-        }
-        Some(Cow::Owned(joined))
+        (lines > 0).then_some(Cow::Owned(joined))
     }
 
     /// Every header under a prefix, as `(suffix, value)` pairs with the prefix stripped.

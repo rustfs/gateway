@@ -720,3 +720,80 @@ fn a_form_trio_over_tls_fingerprints_as_the_header_trio_does() {
     };
     assert!(!field_print.matches(other_print));
 }
+
+fn wire_with_headers(pairs: &[(&str, &str)]) -> WireRequest<()> {
+    let builder = pairs
+        .iter()
+        .fold(http::Request::builder().uri("/bucket/key").header("host", "localhost"), |b, (k, v)| {
+            b.header(*k, *v)
+        });
+    WireRequest::accept(builder.body(()).expect("valid request"), &Limits::default()).expect("accepted request")
+}
+
+fn assert_sse_read_matches_read_with<'a>(meta: &MetaView<'a>) {
+    let fields = |h: SseHeaders<'a>| {
+        (
+            h.managed.algorithm,
+            h.managed.kms_key_id,
+            h.managed.context,
+            h.managed.bucket_key_enabled,
+            h.target.algorithm,
+            h.target.digest,
+            h.copy_source.algorithm,
+            h.copy_source.digest,
+            h.target.key.is_some(),
+            h.copy_source.key.is_some(),
+        )
+    };
+    assert_eq!(fields(SseHeaders::read(meta)), fields(SseHeaders::read_with(|name| meta.header(name))));
+}
+
+/// Negative — near-miss headers, empty single lines under `with_empty_headers_absent`, and
+/// unrelated `x-amz-*` headers must never populate any SSE field or diverge from `read_with`.
+#[test]
+fn n_near_miss_and_empty_headers_never_populate_sse_fields() {
+    let wire = wire_with_headers(&[
+        ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"),
+        ("x-amz-server-side-encryptio", "AES256"),
+        ("x-amz-copy-source-server-side-encryptio", "AES256"),
+        ("x-amz-server-side-encryption-unknown", "ignored"),
+    ]);
+    let meta = MetaView::of(&wire, TargetKind::Object).expect("object meta");
+    assert_sse_read_matches_read_with(&meta);
+    let read = SseHeaders::read(&meta);
+    assert!(!read.any_customer_key_header() && read.managed.algorithm.is_none());
+
+    let empty_wire = wire_with_headers(&[(SSE_ALGORITHM, "")]);
+    let empty_meta = MetaView::of(&empty_wire, TargetKind::Object)
+        .expect("object meta")
+        .with_empty_headers_absent();
+    assert_sse_read_matches_read_with(&empty_meta);
+    assert!(!empty_meta.has_header(SSE_ALGORITHM) && SseHeaders::read(&empty_meta).managed.algorithm.is_none());
+}
+
+/// Positive — every header name queried by `SseHeaders::read_with` is covered by the prefix
+/// pre-check in `SseHeaders::read`, and `read` matches `read_with` across all of them and
+/// repeated field lines.
+#[test]
+fn read_matches_read_with_for_every_sse_header() {
+    let queried = std::cell::RefCell::new(Vec::new());
+    let _ = SseHeaders::read_with(|name| {
+        queried.borrow_mut().push(name.to_owned());
+        None
+    });
+    let names = queried.into_inner();
+    assert_eq!(names.len(), 10, "expected ten SSE header lookups in read_with");
+    for name in &names {
+        assert!(headers::matches_sse_header_prefix(name), "SSE header {name:?} missed");
+        let wire = wire_with_headers(&[(name.as_str(), "val")]);
+        let meta = MetaView::of(&wire, TargetKind::Object).expect("object meta");
+        assert_sse_read_matches_read_with(&meta);
+        assert!(meta.has_header(name));
+    }
+    let dup_wire = wire_with_headers(&[(SSE_ALGORITHM, ""), (SSE_ALGORITHM, "")]);
+    let dup_meta = MetaView::of(&dup_wire, TargetKind::Object)
+        .expect("object meta")
+        .with_empty_headers_absent();
+    assert_sse_read_matches_read_with(&dup_meta);
+    assert!(dup_meta.has_header(SSE_ALGORITHM) && dup_meta.header(SSE_ALGORITHM).as_deref() == Some(", "));
+}

@@ -213,6 +213,12 @@ pub(crate) fn pending_response(
     Ok(response)
 }
 
+/// Whether `response` carries a deferred commit task waiting to be started.
+#[must_use]
+pub(crate) fn has_pending(response: &Response<Body>) -> bool {
+    response.extensions().get::<PendingCommitSlot>().is_some()
+}
+
 /// Starts deferred work after the caller has finalized every response-head mutation, counted in
 /// the service's [`crate::DetachedWork`].
 #[must_use]
@@ -692,5 +698,25 @@ mod tests {
         assert_ne!(KEEPALIVE_BYTE, b'\n');
         assert_eq!(PROLOGUE, DECLARATION);
         assert_eq!(PROLOGUE.len(), 39);
+    }
+
+    /// Negative — `has_pending` reports `false` for ordinary responses and transitions from `true`
+    /// to `false` once `start_pending` consumes the deferred slot.
+    #[tokio::test]
+    async fn n_has_pending_tracks_deferred_slot_lifecycle() {
+        let ordinary = Response::new(Body::empty());
+        assert!(!has_pending(&ordinary), "ordinary response must not report pending work");
+
+        let mut pending = pending_response(
+            HeaderMap::new(),
+            StatusCode::OK,
+            Handle::current(),
+            Box::pin(async { CommitTaskResult::answer(Bytes::from_static(b"<Ok/>")) }),
+            Bytes::from_static(b"<Canceled/>"),
+        )
+        .expect("pending response");
+        assert!(has_pending(&pending), "unstarted committed response must report pending work");
+        assert!(start_pending(&mut pending, Box::new(|_| {})));
+        assert!(!has_pending(&pending), "started committed response must clear pending slot");
     }
 }
