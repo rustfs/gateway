@@ -163,8 +163,11 @@ fn page_entries(page: &[Candidate], owner: Option<&Owner>) -> Result<(Vec<Object
     Ok((contents, common_prefixes))
 }
 
-fn page_size(value: i32, parameter: &str) -> Result<usize, HandlerError> {
-    usize::try_from(value)
+/// AWS caps a listing page at 1000 entries even when the request asked for more.
+pub(crate) const MAX_LISTING_PAGE: i32 = 1000;
+
+pub(crate) fn page_size(value: i32, parameter: &str) -> Result<usize, HandlerError> {
+    usize::try_from(value.min(MAX_LISTING_PAGE))
         .map_err(|_| HandlerError::new(ErrorCode::INVALID_ARGUMENT, format!("{parameter} must be a non-negative integer")))
 }
 
@@ -388,5 +391,17 @@ impl Handler<ListMultipartUploads> for FsBackend {
             encoding_type: input.encoding_type,
             ..ListMultipartUploadsOutput::default()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_LISTING_PAGE, page_size};
+
+    #[test]
+    fn an_oversized_page_size_is_capped_at_the_aws_listing_maximum() {
+        assert_eq!(page_size(5000, "max-keys").expect("a positive page size"), MAX_LISTING_PAGE as usize);
+        assert_eq!(page_size(1000, "max-keys").expect("the cap itself"), 1000);
+        assert_eq!(page_size(0, "max-keys").expect("an empty page"), 0);
     }
 }

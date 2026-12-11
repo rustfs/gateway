@@ -5,9 +5,9 @@
 [case]
 id = "c-list-0028"
 schema_version = 1
-title = "A negative, a non-numeric and an over-large max-keys are each answered with InvalidArgument"
+title = "A negative, a non-numeric and an out-of-32-bit-range max-keys are each answered with InvalidArgument"
 rationale = """
-Each of the three has a tempting default — clamp to zero, fall back to a thousand, clamp to the ceiling — and each default turns a client bug into a server behaviour nobody can debug from the outside. The over-large value is the one that matters most: silently clamping it means a client asking for a hundred thousand keys reads a thousand and concludes the bucket is small."""
+Each of the three must be refused rather than defaulted, or a client bug becomes a server behaviour nobody can debug from the outside. A value above the 1000-key page size is not one of them: live S3 accepts it, echoes it in MaxKeys and caps the page at 1000, so only a value that does not fit the signed 32-bit integer is malformed here."""
 polarity = "negative"
 operation = "ListObjectsV2"
 tags = ["list", "pagination", "validation"]
@@ -16,7 +16,7 @@ quirks = ["q-max-keys-0073", "q-maxkeys-0068"]
 
 [[case.evidence]]
 url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html"
-summary = "Documents the parameter as an integer with a defined ceiling, which makes values outside it malformed input."
+summary = "Defines the member as a maximum count and does not define a refusal above the 1000-key page size; live S3 accepts and echoes the requested value there."
 kind = "aws-doc"
 
 [clock]
@@ -80,11 +80,11 @@ status = 400
 code = "InvalidArgument"
 
 [[exchanges]]
-name = "over-the-ceiling"
+name = "out-of-32-bit-range"
 
 [exchanges.request]
 method = "GET"
-target = "/conf-list?list-type=2&max-keys=100000"
+target = "/conf-list?list-type=2&max-keys=2147483648"
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
 [exchanges.expect]

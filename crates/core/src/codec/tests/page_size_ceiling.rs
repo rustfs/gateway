@@ -18,8 +18,8 @@
 //! Responsible for: an oversized `max-keys` decoding as the ceiling on every listing that reads
 //! it, and everything else — absent, in range, negative, unparseable, another parameter, a view
 //! without a ceiling — decoding exactly as it did before.
-//! NOT responsible for: which operations an assembly clamps (`rustfs-gateway`'s builder) or the
-//! default refusal, which `super`'s max-keys tests pin.
+//! NOT responsible for: which operations an assembly clamps (`rustfs-gateway`'s builder); without
+//! the ceiling an oversized value reads as sent, which `super`'s max-keys tests pin.
 //! Upstream: `crate::codec::view::PageSizeCeiling`. Downstream: nothing.
 
 use super::*;
@@ -79,10 +79,12 @@ fn n_an_unparseable_max_keys_is_still_refused_under_the_ceiling() {
 }
 
 #[test]
-fn n_without_the_ceiling_an_oversized_max_keys_is_still_refused() {
-    let error = list_v2("max-keys=1001", None).expect_err("the default view keeps the modelled range");
-    assert_eq!(error.code().as_str(), "InvalidArgument");
-    assert_eq!(error.member(), Some("MaxKeys"));
+fn without_the_ceiling_an_oversized_max_keys_reads_as_sent() {
+    assert_eq!(
+        list_v2("max-keys=1001", None).ok(),
+        Some(Some(1001)),
+        "the default view keeps the requested value"
+    );
 }
 
 #[test]
@@ -103,18 +105,17 @@ fn the_unbounded_listings_read_the_ceiling_too() {
 }
 
 #[test]
-fn n_without_the_ceiling_v1_and_versions_refuse_oversized_max_keys() {
+fn without_the_ceiling_v1_and_versions_read_oversized_max_keys_as_sent() {
     let request = accepted("GET", "/photos?max-keys=5000", &[]);
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
-    let err = dto::ListObjects::decode(&view, RequestBody::None).expect_err("ListObjects enforces 0..=1000");
-    assert_eq!(err.code().as_str(), "InvalidArgument");
-    assert_eq!(err.member(), Some("MaxKeys"));
+    let input = dto::ListObjects::decode(&view, RequestBody::None).expect("ListObjects accepts the signed 32-bit range");
+    assert_eq!(input.max_keys, Some(5000));
 
     let request = accepted("GET", "/photos?versions&max-keys=5000", &[]);
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
-    let err = dto::ListObjectVersions::decode(&view, RequestBody::None).expect_err("ListObjectVersions enforces 0..=1000");
-    assert_eq!(err.code().as_str(), "InvalidArgument");
-    assert_eq!(err.member(), Some("MaxKeys"));
+    let input =
+        dto::ListObjectVersions::decode(&view, RequestBody::None).expect("ListObjectVersions accepts the signed 32-bit range");
+    assert_eq!(input.max_keys, Some(5000));
 }
 
 #[test]
