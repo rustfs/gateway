@@ -63,7 +63,7 @@
 //! the start-up security posture (rustfs/backlog#1759).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustfs_gateway_sig::{RequestClock, RequestNow, SystemClock};
 
@@ -332,6 +332,27 @@ impl MonotonicClock for ManualMonotonic {
 impl<T: MonotonicClock + ?Sized> MonotonicClock for std::sync::Arc<T> {
     fn monotonic(&self) -> MonotonicNow {
         (**self).monotonic()
+    }
+}
+
+/// Real time elapsed since a start, for a timer armed after the work it bounds has begun.
+///
+/// Not injectable on purpose: it sizes a real `futures_timer::Delay`, which a [`ManualMonotonic`]
+/// cannot drive, so the elapsed part and the timer part of one deadline come from the same source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stopwatch(Instant);
+
+impl Stopwatch {
+    /// Starts measuring now.
+    #[must_use]
+    pub(crate) fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    /// Time since [`Stopwatch::start`].
+    #[must_use]
+    pub(crate) fn elapsed(self) -> Duration {
+        self.0.elapsed()
     }
 }
 

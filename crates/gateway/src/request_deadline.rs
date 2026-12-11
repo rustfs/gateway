@@ -28,7 +28,7 @@ use std::time::Duration;
 use rustfs_gateway_core::{BoxFuture, HandlerCancellation, HandlerCancellationSource, HandlerError, ResponseKind};
 use rustfs_gateway_sig::timing::FailureFloor;
 
-use crate::clock::{MonotonicClock, MonotonicNow};
+use crate::clock::{MonotonicClock, MonotonicNow, Stopwatch};
 use crate::close::ConnectionIntent;
 use crate::ext::{PolicyError, PolicySnapshot, PolicySource};
 use crate::render::S3Error;
@@ -197,9 +197,11 @@ pub(crate) async fn handler_with_body_monitor<T>(
 /// Races `future` against a deadline built lazily by `make_deadline`.
 ///
 /// Polls `future` first and invokes `make_deadline` only if `future` returns [`Poll::Pending`],
-/// avoiding timer registration on synchronous completions; the timeout starts when the deadline is
-/// armed after that first pending poll. Returns `Err(())` immediately without polling `future` or
-/// calling `make_deadline` when `timeout` is zero.
+/// avoiding timer registration on synchronous completions. The timeout still starts before that
+/// first poll: the deadline is armed for what is left of `timeout` once the first poll returns, so
+/// time spent inside it counts, and a first poll that used all of it fails with `Err(())` without
+/// calling `make_deadline`. Returns `Err(())` immediately without polling `future` or calling
+/// `make_deadline` when `timeout` is zero.
 pub(crate) async fn race_after_first_poll<T, F, D, B>(
     mut future: Pin<&mut F>,
     timeout: Duration,
@@ -213,12 +215,22 @@ where
     if timeout.is_zero() {
         return Err(());
     }
+    let started = Stopwatch::start();
     let mut deadline: Option<D> = None;
     poll_fn(move |cx| {
         if let Poll::Ready(result) = future.as_mut().poll(cx) {
             return Poll::Ready(Ok(result));
         }
-        let delay = deadline.get_or_insert_with(|| make_deadline(timeout));
+        let delay = match &mut deadline {
+            Some(delay) => delay,
+            None => {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Poll::Ready(Err(()));
+                }
+                deadline.insert(make_deadline(remaining))
+            }
+        };
         if Pin::new(delay).poll(cx).is_ready() {
             return Poll::Ready(Err(()));
         }
