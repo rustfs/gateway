@@ -1,5 +1,28 @@
 # Changelog
 
+## Pin AWS models to 81e275e75 (2026-12-04) (types 0.47.0+aws.2026-12-04, codegen 0.26.0, core 0.71.0, gateway 0.74.0, difftest 0.5.0)
+
+BREAKING: re-pins `model/s3.json`, `model/sts.json`, their `.sha256` sidecars, and
+`model/PROVENANCE.md` to upstream `aws/api-models-aws` commit
+`81e275e7532ce51dbbd1af7b0c15491dc4d39b16` (2026-12-04). The generated changes are the four new
+`Event` constants, the two bucket-notification IR files and `generated/subresource_bits.rs` (the
+`part` and `default-storage-class` query keys); no DTO struct or `generated/dto/field_counts.txt`
+changes. The semantic diff is 14 wire-affecting changes, 0 breaking: s3 adds the `GetPart`,
+`GetBucketDefaultStorageClass` and `PutBucketDefaultStorageClass` operations and four `Event`
+values (`s3:MultipartUpload:*`, `Aborted`, `PartCopied`, `PartUploaded`) across 7 changes; sts
+adds `GetCertificate`, `GetTrustBundles` and `IssueWorkloadIdentityContext`, optional
+`GetWebIdentityTokenRequest.TokenType`, the `webIdentityTokenTypeType` enum and two
+`GetWebIdentityToken` errors across 7 changes.
+
+Additive / migration: the generated surface is additive. The three new operations are deferred, so
+they generate no DTO types yet; no existing DTO struct gained or lost a member; and the four `Event`
+values are new constants on the string-wrapper type, so no struct literals or match arms need
+changing. The generated routing data gains the `part` and `default-storage-class` query keys, but no
+route is added until the operations are implemented. Bump the git revision and `Cargo.lock` together.
+`GetPart` implementation is tracked by rustfs/gateway#1716; the bucket default-storage-class
+operations are re-pinned only. STS is not consumed by codegen, so its additions do not change
+generated output. No ADR is required: the diff reports 0 breaking changes.
+
 ## Pin AWS models to 3678d8a26 (2026-11-21) (types 0.45.0+aws.2026-11-21, codegen 0.23.0, core 0.68.0, gateway 0.71.0, difftest 0.3.0)
 
 BREAKING: re-pins `model/s3.json`, `model/sts.json`, their `.sha256` sidecars, and

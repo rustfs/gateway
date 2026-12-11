@@ -65,7 +65,11 @@
 //! let _ = signing_key(&secret, &VerifiedScope::from_presented(&presented));
 //! ```
 
+use core::fmt;
+use std::borrow::Cow;
+
 use rustfs_gateway_http::crypto::hmac_sha256;
+use smallvec::SmallVec;
 use zeroize::Zeroizing;
 
 use crate::canonical::StringToSign;
@@ -87,11 +91,21 @@ const AWS4: &[u8] = b"AWS4";
 /// The region and service are held as strings rather than as [`crate::SigService`] because the
 /// value that seeds the HMAC is the wire spelling, and re-rendering it from an enum is one more
 /// place two spellings could appear.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VerifiedScope {
     date: ScopeDate,
-    region: Box<str>,
-    service: Box<str>,
+    region: SmallVec<[u8; 32]>,
+    service: Cow<'static, str>,
+}
+
+impl fmt::Debug for VerifiedScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedScope")
+            .field("date", &self.date)
+            .field("region", &self.region())
+            .field("service", &self.service)
+            .finish()
+    }
 }
 
 impl VerifiedScope {
@@ -103,10 +117,17 @@ impl VerifiedScope {
     /// Making this public — or adding any other in-crate caller that has not done those three
     /// comparisons — silently removes the guarantee this file exists for.
     pub(crate) fn from_checked_parts(date: ScopeDate, region: &str, service: &str) -> Self {
+        let service = match service {
+            "s3" => Cow::Borrowed("s3"),
+            "s3vectors" => Cow::Borrowed("s3vectors"),
+            "s3tables" => Cow::Borrowed("s3tables"),
+            "sts" => Cow::Borrowed("sts"),
+            other => Cow::Owned(other.to_owned()),
+        };
         Self {
             date,
-            region: Box::from(region),
-            service: Box::from(service),
+            region: SmallVec::from_slice(region.as_bytes()),
+            service,
         }
     }
 
@@ -119,7 +140,7 @@ impl VerifiedScope {
     /// The region the key is scoped to.
     #[must_use]
     pub fn region(&self) -> &str {
-        &self.region
+        core::str::from_utf8(&self.region).unwrap_or("")
     }
 
     /// The service the key is scoped to.
@@ -131,21 +152,34 @@ impl VerifiedScope {
 
 /// Derives `kSigning` from a secret access key and a scope that has already been checked.
 ///
-/// Four steps, in order: date, region, service, terminator. Every intermediate is a
-/// [`SigningKey`] rather than a bare array, because every intermediate is secret-equivalent —
-/// anybody holding `kService` can mint `kSigning` for that scope and sign every request under it.
+/// Four steps, in order: date, region, service, terminator. One [`SigningKey`] holds each
+/// intermediate in place (overwriting and zeroizing on drop) rather than leaving bare arrays on
+/// the heap, because every intermediate is secret-equivalent — anybody holding `kService` can mint
+/// `kSigning` for that scope and sign every request under it.
 #[must_use]
 pub fn signing_key(secret: &SecretBytes, scope: &VerifiedScope) -> SigningKey {
-    // Exact capacity, allocated once and wiped on drop: a buffer that never grows leaves no
-    // earlier copy of the secret behind for `Drop` to miss.
-    let mut material = Zeroizing::new(Vec::with_capacity(AWS4.len() + secret.expose().len()));
-    material.extend_from_slice(AWS4);
-    material.extend_from_slice(secret.expose());
+    let raw_secret = secret.expose();
+    let date = scope.date();
+    let date_bytes = date.as_str().as_bytes();
+    // Unmoved local zeroizing buffer avoids a heap allocation for ordinary AWS secrets (<= 128 B).
+    let mut key = if raw_secret.len() <= 128 {
+        let mut stack_material = Zeroizing::new([0u8; 132]);
+        stack_material[..AWS4.len()].copy_from_slice(AWS4);
+        stack_material[AWS4.len()..AWS4.len() + raw_secret.len()].copy_from_slice(raw_secret);
+        SigningKey::from_array(hmac_sha256(&stack_material[..AWS4.len() + raw_secret.len()], date_bytes))
+    } else {
+        // Exact capacity, allocated once and wiped on drop: a buffer that never grows leaves no
+        // earlier copy of the secret behind for `Drop` to miss.
+        let mut material = Zeroizing::new(Vec::with_capacity(AWS4.len() + raw_secret.len()));
+        material.extend_from_slice(AWS4);
+        material.extend_from_slice(raw_secret);
+        SigningKey::from_array(hmac_sha256(&material, date_bytes))
+    };
 
-    let date_key = SigningKey::from_array(hmac_sha256(&material, scope.date().as_str().as_bytes()));
-    let region_key = SigningKey::from_array(hmac_sha256(date_key.expose(), scope.region().as_bytes()));
-    let service_key = SigningKey::from_array(hmac_sha256(region_key.expose(), scope.service().as_bytes()));
-    SigningKey::from_array(hmac_sha256(service_key.expose(), SCOPE_TERMINATOR.as_bytes()))
+    key.overwrite_from_array(hmac_sha256(key.expose(), scope.region().as_bytes()));
+    key.overwrite_from_array(hmac_sha256(key.expose(), scope.service().as_bytes()));
+    key.overwrite_from_array(hmac_sha256(key.expose(), SCOPE_TERMINATOR.as_bytes()));
+    key
 }
 
 /// The fifth HMAC: the signature itself.
@@ -253,6 +287,28 @@ mod tests {
             ("secret", &other_secret),
         ] {
             assert_ne!(&baseline, value, "changing the {label} must change the signature");
+        }
+    }
+
+    /// Secrets at and past the 128-byte stack buffer boundary and regions spilling past the
+    /// 32-byte inline buffer must still produce exact reference HMAC-SHA256 derivation outputs.
+    #[test]
+    fn signing_key_boundary_and_heap_spill_match_reference_derivation() {
+        let long_region = "eu-central-very-long-custom-region-name-01";
+        let scope = VerifiedScope::from_checked_parts(ScopeDate::parse("20150830").expect("valid"), long_region, "customsvc");
+        assert_eq!(scope.region(), long_region);
+        assert_eq!(scope.service(), "customsvc");
+        for len in [127_usize, 128, 129, 200] {
+            let key_material = vec![0x5A_u8; len];
+            let derived = signing_key(&SecretBytes::new(&key_material), &scope);
+            let mut prefixed = Vec::with_capacity(4 + len);
+            prefixed.extend_from_slice(b"AWS4");
+            prefixed.extend_from_slice(&key_material);
+            let k_date = hmac_sha256(&prefixed, b"20150830");
+            let k_region = hmac_sha256(&k_date, long_region.as_bytes());
+            let k_service = hmac_sha256(&k_region, b"customsvc");
+            let expected = hmac_sha256(&k_service, b"aws4_request");
+            assert_eq!(derived.expose(), &expected, "mismatch for secret length {len}");
         }
     }
 

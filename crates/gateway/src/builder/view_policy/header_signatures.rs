@@ -186,7 +186,9 @@ fn sigv4_refusal(
         ));
     }
     let refused = |code: ErrorCode, sentence: &str| Some((code, sentence.to_owned()));
-    let Some(stamp) = unique_value(head.headers, "x-amz-date") else {
+    const X_AMZ_DATE_NAME: http::HeaderName = http::HeaderName::from_static("x-amz-date");
+    const X_AMZ_CONTENT_SHA256_NAME: http::HeaderName = http::HeaderName::from_static("x-amz-content-sha256");
+    let Some(stamp) = unique_value(head.headers, &X_AMZ_DATE_NAME) else {
         return refused(ErrorCode::INVALID_REQUEST, "missing header: x-amz-date");
     };
     if !is_amz_date_shape(stamp) {
@@ -202,7 +204,7 @@ fn sigv4_refusal(
     if enforce_clock_skew(&signed_at, head.now, head.window).is_err() {
         return refused(ErrorCode::REQUEST_TIME_TOO_SKEWED, "request time is too far from server time");
     }
-    match unique_value(head.headers, "x-amz-content-sha256") {
+    match unique_value(head.headers, &X_AMZ_CONTENT_SHA256_NAME) {
         Some(declared) if is_malformed_payload(declared) => {
             refused(ErrorCode::SIGNATURE_DOES_NOT_MATCH, "invalid header: x-amz-content-sha256")
         }
@@ -322,7 +324,7 @@ fn header_signature<'a>(head: &SignedHead<'a>) -> Option<HeaderScheme<'a>> {
 /// The value of `name` when the request carries exactly one, decoded as UTF-8 as legacy RustFS
 /// decodes a header value: a repeated header, or one that is not UTF-8, reads as absent, and one
 /// carrying a non-ASCII character is read (and then refused by the rule it breaks).
-pub(super) fn unique_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn unique_value(headers: &HeaderMap, name: impl http::header::AsHeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?;
     if values.next().is_some() {

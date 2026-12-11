@@ -182,6 +182,12 @@ impl SigningKey {
         Self(Zeroizing::new(Box::from(bytes.as_slice())))
     }
 
+    /// Overwrites this boxed key in place for the next derivation step so intermediate keys never
+    /// move on the stack and require only one heap allocation for the four-step chain.
+    pub(crate) fn overwrite_from_array(&mut self, bytes: [u8; Self::LEN]) {
+        self.0.copy_from_slice(&bytes);
+    }
+
     /// Borrows the key, for feeding straight into the next HMAC step.
     ///
     /// Always exactly [`SigningKey::LEN`] bytes.

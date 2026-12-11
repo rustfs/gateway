@@ -100,10 +100,26 @@ pub(crate) fn stamp(headers: &mut HeaderMap, trace: &RequestTrace, now: RequestN
 /// express is a clock that is not usable. A malformed `Date` is worse than an absent one — caches
 /// and SDKs parse it, and a value they cannot parse is a value they may substitute their own for.
 fn http_date(now: RequestNow) -> Option<HeaderValue> {
-    let text = Timestamp::from_secs(now.unix_seconds())
-        .render(TimestampFormat::HttpDate)
-        .ok()?;
-    HeaderValue::try_from(text).ok()
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CACHE: RefCell<Option<(i64, Option<HeaderValue>)>> = const { RefCell::new(None) };
+    }
+
+    let secs = now.unix_seconds();
+    CACHE.with(|cache| {
+        if let Some((cached_secs, value)) = cache.borrow().as_ref()
+            && *cached_secs == secs
+        {
+            return value.clone();
+        }
+        let value = Timestamp::from_secs(secs)
+            .render(TimestampFormat::HttpDate)
+            .ok()
+            .and_then(|text| HeaderValue::try_from(text).ok());
+        *cache.borrow_mut() = Some((secs, value.clone()));
+        value
+    })
 }
 
 #[cfg(test)]
@@ -174,6 +190,17 @@ mod tests {
         // The other three do not depend on the clock, so they are still there.
         assert!(stamped(i64::MAX).contains_key(SERVER));
         assert!(stamped(i64::MAX).contains_key(REQUEST_ID_HEADER));
+    }
+
+    /// Negative — the thread-local per-second `Date` cache must never return a stale value when
+    /// moving between valid and unrenderable seconds.
+    #[test]
+    fn n_http_date_cache_never_returns_stale_value_across_seconds_or_invalid_reading() {
+        let first = http_date(RequestNow::from_unix_seconds(1_767_323_045)).expect("valid");
+        let second = http_date(RequestNow::from_unix_seconds(1_767_323_046)).expect("valid");
+        assert_ne!(first, second);
+        assert!(http_date(RequestNow::from_unix_seconds(i64::MAX)).is_none());
+        assert_eq!(http_date(RequestNow::from_unix_seconds(1_767_323_045)), Some(first));
     }
 
     /// Negative — every header this module writes is reserved, so the two lists cannot drift into a

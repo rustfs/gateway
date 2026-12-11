@@ -16196,6 +16196,12 @@ mut_drop_percent_decode_allowances() {
 expect_fail check_single_normalization.sh \
     'a missing allowance file, which must fail rather than skip' mut_drop_percent_decode_allowances
 
+mut_second_generic_normalize_key() {
+    printf "\nfn normalize_key<'a>(x: &'a str) -> &'a str { x }\n" >> crates/types/src/scalar/name.rs
+}
+expect_fail check_single_normalization.sh \
+    'a second generic-lifetime normalize_key definition outside naming.rs' mut_second_generic_normalize_key
+
 # check_authz_consumption.sh guards the type transition, not a call-site convention. Each mutation
 # below compiles as plausible framework code and must still make the source guard fail.
 mut_dispatch_decoded() {
@@ -16209,6 +16215,22 @@ PYEOF
 }
 expect_fail check_authz_consumption.sh \
     'dispatch widened back to Decoded<O>' mut_dispatch_decoded
+
+mut_invoke_erased_typed_takes_request() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/core/src/registry/handlers.rs")
+text = path.read_text()
+text = text.replace(
+    "    request: ErasedRequest,\n    context: HandlerContext,",
+    "    request: crate::Req<O>,\n    context: HandlerContext,",
+    1,
+)
+path.write_text(text)
+PYEOF
+}
+expect_fail check_authz_consumption.sh \
+    'invoke_erased_typed widened to accept Req<O> directly' mut_invoke_erased_typed_takes_request
 
 mut_authorized_constructor() {
     python3 - <<'PYEOF'

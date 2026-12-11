@@ -382,3 +382,20 @@ fn a_query_component_is_decoded_as_a_form() {
     assert_eq!(form_decode("%zz%4"), "%zz%4");
     assert_eq!(form_decode("%41%62"), "Ab");
 }
+
+/// Negative — `SigV4HeaderCoverage` must reject substring and unsigned-header near misses
+/// case-insensitively while preserving empty semicolon segments.
+#[test]
+fn n_sigv4_header_coverage_matches_exact_signed_headers_and_rejects_near_misses() {
+    let raw = format!(
+        "AWS4-HMAC-SHA256 Credential=AKID/20260102/us-east-1/s3/aws4_request, SignedHeaders=Host;;X-Amz-Date, Signature={}",
+        "0".repeat(64)
+    );
+    let cov = SigV4HeaderCoverage::parse(&raw).expect("valid header");
+    assert!(cov.covers_header("host"));
+    assert!(cov.covers_header("x-amz-date"));
+    assert!(cov.covers_header(""));
+    assert!(!cov.covers_header("x-amz-dat"));
+    assert!(!cov.covers_header("amz-date"));
+    assert!(!cov.covers_header("x-amz-content-sha256"));
+}

@@ -4,13 +4,18 @@ id = "q-max-keys-0073"
 kind = "bounded_range"
 classification = "mutable"
 codec_min = 0
-codec_max = 1000
+codec_max = 2147483647
 mutation_dimension = "integer_range"
 target = "ListObjectsV2.MaxKeys"
-summary = "A page size runs from zero to a thousand inclusive, and a value outside it is refused rather than clamped, because a client that asked for a hundred thousand and silently read a thousand concludes the bucket is small."
+summary = "A page size runs from zero to the signed 32-bit maximum inclusive. AWS accepts and echoes a requested value above the 1000-key page cap, and returns at most a thousand entries with a truncation marker."
 cases = ["c-list-0028"]
+
+[[evidence]]
+kind = "observed"
+ref = "https://github.com/rustfs/gateway/issues/1715"
+summary = "Live S3 on 2026-12-09 accepted max-keys values of 1001, 1005, 2000 and 2147483647, echoed each value in MaxKeys, and returned 1000 keys per page with IsTruncated and a next token."
 
 [[evidence]]
 kind = "aws-doc"
 ref = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html"
-summary = "Documents the parameter as an integer with a defined ceiling, which makes a value outside that ceiling malformed input rather than a request to clamp."
+summary = "Defines the member as the maximum number of keys the response may contain, and does not define a client-side refusal above the 1000-key page size."

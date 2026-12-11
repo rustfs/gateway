@@ -242,6 +242,52 @@ pub(crate) async fn handle_policy_snapshot_failure(panicked: bool, ctx: PolicyLo
     }
 }
 
+/// Inline decision list for route-stage authorization: 1–2 questions avoid a heap `Vec`.
+pub(crate) enum RouteDecisions {
+    Inline {
+        items: [rustfs_gateway_core::Decision; 2],
+        len: u8,
+    },
+    Heap(Vec<rustfs_gateway_core::Decision>),
+}
+
+impl RouteDecisions {
+    fn with_capacity(cap: usize) -> Self {
+        if cap <= 2 {
+            Self::Inline {
+                items: [rustfs_gateway_core::Decision::Deny; 2],
+                len: 0,
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(cap))
+        }
+    }
+
+    fn push(&mut self, decision: rustfs_gateway_core::Decision) {
+        match self {
+            Self::Inline { items, len } => {
+                if let Some(slot) = items.get_mut(usize::from(*len)) {
+                    *slot = decision;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(usize::from(*len) + 1);
+                    vec.extend_from_slice(items.get(..usize::from(*len)).unwrap_or_default());
+                    vec.push(decision);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(decision),
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[rustfs_gateway_core::Decision] {
+        match self {
+            Self::Inline { items, len } => items.get(..usize::from(*len)).unwrap_or_default(),
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
 pub(crate) async fn evaluate_route_questions<'a>(
     authorizer: &'a dyn crate::ext::Authorizer,
     authz_context: &'a crate::ext::RequestContext<'a>,
@@ -250,8 +296,8 @@ pub(crate) async fn evaluate_route_questions<'a>(
     request_id: &crate::trace::RequestId,
     operation: &'static str,
     response_kind: rustfs_gateway_core::ResponseKind,
-) -> Result<(Vec<rustfs_gateway_core::Decision>, Option<HandlerError>), crate::render::S3Error> {
-    let mut decisions = Vec::with_capacity(asked.len());
+) -> Result<(RouteDecisions, Option<HandlerError>), crate::render::S3Error> {
+    let mut decisions = RouteDecisions::with_capacity(asked.len());
     let mut route_error = None;
     for question in asked {
         if anonymous_about_a_subject {

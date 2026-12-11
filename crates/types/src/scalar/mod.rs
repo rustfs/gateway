@@ -65,7 +65,7 @@ pub use self::name::{BucketName, ObjectKey, is_xml_representable, validate_bucke
 pub(crate) use self::naming::MAX_KEY_BYTES;
 pub use self::naming::{
     AwsNameValidator, KeyFloor, NamePolicy, NameRejection, NameValidator, PathSplit, SlashPolicy, Stricter, aws_bucket_rules,
-    decode_once, floor_check_bucket, floor_check_key,
+    decode_once, decode_once_cow, floor_check_bucket, floor_check_key,
 };
 pub use self::opaque_string::OpaqueString;
 pub use self::parse_error::{ParseError, rules};

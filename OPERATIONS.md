@@ -3781,7 +3781,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `q-token-0021` (opaque_token on `ListObjectsV2`) — Pagination tokens are attacker controlled opaque bytes; they are never parsed as keys or paths and must survive url encoding unchanged.
 - `q-storageclass-0022` (omit_when on `Object.StorageClass`) — The storage class element in a listing is always written including the default class, which is the opposite of the header form that is suppressed for the default class.
 - `q-owner-0065` (omit_when on `ListObjects.Object.Owner`) — The first listing version has no fetch owner parameter and writes owner information for every entry, so the suppression the entry shape carries applies to the second version alone.
-- `q-max-keys-0073` (bounded_range on `ListObjectsV2.MaxKeys`) — A page size runs from zero to a thousand inclusive, and a value outside it is refused rather than clamped, because a client that asked for a hundred thousand and silently read a thousand concludes the bucket is small.
+- `q-max-keys-0073` (bounded_range on `ListObjectsV2.MaxKeys`) — A page size runs from zero to the signed 32-bit maximum inclusive. AWS accepts and echoes a requested value above the 1000-key page cap, and returns at most a thousand entries with a truncation marker.
 - `q-token-form-0075` (wire_form on `ListObjectsV2.ContinuationToken`) — A cursor is a value this service minted, so one longer than anything it mints, one whose percent-decoded bytes are not text, and one spelling a parent traversal are all malformed input refused before the listing runs, rather than opaque bytes carried into whatever the listing does with them.
 
 Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
@@ -5713,4 +5713,7 @@ in none of the included, route-only or deferred lists, so these tables are exhau
 
 | Operation | Reason |
 | --- | --- |
+| GetBucketDefaultStorageClass | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
+| GetPart | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
+| PutBucketDefaultStorageClass | New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled. |
 | WriteGetObjectResponse | Out of scope for the gateway: S3 Object Lambda, which requires the Object Lambda access point host class. |

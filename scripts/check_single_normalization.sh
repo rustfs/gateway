@@ -148,7 +148,7 @@ matching_files() {
 
 # Rule 1 — one definition each, in the sanctioned file.
 for symbol in normalize_key floor_check_key floor_check_bucket; do
-    hits="$(matching_files "fn[[:space:]]+${symbol}[[:space:]]*\\(")"
+    hits="$(matching_files "fn[[:space:]]+${symbol}[[:space:]]*(<[^>]*>)?[[:space:]]*\\(")"
     count=0
     if [[ -n "$hits" ]]; then
         while IFS= read -r hit; do
