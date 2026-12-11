@@ -267,9 +267,13 @@ impl RangeParse {
             return Self::Ignore;
         };
         if ranges.next().is_some() {
-            // Confirm the remaining specs are at least well formed before declaring a multi-range
-            // request; `bytes=0-1,,` is malformed, not a multi-range.
-            let all_valid = set.split(',').all(|spec| parse_one(spec).is_some());
+            // Optional whitespace belongs around the list comma, not inside a spec: `bytes=0-1, 5-6`
+            // is a multi-range while `bytes=0 - 4` is malformed. The first element may carry only
+            // trailing whitespace, because the space after `bytes=` is not list syntax.
+            let all_valid = set
+                .split(',')
+                .enumerate()
+                .all(|(index, spec)| parse_one(if index == 0 { spec.trim_end() } else { spec.trim() }).is_some());
             return if all_valid { Self::MultiRange } else { Self::Ignore };
         }
         match parse_one(first) {
@@ -372,11 +376,11 @@ impl ByteRange {
 }
 
 /// Parses one `first-last`, `first-` or `-suffix` spec.
+///
+/// Optional whitespace belongs around the header value, not inside a spec: `bytes=0 - 4` is
+/// malformed and the range is ignored, as live S3 does.
 fn parse_one(spec: &str) -> Option<ByteRange> {
-    let spec = spec.trim();
     let (first, last) = spec.split_once('-')?;
-    let first = first.trim_end();
-    let last = last.trim_start();
 
     if first.is_empty() {
         if matches!(SUFFIX_RANGE_POLICY, SuffixRangePolicy::Ignore) {
