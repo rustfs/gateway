@@ -110,10 +110,10 @@ mod signed_upload_trailers;
 pub use self::checksum_declarations::LEGACY_CHECKSUM_DECLARATION_OPERATIONS;
 pub use self::date_conditions::STRICT_DATE_CONDITION_HEADERS;
 
-/// The page size RustFS lowers an oversized `max-keys` to (`S3_MAX_KEYS`).
+/// The page size the opt-in `max-keys` clamp lowers an oversized value to (`S3_MAX_KEYS`).
 pub const RUSTFS_MAX_KEYS_CEILING: i32 = 1000;
 
-/// The listings whose `max-keys` the RustFS profile clamps, and no others.
+/// The listings the opt-in `max-keys` clamp covers, and no others.
 pub const CLAMPED_MAX_KEYS_OPERATIONS: [&str; 3] = ["ListObjects", "ListObjectVersions", "ListObjectsV2"];
 
 /// The `max-keys` ceiling, as the view applies it.
@@ -337,10 +337,8 @@ impl ViewPolicy {
             meta
         };
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS silently lowers an oversized
-        // `max-keys` to 1000 on every listing instead of refusing it, so a client asking for more
-        // cannot tell a short page from its own mistake. Kept so RustFS clients (Hadoop S3A pages
-        // at 5000) see no change; the intended future behaviour is the core default, a
-        // `400 InvalidArgument` for a page size outside the modelled range (`q-max-keys-0073`).
+        // `max-keys` to 1000 on every listing. Opt-in only: the RustFS profile no longer sets it,
+        // because live S3 accepts and echoes a larger requested value (rustfs/gateway#1715).
         let meta = if self.clamp_max_keys && CLAMPED_MAX_KEYS_OPERATIONS.contains(&operation) {
             meta.with_page_size_ceiling(MAX_KEYS)
         } else {
@@ -460,13 +458,12 @@ impl ViewPolicy {
 
 impl ServiceBuilder {
     /// Clamps a `max-keys` above [`RUSTFS_MAX_KEYS_CEILING`] to it on exactly
-    /// [`CLAMPED_MAX_KEYS_OPERATIONS`], as RustFS does, instead of refusing it (ListObjectsV2's
-    /// modelled range) or handing it to the backend as sent (the other two).
+    /// [`CLAMPED_MAX_KEYS_OPERATIONS`] instead of handing it to the backend as sent.
     ///
-    /// Off by default: the core answers ListObjectsV2's modelled range, `400 InvalidArgument` for a
-    /// page size above a thousand (`c-list-0028`). The RustFS profile turns it on so that Hadoop
-    /// S3A's 5000-key pages and every other client RustFS serves today keep working. A negative or
-    /// unparseable value is still refused, as RustFS refuses it.
+    /// Off by default, and no longer applied by [`ServiceBuilder::rustfs_profile`]: live S3 accepts
+    /// `max-keys` above 1000 and echoes the requested value (rustfs/gateway#1715), and RustFS caps
+    /// the returned page in its handler. Kept as an explicit compatibility switch for a deployment
+    /// that wants the old lowering. A negative or unparseable value is still refused.
     #[must_use]
     pub fn clamp_oversized_max_keys(mut self) -> Self {
         self.view_policy.clamp_max_keys = true;

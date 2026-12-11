@@ -388,6 +388,36 @@ impl<'a> HeaderView<'a> {
         })
     }
 
+    /// Writes canonical headers directly from an already-validated slice of [`HeaderName`] values
+    /// without re-parsing `&str` header names.
+    ///
+    /// # Errors
+    ///
+    /// The same [`CanonicalHeadersError`] conditions as [`HeaderView::write_canonical_headers`].
+    pub fn write_canonical_headers_for_names<W, H>(
+        &self,
+        names: &[HeaderName],
+        host: &H,
+        out: &mut W,
+    ) -> Result<(), CanonicalHeadersError>
+    where
+        W: fmt::Write,
+        H: fmt::Display + ?Sized,
+    {
+        for name in names {
+            out.write_str(name.as_str()).map_err(|_| CanonicalHeadersError::Write)?;
+            out.write_char(':').map_err(|_| CanonicalHeadersError::Write)?;
+            if *name == http::header::HOST {
+                out.write_fmt(format_args!("{host}"))
+                    .map_err(|_| CanonicalHeadersError::Write)?;
+                out.write_char('\n').map_err(|_| CanonicalHeadersError::Write)?;
+                continue;
+            }
+            self.write_canonical_header_values(name, out)?;
+        }
+        Ok(())
+    }
+
     fn write_canonical_headers_inner<W, F>(
         &self,
         signed: &SignedHeaderList<'_>,
@@ -405,27 +435,38 @@ impl<'a> HeaderView<'a> {
                 out.write_char('\n').map_err(|_| CanonicalHeadersError::Write)?;
                 continue;
             }
-            let mut seen_any = false;
-            for value in self.map.get_all(name) {
-                if seen_any {
-                    out.write_char(',').map_err(|_| CanonicalHeadersError::Write)?;
-                }
-                seen_any = true;
-                let text = core::str::from_utf8(value.as_bytes()).map_err(|_| CanonicalHeadersError::NonUtf8SignedHeader)?;
-                write_canonical_value(text, out)?;
-            }
-            if !seen_any {
-                return Err(CanonicalHeadersError::MissingSignedHeader);
-            }
-            out.write_char('\n').map_err(|_| CanonicalHeadersError::Write)?;
+            self.write_canonical_header_values(name, out)?;
         }
         Ok(())
+    }
+
+    fn write_canonical_header_values<W: fmt::Write>(
+        &self,
+        name: impl http::header::AsHeaderName,
+        out: &mut W,
+    ) -> Result<(), CanonicalHeadersError> {
+        let mut seen_any = false;
+        for value in self.map.get_all(name) {
+            if seen_any {
+                out.write_char(',').map_err(|_| CanonicalHeadersError::Write)?;
+            }
+            seen_any = true;
+            let text = core::str::from_utf8(value.as_bytes()).map_err(|_| CanonicalHeadersError::NonUtf8SignedHeader)?;
+            write_canonical_value(text, out)?;
+        }
+        if !seen_any {
+            return Err(CanonicalHeadersError::MissingSignedHeader);
+        }
+        out.write_char('\n').map_err(|_| CanonicalHeadersError::Write)
     }
 }
 
 /// Writes one header value in canonical form: trimmed, internal whitespace collapsed.
 fn write_canonical_value<W: fmt::Write>(value: &str, out: &mut W) -> Result<(), CanonicalHeadersError> {
     let trimmed = value.trim_matches(|character: char| character == ' ' || character == '\t');
+    if !trimmed.as_bytes().iter().any(|&b| b == b' ' || b == b'\t') {
+        return out.write_str(trimmed).map_err(|_| CanonicalHeadersError::Write);
+    }
     let mut run_start: Option<usize> = None;
     let mut pending_space = false;
     for (index, character) in trimmed.char_indices() {
@@ -490,23 +531,60 @@ pub(crate) fn validate(headers: &HeaderMap, limits: &Limits) -> Result<(), WireR
         }
     }
 
-    for name in SINGLE_VALUED_HEADERS {
-        let mut values = headers.get_all(*name).iter();
-        if values.next().is_some() && values.next().is_some() {
-            return Err(WireReject::DuplicateSingleValuedHeader(name));
-        }
-    }
-
-    // One value per user-metadata key. `HeaderMap` keys are already lowercased, so a name repeated
-    // in another case is counted here as the same key, which is what it is.
-    for name in headers.keys() {
-        if name.as_str().starts_with(METADATA_PREFIX) {
+    // By the pigeonhole principle, no key can carry more than one field line unless the total
+    // entry count exceeds the distinct key count. Skipping both duplicate scans on that exact
+    // condition avoids fifteen header-name parses and hash probes on the common single-line path.
+    if headers.len() > headers.keys_len() {
+        for (raw, name) in &SINGLE_VALUED_HEADER_NAMES {
             let mut values = headers.get_all(name).iter();
             if values.next().is_some() && values.next().is_some() {
-                return Err(WireReject::DuplicateMetadataHeader(name.clone()));
+                return Err(WireReject::DuplicateSingleValuedHeader(raw));
+            }
+        }
+
+        // One value per user-metadata key. `HeaderMap` keys are already lowercased, so a name repeated
+        // in another case is counted here as the same key, which is what it is.
+        for name in headers.keys() {
+            if name.as_str().starts_with(METADATA_PREFIX) {
+                let mut values = headers.get_all(name).iter();
+                if values.next().is_some() && values.next().is_some() {
+                    return Err(WireReject::DuplicateMetadataHeader(name.clone()));
+                }
             }
         }
     }
 
     Ok(())
+}
+
+const SINGLE_VALUED_HEADER_NAMES: [(&str, HeaderName); 15] = [
+    ("authorization", http::header::AUTHORIZATION),
+    ("content-length", http::header::CONTENT_LENGTH),
+    ("content-md5", HeaderName::from_static("content-md5")),
+    ("content-type", http::header::CONTENT_TYPE),
+    ("date", http::header::DATE),
+    ("transfer-encoding", http::header::TRANSFER_ENCODING),
+    ("x-amz-checksum-type", HeaderName::from_static("x-amz-checksum-type")),
+    ("x-amz-content-sha256", HeaderName::from_static("x-amz-content-sha256")),
+    ("x-amz-date", HeaderName::from_static("x-amz-date")),
+    ("x-amz-decoded-content-length", HeaderName::from_static("x-amz-decoded-content-length")),
+    ("x-amz-s3session-token", HeaderName::from_static("x-amz-s3session-token")),
+    ("x-amz-sdk-checksum-algorithm", HeaderName::from_static("x-amz-sdk-checksum-algorithm")),
+    ("x-amz-security-token", HeaderName::from_static("x-amz-security-token")),
+    ("x-amz-trailer", HeaderName::from_static("x-amz-trailer")),
+    ("expect", http::header::EXPECT),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_valued_header_names_match_public_inventory_verbatim() {
+        assert_eq!(SINGLE_VALUED_HEADER_NAMES.len(), SINGLE_VALUED_HEADERS.len());
+        for (&expected, &(raw, ref parsed)) in SINGLE_VALUED_HEADERS.iter().zip(SINGLE_VALUED_HEADER_NAMES.iter()) {
+            assert_eq!(raw, expected);
+            assert_eq!(parsed.as_str(), expected);
+        }
+    }
 }

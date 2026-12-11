@@ -63,7 +63,6 @@
 //! | `bound_aws_chunk_trailers_as_legacy_rustfs` | a trailer section of up to 16 KiB and a hundred fields, undeclared fields signature-covered and dropped | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
 //! | `bound_buffered_bodies_as_legacy_rustfs` | buffered bodies read up to 20 MiB with no XML bound below it | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1173`) |
 //! | `bound_claimed_route_bodies_as_legacy_rustfs` | a claimed route's body over 1 MiB refused before its access check | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
-//! | `clamp_oversized_max_keys` | `max-keys` above 1000 lowered, not refused | "`max-keys` above 1000 silently lowered" |
 //! | `drain_unread_request_bodies` (300 s idle) | an unread HTTP/1 body drained behind the answer, then the connection closed | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1120`, `rustfs/rustfs#7019`) |
 //! | `enforce_unsigned_post_policies_as_legacy_rustfs` | a form policy no signature covers enforced, its refusals in RustFS's codes and words | `rustfs/gateway#1634` (security; origin: `rustfs/backlog#2734`) |
 //! | `identify_requests_as_legacy_rustfs` | one UUID in `x-amz-request-id` and `x-request-id`, no `x-amz-id-2` | `rustfs/gateway#1634` (origin: ruling R10) |
@@ -218,8 +217,6 @@ impl ServiceBuilder {
             // RustFS requires an integrity claim on no request body (rustfs/backlog#1677, R5); a
             // claim that is sent is still compared.
             .accept_all_checksum_omissions()
-            // RustFS lowers an oversized `max-keys` to a thousand rather than refusing it.
-            .clamp_oversized_max_keys()
             // RustFS encodes a listing under `encoding-type=url` its own way (rustfs/gateway#1059).
             .url_encode_listings_like_rustfs()
             // RustFS's transport gate refuses the target's and the copy source's customer key over
@@ -486,7 +483,6 @@ mod tests {
             "bound_claimed_route_bodies_as_legacy_rustfs",
             ServiceBuilder::bound_claimed_route_bodies_as_legacy_rustfs,
         ),
-        ("clamp_oversized_max_keys", ServiceBuilder::clamp_oversized_max_keys),
         ("drain_unread_request_bodies", |builder| {
             builder.drain_unread_request_bodies(UnreadBodyDrain::with_idle_timeout(Duration::from_secs(300)))
         }),

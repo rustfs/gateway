@@ -103,7 +103,6 @@
 //! so a client that sent a malformed request would see a reset instead of the `400` that tells it
 //! what to fix.
 
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,7 +127,7 @@ use crate::close::ConnectionIntent;
 use crate::config::{ConfigSnapshot, ConfigStore};
 use crate::ext::{
     AuthSchemeRef, Authenticator, BucketOwnerSource, CachedCorsSource, ClassKind, ClientAddr, ClientFacts, Governor,
-    GovernorRequest, HostResolver, InputAuthzRequest, PolicySnapshot, RequestContext, RequestEvent, ResponseView, RoutedView,
+    GovernorRequest, HostResolver, InputAuthzRequest, RequestContext, RequestEvent, ResponseView, RoutedView,
 };
 use crate::gate::{MetadataAdmission, SealedBody};
 use crate::logging::{Extension, Refused};
@@ -430,9 +429,10 @@ impl S3Service {
         let ingress::PreparedWire {
             request,
             headers,
+            headers_mutated,
             external_bound,
             reject_external,
-        } = match self.prepare_wire_head(request, signing_service, outcome, runtime) {
+        } = match self.prepare_wire_head(request, signing_service, outcome, &runtime.filters) {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
@@ -694,7 +694,11 @@ impl S3Service {
         {
             return response;
         }
-        let presence = detect_credentials(&view);
+        let presence = if form_fields.is_some() {
+            detect_credentials(&view)
+        } else {
+            head_presence
+        };
         // Presenting nothing leaves no signature to verify first: legacy RustFS's claimed-route ceiling precedes the floor.
         let claimed_ceiling = self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service);
         let aws_credential_marker = self.inner.floor.credential_marker(&view);
@@ -820,8 +824,8 @@ impl S3Service {
         };
         let post_key_constraints = accepted_body.post_key_constraints(&verdict);
         // Own the form's request facts so the route and input stages borrow no body.
-        let (effective_key, post_response, post_fields, post_date_offset, post_expected_owner) = match &accepted_body {
-            AcceptedBody::Ordinary(_) => (meta.key().cloned(), None, None, None, None),
+        let (post_key, post_response, post_fields, post_date_offset, post_expected_owner) = match &accepted_body {
+            AcceptedBody::Ordinary(_) => (None, None, None, None, None),
             AcceptedBody::PostObject(post) => (
                 Some(post.key().clone()),
                 Some(post.response_plan()),
@@ -830,6 +834,7 @@ impl S3Service {
                 post.expected_bucket_owner().map(str::to_owned),
             ),
         };
+        let effective_key = post_key.as_ref().or_else(|| meta.key());
         let defer_post_success_check = M::defers_post_object_success_check(&op);
         let post_success_check = post_response
             .as_ref()
@@ -858,19 +863,24 @@ impl S3Service {
         }
         let request_id = outcome.trace.request_id();
 
+        let limits = self.inner.view_policy.chunk_reading.limits();
+        let framed_meta = crate::chunked::framed_meta(&meta, framing_mode.as_ref(), &headers, wire.framing(), &limits);
+        let dispatch_meta = framed_meta.as_ref().unwrap_or(&meta);
+
         let route_service = self;
         let route_runtime = runtime;
         let route_meta = &meta;
-        let route_headers = &headers;
         let route_wire = &wire;
         let route_query: &str = &context_query;
         let route_verdict = &verdict;
-        let route_effective_key = effective_key.as_ref();
+        let route_effective_key = effective_key;
         let route_post_fields = post_fields.as_deref();
         let route_post_expected_owner = post_expected_owner.as_deref();
         let route_subjects = subjects.as_ref();
         let cors_slot = Mutex::new(None);
         let route_cors = &cors_slot;
+        let policy_slot = std::sync::OnceLock::new();
+        let route_policy = &policy_slot;
         let authorize_route = move || async move {
             // ADR-0025, ADR-0026: one question per action and per account, all of them asked so the
             // audit record carries each. The first is the request itself; one question allocates
@@ -917,15 +927,9 @@ impl S3Service {
                     .await);
                 }
             };
-            let policy = Arc::new(policy);
-            let authz_context = RequestContext::from_request(
-                now,
-                policy.as_ref(),
-                auth_scheme,
-                route_verdict.verified_scope(),
-                route_wire,
-                route_query,
-            );
+            let policy = route_policy.get_or_init(|| policy);
+            let authz_context =
+                RequestContext::from_request(now, policy, auth_scheme, route_verdict.verified_scope(), route_wire, route_query);
             let route_started = route_service.inner.authz_clock.monotonic();
             // A subject is an account, and an anonymous caller has none: refused without asking,
             // even when a deployment delegates anonymous admission to the authorizer (ADR-0025).
@@ -945,7 +949,7 @@ impl S3Service {
             } else if anonymous_about_a_subject {
                 Decision::Deny
             } else {
-                let combined = requirement.decide(route_subjects, &decisions);
+                let combined = requirement.decide(route_subjects, decisions.as_slice());
                 deciding = combined.deciding;
                 combined.decision
             };
@@ -958,7 +962,7 @@ impl S3Service {
                     extra_permissions,
                     route_service.inner.view_policy,
                     route_post_fields,
-                    route_headers,
+                    &headers,
                     &route_questions.primary,
                 );
                 let (extra_decision, extra_error) = extension_guards::evaluate_route_extras(
@@ -982,9 +986,10 @@ impl S3Service {
             };
             // The raw map is asked first: it answers without allocating, and an absent owner — the
             // common case — never reaches the view's reading of an empty line.
+            const EXPECTED_BUCKET_OWNER_HEADER: http::HeaderName = http::HeaderName::from_static("x-amz-expected-bucket-owner");
             if !non_s3
                 && route_decision == Decision::Allow
-                && route_headers.contains_key("x-amz-expected-bucket-owner")
+                && headers.contains_key(&EXPECTED_BUCKET_OWNER_HEADER)
                 && route_meta.has_header("x-amz-expected-bucket-owner")
             {
                 let outcome = bucket_owner::check_route_owner(
@@ -1051,7 +1056,7 @@ impl S3Service {
                 None
             } else {
                 route_service
-                    .actual_cors(route_headers, cors_bucket, route_wire.method(), now)
+                    .actual_cors(&headers, cors_bucket, route_wire.method(), now)
                     .await
             };
             let mut stored = route_cors.lock().map_err(|_| {
@@ -1063,30 +1068,21 @@ impl S3Service {
             })?;
             *stored = cors;
             Ok(AuthorizedRoute {
-                policy,
                 config: config.route_authorized(),
+                headers,
                 deciding,
             })
         };
 
-        let framed_meta = crate::chunked::framed_meta(
-            &meta,
-            framing_mode.as_ref(),
-            &headers,
-            wire.framing(),
-            &self.inner.view_policy.chunk_reading.limits(),
-        );
-        let dispatch_meta = framed_meta.as_ref().unwrap_or(&meta);
         let body_service = self;
         let body_meta = &meta;
-        let body_headers = &headers;
         let body_wire = &wire;
         let view_policy = self.inner.view_policy;
         let read_body = move |state: AuthorizedRoute| async move {
             let (sse, ingest) = body_stage::enforce_body_preconditions(
                 signing_service,
                 body_meta,
-                body_headers,
+                &state.headers,
                 body_wire,
                 operation,
                 connection,
@@ -1155,8 +1151,8 @@ impl S3Service {
             )?;
             Ok((
                 ReadForDecode {
-                    policy: state.policy,
                     config: state.config.guarded(sse).with_body_monitor(body_monitor),
+                    headers: state.headers,
                     deciding: state.deciding,
                 },
                 body,
@@ -1166,25 +1162,25 @@ impl S3Service {
         let input_service = self;
         let input_runtime = runtime;
         let input_meta = &meta;
-        let input_headers = &headers;
         let input_verdict = &verdict;
         let input_wire = &wire;
         let input_query: &str = &context_query;
         let input_bearer = signed_bearer.as_ref();
-        let addressed = resolved.addressed(meta.bucket(), effective_key.as_ref());
-        let input_effective_key = effective_key.as_ref();
+        let addressed = resolved.addressed(meta.bucket(), effective_key);
+        let input_effective_key = effective_key;
         let input_subjects = subjects.as_ref();
+        let input_policy = &policy_slot;
         let authorize_input = move |state: ReadForDecode, resources: Vec<OwnedResource>| async move {
             let config = state.config.decoded();
+            let internal = |msg| from_handler(HandlerError::internal_error(msg), response_kind, ConnectionIntent::MayKeepAlive);
+            let policy = input_policy
+                .get()
+                .ok_or_else(|| internal("the route stage produced no policy snapshot"))?;
             // The question that decided the route stage: the allowed action of an any-of rule, about
             // the account it was asked about (ADR-0025, ADR-0026).
-            let Some(deciding) = requirement.question(input_subjects, state.deciding) else {
-                return Err(from_handler(
-                    HandlerError::internal_error("the route stage decided no question"),
-                    response_kind,
-                    ConnectionIntent::MayKeepAlive,
-                ));
-            };
+            let deciding = requirement
+                .question(input_subjects, state.deciding)
+                .ok_or_else(|| internal("the route stage decided no question"))?;
             let (route_request, input_resources) = authz_support::build_input_authz_requests(
                 operation,
                 requirement,
@@ -1198,14 +1194,8 @@ impl S3Service {
                 &resources,
             );
             let input_request = InputAuthzRequest::new(&route_request, &input_resources);
-            let authz_context = RequestContext::from_request(
-                now,
-                state.policy.as_ref(),
-                auth_scheme,
-                input_verdict.verified_scope(),
-                input_wire,
-                input_query,
-            );
+            let authz_context =
+                RequestContext::from_request(now, policy, auth_scheme, input_verdict.verified_scope(), input_wire, input_query);
             let input_started = input_service.inner.authz_clock.monotonic();
             let input_decisions =
                 match catch_boxed_future(|| input_runtime.authorizer.authorize_input(&authz_context, &input_request)).await {
@@ -1224,11 +1214,13 @@ impl S3Service {
             let mut stage = input_decisions.stage();
             let input_allowed = stage == Decision::Allow && decisions.iter().all(|decision| *decision == Decision::Allow);
             let mut input_error = None;
+            const SOURCE_EXPECTED_BUCKET_OWNER_HEADER: http::HeaderName =
+                http::HeaderName::from_static("x-amz-source-expected-bucket-owner");
             if !non_s3
                 && input_allowed
                 && (matches!(operation, "CopyObject" | "UploadPartCopy")
                     || resources.iter().any(|resource| resource.identity().is_some()))
-                && input_headers.contains_key("x-amz-source-expected-bucket-owner")
+                && state.headers.contains_key(&SOURCE_EXPECTED_BUCKET_OWNER_HEADER)
                 && input_meta.has_header("x-amz-source-expected-bucket-owner")
             {
                 let outcome = bucket_owner::check_source_owner(
@@ -1255,7 +1247,7 @@ impl S3Service {
                 auth_scheme,
                 input_verdict.identity(),
                 target_origin,
-                state.policy.id(),
+                policy.id(),
                 stage,
                 &decisions,
                 visibility,
@@ -1276,12 +1268,18 @@ impl S3Service {
             let config = config.with_missing_object_visibility(visibility).authorized();
             let map = |error| from_handler(error, response_kind, ConnectionIntent::MayKeepAlive);
             let sse = config.sse().cloned().map_err(map)?;
-            let context = authz_support::build_handler_context(
+            let seal = rustfs_gateway_core::__facade_internal::FacadeSeal::new();
+            let context = rustfs_gateway_core::__facade_internal::from_pipeline_with_headers(
+                seal,
                 operation,
                 input_wire,
                 addressed,
                 input_verdict,
                 caller_secret,
+                (!headers_mutated).then_some(state.headers),
+            );
+            let context = authz_support::finish_handler_context(
+                context,
                 post_success_check,
                 post_key_constraints,
                 post_date_offset,
@@ -1290,27 +1288,24 @@ impl S3Service {
                 response_kind,
             )?;
             let context = match input_bearer {
-                Some(receipt) => rustfs_gateway_core::__facade_internal::attach_signed_bearer_receipt(
-                    rustfs_gateway_core::__facade_internal::FacadeSeal::new(),
-                    context,
-                    receipt,
-                ),
+                Some(receipt) => rustfs_gateway_core::__facade_internal::attach_signed_bearer_receipt(seal, context, receipt),
                 None => context,
             };
             #[cfg(feature = "external-payload")]
             crate::external_payload::record_download_context(&context);
             Ok((decisions, config, sse, context))
         };
-        let execution = match std::panic::catch_unwind(AssertUnwindSafe(|| {
-            mode.dispatch(op, operation, dispatch_meta, authorize_route, read_body, authorize_input)
-        })) {
-            Ok(execution) => execution,
-            Err(_) => {
-                crate::logging::extension_panicked(Extension::Handler, outcome.trace.request_id(), operation);
-                return outcome.refuse_handler(HandlerError::internal_error("the handler failed"));
-            }
-        };
-        let dispatched = match catch_boxed_future(|| execution).await {
+        let dispatched = match crate::operation_mode::execute_mode(
+            mode,
+            op,
+            operation,
+            dispatch_meta,
+            authorize_route,
+            read_body,
+            authorize_input,
+        )
+        .await
+        {
             Ok(result) => result,
             Err(()) => {
                 crate::logging::extension_panicked(Extension::Handler, outcome.trace.request_id(), operation);

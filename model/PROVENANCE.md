@@ -21,14 +21,14 @@ place; the only legal change is a reviewed bump (see [Bumping](#bumping)).
 | Upstream branch | main |
 | License | Apache-2.0 |
 | Upstream copyright line | `Copyright Amazon.com, Inc. or its affiliates.` |
-| Pinned commit | `3678d8a26e38bf4855aff5bae7be447ca52e63a0` |
-| Pinned commit date | 2026-11-21 |
-| Pin date | 2026-11-27 |
+| Pinned commit | `81e275e7532ce51dbbd1af7b0c15491dc4d39b16` |
+| Pinned commit date | 2026-12-04 |
+| Pin date | 2026-12-09 |
 | Upstream has tags or releases | No — `git ls-remote --tags` is empty and the repository has zero releases, so a commit SHA is the only stable identifier |
 | Upstream release cadence | Roughly every 2–4 weeks; every commit message is `Release Model Changes:` |
-| Last upstream commit touching `models/s3` | `9f371492a21b16552652248af39cb2efa4abcfc0` (2026-11-18) |
-| Last upstream commit touching `models/sts` | `4abb82730f70deb8d56953c4610f09c2bfbd8861` (2026-11-19) |
-| Semantic diff for this bump | 35 wire-affecting changes, 2 breaking (rustfs/gateway#1623; 39 before classifying `aws.protocols#awsQueryError`, `smithy.api#sensitive`, `smithy.api#input`, and `smithy.api#output` in `model/tools/drift.py`): s3 has 14 additive changes, 0 breaking — optional `VersionId` (`x-amz-version-id` header / XML element) on `AbortMultipartUploadOutput`, `CreateMultipartUploadOutput`, `ListPartsOutput`, `MultipartUpload`, `UploadPartOutput`, and `UploadPartCopyOutput`, plus replication `EncryptionConfiguration.UseSourceMultiRegionKey` (`UseSourceMultiRegionKey`, `UseSourceMultiRegionKeyStatus`) and `ReplicationRuleAndOperator.Not`/`ReplicationRuleFilter.Not` (`ReplicationRuleNotOperator`, `ReplicationRuleOrOperator`, `ReplicationPrefixList`), impacting 8 S3 operations. sts has 21 changes, 2 breaking — `GetScopedCredentials` added, optional `TrustedIdentityPropagationContext` on `AssumeRoleWithSAMLResponse`/`AssumeRoleWithWebIdentityResponse`, optional `Scope`/`SubjectMode` on `GetWebIdentityTokenRequest`, `InvalidContextAssertionException` added to `AssumeRole`, and two breaking-flagged length widenings (`contextAssertionType` max 2048->3072, `sourceIdentityType` max 64->256; neither needs an ADR because both strictly widen upper bounds and `model/sts.json` is not yet consumed by codegen). The gateway's existing operation scope is unchanged. |
+| Last upstream commit touching `models/s3` | `a1da0bc9d6861a87acff780146319b8a05e48b59` (2026-11-29) |
+| Last upstream commit touching `models/sts` | `5462a37df8b904d46e4eaf734b813fb194dba656` (2026-12-01) |
+| Semantic diff for this bump | 14 wire-affecting changes, 0 breaking: s3 has 7 additive changes, 0 breaking — `GetPart`, `GetBucketDefaultStorageClass` and `PutBucketDefaultStorageClass` operations added, and the `Event` enum gains `s3:MultipartUpload:*`, `s3:MultipartUpload:Aborted`, `s3:MultipartUpload:PartCopied` and `s3:MultipartUpload:PartUploaded`, impacting 5 S3 operations (`GetPart`, both bucket default-storage-class operations, and the two bucket-notification operations whose `Event` member is generated); sts has 7 additive changes, 0 breaking — `GetCertificate`, `GetTrustBundles` and `IssueWorkloadIdentityContext` added, optional `GetWebIdentityTokenRequest.TokenType`, the `webIdentityTokenTypeType` enum, and `RegionalSignerUnavailableException`/`SignerNotConfiguredException` on `GetWebIdentityToken`, impacting 4 operations. The gateway's existing operation scope is unchanged. |
 
 ## Vendored files
 
@@ -36,20 +36,20 @@ place; the only legal change is a reviewed bump (see [Bumping](#bumping)).
 |---|---|
 | s3 model path | `models/s3/service/2006-03-01/s3-2006-03-01.json` |
 | s3 model file | `model/s3.json` |
-| s3 model sha256 | `74ad3705b0f91751b1730cc5c84c42867aa7585e5df023f19c622697de6ad546` |
-| s3 model bytes | 2990832 |
+| s3 model sha256 | `e6367e9d3ddd7c44461b6398708b32bf298c145dba2516734620982b1e163c90` |
+| s3 model bytes | 3025370 |
 | s3 smithy version | 2.0 |
 | s3 service shape | `com.amazonaws.s3#AmazonS3` |
-| s3 shape count | 828 |
-| s3 operation count | 112 |
+| s3 shape count | 840 |
+| s3 operation count | 115 |
 | sts model path | `models/sts/service/2011-06-15/sts-2011-06-15.json` |
 | sts model file | `model/sts.json` |
-| sts model sha256 | `ab903c79186be25fdaa9deef2c3e241a5c36dab9a1698fbb913e3d4f3e8727fa` |
-| sts model bytes | 286462 |
+| sts model sha256 | `5ecc085f5993257c25930a658dda39f5364e2c66d16ebacf14c21f06d344880e` |
+| sts model bytes | 334945 |
 | sts smithy version | 2.0 |
 | sts service shape | `com.amazonaws.sts#AWSSecurityTokenServiceV20110615` |
-| sts shape count | 138 |
-| sts operation count | 12 |
+| sts shape count | 177 |
+| sts operation count | 15 |
 
 Every number above is re-derived and asserted by `model/tools/verify.py`; the
 table is the assertion input, not documentation that can rot.

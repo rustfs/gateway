@@ -22,43 +22,130 @@ use http::HeaderName;
 use http::header::InvalidHeaderName;
 
 pub(super) fn parse(name: &str) -> Result<HeaderName, InvalidHeaderName> {
-    let fixed = match name {
-        "content-md5" => "content-md5",
-        "x-amz-acl" => "x-amz-acl",
-        "x-amz-checksum-mode" => "x-amz-checksum-mode",
-        "x-amz-copy-source-server-side-encryption-customer-algorithm" => {
-            "x-amz-copy-source-server-side-encryption-customer-algorithm"
+    use http::header;
+    let standard = match name {
+        "authorization" => header::AUTHORIZATION,
+        "cache-control" => header::CACHE_CONTROL,
+        "content-disposition" => header::CONTENT_DISPOSITION,
+        "content-encoding" => header::CONTENT_ENCODING,
+        "content-language" => header::CONTENT_LANGUAGE,
+        "content-length" => header::CONTENT_LENGTH,
+        "content-type" => header::CONTENT_TYPE,
+        "date" => header::DATE,
+        "expires" => header::EXPIRES,
+        "host" => header::HOST,
+        "if-match" => header::IF_MATCH,
+        "if-modified-since" => header::IF_MODIFIED_SINCE,
+        "if-none-match" => header::IF_NONE_MATCH,
+        "if-unmodified-since" => header::IF_UNMODIFIED_SINCE,
+        "origin" => header::ORIGIN,
+        "range" => header::RANGE,
+        _ => {
+            let fixed = match name {
+                "content-md5" => "content-md5",
+                "x-amz-acl" => "x-amz-acl",
+                "x-amz-checksum-mode" => "x-amz-checksum-mode",
+                "x-amz-copy-source-server-side-encryption-customer-algorithm" => {
+                    "x-amz-copy-source-server-side-encryption-customer-algorithm"
+                }
+                "x-amz-copy-source-server-side-encryption-customer-key" => {
+                    "x-amz-copy-source-server-side-encryption-customer-key"
+                }
+                "x-amz-copy-source-server-side-encryption-customer-key-md5" => {
+                    "x-amz-copy-source-server-side-encryption-customer-key-md5"
+                }
+                "x-amz-expected-bucket-owner" => "x-amz-expected-bucket-owner",
+                "x-amz-grant-full-control" => "x-amz-grant-full-control",
+                "x-amz-grant-read" => "x-amz-grant-read",
+                "x-amz-grant-read-acp" => "x-amz-grant-read-acp",
+                "x-amz-grant-write-acp" => "x-amz-grant-write-acp",
+                "x-amz-object-lock-event-hold" => "x-amz-object-lock-event-hold",
+                "x-amz-object-lock-event-hold-duration-days" => "x-amz-object-lock-event-hold-duration-days",
+                "x-amz-object-lock-event-hold-duration-years" => "x-amz-object-lock-event-hold-duration-years",
+                "x-amz-object-lock-legal-hold" => "x-amz-object-lock-legal-hold",
+                "x-amz-object-lock-mode" => "x-amz-object-lock-mode",
+                "x-amz-object-lock-retain-until-date" => "x-amz-object-lock-retain-until-date",
+                "x-amz-request-payer" => "x-amz-request-payer",
+                "x-amz-sdk-checksum-algorithm" => "x-amz-sdk-checksum-algorithm",
+                "x-amz-server-side-encryption" => "x-amz-server-side-encryption",
+                "x-amz-server-side-encryption-aws-kms-key-id" => "x-amz-server-side-encryption-aws-kms-key-id",
+                "x-amz-server-side-encryption-bucket-key-enabled" => "x-amz-server-side-encryption-bucket-key-enabled",
+                "x-amz-server-side-encryption-context" => "x-amz-server-side-encryption-context",
+                "x-amz-server-side-encryption-customer-algorithm" => "x-amz-server-side-encryption-customer-algorithm",
+                "x-amz-server-side-encryption-customer-key" => "x-amz-server-side-encryption-customer-key",
+                "x-amz-server-side-encryption-customer-key-md5" => "x-amz-server-side-encryption-customer-key-md5",
+                "x-amz-source-expected-bucket-owner" => "x-amz-source-expected-bucket-owner",
+                "x-amz-storage-class" => "x-amz-storage-class",
+                "x-amz-tagging" => "x-amz-tagging",
+                "x-amz-website-redirect-location" => "x-amz-website-redirect-location",
+                "x-amz-write-offset-bytes" => "x-amz-write-offset-bytes",
+                _ => return HeaderName::from_bytes(name.as_bytes()),
+            };
+            return Ok(HeaderName::from_static(fixed));
         }
-        "x-amz-copy-source-server-side-encryption-customer-key" => "x-amz-copy-source-server-side-encryption-customer-key",
-        "x-amz-copy-source-server-side-encryption-customer-key-md5" => {
-            "x-amz-copy-source-server-side-encryption-customer-key-md5"
-        }
-        "x-amz-expected-bucket-owner" => "x-amz-expected-bucket-owner",
-        "x-amz-grant-full-control" => "x-amz-grant-full-control",
-        "x-amz-grant-read" => "x-amz-grant-read",
-        "x-amz-grant-read-acp" => "x-amz-grant-read-acp",
-        "x-amz-grant-write-acp" => "x-amz-grant-write-acp",
-        "x-amz-object-lock-event-hold" => "x-amz-object-lock-event-hold",
-        "x-amz-object-lock-event-hold-duration-days" => "x-amz-object-lock-event-hold-duration-days",
-        "x-amz-object-lock-event-hold-duration-years" => "x-amz-object-lock-event-hold-duration-years",
-        "x-amz-object-lock-legal-hold" => "x-amz-object-lock-legal-hold",
-        "x-amz-object-lock-mode" => "x-amz-object-lock-mode",
-        "x-amz-object-lock-retain-until-date" => "x-amz-object-lock-retain-until-date",
-        "x-amz-request-payer" => "x-amz-request-payer",
-        "x-amz-sdk-checksum-algorithm" => "x-amz-sdk-checksum-algorithm",
-        "x-amz-server-side-encryption" => "x-amz-server-side-encryption",
-        "x-amz-server-side-encryption-aws-kms-key-id" => "x-amz-server-side-encryption-aws-kms-key-id",
-        "x-amz-server-side-encryption-bucket-key-enabled" => "x-amz-server-side-encryption-bucket-key-enabled",
-        "x-amz-server-side-encryption-context" => "x-amz-server-side-encryption-context",
-        "x-amz-server-side-encryption-customer-algorithm" => "x-amz-server-side-encryption-customer-algorithm",
-        "x-amz-server-side-encryption-customer-key" => "x-amz-server-side-encryption-customer-key",
-        "x-amz-server-side-encryption-customer-key-md5" => "x-amz-server-side-encryption-customer-key-md5",
-        "x-amz-source-expected-bucket-owner" => "x-amz-source-expected-bucket-owner",
-        "x-amz-storage-class" => "x-amz-storage-class",
-        "x-amz-tagging" => "x-amz-tagging",
-        "x-amz-website-redirect-location" => "x-amz-website-redirect-location",
-        "x-amz-write-offset-bytes" => "x-amz-write-offset-bytes",
-        _ => return HeaderName::from_bytes(name.as_bytes()),
     };
-    Ok(HeaderName::from_static(fixed))
+    Ok(standard)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_lookup_table_matches_from_bytes_verbatim() {
+        for raw in [
+            "authorization",
+            "cache-control",
+            "content-disposition",
+            "content-encoding",
+            "content-language",
+            "content-length",
+            "content-type",
+            "date",
+            "expires",
+            "host",
+            "if-match",
+            "if-modified-since",
+            "if-none-match",
+            "if-unmodified-since",
+            "origin",
+            "range",
+            "content-md5",
+            "x-amz-acl",
+            "x-amz-checksum-mode",
+            "x-amz-copy-source-server-side-encryption-customer-algorithm",
+            "x-amz-copy-source-server-side-encryption-customer-key",
+            "x-amz-copy-source-server-side-encryption-customer-key-md5",
+            "x-amz-expected-bucket-owner",
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp",
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-legal-hold",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date",
+            "x-amz-request-payer",
+            "x-amz-sdk-checksum-algorithm",
+            "x-amz-server-side-encryption",
+            "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-server-side-encryption-bucket-key-enabled",
+            "x-amz-server-side-encryption-context",
+            "x-amz-server-side-encryption-customer-algorithm",
+            "x-amz-server-side-encryption-customer-key",
+            "x-amz-server-side-encryption-customer-key-md5",
+            "x-amz-source-expected-bucket-owner",
+            "x-amz-storage-class",
+            "x-amz-tagging",
+            "x-amz-website-redirect-location",
+            "x-amz-write-offset-bytes",
+            "x-amz-unlisted-custom",
+        ] {
+            let expected = HeaderName::from_bytes(raw.as_bytes()).expect("valid header name");
+            assert_eq!(parse(raw).expect("table parse"), expected, "drift on {raw}");
+        }
+    }
 }

@@ -69,12 +69,12 @@ fn metadata_without_a_typed_rule_does_not_bound_anything() {
 fn the_declared_ranges_reach_the_two_members_that_carry_them() {
     let values = BTreeMap::from([
         ("q-part-number-0072".to_owned(), range(1, 10_000)),
-        ("q-max-keys-0073".to_owned(), range(0, 1_000)),
+        ("q-max-keys-0073".to_owned(), range(0, 2_147_483_647)),
     ]);
     let part = bounds::of(&field("PartNumber", Type::Integer, &["q-part-number-0072"]), &values, "UploadPart").expect("resolves");
     assert_eq!(part, Some(Bound::int(1, 10_000)));
     let keys = bounds::of(&field("MaxKeys", Type::Integer, &["q-max-keys-0073"]), &values, "ListObjectsV2").expect("resolves");
-    assert_eq!(keys, Some(Bound::int(0, 1_000)));
+    assert_eq!(keys, Some(Bound::int(0, 2_147_483_647)));
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn free_text_kind_is_not_a_codec_gate() {
 
 #[test]
 fn n_a_bounded_quirk_on_a_member_that_is_not_an_integer_fails_the_run() {
-    let values = BTreeMap::from([("q-max-keys-0073".to_owned(), range(0, 1_000))]);
+    let values = BTreeMap::from([("q-max-keys-0073".to_owned(), range(0, 2_147_483_647))]);
     let error = bounds::of(&field("Prefix", Type::String, &["q-max-keys-0073"]), &values, "Fixture")
         .expect_err("a range on a string is a mistake, not a range");
     assert!(error.contains("Prefix"), "{error}");
@@ -108,7 +108,7 @@ fn n_a_bounded_quirk_on_a_member_that_is_not_an_integer_fails_the_run() {
 fn n_two_bounded_quirks_disagreeing_on_one_member_fail_the_run() {
     let values = BTreeMap::from([
         ("q-part-number-0072".to_owned(), range(1, 10_000)),
-        ("q-max-keys-0073".to_owned(), range(0, 1_000)),
+        ("q-max-keys-0073".to_owned(), range(0, 2_147_483_647)),
     ]);
     let member = field("Confused", Type::Integer, &["q-part-number-0072", "q-max-keys-0073"]);
     let error = bounds::of(&member, &values, "Fixture").expect_err("one member has one range");
@@ -227,7 +227,7 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders")
     };
     assert!(decoder("UploadPart").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
-    assert!(decoder("ListObjectsV2").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 1000)?"));
+    assert!(decoder("ListObjectsV2").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
     assert!(decoder("UploadPartCopy").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
     assert!(whole("CompleteMultipartUpload").contains("value::tree_integer_in_range(raw, \"PartNumber\", 1, 10000, reading)?"));
     assert!(
@@ -238,8 +238,8 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         decoder("HeadObject")
             .contains("value::integer_in_range_as(raw, \"PartNumber\", 1, 10000, ErrorCode::INVALID_PART_NUMBER)?")
     );
-    assert!(decoder("ListObjects").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 1000)?"));
-    assert!(decoder("ListObjectVersions").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 1000)?"));
+    assert!(decoder("ListObjects").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
+    assert!(decoder("ListObjectVersions").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
     assert!(decoder("ListMultipartUploads").contains("value::integer_in_range(raw, \"MaxUploads\", 1, 1000)?"));
     assert!(decoder("ListParts").contains("value::integer_in_range(raw, \"MaxParts\", 0, 2147483647)?"));
     assert!(decoder("ListBuckets").contains("value::integer_in_range(raw, \"MaxBuckets\", 1, 10000)?"));

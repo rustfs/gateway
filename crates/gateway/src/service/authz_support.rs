@@ -26,12 +26,11 @@ use std::time::Duration;
 use http::HeaderMap;
 use rustfs_gateway_core::authz::ExtraPermission;
 use rustfs_gateway_core::{
-    Addressed, AuthRequirement, Decision, HandlerError, MetaView, OwnedResource, PathParams, PostObjectSuccessCheck,
-    RequestContextView, ResourceShape, ResponseKind, Subject, Subjects,
+    AuthRequirement, Decision, HandlerError, MetaView, OwnedResource, PathParams, PostObjectSuccessCheck, RequestContextView,
+    ResourceShape, ResponseKind, Subject, Subjects,
 };
-use rustfs_gateway_http::WireRequest;
+use rustfs_gateway_sig::Identity;
 use rustfs_gateway_sig::post_policy::PostKeyConstraints;
-use rustfs_gateway_sig::{Identity, SecretBytes, Verdict};
 use rustfs_gateway_types::ObjectKey;
 
 use crate::builder::view_policy::ViewPolicy;
@@ -266,9 +265,16 @@ pub(super) fn emit_input_audit(
             .find(|decision| *decision != Decision::Allow)
             .unwrap_or(Decision::Allow)
     };
-    let mut audited_resources = Vec::with_capacity(input_resources.len().saturating_add(1));
-    audited_resources.push(route_request);
-    audited_resources.extend(input_resources.iter().copied());
+    let single_resource = [route_request];
+    let mut extra_resources = Vec::new();
+    let audited_resources: &[AuthzRequest<'_>] = if input_resources.is_empty() {
+        &single_resource
+    } else {
+        extra_resources.reserve_exact(input_resources.len().saturating_add(1));
+        extra_resources.push(route_request);
+        extra_resources.extend(input_resources.iter().copied());
+        &extra_resources
+    };
     crate::ext::emit_input_safely(
         sink,
         &AuthzAuditEvent {
@@ -279,7 +285,7 @@ pub(super) fn emit_input_audit(
             resource: requirement.resource,
             bucket: meta.bucket(),
             key: effective_key,
-            resources: &audited_resources,
+            resources: audited_resources,
             auth_scheme,
             identity,
             target_origin,
@@ -291,14 +297,10 @@ pub(super) fn emit_input_audit(
     );
 }
 
-/// Assembles the [`RequestContextView`] handed to the operation handler.
+/// Finalizes the [`RequestContextView`] handed to the operation handler.
 #[allow(clippy::too_many_arguments)] // All request-context components come from verified pipeline stages.
-pub(super) fn build_handler_context(
-    operation: &'static str,
-    wire: &WireRequest<()>,
-    addressed: Addressed,
-    verdict: &Verdict,
-    caller_secret: Option<SecretBytes>,
+pub(super) fn finish_handler_context(
+    context: Option<RequestContextView>,
     post_success_check: Option<PostObjectSuccessCheck>,
     post_key_constraints: Option<PostKeyConstraints>,
     post_date_offset: Option<i32>,
@@ -306,7 +308,7 @@ pub(super) fn build_handler_context(
     subjects: Option<Subjects>,
     response_kind: ResponseKind,
 ) -> Result<RequestContextView, S3Error> {
-    let context = RequestContextView::from_pipeline(operation, wire, addressed, verdict, caller_secret)
+    let context = context
         .map(|context| context.with_post_object_success_check(post_success_check))
         .map(|context| context.with_post_object_key_constraints(post_key_constraints))
         .map(|context| context.with_post_object_retain_until_offset_seconds(post_date_offset))

@@ -51,7 +51,7 @@ use core::fmt;
 
 use http::Method;
 use http::header::HeaderMap;
-use rustfs_gateway_http::{CanonicalHeadersError, HeaderView, RawHost, SignedHeaderList};
+use rustfs_gateway_http::{CanonicalHeadersError, HeaderView, RawHost};
 
 #[cfg(test)]
 use http::header::HeaderName;
@@ -60,10 +60,10 @@ use crate::contracts::{SIGNATURE_CANONICAL_HOST_RAW, SIGNATURE_RAW_PATH_FALLBACK
 use rustfs_gateway_http::crypto;
 use smallvec::SmallVec;
 
-use crate::codec::{append_hex_lower, encode_hex_lower};
+use crate::codec::{encode_hex_lower, encode_hex_lower_32};
 use crate::mode::CanonicalPayloadToken;
 use crate::parse::{AmzDate, CredentialScope, SCOPE_TERMINATOR};
-use crate::query::{QueryExclusion, RawQuery, percent_decode, percent_encode};
+use crate::query::{QueryExclusion, RawQuery, is_already_canonical_path, percent_decode, percent_encode};
 use crate::scheme::{ALGORITHM_SIGV4, ALGORITHM_SIGV4A, SigService};
 use crate::signed_headers::SignedHeaderSet;
 use crate::signed_headers_legacy;
@@ -142,7 +142,8 @@ impl fmt::Display for PathCandidate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UriPathCandidates {
     decoded: String,
-    raw: String,
+    /// Kept only when different from `decoded`; `None` means both spellings are identical.
+    raw: Option<String>,
     /// When the wire spelling is tried; never when `None` ([`UriPathCandidates::double_encoded`]).
     fallback: Option<RawPathFallback>,
 }
@@ -169,6 +170,13 @@ impl UriPathCandidates {
     /// line early and let a client dictate the rest of the string being signed.
     pub fn new(raw_path: &str) -> Result<Self, AuthError> {
         let raw = if raw_path.is_empty() { "/" } else { raw_path };
+        if is_already_canonical_path(raw) {
+            return Ok(Self {
+                decoded: raw.to_owned(),
+                raw: None,
+                fallback: Some(RawPathFallback::default()),
+            });
+        }
         if raw.chars().any(char::is_control) {
             return Err(AuthError::AuthorizationHeaderMalformed);
         }
@@ -178,12 +186,17 @@ impl UriPathCandidates {
             if index > 0 {
                 decoded.push('/');
             }
-            decoded.push_str(&percent_encode(&percent_decode(segment)?));
+            if is_already_canonical_path(segment) {
+                decoded.push_str(segment);
+            } else {
+                decoded.push_str(&percent_encode(&percent_decode(segment)?));
+            }
         }
 
+        let raw = (decoded != raw).then(|| raw.to_owned());
         Ok(Self {
             decoded,
-            raw: raw.to_owned(),
+            raw,
             fallback: Some(RawPathFallback::default()),
         })
     }
@@ -199,28 +212,37 @@ impl UriPathCandidates {
     ///
     /// [`AuthError::AuthorizationHeaderMalformed`] for a literal control character.
     pub fn for_legacy_rustfs(raw_path: &str) -> Result<Self, AuthError> {
+        let raw = if raw_path.is_empty() { "/" } else { raw_path };
+        if is_already_canonical_path(raw) {
+            return Ok(Self {
+                decoded: raw.to_owned(),
+                raw: None,
+                fallback: Some(RawPathFallback::WithUnencodedBytes),
+            });
+        }
         // Allocate only if a literal percent needs escaping for the strict decoder. Keep
         // the original wire spelling separately; this must never rewrite a routed target.
         let mut escaped: Option<String> = None;
-        for (index, character) in raw_path.char_indices() {
-            if character == '%'
-                && !raw_path
-                    .as_bytes()
-                    .get(index + 1..index + 3)
-                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
-            {
-                escaped.get_or_insert_with(|| raw_path[..index].to_owned()).push_str("%25");
-            } else if let Some(path) = &mut escaped {
-                path.push(character);
+        if raw_path.as_bytes().contains(&b'%') {
+            for (index, character) in raw_path.char_indices() {
+                if character == '%'
+                    && !raw_path
+                        .as_bytes()
+                        .get(index + 1..index + 3)
+                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+                {
+                    escaped.get_or_insert_with(|| raw_path[..index].to_owned()).push_str("%25");
+                } else if let Some(path) = &mut escaped {
+                    path.push(character);
+                }
             }
         }
         let mut candidates = Self::new(escaped.as_deref().unwrap_or(raw_path))?;
-        if escaped.is_some() {
-            candidates.raw = raw_path.to_owned();
-        }
         if candidates.decoded.contains("%2F") {
             candidates.decoded = candidates.decoded.replace("%2F", "/");
         }
+        let original_raw = if raw_path.is_empty() { "/" } else { raw_path };
+        candidates.raw = (candidates.decoded != original_raw).then(|| original_raw.to_owned());
         Ok(candidates.with_raw_fallback(RawPathFallback::WithUnencodedBytes))
     }
 
@@ -238,6 +260,13 @@ impl UriPathCandidates {
     /// [`AuthError::AuthorizationHeaderMalformed`] for a control character in the path.
     pub fn double_encoded(raw_path: &str) -> Result<Self, AuthError> {
         let raw = if raw_path.is_empty() { "/" } else { raw_path };
+        if is_already_canonical_path(raw) {
+            return Ok(Self {
+                decoded: raw.to_owned(),
+                raw: None,
+                fallback: None,
+            });
+        }
         if raw.chars().any(char::is_control) {
             return Err(AuthError::AuthorizationHeaderMalformed);
         }
@@ -248,9 +277,10 @@ impl UriPathCandidates {
             }
             encoded.push_str(&percent_encode(segment.as_bytes()));
         }
+        let raw = (encoded != raw).then(|| raw.to_owned());
         Ok(Self {
             decoded: encoded,
-            raw: raw.to_owned(),
+            raw,
             fallback: None,
         })
     }
@@ -292,18 +322,18 @@ impl UriPathCandidates {
     /// The wire spelling. Tried second, and only when it differs from the first.
     #[must_use]
     pub fn raw(&self) -> &str {
-        &self.raw
+        self.raw.as_deref().unwrap_or(&self.decoded)
     }
 
     /// Whether both spellings are the same string. Only one candidate exists then, and also
     /// whatever the spellings for a [`UriPathCandidates::double_encoded`] value.
     #[must_use]
     pub fn is_single(&self) -> bool {
-        self.decoded == self.raw
+        self.raw.is_none()
     }
 
     fn order(&self) -> SmallVec<[PathCandidate; 2]> {
-        if self.is_single() || !SIGNATURE_RAW_PATH_FALLBACK || !self.fallback.is_some_and(|fallback| fallback.tries(&self.raw)) {
+        if self.is_single() || !SIGNATURE_RAW_PATH_FALLBACK || !self.fallback.is_some_and(|fallback| fallback.tries(self.raw())) {
             SmallVec::from_slice(&[PathCandidate::Decoded])
         } else {
             SmallVec::from_slice(&[PathCandidate::Decoded, PathCandidate::Raw])
@@ -313,7 +343,7 @@ impl UriPathCandidates {
     fn path_for(&self, candidate: PathCandidate) -> &str {
         match candidate {
             PathCandidate::Decoded => &self.decoded,
-            PathCandidate::Raw => &self.raw,
+            PathCandidate::Raw => self.raw(),
         }
     }
 }
@@ -422,6 +452,56 @@ impl<'r> CanonicalRequestSpec<'r> {
         self
     }
 
+    fn write_tail(&self, canonical_query: &str, buf: &mut String) -> Result<(), AuthError> {
+        buf.push('\n');
+        buf.push_str(canonical_query);
+        buf.push('\n');
+        if self.signed.reads_verbatim() {
+            // A list AWS would call malformed, read as legacy RustFS reads it (rustfs/gateway#1130).
+            signed_headers_legacy::write_canonical_headers(self.signed.as_str(), self.headers, self.host.as_str(), buf)?;
+            buf.push('\n');
+            signed_headers_legacy::write_signed_line(self.signed.as_str(), buf);
+        } else {
+            HeaderView::new(self.headers)
+                .write_canonical_headers_for_names(self.signed.names(), &CanonicalHost(self.host.as_str()), buf)
+                .map_err(canonical_headers_error)?;
+            buf.push('\n');
+            buf.push_str(self.signed.as_str());
+        }
+        buf.push('\n');
+        buf.push_str(self.payload_token.as_str());
+        Ok(())
+    }
+
+    /// Visits each canonical request candidate in order, avoiding intermediate candidate storage on
+    /// the common single-candidate path.
+    ///
+    /// # Errors
+    ///
+    /// The same [`AuthError`] conditions as [`Self::candidates`].
+    pub fn for_each_candidate(&self, mut visit: impl FnMut(&CanonicalRequest)) -> Result<(), AuthError> {
+        let order = self.paths.order();
+        if let [only] = order.as_slice() {
+            let canonical_query =
+                self.query
+                    .canonical_for_request(self.exclusion, self.service, self.method, self.paths.raw())?;
+            let path = self.paths.path_for(*only);
+            let mut text = String::with_capacity(
+                self.method.as_str().len() + 1 + path.len() + canonical_query.len() + self.payload_token.as_str().len() + 192,
+            );
+            text.push_str(self.method.as_str());
+            text.push('\n');
+            text.push_str(path);
+            self.write_tail(&canonical_query, &mut text)?;
+            visit(&CanonicalRequest { text, candidate: *only });
+            return Ok(());
+        }
+        for candidate in self.candidates()? {
+            visit(&candidate);
+        }
+        Ok(())
+    }
+
     /// Builds the canonical requests to try, in order.
     ///
     /// Everything except the URI-path line is computed once here, so the second candidate costs one
@@ -436,36 +516,24 @@ impl<'r> CanonicalRequestSpec<'r> {
         let canonical_query = self
             .query
             .canonical_for_request(self.exclusion, self.service, self.method, self.paths.raw())?;
-
-        let mut tail = String::new();
-        tail.push('\n');
-        tail.push_str(&canonical_query);
-        tail.push('\n');
-        if self.signed.reads_verbatim() {
-            // A list AWS would call malformed, read as legacy RustFS reads it (rustfs/gateway#1130).
-            signed_headers_legacy::write_canonical_headers(self.signed.as_str(), self.headers, self.host.as_str(), &mut tail)?;
-            tail.push('\n');
-            signed_headers_legacy::write_signed_line(self.signed.as_str(), &mut tail);
-        } else {
-            let signed = SignedHeaderList::parse(self.signed.as_str()).map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
-            HeaderView::new(self.headers)
-                .write_canonical_headers_with_host(&signed, &CanonicalHost(self.host.as_str()), &mut tail)
-                .map_err(canonical_headers_error)?;
-            tail.push('\n');
-            tail.push_str(signed.as_str());
-        }
-        tail.push('\n');
-        tail.push_str(self.payload_token.as_str());
+        let order = self.paths.order();
+        let first_candidate = order[0];
+        let first_path = self.paths.path_for(first_candidate);
+        let mut first_and_tail =
+            String::with_capacity(first_path.len() + canonical_query.len() + self.payload_token.as_str().len() + 192);
+        first_and_tail.push_str(first_path);
+        self.write_tail(&canonical_query, &mut first_and_tail)?;
+        let second = order
+            .get(1)
+            .copied()
+            .map(|candidate| (candidate, self.paths.path_for(candidate).to_owned()));
 
         Ok(CanonicalCandidates {
             method: self.method.clone(),
-            paths: self
-                .paths
-                .order()
-                .into_iter()
-                .map(|candidate| (candidate, self.paths.path_for(candidate).to_owned()))
-                .collect(),
-            tail,
+            first_candidate,
+            first_path_len: first_path.len(),
+            first_and_tail,
+            second,
             next: 0,
         })
     }
@@ -490,8 +558,10 @@ fn canonical_headers_error(error: CanonicalHeadersError) -> AuthError {
 #[derive(Clone)]
 pub struct CanonicalCandidates {
     method: Method,
-    paths: SmallVec<[(PathCandidate, String); 2]>,
-    tail: String,
+    first_candidate: PathCandidate,
+    first_path_len: usize,
+    first_and_tail: String,
+    second: Option<(PathCandidate, String)>,
     next: usize,
 }
 
@@ -499,13 +569,13 @@ impl CanonicalCandidates {
     /// How many spellings will be tried. One or two.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.paths.len()
+        1 + usize::from(self.second.is_some())
     }
 
     /// Always `false`: there is always at least the decoded candidate.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        false
     }
 }
 
@@ -513,17 +583,24 @@ impl Iterator for CanonicalCandidates {
     type Item = CanonicalRequest;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (candidate, path) = self.paths.get(self.next)?;
-        self.next += 1;
-        let mut text = String::with_capacity(self.method.as_str().len() + path.len() + self.tail.len() + 1);
+        let (candidate, path, tail) = match self.next {
+            0 => {
+                self.next = 1;
+                (self.first_candidate, "", self.first_and_tail.as_str())
+            }
+            1 => {
+                let (candidate, path) = self.second.as_ref()?;
+                self.next = 2;
+                (*candidate, path.as_str(), &self.first_and_tail[self.first_path_len..])
+            }
+            _ => return None,
+        };
+        let mut text = String::with_capacity(self.method.as_str().len() + 1 + path.len() + tail.len());
         text.push_str(self.method.as_str());
         text.push('\n');
         text.push_str(path);
-        text.push_str(&self.tail);
-        Some(CanonicalRequest {
-            text,
-            candidate: *candidate,
-        })
+        text.push_str(tail);
+        Some(CanonicalRequest { text, candidate })
     }
 }
 
@@ -569,33 +646,7 @@ impl CanonicalRequest {
     /// the two is what makes a signature minted for another region or another service replay here.
     #[must_use]
     pub fn string_to_sign(&self, date: &AmzDate, scope: &CredentialScope) -> StringToSign {
-        let digest: [u8; 32] = crypto::sha256(self.text.as_bytes());
-        let scope_date = scope.date();
-        // Three line breaks and three scope separators; lengths are bytes, including an
-        // alternate UTF-8 service name admitted by the caller's scope-reading rule.
-        let capacity = ALGORITHM_SIGV4.len()
-            + date.as_str().len()
-            + scope_date.as_str().len()
-            + scope.region().len()
-            + scope.service_name().len()
-            + SCOPE_TERMINATOR.len()
-            + digest.len() * 2
-            + 6;
-        let mut text = String::with_capacity(capacity);
-        text.push_str(ALGORITHM_SIGV4);
-        text.push('\n');
-        text.push_str(date.as_str());
-        text.push('\n');
-        text.push_str(scope_date.as_str());
-        text.push('/');
-        text.push_str(scope.region());
-        text.push('/');
-        text.push_str(scope.service_name());
-        text.push('/');
-        text.push_str(SCOPE_TERMINATOR);
-        text.push('\n');
-        append_hex_lower(&mut text, &digest);
-        StringToSign { text }
+        self.build_string_to_sign(ALGORITHM_SIGV4, date, scope.date(), Some(scope.region()), scope.service_name())
     }
 
     /// Builds the four-line SigV4a string-to-sign (`AWS4-ECDSA-P256-SHA256`).
@@ -604,27 +655,44 @@ impl CanonicalRequest {
     /// in the signed `x-amz-region-set` header or `X-Amz-Region-Set` query parameter.
     #[must_use]
     pub fn string_to_sign_v4a(&self, date: &AmzDate, scope: &SigV4aCredentialScope) -> StringToSign {
+        self.build_string_to_sign(ALGORITHM_SIGV4A, date, scope.date(), None, scope.service_name())
+    }
+
+    fn build_string_to_sign(
+        &self,
+        algorithm: &str,
+        date: &AmzDate,
+        scope_date: crate::parse::ScopeDate,
+        region: Option<&str>,
+        service_name: &str,
+    ) -> StringToSign {
         let digest: [u8; 32] = crypto::sha256(self.text.as_bytes());
-        let scope_date = scope.date();
-        let capacity = ALGORITHM_SIGV4A.len()
+        let hex = encode_hex_lower_32(&digest);
+        let region_len = region.map_or(0, |r| r.len() + 1);
+        let exact_len = algorithm.len()
             + date.as_str().len()
             + scope_date.as_str().len()
-            + scope.service_name().len()
+            + region_len
+            + service_name.len()
             + SCOPE_TERMINATOR.len()
-            + digest.len() * 2
+            + hex.len()
             + 5;
-        let mut text = String::with_capacity(capacity);
-        text.push_str(ALGORITHM_SIGV4A);
-        text.push('\n');
-        text.push_str(date.as_str());
-        text.push('\n');
-        text.push_str(scope_date.as_str());
-        text.push('/');
-        text.push_str(scope.service_name());
-        text.push('/');
-        text.push_str(SCOPE_TERMINATOR);
-        text.push('\n');
-        append_hex_lower(&mut text, &digest);
+        let mut text = SmallVec::<[u8; 256]>::with_capacity(exact_len);
+        text.extend_from_slice(algorithm.as_bytes());
+        text.push(b'\n');
+        text.extend_from_slice(date.as_str().as_bytes());
+        text.push(b'\n');
+        text.extend_from_slice(scope_date.as_str().as_bytes());
+        if let Some(region) = region {
+            text.push(b'/');
+            text.extend_from_slice(region.as_bytes());
+        }
+        text.push(b'/');
+        text.extend_from_slice(service_name.as_bytes());
+        text.push(b'/');
+        text.extend_from_slice(SCOPE_TERMINATOR.as_bytes());
+        text.push(b'\n');
+        text.extend_from_slice(&hex);
         StringToSign { text }
     }
 }
@@ -633,9 +701,15 @@ impl CanonicalRequest {
 ///
 /// Unlike [`CanonicalRequest`] this carries no header values — only the algorithm, the timestamp,
 /// the scope and a digest — so it has a `Debug` and is safe in a diagnostic.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StringToSign {
-    text: String,
+    text: SmallVec<[u8; 256]>,
+}
+
+impl fmt::Debug for StringToSign {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StringToSign").field("text", &self.text()).finish()
+    }
 }
 
 impl StringToSign {
@@ -647,19 +721,21 @@ impl StringToSign {
     /// serve. Nothing compiled into a released binary can reach it.
     #[cfg(test)]
     pub(crate) fn from_text(text: String) -> Self {
-        Self { text }
+        Self {
+            text: SmallVec::from_slice(text.as_bytes()),
+        }
     }
 
     /// The string-to-sign text.
     #[must_use]
     pub fn text(&self) -> &str {
-        &self.text
+        core::str::from_utf8(&self.text).unwrap_or("")
     }
 
     /// The bytes fed to the final HMAC.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.text.as_bytes()
+        &self.text
     }
 }
 

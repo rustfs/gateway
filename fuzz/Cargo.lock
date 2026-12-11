@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway"
-version = "0.73.0"
+version = "0.74.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.70.0"
+version = "0.71.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-difftest"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-types"
-version = "0.46.0+aws.2026-11-21"
+version = "0.47.0+aws.2026-12-04"
 dependencies = [
  "bytes",
  "crc-fast",
