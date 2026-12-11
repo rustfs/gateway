@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-codegen"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "rustfs-gateway-model",
  "thiserror",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.71.0"
+version = "0.72.0"
 dependencies = [
  "bytes",
  "dhat",

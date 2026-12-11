@@ -1,5 +1,15 @@
 # Changelog
 
+## Refuse deferred subresources (core 0.72.0, codegen 0.27.0)
+
+BREAKING: the standard route table refuses bucket `default-storage-class` reads/writes and object
+`part` reads instead of handing them to ListObjects, CreateBucket, GetObject or ListParts. These
+operations remain unimplemented; a caller receives NotImplemented until their handlers ship.
+Migration: update the git revision and lockfile together. Do not use these subresource requests
+as aliases for ordinary listing, bucket creation, object reads or multipart manifests. Remove the
+subresource query key when the ordinary operation is intended. The explicit RustFS legacy selector
+policy is unchanged. No DTO fields or stored data change.
+
 ## Pin AWS models to 81e275e75 (2026-12-04) (types 0.47.0+aws.2026-12-04, codegen 0.26.0, core 0.71.0, gateway 0.74.0, difftest 0.5.0)
 
 BREAKING: re-pins `model/s3.json`, `model/sts.json`, their `.sha256` sidecars, and

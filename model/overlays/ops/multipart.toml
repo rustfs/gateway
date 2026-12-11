@@ -537,6 +537,8 @@ quirks = ["q-timestamp-0011"]
 # module has to satisfy.
 # =============================================================================================
 [op.ListParts]
+# The deferred part-data subresource must not return a multipart manifest (#1735).
+query_absent = ["part"]
 precedence = 440
 auth_action = "s3:ListMultipartUploadParts"
 query_present = ["uploadId"]

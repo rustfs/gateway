@@ -10,7 +10,7 @@ path_shape = "/{Bucket}"
 precedence = 710
 success_status = 200
 alt_success_statuses = []
-predicates = ["Method PUT", "Target Bucket", "QueryAbsent ?abac", "QueryAbsent ?accelerate", "QueryAbsent ?acl", "QueryAbsent ?analytics", "QueryAbsent ?cors", "QueryAbsent ?encryption", "QueryAbsent ?intelligent-tiering", "QueryAbsent ?inventory", "QueryAbsent ?lifecycle", "QueryAbsent ?logging", "QueryAbsent ?metadataAnnotationTable", "QueryAbsent ?metadataInventoryTable", "QueryAbsent ?metadataJournalTable", "QueryAbsent ?metrics", "QueryAbsent ?notification", "QueryAbsent ?object-lock", "QueryAbsent ?ownershipControls", "QueryAbsent ?policy", "QueryAbsent ?publicAccessBlock", "QueryAbsent ?replication", "QueryAbsent ?requestPayment", "QueryAbsent ?tagging", "QueryAbsent ?versioning", "QueryAbsent ?website"]
+predicates = ["Method PUT", "Target Bucket", "QueryAbsent ?abac", "QueryAbsent ?accelerate", "QueryAbsent ?acl", "QueryAbsent ?analytics", "QueryAbsent ?cors", "QueryAbsent ?default-storage-class", "QueryAbsent ?encryption", "QueryAbsent ?intelligent-tiering", "QueryAbsent ?inventory", "QueryAbsent ?lifecycle", "QueryAbsent ?logging", "QueryAbsent ?metadataAnnotationTable", "QueryAbsent ?metadataInventoryTable", "QueryAbsent ?metadataJournalTable", "QueryAbsent ?metrics", "QueryAbsent ?notification", "QueryAbsent ?object-lock", "QueryAbsent ?ownershipControls", "QueryAbsent ?policy", "QueryAbsent ?publicAccessBlock", "QueryAbsent ?replication", "QueryAbsent ?requestPayment", "QueryAbsent ?tagging", "QueryAbsent ?versioning", "QueryAbsent ?website"]
 quirks = ["q-bkt-0001", "q-bkt-0002", "q-bkt-0003", "q-bkt-0004", "q-bkt-0005", "q-bkt-0006", "q-bkt-0011"]
 
 [auth]

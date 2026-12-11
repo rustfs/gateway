@@ -10,7 +10,7 @@ path_shape = "/{Bucket}/{Key+}"
 precedence = 440
 success_status = 200
 alt_success_statuses = []
-predicates = ["Method GET", "Target Object", "QueryPresent ?uploadId"]
+predicates = ["Method GET", "Target Object", "QueryPresent ?uploadId", "QueryAbsent ?part"]
 quirks = ["q-mpu-part-0031", "q-mpu-upload-id-0037", "q-mpu-marker-0040"]
 
 [auth]

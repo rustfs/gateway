@@ -13,6 +13,7 @@
                             { "kind": "QueryAbsent", "key": "acl" },
                             { "kind": "QueryAbsent", "key": "analytics" },
                             { "kind": "QueryAbsent", "key": "cors" },
+                            { "kind": "QueryAbsent", "key": "default-storage-class" },
                             { "kind": "QueryAbsent", "key": "encryption" },
                             { "kind": "QueryAbsent", "key": "intelligent-tiering" },
                             { "kind": "QueryAbsent", "key": "inventory" },

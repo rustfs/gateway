@@ -23878,6 +23878,9 @@ text = path.read_text()
 replacements = (
     ("    input: Box<O::Input>,", "    input: O::Input,"),
     ("            input: Box::new(input),", "            input,"),
+    ("        let (input, resources, read, context) = authorized.into_parts(context);",
+     """        let (input, resources, read, context) = authorized.into_parts(context);
+        let input = *input;"""),
     ("        *self.input", "        self.input"),
 )
 for old, new in replacements:
