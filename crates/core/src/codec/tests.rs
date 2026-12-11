@@ -216,13 +216,12 @@ fn n_refuses_a_negative_max_keys() {
 }
 
 #[test]
-fn n_refuses_a_max_keys_above_the_ceiling() {
+fn accepts_a_max_keys_above_the_old_page_ceiling() {
     let request = accepted("GET", "/photos?list-type=2&max-keys=100000", &[]);
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
-    let error = dto::ListObjectsV2::decode(&view, RequestBody::None).expect_err("clamping would hide the client's mistake");
+    let input = dto::ListObjectsV2::decode(&view, RequestBody::None).expect("AWS accepts the signed 32-bit range");
 
-    assert_eq!(error.code().as_str(), "InvalidArgument");
-    assert_eq!(error.member(), Some("MaxKeys"));
+    assert_eq!(input.max_keys, Some(100_000));
 }
 
 #[test]
