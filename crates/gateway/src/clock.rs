@@ -63,7 +63,7 @@
 //! the start-up security posture (rustfs/backlog#1759).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustfs_gateway_sig::{RequestClock, RequestNow, SystemClock};
 
@@ -253,6 +253,11 @@ impl SystemMonotonic {
     pub fn new() -> Self {
         Self { origin: Instant::now() }
     }
+
+    /// Elapsed time since this source was anchored, without rounding to milliseconds.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.origin.elapsed()
+    }
 }
 
 impl Default for SystemMonotonic {
@@ -265,7 +270,7 @@ impl MonotonicClock for SystemMonotonic {
     fn monotonic(&self) -> MonotonicNow {
         // `Instant::elapsed` cannot go backwards, and a process that has been up for 584 million
         // years saturates rather than wrapping into a reading in its own past.
-        MonotonicNow(u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX))
+        MonotonicNow(u64::try_from(self.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
 }
 

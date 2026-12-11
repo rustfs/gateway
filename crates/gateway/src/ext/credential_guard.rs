@@ -293,8 +293,12 @@ async fn lookup_before_deadline(
     future: BoxFuture<'_, Result<CredentialLookup, ProviderError>>,
     timeout: Duration,
 ) -> Result<CredentialLookup, ProviderError> {
+    if timeout.is_zero() {
+        return Err(ProviderError::Timeout);
+    }
+    let started = SystemMonotonic::new();
     let lookup = std::pin::pin!(PanicBoundary { inner: future });
-    crate::request_deadline::race_after_first_poll(lookup, timeout, Delay::new)
+    crate::request_deadline::race_after_first_poll_with_elapsed(lookup, timeout, || started.elapsed(), Delay::new)
         .await
         .unwrap_or(Err(ProviderError::Timeout))
 }
