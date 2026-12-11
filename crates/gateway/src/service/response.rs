@@ -100,6 +100,9 @@ impl S3Service {
         method: &Method,
         handler_deadline: Option<HandlerDeadlineReport>,
     ) -> bool {
+        if !crate::commit::has_pending(response) {
+            return false;
+        }
         let event_request_id = *outcome.trace.request_id();
         let event_operation = outcome.operation;
         let event_method = method.clone();

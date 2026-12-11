@@ -88,7 +88,7 @@ pub(crate) fn dropped_body_answer<X>(
 }
 
 pub(crate) async fn handler_with_body_monitor<T>(
-    mut handler: BoxFuture<'static, T>,
+    handler: impl Future<Output = T>,
     cancellation: HandlerCancellationSource,
     cleanup_grace: Duration,
     mut monitor: Option<BodyMonitor>,
@@ -96,6 +96,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
     let Some(ref mut monitor) = monitor else {
         return BodyMonitoredOutcome::Completed(handler.await);
     };
+    let mut handler = pin!(handler);
     let mut body_event = pin!(monitor.next_event());
     let raced = poll_fn(|context| {
         // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
@@ -246,12 +247,16 @@ async fn expiry(deadline: Duration) {
 }
 
 pub(crate) async fn handler_with_request_cancellation<T>(
-    mut handler: BoxFuture<'static, T>,
+    handler: impl Future<Output = T>,
     cancellation: HandlerCancellationSource,
     deadline: Duration,
     cleanup_grace: Duration,
     request_cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> HandlerCancellationOutcome<T> {
+    if deadline == crate::NO_DEADLINE && request_cancellation.is_none() {
+        return HandlerCancellationOutcome::Completed(handler.await);
+    }
+    let mut handler = pin!(handler);
     let mut deadline = pin!(expiry(deadline));
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {

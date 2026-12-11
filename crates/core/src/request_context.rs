@@ -417,41 +417,58 @@ impl RequestContextView {
         verdict: &Verdict,
         caller_secret: Option<SecretBytes>,
     ) -> Option<Self> {
+        Self::from_pipeline_inner(operation, wire, addressed, verdict, caller_secret, None)
+    }
+
+    pub(crate) fn from_pipeline_inner<B>(
+        op: &'static str,
+        wire: &WireRequest<B>,
+        addressed: Addressed,
+        verdict: &Verdict,
+        secret: Option<SecretBytes>,
+        accepted_headers: Option<HeaderMap>,
+    ) -> Option<Self> {
         let principal = match verdict {
             Verdict::Authenticated {
                 identity, scheme, scope, ..
-            } => Some(RequestPrincipal {
-                identity: identity.clone(),
-                scheme: AuthenticatedScheme {
-                    family: scheme.family,
-                    location: scheme.location,
-                    service: scheme.service,
-                    temporary: matches!(scheme.identity, SigIdentity::Session { .. }),
-                },
-                scope: scope.clone(),
-                secret: caller_secret.map(CallerSecretKey),
-                verified_form_session_token: match (operation, scheme.family, scheme.location, &scheme.identity) {
+            } => {
+                let verified_form_session_token = match (op, scheme.family, scheme.location, &scheme.identity) {
                     ("PostObject", SigFamily::V4 | SigFamily::V2, SigLocation::FormField, SigIdentity::Session { token }) => {
                         Some(token.clone_secret())
                     }
                     _ => None,
-                },
-            }),
+                };
+                Some(RequestPrincipal {
+                    identity: identity.clone(),
+                    scheme: AuthenticatedScheme {
+                        family: scheme.family,
+                        location: scheme.location,
+                        service: scheme.service,
+                        temporary: matches!(scheme.identity, SigIdentity::Session { .. }),
+                    },
+                    scope: scope.clone(),
+                    secret: secret.map(CallerSecretKey),
+                    verified_form_session_token,
+                })
+            }
             Verdict::Anonymous(_) | Verdict::Bearer { .. } | Verdict::HeaderToken { .. } => None,
             _ => return None,
         };
         let bearer = verdict.bearer_receipt().map(BearerContext::of);
-        let header_token = verdict.header_token_receipt().map(|receipt| receipt.identity().clone());
+        let header_token = verdict.header_token_receipt().map(|r| r.identity().clone());
         let raw_query = match verdict.bearer_receipt() {
-            Some(receipt) => Box::from(receipt.claim().strip_from(wire.query().as_str())),
+            Some(r) => Box::from(r.claim().strip_from(wire.query().as_str())),
             None => Box::from(wire.query().as_str()),
         };
-        let mut headers = HeaderMap::new();
-        for (name, value) in wire.headers().iter_raw() {
-            headers.append(name.clone(), value.clone());
-        }
+        let headers = accepted_headers.unwrap_or_else(|| {
+            let mut h = HeaderMap::with_capacity(wire.headers().iter_raw().size_hint().0);
+            wire.headers().iter_raw().for_each(|(n, v)| {
+                h.append(n.clone(), v.clone());
+            });
+            h
+        });
         Some(Self {
-            operation,
+            operation: op,
             method: wire.method().clone(),
             version: wire.version(),
             raw_path: Box::from(wire.raw_path().as_str()),
@@ -754,39 +771,7 @@ impl RequestContextView {
     }
 }
 
-/// Prints the header names only: a value may be a signature, a session token or an SSE-C key.
-struct HeaderNames<'a>(&'a HeaderMap);
-
-impl fmt::Debug for HeaderNames<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.keys()).finish()
-    }
-}
-
-impl fmt::Debug for RequestContextView {
-    /// Hand-written and audit-shaped. No header value and no query is printed, because a presigned
-    /// query carries a signature and a session token, and a header may carry either or an SSE-C
-    /// key; the principal prints its access key id and redacts any secret.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RequestContextView")
-            .field("operation", &self.operation)
-            .field("method", &self.method)
-            .field("version", &self.version)
-            .field("raw_path", &self.raw_path)
-            .field("raw_query_bytes", &self.raw_query.len())
-            .field("host", &self.host)
-            .field("target_scheme", &self.target_scheme)
-            .field("target_authority", &self.target_authority.is_some())
-            .field("addressed", &self.addressed)
-            .field("header_names", &HeaderNames(&self.headers))
-            .field("principal", &self.principal)
-            .field("bearer", &self.bearer)
-            .field("header_token", &self.header_token)
-            .field("path_params", &self.path_params)
-            .field("subjects", &self.subjects)
-            .finish()
-    }
-}
+mod debug;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]

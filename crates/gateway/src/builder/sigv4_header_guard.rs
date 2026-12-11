@@ -262,7 +262,7 @@ fn hex(digit: u8) -> Option<u8> {
 /// verifies the signature and establishes the caller's identity.
 pub struct SigV4HeaderCoverage<'a> {
     algorithm: &'a str,
-    signed: Vec<&'a str>,
+    signed: &'a str,
 }
 
 impl<'a> SigV4HeaderCoverage<'a> {
@@ -290,8 +290,7 @@ impl<'a> SigV4HeaderCoverage<'a> {
         let rest = credential_scope(rest)?.strip_prefix(',')?;
         let rest = skip_spaces(rest).strip_prefix("SignedHeaders=")?;
         let list_end = rest.find(',')?;
-        let (list, rest) = rest.split_at(list_end);
-        let signed = list.split(';').collect();
+        let (signed, rest) = rest.split_at(list_end);
         let rest = skip_spaces(rest.strip_prefix(',')?).strip_prefix("Signature=")?;
         let signature_end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
         let (signature, rest) = rest.split_at(signature_end);
@@ -310,7 +309,7 @@ impl<'a> SigV4HeaderCoverage<'a> {
     /// Whether `SignedHeaders` names this header, using ASCII case-insensitive comparison.
     #[must_use]
     pub fn covers_header(&self, name: &str) -> bool {
-        self.signed.iter().any(|signed| signed.eq_ignore_ascii_case(name))
+        self.signed.split(';').any(|signed| signed.eq_ignore_ascii_case(name))
     }
 }
 

@@ -119,7 +119,7 @@ impl AwsCredentialMarker {
 /// touched, and a registered [`SignatureVerifier`] may be consulted — after the floor has run.
 #[must_use]
 pub fn detect_aws_credential_marker(view: &WireView<'_>) -> Option<AwsCredentialMarker> {
-    if let Some(value) = view.headers().get(AUTHORIZATION_HEADER) {
+    if let Some(value) = view.headers().get(http::header::AUTHORIZATION) {
         let bytes = value.as_bytes();
         let family = if bytes == ALGORITHM_SIGV4A.as_bytes()
             || (bytes.starts_with(ALGORITHM_SIGV4A.as_bytes()) && bytes.get(ALGORITHM_SIGV4A.len()) == Some(&b' '))

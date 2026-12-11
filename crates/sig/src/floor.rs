@@ -117,15 +117,21 @@ const SIGNED_QUERY_PARAMS: [&str; 12] = [
     SIGV2_EXPIRES_PARAM,
 ];
 
+const X_AMZ_SECURITY_TOKEN_NAME: http::HeaderName = http::HeaderName::from_static(X_AMZ_SECURITY_TOKEN_HEADER);
+const X_AMZ_S3SESSION_TOKEN_NAME: http::HeaderName = http::HeaderName::from_static(X_AMZ_S3SESSION_TOKEN_HEADER);
+pub(crate) const X_AMZ_CONTENT_SHA256_NAME: http::HeaderName = http::HeaderName::from_static(X_AMZ_CONTENT_SHA256_HEADER);
+const X_AMZ_DATE_NAME: http::HeaderName = http::HeaderName::from_static(X_AMZ_DATE_HEADER);
+const X_AMZ_REGION_SET_NAME: http::HeaderName = http::HeaderName::from_static(X_AMZ_REGION_SET_HEADER);
+
 /// Every header that carries part of a signature, and must therefore appear at most once.
-const SIGNED_HEADERS: [&str; 7] = [
-    AUTHORIZATION_HEADER,
-    X_AMZ_DATE_HEADER,
-    "date",
-    "x-amz-content-sha256",
-    X_AMZ_SECURITY_TOKEN_HEADER,
-    X_AMZ_S3SESSION_TOKEN_HEADER,
-    X_AMZ_REGION_SET_HEADER,
+const SIGNED_HEADERS: [http::HeaderName; 7] = [
+    http::header::AUTHORIZATION,
+    X_AMZ_DATE_NAME,
+    http::header::DATE,
+    X_AMZ_CONTENT_SHA256_NAME,
+    X_AMZ_SECURITY_TOKEN_NAME,
+    X_AMZ_S3SESSION_TOKEN_NAME,
+    X_AMZ_REGION_SET_NAME,
 ];
 
 /// Every POST form field that carries part of a signature.
@@ -266,7 +272,7 @@ impl fmt::Debug for WireView<'_> {
 #[must_use]
 pub fn detect_credentials(view: &WireView<'_>) -> CredentialPresence {
     let mut presence = CredentialPresence::NONE;
-    if view.headers().contains_key(AUTHORIZATION_HEADER) {
+    if view.headers().contains_key(http::header::AUTHORIZATION) {
         presence = presence.with_authorization_header();
     }
     if view.query_contains(X_AMZ_SIGNATURE) || view.query_contains(SIGV2_SIGNATURE_PARAM) {
@@ -275,13 +281,13 @@ pub fn detect_credentials(view: &WireView<'_>) -> CredentialPresence {
     if view.form_contains("x-amz-signature") || view.form_contains("signature") {
         presence = presence.with_post_policy_signature();
     }
-    if view.headers().contains_key(X_AMZ_SECURITY_TOKEN_HEADER)
+    if view.headers().contains_key(&X_AMZ_SECURITY_TOKEN_NAME)
         || view.query_contains(X_AMZ_SECURITY_TOKEN)
         || view.form_contains("x-amz-security-token")
     {
         presence = presence.with_security_token();
     }
-    if view.headers().contains_key(X_AMZ_S3SESSION_TOKEN_HEADER)
+    if view.headers().contains_key(&X_AMZ_S3SESSION_TOKEN_NAME)
         || view.query_contains(X_AMZ_S3SESSION_TOKEN)
         || view.form_contains(X_AMZ_S3SESSION_TOKEN_HEADER)
     {
@@ -304,19 +310,25 @@ pub fn detect_credentials(view: &WireView<'_>) -> CredentialPresence {
 /// some proxy in front of it picks the other, and the difference is a request signed as one thing
 /// and executed as another.
 pub fn enforce_no_duplicate_sig_params(view: &WireView<'_>) -> Result<(), AuthError> {
-    for name in SIGNED_QUERY_PARAMS {
-        if view.count_query_param(name) > 1 {
-            return Err(AuthError::AuthorizationQueryParametersError);
+    if !view.query().as_str().is_empty() {
+        for name in SIGNED_QUERY_PARAMS {
+            if view.count_query_param(name) > 1 {
+                return Err(AuthError::AuthorizationQueryParametersError);
+            }
         }
     }
-    for name in SIGNED_HEADERS {
-        if view.headers().get_all(name).iter().count() > 1 {
-            return Err(AuthError::AuthorizationHeaderMalformed);
+    if view.headers().len() > view.headers().keys_len() {
+        for name in &SIGNED_HEADERS {
+            if view.headers().get_all(name).iter().count() > 1 {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            }
         }
     }
-    for name in SIGNED_FORM_FIELDS {
-        if view.count_form_field(name) > 1 {
-            return Err(AuthError::AuthorizationHeaderMalformed);
+    if view.form_fields().is_some() {
+        for name in SIGNED_FORM_FIELDS {
+            if view.count_form_field(name) > 1 {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            }
         }
     }
     Ok(())

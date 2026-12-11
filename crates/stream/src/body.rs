@@ -28,7 +28,7 @@
 
 use bytes::Bytes;
 use http_body::{Frame, SizeHint};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 #[cfg(unix)]
 use std::{fs::File, io, os::unix::fs::FileExt};
 
@@ -45,6 +45,16 @@ use crate::zero_copy::{NoZeroCopy, TransportCaps, ZeroCopyQuery};
 #[cfg(unix)]
 use crate::file_region::FileRegion;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyState {
+    Active,
+    /// One inline `Payload::Bytes` frame was delivered; the terminal `None` has not been polled yet,
+    /// preserving the two-poll `MemoryStream` end-of-stream contract (`is_end_stream() == false` on
+    /// the data frame) that HTTP/2 send-deadline tracking relies on.
+    PendingEof,
+    Ended,
+}
+
 /// A request or response body.
 ///
 /// A thin owned wrapper over [`Payload`]. It exists so that the layers above have one name for
@@ -53,9 +63,9 @@ use crate::file_region::FileRegion;
 #[derive(Debug)]
 pub struct Body {
     payload: Payload,
-    metrics: Arc<StreamMetrics>,
+    metrics: OnceLock<Arc<StreamMetrics>>,
     verification_obligation: VerificationObligation,
-    ended: bool,
+    state: BodyState,
 }
 
 /// A body whose complete safety state is owned by a response transport.
@@ -141,21 +151,28 @@ impl Body {
     /// A body over an already built payload.
     #[must_use]
     pub fn from_payload(payload: Payload) -> Self {
-        Self::from_payload_with_metrics(payload, Arc::new(StreamMetrics::new()))
+        Self {
+            payload,
+            metrics: OnceLock::new(),
+            verification_obligation: VerificationObligation::None,
+            state: BodyState::Active,
+        }
     }
 
     /// A body over an already built payload, recording any pull/push adaptation in `metrics`.
     ///
     /// A server that exports stream metrics keeps a clone of the handle before handing the body
-    /// to Hyper. The default constructors create a private handle for callers that do not export
-    /// metrics, but adaptation is still counted rather than silently performed.
+    /// to Hyper. The default constructors allocate a private handle lazily on first adaptation or
+    /// observation, so adaptation is still counted rather than silently performed.
     #[must_use]
     pub fn from_payload_with_metrics(payload: Payload, metrics: Arc<StreamMetrics>) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(metrics);
         Self {
             payload,
-            metrics,
+            metrics: cell,
             verification_obligation: VerificationObligation::None,
-            ended: false,
+            state: BodyState::Active,
         }
     }
 
@@ -194,7 +211,7 @@ impl Body {
     /// The counters this body updates when an HTTP consumer requires a pull/push adaptation.
     #[must_use]
     pub fn stream_metrics(&self) -> &Arc<StreamMetrics> {
-        &self.metrics
+        self.metrics.get_or_init(|| Arc::new(StreamMetrics::new()))
     }
 
     /// Moves the complete body into an opaque response-transport negotiation state.
@@ -236,17 +253,18 @@ impl BodyTransport {
             payload,
             metrics,
             verification_obligation,
-            ended,
+            state,
         } = self.body;
         let query = ZeroCopyQuery::new(transport, verification_obligation);
-        match payload.try_into_file_region_for(&query, &metrics) {
+        let metric_ref = metrics.get_or_init(|| Arc::new(StreamMetrics::new()));
+        match payload.try_into_file_region_for(&query, metric_ref) {
             Ok(region) => Ok(region),
             Err((payload, reason)) => Err(RefusedBodyTransport {
                 body: Body {
                     payload,
                     metrics,
                     verification_obligation,
-                    ended,
+                    state,
                 },
                 reason,
             }),
@@ -272,7 +290,7 @@ impl BodyTransport {
             reason
         };
         self.body
-            .metrics
+            .stream_metrics()
             .record_zero_copy_refusal(reason, self.body.payload.len_hint());
         RefusedBodyTransport { body: self.body, reason }
             .try_into_copied_file()
@@ -310,12 +328,13 @@ impl RefusedBodyTransport {
             payload,
             metrics,
             verification_obligation,
-            ended,
+            state,
         } = body;
         match payload {
             Payload::File(region) => {
                 let next_offset = region.offset();
                 let len = region.len();
+                let metrics = metrics.into_inner().unwrap_or_else(|| Arc::new(StreamMetrics::new()));
                 Ok(CopiedFileBody {
                     file: File::from(region.into_fd()),
                     next_offset,
@@ -329,7 +348,7 @@ impl RefusedBodyTransport {
                     payload,
                     metrics,
                     verification_obligation,
-                    ended,
+                    state,
                 },
                 reason,
             }),
@@ -406,17 +425,41 @@ impl http_body::Body for Body {
         use core::task::Poll;
 
         let this = self.get_mut();
-        if this.ended {
-            return Poll::Ready(None);
+        match this.state {
+            BodyState::Ended => return Poll::Ready(None),
+            BodyState::PendingEof => {
+                this.state = BodyState::Ended;
+                return Poll::Ready(None);
+            }
+            BodyState::Active => {}
         }
 
-        if !matches!(this.payload, Payload::Stream(_)) {
-            let payload = core::mem::take(&mut this.payload);
-            match payload.try_into_stream(this.metrics.as_ref()) {
-                Ok((stream, _cost)) => this.payload = Payload::Stream(stream),
-                Err((_payload, refusal)) => {
-                    this.ended = true;
-                    return Poll::Ready(Some(Err(StreamError::upstream(Box::new(refusal)))));
+        match &mut this.payload {
+            Payload::Empty => {
+                this.state = BodyState::Ended;
+                return Poll::Ready(None);
+            }
+            Payload::Bytes(bytes) => {
+                let data = core::mem::take(bytes);
+                this.payload = Payload::Empty;
+                return if data.is_empty() {
+                    this.state = BodyState::Ended;
+                    Poll::Ready(None)
+                } else {
+                    this.state = BodyState::PendingEof;
+                    Poll::Ready(Some(Ok(Frame::data(data))))
+                };
+            }
+            Payload::Stream(_) => {}
+            _ => {
+                let payload = core::mem::take(&mut this.payload);
+                let metrics = this.metrics.get_or_init(|| Arc::new(StreamMetrics::new()));
+                match payload.try_into_stream(metrics.as_ref()) {
+                    Ok((stream, _cost)) => this.payload = Payload::Stream(stream),
+                    Err((_payload, refusal)) => {
+                        this.state = BodyState::Ended;
+                        return Poll::Ready(Some(Err(StreamError::upstream(Box::new(refusal)))));
+                    }
                 }
             }
         }
@@ -427,12 +470,12 @@ impl http_body::Body for Body {
         match stream.as_mut().poll_read(context) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(error)) => {
-                this.ended = true;
+                this.state = BodyState::Ended;
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(Ok(PayloadRead::Chunk(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
             Poll::Ready(Ok(PayloadRead::Eof { trailers })) => {
-                this.ended = true;
+                this.state = BodyState::Ended;
                 if trailers.is_empty() {
                     Poll::Ready(None)
                 } else {
@@ -443,12 +486,16 @@ impl http_body::Body for Body {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.ended || matches!(self.payload, Payload::Empty)
+        match self.state {
+            BodyState::Ended => true,
+            BodyState::PendingEof => false,
+            BodyState::Active => matches!(self.payload, Payload::Empty),
+        }
     }
 
     fn size_hint(&self) -> SizeHint {
         let mut hint = SizeHint::new();
-        if self.ended {
+        if self.state != BodyState::Active {
             hint.set_exact(0);
         } else if let Some(exact) = self.payload.len_hint() {
             hint.set_exact(exact);

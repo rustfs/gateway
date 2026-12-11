@@ -41,17 +41,19 @@ use crate::trace::RequestTrace;
 pub(crate) type HeaderTokenVerify = Arc<dyn Fn(HeaderTokenAdmission, &TransportExtensions) -> Verdict + Send + Sync>;
 
 impl S3Service {
-    /// Removes the floor's claimed header from a head about to be accepted (ADR-0054). A refused
-    /// alias stays: a request that carries one is refused before any context exists.
+    /// Removes the floor's claimed header from a head about to be accepted (ADR-0054), returning
+    /// `true` when a header was actually removed. A refused alias stays: a request that carries
+    /// one is refused before any context exists.
     ///
     /// The floor reads the token from the copy of the head taken before the wire seam. Removing
     /// the header here, after the seam and before acceptance, means the accepted request never
     /// holds it: not the authorization contexts, the handler context, the codec's header view or
     /// the committed-response context. Without a claim nothing is removed.
-    pub(crate) fn withhold_header_token(&self, headers: &mut HeaderMap) {
-        if let Some(claim) = self.inner.floor.header_token_claim() {
-            headers.remove(claim.header());
-        }
+    pub(crate) fn withhold_header_token(&self, headers: &mut HeaderMap) -> bool {
+        self.inner
+            .floor
+            .header_token_claim()
+            .is_some_and(|claim| headers.remove(claim.header()).is_some())
     }
 
     /// Marks the answer to a request served by its header token as one caller's (ADR-0054).
