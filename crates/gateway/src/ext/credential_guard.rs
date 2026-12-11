@@ -245,7 +245,7 @@ impl CredentialProvider for GuardedCredentialProvider {
         let started = catch_unwind(AssertUnwindSafe(|| self.inner.lookup(access_key_id)));
         Box::pin(async move {
             let result = match started {
-                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout()).await,
+                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout(), &*self.clock).await,
                 Err(_) => Err(ProviderError::Panicked),
             };
             match result {
@@ -275,24 +275,39 @@ impl Future for PanicBoundary<'_> {
     }
 }
 
+/// Runs `future` until it answers or until `timeout` has passed since this lookup was first polled.
 async fn lookup_before_deadline(
     future: BoxFuture<'_, Result<CredentialLookup, ProviderError>>,
     timeout: Duration,
+    clock: &dyn MonotonicClock,
 ) -> Result<CredentialLookup, ProviderError> {
     if timeout.is_zero() {
         return Err(ProviderError::Timeout);
     }
+    // The budget starts here, before the provider is first polled, as it did when the timer was
+    // armed eagerly.
+    let started = clock.monotonic();
     let mut lookup = PanicBoundary { inner: future };
     // Armed on the first `Pending` only: a lookup answered from memory (the usual case) completes on
     // its first poll, and a `futures_timer::Delay` costs a wake of the global timer thread to
-    // register and another to cancel on drop. The first `Pending` is on the first poll, so the
-    // budget still starts when the lookup does.
+    // register and another to cancel on drop. The time the provider spent in that first poll still
+    // counts against the budget: the timer is armed for what is left of it since `started`.
     let mut deadline: Option<Pin<Box<Delay>>> = None;
     poll_fn(move |cx| {
         if let Poll::Ready(result) = Pin::new(&mut lookup).poll(cx) {
             return Poll::Ready(result);
         }
-        let deadline = deadline.get_or_insert_with(|| Box::pin(Delay::new(timeout)));
+        let deadline = match &mut deadline {
+            Some(deadline) => deadline,
+            None => {
+                let elapsed = Duration::from_millis(clock.monotonic().saturating_millis_since(started));
+                let remaining = timeout.saturating_sub(elapsed);
+                if remaining.is_zero() {
+                    return Poll::Ready(Err(ProviderError::Timeout));
+                }
+                deadline.insert(Box::pin(Delay::new(remaining)))
+            }
+        };
         if deadline.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(ProviderError::Timeout));
         }
@@ -392,6 +407,46 @@ mod tests {
             },
         );
         assert!(matches!(guarded.lookup("AKID").await, Err(ProviderError::Timeout)));
+        assert_eq!(guarded.metrics().timeouts, 1);
+    }
+
+    /// Answers `Pending` without ever waking, after its first poll moved the clock forward: the
+    /// time a provider spends inside that poll.
+    struct SlowFirstPoll {
+        clock: Arc<crate::clock::ManualMonotonic>,
+        first_poll_millis: u64,
+    }
+
+    impl CredentialProvider for SlowFirstPoll {
+        fn lookup<'a>(&'a self, _access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+            Box::pin(poll_fn(|_cx| {
+                self.clock.advance_millis(self.first_poll_millis);
+                Poll::Pending
+            }))
+        }
+    }
+
+    /// Negative — the time spent in the provider's first poll counts against the deadline: a first
+    /// poll that uses the whole budget times out on that poll, without arming a fresh timer.
+    #[test]
+    fn the_first_poll_is_charged_to_the_deadline() {
+        let clock = Arc::new(crate::clock::ManualMonotonic::at_millis(0));
+        let guarded = GuardedCredentialProvider {
+            inner: Arc::new(SlowFirstPoll {
+                clock: Arc::clone(&clock),
+                first_poll_millis: 1_000,
+            }),
+            config: CredentialGuardConfig {
+                budget: LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO),
+                ..CredentialGuardConfig::default()
+            },
+            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+            cache: Mutex::new(NegativeCache::default()),
+            metrics: GuardMetrics::default(),
+        };
+        let mut lookup = guarded.lookup("AKID");
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(lookup.as_mut().poll(&mut cx), Poll::Ready(Err(ProviderError::Timeout))));
         assert_eq!(guarded.metrics().timeouts, 1);
     }
 
