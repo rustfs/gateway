@@ -462,6 +462,74 @@ async fn work_outcome_wins_tie_against_ready_deadline_on_subsequent_poll() {
     assert_eq!(result, Ok(123), "ready work must outrank an expired deadline on poll tie");
 }
 
+/// Pending on every poll after blocking the poller for `first_poll` on the first one: the time a
+/// slow provider spends inside its first poll.
+struct SlowFirstPoll {
+    first_poll: Duration,
+    polled: bool,
+}
+
+impl Future for SlowFirstPoll {
+    type Output = u32;
+    fn poll(mut self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if !self.polled {
+            self.polled = true;
+            std::thread::sleep(self.first_poll);
+        }
+        Poll::Pending
+    }
+}
+
+/// Negative — time spent inside the first poll counts against the timeout: a first poll that
+/// uses the whole budget fails on that poll and never arms a timer.
+#[test]
+fn n_first_poll_that_uses_the_budget_times_out_without_arming() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let armed = Rc::new(Cell::new(0_usize));
+    let armed_ref = Rc::clone(&armed);
+    let fut = std::pin::pin!(SlowFirstPoll {
+        first_poll: Duration::from_millis(20),
+        polled: false,
+    });
+    let race = std::pin::pin!(super::race_after_first_poll(fut, Duration::from_millis(10), move |_| {
+        armed_ref.set(armed_ref.get() + 1);
+        std::future::pending::<()>()
+    }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert_eq!(race.poll(&mut context), Poll::Ready(Err(())));
+    assert_eq!(armed.get(), 0, "an exhausted budget must not arm a deadline timer");
+}
+
+/// Negative — the lazily armed deadline is only what is left of the timeout after the first poll,
+/// not the full timeout again.
+#[test]
+fn n_lazy_deadline_is_armed_for_the_remaining_budget() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let timeout = Duration::from_secs(10);
+    let first_poll = Duration::from_millis(20);
+    let armed_for = Rc::new(Cell::new(None));
+    let armed_ref = Rc::clone(&armed_for);
+    let fut = std::pin::pin!(SlowFirstPoll {
+        first_poll,
+        polled: false
+    });
+    let race = std::pin::pin!(super::race_after_first_poll(fut, timeout, move |remaining| {
+        armed_ref.set(Some(remaining));
+        std::future::pending::<()>()
+    }));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(race.poll(&mut context).is_pending());
+    let remaining = armed_for.get().expect("a pending first poll arms the deadline");
+    assert!(
+        remaining <= timeout - first_poll,
+        "armed for {remaining:?} after a {first_poll:?} first poll"
+    );
+}
+
 /// Negative — synchronous `GuardedCredentialProvider::lookup` completions do not register a
 /// `futures-timer` delay or spawn the process-wide timer thread in a fresh process.
 #[test]
