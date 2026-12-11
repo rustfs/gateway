@@ -50,7 +50,9 @@
 //!   Tokio a production dependency. Cancelling every waiter removes the abandoned flight.
 
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use futures_timer::Delay;
@@ -404,12 +406,23 @@ async fn load_before_deadline(
     bucket: &BucketName,
     timeout: Duration,
 ) -> Result<Option<CorsConfiguration>, CorsSourceError> {
+    if timeout.is_zero() {
+        return Err(CorsSourceError);
+    }
     // Contain both synchronous future-construction and asynchronous poll panics so
     // `futures_util::future::Shared` never poisons concurrent waiters for the same bucket.
-    let future = std::pin::pin!(crate::panic_boundary::catch_boxed_future(|| inner.load(bucket)));
-    crate::request_deadline::race_after_first_poll(future, timeout, Delay::new)
-        .await
-        .map_or(Err(CorsSourceError), |result| result.unwrap_or(Err(CorsSourceError)))
+    let mut future = std::pin::pin!(crate::panic_boundary::catch_boxed_future(|| inner.load(bucket)));
+    let mut deadline = Box::pin(Delay::new(timeout));
+    poll_fn(move |cx| {
+        if let Poll::Ready(result) = future.as_mut().poll(cx) {
+            return Poll::Ready(result.unwrap_or(Err(CorsSourceError)));
+        }
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(CorsSourceError));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 /// FNV-1a, 64 bit. Chosen over `DefaultHasher` because the offset it produces is asserted in a
@@ -427,9 +440,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::future::{Future, poll_fn};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::Poll;
 
     /// A source that counts its reads and answers from a fixed table.
     struct Counting {

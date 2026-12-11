@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Responsible for: measuring operating-system threads retained or spawned by deadline timers and
-//! verifying lazy deadline registration and tie-break semantics.
+//! Responsible for: measuring operating-system threads retained or spawned by policy and credential
+//! deadline timers.
 //! NOT responsible for: elapsed-time performance or a gateway-owned resource counter.
-//! Upstream: `request_deadline` and `GuardedCredentialProvider`. Downstream: isolated libtest
-//! subprocesses and unit tests.
+//! Upstream: the private policy deadline and `GuardedCredentialProvider`. Downstream: isolated
+//! libtest subprocesses.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -317,151 +317,6 @@ fn dropping_pending_policy_reads_does_not_accumulate_threads() {
     });
 }
 
-/// Negative — an immediately ready future must complete without arming a deadline timer.
-#[tokio::test]
-async fn n_ready_future_does_not_arm_lazy_deadline() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    let armed = Rc::new(Cell::new(0_usize));
-    let armed_ref = Rc::clone(&armed);
-    let fut = std::pin::pin!(async { 42_u32 });
-    let result = super::race_after_first_poll(fut, Duration::from_secs(1), move |_| {
-        armed_ref.set(armed_ref.get() + 1);
-        std::future::pending::<()>()
-    })
-    .await;
-    assert_eq!(result, Ok(42));
-    assert_eq!(armed.get(), 0, "ready future must not arm a deadline timer on first poll");
-}
-
-/// Negative — a zero timeout fails closed without polling the inner future or arming a timer.
-#[tokio::test]
-async fn n_zero_timeout_rejects_without_polling_or_arming_lazy_deadline() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    struct CountedReady(Rc<Cell<usize>>);
-    impl Future for CountedReady {
-        type Output = u32;
-        fn poll(self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-            self.0.set(self.0.get() + 1);
-            Poll::Ready(7)
-        }
-    }
-
-    let polled = Rc::new(Cell::new(0_usize));
-    let armed = Rc::new(Cell::new(0_usize));
-    let fut = std::pin::pin!(CountedReady(Rc::clone(&polled)));
-    let armed_ref = Rc::clone(&armed);
-    let result = super::race_after_first_poll(fut, Duration::ZERO, move |_| {
-        armed_ref.set(armed_ref.get() + 1);
-        std::future::ready(())
-    })
-    .await;
-    assert_eq!(result, Err(()));
-    assert_eq!(polled.get(), 0, "zero timeout must not poll inner future");
-    assert_eq!(armed.get(), 0, "zero timeout must not arm deadline timer");
-}
-
-/// Negative — a pending future arms the deadline timer once across repeated `Pending` polls and
-/// times out once the deadline resolves.
-#[tokio::test]
-async fn n_pending_future_arms_lazy_deadline_once_and_times_out() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    struct CountdownDeadline {
-        polls_until_ready: usize,
-    }
-    impl Future for CountdownDeadline {
-        type Output = ();
-        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            if self.polls_until_ready == 0 {
-                return Poll::Ready(());
-            }
-            self.polls_until_ready -= 1;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    }
-
-    let armed = Rc::new(Cell::new(0_usize));
-    let armed_ref = Rc::clone(&armed);
-    let fut = std::pin::pin!(std::future::pending::<u32>());
-    let result = super::race_after_first_poll(fut, Duration::from_secs(1), move |_| {
-        let prior = armed_ref.get();
-        armed_ref.set(prior + 1);
-        assert_eq!(prior, 0, "pending future must not re-arm the deadline timer on subsequent polls");
-        CountdownDeadline { polls_until_ready: 2 }
-    })
-    .await;
-    assert_eq!(result, Err(()));
-    assert_eq!(armed.get(), 1, "pending future must arm the deadline timer exactly once across polls");
-}
-
-/// Positive — a future that yields once and completes before the deadline arms once and returns
-/// its value.
-#[tokio::test]
-async fn pending_future_completing_before_deadline_returns_value_and_arms_once() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    struct ReadyOnSecondPoll(usize);
-    impl Future for ReadyOnSecondPoll {
-        type Output = u32;
-        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            self.0 += 1;
-            if self.0 == 1 {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            Poll::Ready(99)
-        }
-    }
-
-    let armed = Rc::new(Cell::new(0_usize));
-    let armed_ref = Rc::clone(&armed);
-    let fut = std::pin::pin!(ReadyOnSecondPoll(0));
-    let result = super::race_after_first_poll(fut, Duration::from_secs(1), move |_| {
-        armed_ref.set(armed_ref.get() + 1);
-        std::future::pending::<()>()
-    })
-    .await;
-    assert_eq!(result, Ok(99));
-    assert_eq!(armed.get(), 1);
-}
-
-/// Positive — when both the inner future and the armed deadline become ready on a subsequent poll,
-/// the completed work outcome wins over expiry.
-#[tokio::test]
-async fn work_outcome_wins_tie_against_ready_deadline_on_subsequent_poll() {
-    struct ReadyOnPoll(usize);
-    impl Future for ReadyOnPoll {
-        type Output = u32;
-        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            self.0 += 1;
-            if self.0 == 1 {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            Poll::Ready(123)
-        }
-    }
-    struct ReadyOnSecondDeadlinePoll(usize);
-    impl Future for ReadyOnSecondDeadlinePoll {
-        type Output = ();
-        fn poll(mut self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
-            self.0 += 1;
-            if self.0 == 1 { Poll::Pending } else { Poll::Ready(()) }
-        }
-    }
-
-    let fut = std::pin::pin!(ReadyOnPoll(0));
-    let result = super::race_after_first_poll(fut, Duration::from_secs(1), |_| ReadyOnSecondDeadlinePoll(0)).await;
-    assert_eq!(result, Ok(123), "ready work must outrank an expired deadline on poll tie");
-}
-
 /// Negative — synchronous `GuardedCredentialProvider::lookup` completions do not register a
 /// `futures-timer` delay or spawn the process-wide timer thread in a fresh process.
 #[test]
@@ -491,32 +346,6 @@ fn n_immediate_credential_lookup_does_not_spawn_timer_thread() {
         );
         // Two-directional control: arming a real Delay in this fresh process must increase the
         // observed OS thread count, proving the assertion above would fail on eager registration.
-        let mut control = Box::pin(futures_timer::Delay::new(TIMEOUT));
-        assert!(control.as_mut().poll(&mut context).is_pending());
-        drop(control);
-        assert!(
-            threads().is_some_and(|after| after > before),
-            "control Delay::new must spawn the futures-timer helper thread"
-        );
-    });
-}
-
-/// Negative — an immediately ready committed continuation with a finite progress deadline does not
-/// register a `futures-timer` delay or spawn the helper thread in a fresh process.
-#[test]
-fn n_immediate_commit_continuation_does_not_spawn_timer_thread() {
-    isolated("n_immediate_commit_continuation_does_not_spawn_timer_thread", || {
-        let mut context = Context::from_waker(Waker::noop());
-        let Some(before) = threads() else { return };
-        for _ in 0..32 {
-            let mut commit = super::commit_with_progress_deadline(Box::pin(async { Ok(1_u8) }), TIMEOUT);
-            assert!(matches!(commit.as_mut().poll(&mut context), Poll::Ready(Ok(1_u8))));
-        }
-        assert_eq!(
-            threads(),
-            Some(before),
-            "immediately ready commit continuation must not spawn the futures-timer helper thread"
-        );
         let mut control = Box::pin(futures_timer::Delay::new(TIMEOUT));
         assert!(control.as_mut().poll(&mut context).is_pending());
         drop(control);

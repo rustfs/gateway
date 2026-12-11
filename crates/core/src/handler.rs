@@ -104,7 +104,7 @@ pub type HandlerResult<O> = Result<Resp<O>, HandlerError>;
 /// to a struct is a minor change; adding them to a bare `O::Input` parameter is a signature change
 /// in every handler that exists.
 ///
-/// The input is boxed once when authorization becomes a handler request. Generated DTOs keep
+/// The input is boxed once during input preparation before input authorization. Generated DTOs keep
 /// their public fields, `Default`, and functional-update construction, while `Req<O>` stays one
 /// pointer plus its authorization proofs even for large operations such as `PutObject`. Keeping
 /// the DTO inline here made every async handler future carry the whole request layout across each

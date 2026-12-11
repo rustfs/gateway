@@ -21,7 +21,7 @@
 //! [`super::SigV4Authenticator`].
 
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,8 +88,8 @@ struct GuardMetrics {
 
 /// Missing keys and when each stops being served, with their insertion order for eviction.
 ///
-/// Every operation is O(1) amortised under the lock, because every request's credential lookup
-/// takes it before its signature is checked, and forged keys keep the cache full
+/// Every operation is O(1) amortised under the lock, because once populated every request's
+/// credential lookup takes it before its signature is checked, and forged keys keep the cache full
 /// (rustfs/gateway#1221). An expired entry stays until its key is cached again or its turn to be
 /// evicted comes; nothing scans the cache.
 #[derive(Default)]
@@ -145,8 +145,8 @@ pub struct GuardedCredentialProvider {
     config: CredentialGuardConfig,
     clock: Arc<dyn MonotonicClock>,
     /// One-way latch flipped `true` once the first negative entry is stored in `cache`.
-    /// Avoids `cache` lock contention and monotonic clock reads before the negative cache has ever
-    /// been populated (and permanently when negative caching is disabled).
+    /// Avoids `cache` lock contention and negative-cache monotonic clock reads before the cache
+    /// has ever been populated (and permanently when negative caching is disabled).
     has_negative_entries: AtomicBool,
     cache: Mutex<NegativeCache>,
     metrics: GuardMetrics,
@@ -259,7 +259,7 @@ impl CredentialProvider for GuardedCredentialProvider {
         let started = catch_unwind(AssertUnwindSafe(|| self.inner.lookup(access_key_id)));
         Box::pin(async move {
             let result = match started {
-                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout()).await,
+                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout(), &*self.clock).await,
                 Err(_) => Err(ProviderError::Panicked),
             };
             match result {
@@ -289,14 +289,58 @@ impl Future for PanicBoundary<'_> {
     }
 }
 
+/// Runs `future` until it answers or until `timeout` has passed since this lookup was first polled.
 async fn lookup_before_deadline(
     future: BoxFuture<'_, Result<CredentialLookup, ProviderError>>,
     timeout: Duration,
+    clock: &dyn MonotonicClock,
 ) -> Result<CredentialLookup, ProviderError> {
-    let lookup = std::pin::pin!(PanicBoundary { inner: future });
-    crate::request_deadline::race_after_first_poll(lookup, timeout, Delay::new)
-        .await
-        .unwrap_or(Err(ProviderError::Timeout))
+    lookup_before_deadline_with(future, timeout, clock, Delay::new).await
+}
+
+async fn lookup_before_deadline_with<D, B>(
+    future: BoxFuture<'_, Result<CredentialLookup, ProviderError>>,
+    timeout: Duration,
+    clock: &dyn MonotonicClock,
+    mut make_delay: B,
+) -> Result<CredentialLookup, ProviderError>
+where
+    D: Future<Output = ()>,
+    B: FnMut(Duration) -> D,
+{
+    if timeout.is_zero() {
+        return Err(ProviderError::Timeout);
+    }
+    // The budget starts here, before the provider is first polled, as it did when the timer was
+    // armed eagerly.
+    let started = clock.monotonic();
+    let mut lookup = PanicBoundary { inner: future };
+    // Armed on the first `Pending` only: a lookup answered from memory (the usual case) completes on
+    // its first poll, and a `futures_timer::Delay` costs a wake of the global timer thread to
+    // register and another to cancel on drop. The time the provider spent in that first poll still
+    // counts against the budget: the timer is armed for what is left of it since `started`.
+    let mut deadline: Option<Pin<Box<D>>> = None;
+    poll_fn(move |cx| {
+        if let Poll::Ready(result) = Pin::new(&mut lookup).poll(cx) {
+            return Poll::Ready(result);
+        }
+        let deadline = match &mut deadline {
+            Some(deadline) => deadline,
+            None => {
+                let elapsed = Duration::from_millis(clock.monotonic().saturating_millis_since(started));
+                let remaining = timeout.saturating_sub(elapsed);
+                if remaining.is_zero() {
+                    return Poll::Ready(Err(ProviderError::Timeout));
+                }
+                deadline.insert(Box::pin(make_delay(remaining)))
+            }
+        };
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(ProviderError::Timeout));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -393,22 +437,144 @@ mod tests {
         assert_eq!(guarded.metrics().timeouts, 1);
     }
 
+    /// Answers `Pending` without ever waking, after its first poll moved the clock forward: the
+    /// time a provider spends inside that poll.
+    struct SlowFirstPoll {
+        clock: Arc<crate::clock::ManualMonotonic>,
+        first_poll_millis: u64,
+    }
+
+    impl CredentialProvider for SlowFirstPoll {
+        fn lookup<'a>(&'a self, _access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+            Box::pin(poll_fn(|_cx| {
+                self.clock.advance_millis(self.first_poll_millis);
+                Poll::Pending
+            }))
+        }
+    }
+
+    fn guarded_with_budget(
+        inner: Arc<dyn CredentialProvider>,
+        budget: LookupBudget,
+        negative_entries: usize,
+        clock: Arc<dyn MonotonicClock>,
+    ) -> GuardedCredentialProvider {
+        GuardedCredentialProvider {
+            inner,
+            config: CredentialGuardConfig {
+                budget,
+                negative_entries,
+            },
+            clock,
+            has_negative_entries: AtomicBool::new(false),
+            cache: Mutex::new(NegativeCache::default()),
+            metrics: GuardMetrics::default(),
+        }
+    }
+
+    /// Negative — the time spent in the provider's first poll counts against the deadline: a first
+    /// poll that uses the whole budget times out on that poll, without arming a fresh timer.
+    #[test]
+    fn the_first_poll_is_charged_to_the_deadline() {
+        let clock = Arc::new(crate::clock::ManualMonotonic::at_millis(0));
+        let budget = LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO);
+        let slow = Arc::new(SlowFirstPoll {
+            clock: Arc::clone(&clock),
+            first_poll_millis: 1_000,
+        });
+        let guarded = guarded_with_budget(slow, budget, 4096, Arc::clone(&clock) as Arc<dyn MonotonicClock>);
+        let mut lookup = guarded.lookup("AKID");
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(lookup.as_mut().poll(&mut cx), Poll::Ready(Err(ProviderError::Timeout))));
+        assert_eq!(guarded.metrics().timeouts, 1);
+    }
+
+    /// Negative/Positive — zero timeout rejects without polling or reading the clock, synchronous
+    /// completion arms no timer, and partial first-poll time is deducted from the armed timer.
+    #[tokio::test]
+    async fn n_lookup_deadline_handles_zero_timeout_ready_and_partial_first_poll_budget() {
+        use std::cell::RefCell;
+
+        struct CountPolls(Mutex<usize>);
+        impl CredentialProvider for CountPolls {
+            fn lookup<'a>(&'a self, _access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+                Box::pin(poll_fn(move |_cx| {
+                    *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+                    Poll::Ready(Ok(CredentialLookup::NotFound))
+                }))
+            }
+        }
+        let inner = Arc::new(CountPolls(Mutex::new(0)));
+        let zero_clock = CountingClock::new();
+        let zero_budget = LookupBudget::new(Duration::ZERO, Duration::from_secs(30), Duration::ZERO);
+        let zero_guard = guarded_with_budget(
+            Arc::clone(&inner) as Arc<dyn CredentialProvider>,
+            zero_budget,
+            16,
+            Arc::clone(&zero_clock) as Arc<dyn MonotonicClock>,
+        );
+        assert!(matches!(zero_guard.lookup("AKID").await, Err(ProviderError::Timeout)));
+        assert_eq!((zero_guard.metrics().timeouts, zero_clock.reads()), (1, 0));
+        assert_eq!(*inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner), 0);
+
+        let clock = CountingClock::new();
+        let armed = RefCell::new(Vec::new());
+        let creds = crate::ext::Credentials::new("AKID", b"test-material").unwrap_or_else(|e| panic!("{e}"));
+        let ready_res = lookup_before_deadline_with(
+            Box::pin(async move { Ok(CredentialLookup::Found(creds)) }),
+            Duration::from_secs(1),
+            &*clock,
+            |d| {
+                armed.borrow_mut().push(d);
+                std::future::pending::<()>()
+            },
+        )
+        .await;
+        assert!(matches!(ready_res, Ok(CredentialLookup::Found(_))) && armed.borrow().is_empty());
+        assert_eq!(clock.reads(), 1, "synchronous completion reads only the start timestamp");
+
+        let slow_clock = crate::clock::ManualMonotonic::at_millis(0);
+        let armed_remaining = RefCell::new(Vec::new());
+        let polls = AtomicUsize::new(0);
+        let partial_fut: BoxFuture<'_, Result<CredentialLookup, ProviderError>> = Box::pin(poll_fn(|cx| {
+            let p = polls.fetch_add(1, Ordering::SeqCst) + 1;
+            if p == 1 {
+                slow_clock.advance_millis(350);
+            }
+            if p < 3 {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(CredentialLookup::NotFound))
+        }));
+        let delay_polls = AtomicUsize::new(0);
+        let partial_res = lookup_before_deadline_with(partial_fut, Duration::from_secs(1), &slow_clock, |remaining| {
+            armed_remaining.borrow_mut().push(remaining);
+            poll_fn(|_cx| {
+                if delay_polls.fetch_add(1, Ordering::SeqCst) + 1 < 3 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+        })
+        .await;
+        assert!(matches!(partial_res, Ok(CredentialLookup::NotFound)));
+        assert_eq!(armed_remaining.borrow().as_slice(), &[Duration::from_millis(650)]);
+    }
+
     /// A guard over `CountingMiss` on a clock the test drives, with a fixed 30-second negative
     /// lifetime (no jitter) and room for `entries` keys.
     fn manual(entries: usize) -> (GuardedCredentialProvider, Arc<CountingMiss>, Arc<crate::clock::ManualMonotonic>) {
         let inner = Arc::new(CountingMiss(AtomicUsize::new(0)));
         let clock = Arc::new(crate::clock::ManualMonotonic::at_millis(0));
-        let guarded = GuardedCredentialProvider {
-            inner: Arc::clone(&inner) as Arc<dyn CredentialProvider>,
-            config: CredentialGuardConfig {
-                budget: LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO),
-                negative_entries: entries,
-            },
-            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
-            has_negative_entries: AtomicBool::new(false),
-            cache: Mutex::new(NegativeCache::default()),
-            metrics: GuardMetrics::default(),
-        };
+        let budget = LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO);
+        let guarded = guarded_with_budget(
+            Arc::clone(&inner) as Arc<dyn CredentialProvider>,
+            budget,
+            entries,
+            Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+        );
         (guarded, inner, clock)
     }
 
@@ -536,88 +702,11 @@ mod tests {
         }
     }
 
-    struct ImmediateFound;
-
-    impl CredentialProvider for ImmediateFound {
-        fn lookup<'a>(&'a self, access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
-            let creds = crate::ext::Credentials::new(access_key_id, b"secret-key-fixture")
-                .unwrap_or_else(|err| panic!("valid credentials fixture: {err}"));
-            Box::pin(async move { Ok(CredentialLookup::Found(creds)) })
-        }
-    }
-
-    /// Negative — an empty negative cache skips the monotonic clock and cache lock on `Found`.
+    /// Negative/Positive — measures negative-cache clock work separately from deadline accounting:
+    /// empty, disabled (`negative_entries == 0`), and zero-TTL caches perform zero cache clock
+    /// reads, while the first stored miss activates freshness clock reads until expiry.
     #[tokio::test]
-    async fn n_empty_negative_cache_skips_clock_on_found() {
-        let clock = CountingClock::new();
-        let guarded = GuardedCredentialProvider {
-            inner: Arc::new(ImmediateFound),
-            config: CredentialGuardConfig::default(),
-            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
-            has_negative_entries: AtomicBool::new(false),
-            cache: Mutex::new(NegativeCache::default()),
-            metrics: GuardMetrics::default(),
-        };
-        for _ in 0..8 {
-            assert!(matches!(guarded.lookup("AKIDVALID").await, Ok(CredentialLookup::Found(_))));
-        }
-        assert_eq!(
-            clock.reads(),
-            0,
-            "empty negative cache must not read the monotonic clock on Found lookups"
-        );
-    }
-
-    /// Negative — a disabled negative cache (`negative_entries == 0`) never reads the clock even
-    /// after `NotFound` responses.
-    #[tokio::test]
-    async fn n_disabled_negative_cache_skips_clock_even_after_miss() {
-        let inner = Arc::new(CountingMiss(AtomicUsize::new(0)));
-        let clock = CountingClock::new();
-        let guarded = GuardedCredentialProvider {
-            inner: Arc::clone(&inner) as Arc<dyn CredentialProvider>,
-            config: CredentialGuardConfig {
-                budget: LookupBudget::DEFAULT,
-                negative_entries: 0,
-            },
-            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
-            has_negative_entries: AtomicBool::new(false),
-            cache: Mutex::new(NegativeCache::default()),
-            metrics: GuardMetrics::default(),
-        };
-        miss(&guarded, "AKIDDISABLED").await;
-        miss(&guarded, "AKIDDISABLED").await;
-        assert_eq!(calls(&inner), 2);
-        assert_eq!(clock.reads(), 0, "disabled negative cache must not read the monotonic clock");
-    }
-
-    /// Negative — a zero negative-cache TTL never reads the clock or activates the latch after a
-    /// miss.
-    #[tokio::test]
-    async fn n_zero_negative_ttl_skips_clock_even_after_miss() {
-        let inner = Arc::new(CountingMiss(AtomicUsize::new(0)));
-        let clock = CountingClock::new();
-        let guarded = GuardedCredentialProvider {
-            inner: Arc::clone(&inner) as Arc<dyn CredentialProvider>,
-            config: CredentialGuardConfig {
-                budget: LookupBudget::new(Duration::from_secs(1), Duration::ZERO, Duration::ZERO),
-                negative_entries: 16,
-            },
-            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
-            has_negative_entries: AtomicBool::new(false),
-            cache: Mutex::new(NegativeCache::default()),
-            metrics: GuardMetrics::default(),
-        };
-        miss(&guarded, "AKIDZEROTTL").await;
-        miss(&guarded, "AKIDZEROTTL").await;
-        assert_eq!(calls(&inner), 2);
-        assert_eq!(clock.reads(), 0, "zero negative TTL must not read the monotonic clock");
-    }
-
-    /// Positive — after skipping the clock while empty, the first miss activates the negative
-    /// cache, serves subsequent misses from cache, and re-queries after TTL expiry.
-    #[tokio::test]
-    async fn negative_cache_activates_after_first_miss_and_expires() {
+    async fn negative_cache_clock_reads_stay_zero_when_unpopulated_or_disabled_and_activate_on_miss() {
         struct ToggleProvider(Mutex<usize>);
         impl ToggleProvider {
             fn calls(&self) -> usize {
@@ -628,8 +717,7 @@ mod tests {
             fn lookup<'a>(&'a self, access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
                 *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
                 if access_key_id == "AKIDVALID" {
-                    let creds = crate::ext::Credentials::new(access_key_id, b"secret-key-fixture")
-                        .unwrap_or_else(|err| panic!("valid credentials fixture: {err}"));
+                    let creds = crate::ext::Credentials::new(access_key_id, b"test-material").unwrap_or_else(|e| panic!("{e}"));
                     Box::pin(async move { Ok(CredentialLookup::Found(creds)) })
                 } else {
                     Box::pin(async { Ok(CredentialLookup::NotFound) })
@@ -637,31 +725,57 @@ mod tests {
             }
         }
 
+        // 1. Disabled (`negative_entries == 0`) and zero-TTL (`negative_ttl == 0`) caches:
+        // direct cache operations read the clock 0 times, and end-to-end misses add 0 cache reads
+        // beyond the 1 deadline-start clock read per backend lookup.
+        let no_jitter = LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO);
+        let zero_ttl = LookupBudget::new(Duration::from_secs(1), Duration::ZERO, Duration::ZERO);
+        for (budget, cap) in [(LookupBudget::DEFAULT, 0), (zero_ttl, 16)] {
+            let inner = Arc::new(CountingMiss(AtomicUsize::new(0)));
+            let clock = CountingClock::new();
+            let guarded = guarded_with_budget(
+                Arc::clone(&inner) as Arc<dyn CredentialProvider>,
+                budget,
+                cap,
+                Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+            );
+            assert!(!guarded.is_fresh_negative("AKIDMISS"));
+            guarded.store_negative("AKIDMISS");
+            assert!(!guarded.is_fresh_negative("AKIDMISS") && clock.reads() == 0);
+            miss(&guarded, "AKIDMISS").await;
+            miss(&guarded, "AKIDMISS").await;
+            assert_eq!((calls(&inner), clock.reads() - 2), (2, 0));
+        }
+
+        // 2. Enabled but unpopulated cache: 0 cache clock reads on `Found`, then activates on miss.
         let inner = Arc::new(ToggleProvider(Mutex::new(0)));
         let clock = CountingClock::new();
-        let guarded = GuardedCredentialProvider {
-            inner: Arc::clone(&inner) as Arc<dyn CredentialProvider>,
-            config: CredentialGuardConfig {
-                budget: LookupBudget::new(Duration::from_secs(1), Duration::from_secs(30), Duration::ZERO),
-                negative_entries: 4,
-            },
-            clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
-            has_negative_entries: AtomicBool::new(false),
-            cache: Mutex::new(NegativeCache::default()),
-            metrics: GuardMetrics::default(),
-        };
+        let guarded = guarded_with_budget(
+            Arc::clone(&inner) as Arc<dyn CredentialProvider>,
+            no_jitter,
+            4,
+            Arc::clone(&clock) as Arc<dyn MonotonicClock>,
+        );
+        assert!(!guarded.is_fresh_negative("AKIDVALID"));
+        assert_eq!(clock.reads(), 0, "unpopulated is_fresh_negative must skip monotonic clock");
+        for _ in 0..4 {
+            assert!(matches!(guarded.lookup("AKIDVALID").await, Ok(CredentialLookup::Found(_))));
+        }
+        assert_eq!(clock.reads() - 4, 0, "Found lookups before first miss must add 0 cache clock reads");
 
-        assert!(matches!(guarded.lookup("AKIDVALID").await, Ok(CredentialLookup::Found(_))));
-        assert_eq!(clock.reads(), 0, "pre-miss Found lookup must skip monotonic clock");
+        let before_miss = clock.reads();
+        miss(&guarded, "AKIDMISS").await;
+        assert_eq!((clock.reads() - before_miss) - 1, 1, "storing first miss performs 1 cache clock read");
 
+        let before_hit = clock.reads();
         miss(&guarded, "AKIDMISS").await;
-        miss(&guarded, "AKIDMISS").await;
-        assert_eq!(inner.calls(), 2, "second miss must hit negative cache");
+        assert_eq!(inner.calls(), 5, "second miss must hit negative cache without backend lookup");
         assert_eq!(guarded.metrics().negative_cache_hits, 1);
+        assert_eq!(clock.reads() - before_hit, 1, "negative-cache hit performs 1 freshness clock read");
 
         clock.inner.advance_seconds(30);
         miss(&guarded, "AKIDMISS").await;
-        assert_eq!(inner.calls(), 3, "expired miss must re-query backend");
+        assert_eq!(inner.calls(), 6, "expired miss must re-query backend");
     }
 
     /// Positive — jitter spreads keys while remaining inside the configured interval.

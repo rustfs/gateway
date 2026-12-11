@@ -61,14 +61,13 @@ const BODY: &[u8] = b"a small object body, sixty-four bytes long, for both direc
 /// Request-local deadline futures remove two from GET and four from PUT (#1012).
 /// Hot-path header lookup, SSE/customer-key fast paths, commit guard, fused erased dispatch,
 /// zero-copy `HeaderMap` reuse, inline `ByteStream`/`Body` fast paths, `Arc<str>` bucket/key
-/// names, cached `Date` stamping, stack `OnceLock<PolicySnapshot>`, and inline SigV4
-/// metadata/canonicalization remove 60 blocks from GET and 58 from PUT (`e55096c8`: 99/104 →
-/// 39/46 on main; 37/44 measured on the 0.70 pin under the 39/46 ceiling) while reclaiming
-/// ceiling headroom.
+/// names, cached `Date` stamping, stack `OnceLock<PolicySnapshot>`, deferred credential timer,
+/// and inline SigV4 metadata/canonicalization remove 62 blocks from GET and 60 from PUT on the
+/// 0.70 pin (99/104 → 37/44; 39/46 on main).
 /// The plan's 3 / 4 figures are no longer a binding acceptance criterion (decided on #1012): this
 /// ceiling is a ratchet that only moves down, and every further reduction carries its own issue.
 #[cfg(target_os = "linux")]
-const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((39, 46));
+const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((37, 44));
 /// macOS's standard library and runtime allocate a few more blocks per request, and not the same
 /// number every window. The combined repairs retain the previous block of room for runtime
 /// drift, so they refuse two new allocations per request but not reliably one; Linux is exact.
