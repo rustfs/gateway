@@ -21347,13 +21347,20 @@ expect_fail check_ci_annotation_integrity.sh \
 mut_ci_pull_request_target_added() {
     python3 - <<'PYEOF'
 import pathlib
+import re
 
 path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
-before = "on:\n  push:\n    branches: [main]\n"
-after = "on:\n  pull_request_target:\n    branches: [main]\n  push:\n    branches: [main]\n"
-if text.count(before) != 1:
-    raise SystemExit("missing the workflow trigger anchor")
+matches = list(re.finditer(r"(?m)^on:\n  push:\n    branches: (?P<branches>\[[^\n]+\])\n", text))
+if len(matches) != 1:
+    raise SystemExit("expected exactly one workflow push trigger")
+match = matches[0]
+branches = match.group("branches")
+before = match.group(0)
+after = (
+    f"on:\n  pull_request_target:\n    branches: {branches}\n"
+    f"  push:\n    branches: {branches}\n"
+)
 path.write_text(text.replace(before, after, 1))
 PYEOF
 }
