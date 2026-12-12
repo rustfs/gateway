@@ -28,7 +28,8 @@ use std::path::Path;
 use rustfs_gateway::dto::{CompleteMultipartUpload, CompleteMultipartUploadInput, CompleteMultipartUploadOutput};
 use rustfs_gateway::{ErrorCode, HandlerError, HandlerResult, RecordedUpload, Resp, resolve_upload};
 
-use super::FsBackend;
+use super::uploads::UploadChecksum;
+use super::{FsBackend, completion};
 
 /// The receipt file a completion leaves in the version directory it published.
 const COMPLETION_FILE: &str = "completion";
@@ -168,6 +169,28 @@ impl FsBackend {
                 ErrorCode::INVALID_PART,
                 "the completion names parts other than the ones this upload was completed with",
             ));
+        }
+        // A matching receipt identifies the committed bytes. Check any new claims against
+        // that same version, without repeating the write or its destination preconditions.
+        completion::validate_size(input.mpu_object_size, current.bytes.len())?;
+        let selection = current.checksum.map(|stored| UploadChecksum::from_completed(stored.value));
+        completion::validate_checksum_headers(input, selection)?;
+        if let (Some(checksum), Some(stored)) = (selection, current.checksum) {
+            checksum.validate_completed_object(input.checksum_spec, &stored.value)?;
+        }
+        for (index, part) in input.multipart_upload.parts.iter().enumerate() {
+            if let Some(claim) = UploadChecksum::completed_part(selection, part)? {
+                let actual = current
+                    .part_metadata
+                    .as_deref()
+                    .and_then(|parts| parts.get(index))
+                    .filter(|stored| i32::try_from(stored.number) == Ok(part.part_number))
+                    .and_then(|stored| stored.checksum)
+                    .ok_or_else(|| {
+                        HandlerError::new(ErrorCode::INVALID_PART, "the completed part has no matching stored checksum")
+                    })?;
+                UploadChecksum::check_part_digest(claim, actual)?;
+            }
         }
         let encryption = current.headers.encryption();
         let mut output = CompleteMultipartUploadOutput {

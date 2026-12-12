@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `If-Match` on `DeleteObject`, read and judged as legacy RustFS reads and judges it
-//! (rustfs/gateway#1191).
+//! Conditional deletion for batch ETags and legacy RustFS `DeleteObject` (rustfs/gateway#1191).
 //!
 //! Responsible for: reading the header value as legacy RustFS reads it, and the verdict against
 //! what a delete targets — an object version's tag, a delete marker, or nothing — including legacy
@@ -21,18 +20,21 @@
 //! NOT responsible for: whether the rule is on (`crate::rustfs_parity`), selecting the target or
 //! deleting it (`super`'s `delete_object_version_if`, which holds the version lock from this
 //! verdict to the delete), or the RFC 9110 conditions of reads and writes (`crate::conditions`).
-//! Upstream: the `DeleteObject` handler. Downstream: nothing.
+//! Upstream: the `DeleteObject` and `DeleteObjects` handlers. Downstream: nothing.
 
-use rustfs_gateway::{ErrorCode, HandlerError, PRECONDITION_FAILED_MESSAGE};
+use rustfs_gateway::{ETag, ErrorCode, HandlerError, PRECONDITION_FAILED_MESSAGE};
 
 use super::super::records::{RecordKind, VersionRecord};
 use super::super::{FsBackend, etag};
 use super::{VersioningState, newest_for_key};
 
-/// A delete's `If-Match` value, trimmed and never blank.
-pub(super) struct DeleteIfMatch(String);
+/// The wire profile only changes single-object deletes. Batch entries already have typed tags.
+pub(super) enum DeleteIfMatch<'a> {
+    Legacy(&'a str),
+    Batch(&'a ETag),
+}
 
-impl DeleteIfMatch {
+impl DeleteIfMatch<'_> {
     /// Refuses the delete unless `e_tag` — the stored tag of the targeted object version, `None`
     /// for a delete marker or for nothing — satisfies the condition.
     fn guard(&self, e_tag: Option<&str>) -> Result<(), HandlerError> {
@@ -43,8 +45,13 @@ impl DeleteIfMatch {
         // 9110's strong comparison, under which a quoted `*` is an ordinary entity tag and a
         // malformed value is refused rather than half read. Intended: the RFC 9110 parse and
         // strong comparison the backend's other conditions use (`crate::conditions`).
-        let wanted = self.0.trim_matches('"');
-        let holds = e_tag.is_some_and(|e_tag| wanted == "*" || e_tag.trim_matches('"') == wanted);
+        let holds = e_tag.is_some_and(|actual| match self {
+            Self::Legacy(raw) => {
+                let wanted = raw.trim_matches('"');
+                wanted == "*" || actual.trim_matches('"') == wanted
+            }
+            Self::Batch(tag) => tag.is_any() || (!tag.is_weak() && tag.opaque_tag() == actual),
+        });
         if holds {
             Ok(())
         } else {
@@ -63,9 +70,9 @@ impl FsBackend {
     /// RustFS's rule ([`FsBackend::evaluating_delete_if_match`]); otherwise the header is unread.
     /// Absent or blank is no condition, as legacy RustFS reads it
     /// (`crates/storage-api/src/object.rs:746` on rustfs/rustfs 3268c42e00).
-    pub(super) fn delete_condition(&self, value: Option<&str>) -> Option<DeleteIfMatch> {
+    pub(super) fn delete_condition<'a>(&self, value: Option<&'a str>) -> Option<DeleteIfMatch<'a>> {
         let value = value.filter(|_| self.rustfs_parity.delete_if_match)?.trim();
-        (!value.is_empty()).then(|| DeleteIfMatch(value.to_owned()))
+        (!value.is_empty()).then_some(DeleteIfMatch::Legacy(value))
     }
 
     /// The tag of the object file a key held before version records existed, or `None`.
@@ -77,11 +84,10 @@ impl FsBackend {
     }
 
     /// Judges a delete of the version named `version_id`: `record` when one is stored, else the
-    /// plain object file when the name is `null`. A name nothing answers to is not judged — the
-    /// delete removes nothing either way, as legacy RustFS's does.
+    /// plain object file when the name is `null`. Only legacy single deletes accept a missing target.
     pub(super) async fn judge_named(
         &self,
-        condition: &DeleteIfMatch,
+        condition: &DeleteIfMatch<'_>,
         bucket: &str,
         key: &str,
         version_id: &str,
@@ -89,18 +95,24 @@ impl FsBackend {
     ) -> Result<(), HandlerError> {
         match record {
             Some(record) => condition.guard(object_tag(record)),
-            None if version_id == "null" => match self.plain_object_tag(bucket, key).await? {
-                Some(e_tag) => condition.guard(Some(&e_tag)),
-                None => Ok(()),
-            },
-            None => Ok(()),
+            None => {
+                if version_id == "null"
+                    && let Some(tag) = self.plain_object_tag(bucket, key).await?
+                {
+                    return condition.guard(Some(&tag));
+                }
+                match condition {
+                    DeleteIfMatch::Batch(_) => condition.guard(None),
+                    DeleteIfMatch::Legacy(_) => Ok(()),
+                }
+            }
         }
     }
 
     /// Judges a delete of the key's current version under the delete's versioning `state`.
     pub(super) async fn judge_current(
         &self,
-        condition: &DeleteIfMatch,
+        condition: &DeleteIfMatch<'_>,
         bucket: &str,
         key: &str,
         state: VersioningState,
@@ -112,7 +124,7 @@ impl FsBackend {
         if let Some(e_tag) = self.plain_object_tag(bucket, key).await? {
             return condition.guard(Some(&e_tag));
         }
-        if matches!(state, VersioningState::Never) {
+        if matches!(state, VersioningState::Never) || matches!(condition, DeleteIfMatch::Batch(_)) {
             return condition.guard(None);
         }
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS does not judge the condition when a

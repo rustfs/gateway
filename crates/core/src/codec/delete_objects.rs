@@ -21,7 +21,7 @@
 use std::borrow::Cow;
 
 use rustfs_gateway_types::dto::{DeleteKeyEcho, DeleteObjectETag, DeleteObjectKey};
-use rustfs_gateway_types::{NamePolicy, SlashPolicy};
+use rustfs_gateway_types::{ETag, NamePolicy, SlashPolicy};
 
 use super::document::DocumentReading;
 use super::error::CodecError;
@@ -61,6 +61,11 @@ pub(crate) fn delete_object_etag(
 ) -> Result<DeleteObjectETag, CodecError> {
     if reading == DocumentReading::RustFs && is_strong_empty_text(value) {
         return Ok(DeleteObjectETag::STRONG_EMPTY);
+    }
+    // Only a bare star in a delete condition means "any existing object".
+    // https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html
+    if value == "*" {
+        return Ok(ETag::ANY.into());
     }
     etag_xml(value, member).map(Into::into)
 }

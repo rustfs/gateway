@@ -411,3 +411,43 @@ async fn source_authorization_denial_prevents_the_copy_handler_write() {
     let (_, allowed) = service(&root);
     assert_eq!(get(&allowed, "/authorization/destination").await.status(), http::StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn destination_conditions_guard_the_existing_version_independently_of_the_source() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    enable_versioning(&service, "guarded").await;
+    let source = "/guarded/source";
+    let target = "/guarded/target";
+    let src = put(&service, source, b"source", &[]).await;
+    let dst = put(&service, target, b"keep", &[]).await;
+    let src_tag = header(&src, "etag").unwrap().to_str().unwrap();
+    let dst_tag = header(&dst, "etag").unwrap().to_str().unwrap();
+    for condition in [("if-match", src_tag), ("if-none-match", "*")] {
+        let response = copy(&service, source, target, &[("x-amz-copy-source-if-match", src_tag), condition]).await;
+        let current = get(&service, target).await;
+        assert_eq!(body(&current), "keep");
+        assert_eq!(header(&current, "x-amz-version-id"), header(&dst, "x-amz-version-id"));
+        assert_eq!(response.status(), 412, "{}", body(&response));
+    }
+    let copied = copy(&service, source, target, &[("if-match", dst_tag)]).await;
+    assert_eq!(copied.status(), 200, "{}", body(&copied));
+    assert_eq!(body(&get(&service, target).await), "source");
+}
+
+#[tokio::test]
+async fn self_copy_accepts_an_encryption_change_but_refuses_the_same_setting() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "rewrite").await;
+    let key = "/rewrite/key";
+    let _ = put(&service, key, b"keep", &[("x-amz-meta-name", "original")]).await;
+    let headers = [("x-amz-server-side-encryption", "AES256")];
+    let changed = copy(&service, key, key, &headers).await;
+    assert_eq!(changed.status(), 200, "{}", body(&changed));
+    let current = get(&service, key).await;
+    assert_eq!(header(&current, "x-amz-server-side-encryption").unwrap(), "AES256");
+    assert_eq!(header(&current, "x-amz-meta-name").unwrap(), "original");
+    assert_eq!(body(&current), "keep");
+    assert_eq!(copy(&service, key, key, &headers).await.status(), 400);
+}
