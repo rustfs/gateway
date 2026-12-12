@@ -47,6 +47,36 @@ fn refused(response: &rustfs_gateway::WireResponse) {
     assert_eq!(element(response.body(), "Code").as_deref(), Some("InvalidArgument"));
 }
 
+/// An empty delimiter must not group keys or add an empty XML element (c-list-0039).
+#[tokio::test]
+async fn n_empty_delimiters_are_absent_across_listing_pages() {
+    let root = TestRoot::new();
+    let (_, running) = service(&root);
+    create_bucket(&running, "flat-pages").await;
+    let put = exchange(&running, signed(http::Method::PUT, "/flat-pages/dir/key", Bytes::from_static(b"data"))).await;
+    assert_eq!(put.status(), 200);
+    initiate(&running, "flat-pages", "dir/key").await;
+
+    let mut echoed = Vec::new();
+    for query in ["", "list-type=2&", "versions&", "uploads&"] {
+        let target = format!("/flat-pages?{query}delimiter=");
+        let flat = get(&running, &target).await;
+        assert_eq!(flat.status(), 200, "{}", text(&flat));
+        assert_eq!(element(flat.body(), "Key").as_deref(), Some("dir/key"));
+        assert_eq!(count(&flat, "CommonPrefixes"), 0);
+        if text(&flat).contains("<Delimiter") {
+            echoed.push(target.clone());
+        }
+
+        let grouped = get(&running, &format!("{target}%2F")).await;
+        assert_eq!(grouped.status(), 200, "{}", text(&grouped));
+        assert_eq!(element(grouped.body(), "Delimiter").as_deref(), Some("/"));
+        assert_eq!(count(&grouped, "CommonPrefixes"), 1);
+        assert_eq!(count(&grouped, "Key"), 0);
+    }
+    assert!(echoed.is_empty(), "echoed empty delimiters: {echoed:?}");
+}
+
 /// Positive: the documented upper upload boundary produces a resumable, complete second page.
 #[tokio::test]
 async fn upload_pages_at_one_and_one_thousand_resume_without_skipping() {

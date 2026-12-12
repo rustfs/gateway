@@ -37,7 +37,7 @@ use rustfs_gateway::dto::{DeleteMarkerEntry, ListObjectVersions, ListObjectVersi
 use rustfs_gateway::{ErrorCode, Handler, HandlerError, HandlerResult, ObjectKey, Req, Resp, Timestamp};
 
 use super::checksums::{ListingChecksum, StoredChecksum};
-use super::listing::rolled_up_prefix;
+use super::listing::{listing_delimiter, rolled_up_prefix};
 use super::records::{RecordKind, VersionRecord};
 use super::{FsBackend, storage_error};
 
@@ -106,7 +106,8 @@ impl Handler<ListObjectVersions> for FsBackend {
         for record in &records {
             latest.entry(record.key.as_str()).or_insert(record.sequence);
         }
-        let entries = entries(&records, prefix, input.delimiter.as_deref());
+        let delimiter = listing_delimiter(input.delimiter.clone());
+        let entries = entries(&records, prefix, delimiter.as_deref());
         let start = match input.key_marker.as_deref() {
             None => 0,
             Some(key) if input.version_id_marker.is_none() => entries.partition_point(|entry| entry.name() <= key),
@@ -183,7 +184,7 @@ impl Handler<ListObjectVersions> for FsBackend {
         Ok(Resp::new(ListObjectVersionsOutput {
             name: input.bucket.clone(),
             prefix: prefix.to_owned(),
-            delimiter: input.delimiter.clone(),
+            delimiter,
             encoding_type: input.encoding_type.clone(),
             key_marker: input.key_marker.clone().unwrap_or_default(),
             version_id_marker: input.version_id_marker.clone().unwrap_or_default(),
