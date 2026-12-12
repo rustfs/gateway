@@ -231,10 +231,10 @@ pub(crate) fn erase<O: OperationCodec>() -> ErasedCodec {
     });
     let encode: ErasedEncode = Arc::new(|response: ErasedResponse, request: &MetaView<'_>| {
         let response = response.downcast::<Resp<O>>().map_err(|_| RESPONSE_MISMATCH)?;
-        let (answer, status, extra_headers) = response.into_parts();
+        let (answer, status, extra_headers, positions) = response.into_encoding_parts();
         match answer {
             crate::handler::Answer::Settled(output) => {
-                let mut encoded = O::encode(output, request, status)?;
+                let mut encoded = O::encode_with_order(output, request, status, positions.as_deref())?;
                 encoded.append_extra_headers(extra_headers)?;
                 Ok(encoded)
             }

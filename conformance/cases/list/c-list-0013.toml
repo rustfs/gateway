@@ -67,3 +67,4 @@ contains_utf8 = ["<DeleteMarker>", "<IsLatest>true</IsLatest>", "<IsLatest>false
 root = "ListVersionsResult"
 xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"
 empty_elements = "paired"
+element_order = ["Version", "Version", "Version", "DeleteMarker", "Version"]

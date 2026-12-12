@@ -248,7 +248,28 @@ pub fn new_document(out: &mut String, indent: &str) {
 ///
 /// As [`rustfs_order`].
 pub fn order_root(out: &mut String, ir: &OperationIr, members: &[&Field]) -> Result<(), String> {
-    if root_order(ir, members)?.is_some() {
+    if let Some(names) = root_order(ir, members)? {
+        if interleaves_versions(ir) {
+            // Unranked children sort last, stably. Give both entry kinds the same
+            // rank on mixed pages so the legacy layout cannot regroup them.
+            let other: Vec<_> = names
+                .iter()
+                .filter(|name| !matches!(name.as_str(), "Version" | "DeleteMarker"))
+                .collect();
+            let _ = writeln!(
+                out,
+                "        if positions.is_some() && !output.versions.is_empty() && !output.delete_markers.is_empty() {{"
+            );
+            let _ = writeln!(out, "            writer.order_children(&[");
+            for name in other {
+                let _ = writeln!(out, "                {name:?},");
+            }
+            let _ = writeln!(out, "            ]);");
+            let _ = writeln!(out, "        }} else {{");
+            let _ = writeln!(out, "            writer.order_children({RUSTFS_ORDER}::{RESPONSE_ORDER});");
+            let _ = writeln!(out, "        }}");
+            return Ok(());
+        }
         let _ = writeln!(out, "        writer.order_children({RUSTFS_ORDER}::{RESPONSE_ORDER});");
     }
     Ok(())
@@ -288,4 +309,72 @@ fn open_without_namespace(out: &mut String, root: &str, indent: &str) {
     let _ = writeln!(out, "{indent}    Some(rustfs_gateway_xml::S3_XMLNS)");
     let _ = writeln!(out, "{indent}}};");
     let _ = writeln!(out, "{indent}writer.open(\"{root}\", xmlns);");
+}
+
+pub(super) fn write_members(
+    out: &mut String,
+    ir: &OperationIr,
+    members: &[&Field],
+    plan: &super::url::Plan,
+    omit_plan: &super::omit::Plan,
+) -> Result<(), String> {
+    for name in ordered_members(ir, members) {
+        let Some(field) = members.iter().find(|f| f.name == name) else {
+            continue;
+        };
+        if interleaves_versions(ir) {
+            match name.as_str() {
+                "Versions" => {
+                    version_entries(out, plan, omit_plan);
+                    continue;
+                }
+                "DeleteMarkers" => continue,
+                _ => {}
+            }
+        }
+        out.push_str(&super::body_member(
+            ir,
+            plan,
+            omit_plan,
+            field,
+            &format!("output.{}", naming::field_name(&field.name)),
+            8,
+        )?);
+    }
+    Ok(())
+}
+
+pub(crate) fn interleaves_versions(ir: &OperationIr) -> bool {
+    ir.quirks.iter().any(|quirk| quirk.id == "q-interleave-0069")
+}
+
+fn version_entries(out: &mut String, plan: &super::url::Plan, omit: &super::omit::Plan) {
+    let version = super::shape_writer_argument(plan, omit, "ObjectVersion");
+    let marker = super::shape_writer_argument(plan, omit, "DeleteMarkerEntry");
+    let _ = writeln!(
+        out,
+        r#"        let mut versions = output.versions.iter();
+        let mut markers = output.delete_markers.iter();
+        let mut indices = positions.unwrap_or_default().iter().copied().peekable();
+        let invalid = || CodecError::internal("invalid delete marker positions");
+        for index in 0..versions.len() + markers.len() {{
+            let is_marker = match positions {{
+                Some(_) => indices.next_if_eq(&index).is_some(),
+                None => versions.len() == 0,
+            }};
+            if is_marker {{
+                let item = markers.next().ok_or_else(invalid)?;
+                writer.open("DeleteMarker", None);
+                write_delete_marker_entry(&mut writer, item{marker})?;
+            }} else {{
+                let item = versions.next().ok_or_else(invalid)?;
+                writer.open("Version", None);
+                write_object_version(&mut writer, item{version})?;
+            }}
+            writer.close();
+        }}
+        if indices.next().is_some() {{
+            return Err(invalid());
+        }}"#
+    );
 }

@@ -130,4 +130,16 @@ pub trait OperationCodec: Operation {
     /// [`CodecError::internal`] when the output holds a value with no wire form. Nothing a caller
     /// sends can reach this path.
     fn encode(output: Self::Output, request: &MetaView<'_>, status: u16) -> Result<EncodedResponse, CodecError>;
+
+    /// Encodes a handler response with its optional mixed-list order. Only operations with
+    /// interleaved XML children need to override the ordinary encoder.
+    #[doc(hidden)]
+    fn encode_with_order(
+        output: Self::Output,
+        request: &MetaView<'_>,
+        status: u16,
+        _positions: Option<&[usize]>,
+    ) -> Result<EncodedResponse, CodecError> {
+        Self::encode(output, request, status)
+    }
 }

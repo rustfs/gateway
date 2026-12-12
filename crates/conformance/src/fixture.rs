@@ -4787,6 +4787,7 @@ impl Stub {
 
         let mut versions = Vec::new();
         let mut delete_markers = Vec::new();
+        let mut positions = Vec::new();
         let mut common_prefixes = Vec::new();
         for entry in &entries {
             match entry {
@@ -4803,13 +4804,16 @@ impl Stub {
                         owner: Some(owner()),
                         ..dto::ObjectVersion::default()
                     }),
-                    None => delete_markers.push(dto::DeleteMarkerEntry {
-                        key: object_key(held.key)?,
-                        version_id: held.version.version_id.clone().into(),
-                        is_latest: held.is_latest,
-                        last_modified: Timestamp::from_secs(held.version.last_modified),
-                        owner: Some(owner()),
-                    }),
+                    None => {
+                        positions.push(versions.len() + delete_markers.len());
+                        delete_markers.push(dto::DeleteMarkerEntry {
+                            key: object_key(held.key)?,
+                            version_id: held.version.version_id.clone().into(),
+                            is_latest: held.is_latest,
+                            last_modified: Timestamp::from_secs(held.version.last_modified),
+                            owner: Some(owner()),
+                        });
+                    }
                 },
             }
         }
@@ -4829,7 +4833,8 @@ impl Stub {
             delete_markers,
             common_prefixes,
             ..dto::ListObjectVersionsOutput::default()
-        }))
+        })
+        .with_delete_marker_positions(positions))
     }
 }
 
