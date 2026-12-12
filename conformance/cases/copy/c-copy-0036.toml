@@ -26,8 +26,13 @@ kind = "rfc"
 
 [[case.evidence]]
 url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html"
-summary = "The documented part copy: the response root it uses and the byte span its range header names."
+summary = "An UploadPartCopy range specifies both byte offsets, including the last byte."
 kind = "aws-doc"
+
+[[case.evidence]]
+url = "https://github.com/rustfs/rustfs/pull/10186"
+summary = "Live S3 tests found that open ranges and end overruns return InvalidArgument, while a start past the object length returns InvalidRequest."
+kind = "observed"
 
 [clock]
 fixed = "2026-01-02T03:04:05Z"
@@ -46,23 +51,50 @@ bucket = "conf-copy"
 key = "dst/0036"
 capture_upload_id_as = "upload"
 
-[request]
+[[exchanges]]
+name = "start-past-source"
+
+[exchanges.request]
 method = "PUT"
 target = "/conf-copy/dst/0036?partNumber=1&uploadId=${capture.upload}"
 headers = { "x-amz-copy-source" = "/conf-copy/src/ten", "x-amz-copy-source-range" = "bytes=100-200" }
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
-[expect]
+[exchanges.expect]
 kind = "response"
 status = 400
 connection_after = "open"
 headers_absent = ["etag", "x-amz-version-id", "x-amz-copy-source-version-id"]
 
-[expect.error]
+[exchanges.expect.error]
+code = "InvalidRequest"
+request_id_present = true
+
+[exchanges.expect.body]
+redact = ["RequestId", "HostId"]
+contains_utf8 = ["<Code>InvalidRequest</Code>"]
+not_contains_utf8 = ["<CopyPartResult"]
+
+[[exchanges]]
+name = "end-overruns-source"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-copy/dst/0036?partNumber=1&uploadId=${capture.upload}"
+headers = { "x-amz-copy-source" = "/conf-copy/src/ten", "x-amz-copy-source-range" = "bytes=0-10" }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 400
+connection_after = "open"
+headers_absent = ["etag", "x-amz-version-id", "x-amz-copy-source-version-id"]
+
+[exchanges.expect.error]
 code = "InvalidArgument"
 request_id_present = true
 
-[expect.body]
+[exchanges.expect.body]
 redact = ["RequestId", "HostId"]
 contains_utf8 = ["<Code>InvalidArgument</Code>"]
 not_contains_utf8 = ["<CopyPartResult"]

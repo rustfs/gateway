@@ -15,7 +15,7 @@
 //! The `copy/` family as a closed ledger, executed rather than merely loaded.
 //!
 //! Responsible for: pinning the copy family as a *closed* set — forty-four identifiers with no
-//! gap and no duplicate, twenty-five negative against nineteen positive, every one of them carrying a
+//! gap and no duplicate, twenty-six negative against eighteen positive, every one of them carrying a
 //! verdict in the checked-in baseline — and for proving the family really runs against the
 //! in-process target, that all forty-four are green, and that the last one to become so did not
 //! buy its verdict by moving the boundary the family's other cases stand on.
@@ -69,8 +69,8 @@ fn reference_run(filter: &str) -> rustfs_gateway_conformance::report::Report {
 const FAMILY_SIZE: usize = 44;
 
 /// The polarity split, in the order `AGENTS.md` states the rule: negatives outnumber positives.
-const NEGATIVE: usize = 25;
-const POSITIVE: usize = 19;
+const NEGATIVE: usize = 26;
+const POSITIVE: usize = 18;
 
 /// How many of the family are green. All of them.
 const GREEN: usize = FAMILY_SIZE;
@@ -168,7 +168,7 @@ fn the_copy_family_is_a_closed_ledger_of_forty_four_identifiers() {
 /// The corpus-wide check in `tests/corpus.rs` compares two totals over six hundred cases, so a
 /// family that flipped every one of its own cases to positive would still leave it green.
 #[test]
-fn the_copy_family_keeps_twenty_five_negative_against_nineteen_positive() {
+fn the_copy_family_keeps_twenty_six_negative_against_eighteen_positive() {
     let corpus = corpus();
     let cases = family(&corpus);
 

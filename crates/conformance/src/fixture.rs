@@ -2587,8 +2587,8 @@ fn read_copy_source(fixture: &Fixture, source: &CopySource) -> Result<(StoredObj
 ///
 /// # Errors
 ///
-/// Whatever the contract refuses: a multi-range value, a value the byte-range grammar does not
-/// admit, and any span the source cannot satisfy in full — all of them `InvalidArgument`.
+/// Propagates the shared resolver's distinction between invalid syntax, an end overrun and
+/// a starting offset beyond the source length.
 fn resolve_copy_span(header: Option<&str>, source_len: usize) -> Result<Option<CopyRange>, HandlerError> {
     resolve_copy_range(header, source_len as u64).map_err(refused_copy_source)
 }
@@ -6026,28 +6026,24 @@ mod tests {
         }
     }
 
-    /// A span carries `end - start + 1` bytes, and the two implicit-endpoint forms mean what they
-    /// mean for a read.
+    /// A closed span carries `end - start + 1` bytes.
     #[test]
     fn a_copied_span_is_end_minus_start_plus_one() {
         assert_eq!(resolve_copy_span(Some("bytes=0-9"), 10).expect("resolves").map(|s| s.len()), Some(10));
-        assert_eq!(resolve_copy_span(Some("bytes=-5"), 10).expect("resolves").map(|s| s.len()), Some(5));
-        assert_eq!(resolve_copy_span(Some("bytes=3-"), 10).expect("resolves").map(|s| s.len()), Some(7));
+        assert_eq!(resolve_copy_span(Some("bytes=5-9"), 10).expect("resolves").map(|s| s.len()), Some(5));
+        assert_eq!(resolve_copy_span(Some("bytes=3-9"), 10).expect("resolves").map(|s| s.len()), Some(7));
         // No header copies the whole source, and a zero-byte source is not an arithmetic edge.
         assert_eq!(resolve_copy_span(None, 0).expect("resolves"), None);
     }
 
-    /// Negative — the rule a copy range keeps and a read range does not, now asserted through the
-    /// exported contract rather than beside it.
-    ///
-    /// Every one of these is `InvalidArgument`: the header names a length the client committed the
-    /// part to, so a span the source cannot satisfy is a bad argument and not a window that could
-    /// not be served. The overlong end is the one this backend used to clamp — a part ninety-one
-    /// bytes short with a `200` attached, which is the failure `c-copy-0036` exists for.
+    /// Keep both S3 refusal codes through the fixture's conversion to a handler error.
     #[test]
     fn a_span_the_source_cannot_satisfy_in_full_is_refused_rather_than_trimmed() {
+        let past = resolve_copy_span(Some("bytes=100-200"), 10).expect_err("start beyond the source");
+        assert_eq!(past.code(), &ErrorCode::INVALID_REQUEST);
         for (header, source_len) in [
-            ("bytes=100-200", 10),
+            ("bytes=-5", 10),
+            ("bytes=3-", 10),
             ("bytes=0-100", 10),
             ("bytes=-100", 10),
             ("bytes=0-1,5-6", 10),

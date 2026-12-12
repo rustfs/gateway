@@ -1,14 +1,14 @@
 # c-copy-0014 — the suffix and open-ended range forms
 #
-# Schema dimensions exercised: two exchanges over one upload, each using a different range spelling
+# Schema dimensions exercised: two rejected ranges and their closed counterparts on one upload
 
 [case]
 id = "c-copy-0014"
 schema_version = 1
-title = "A copy-source range accepts the suffix and open-ended forms with the same meaning a read gives them"
+title = "Part copies require both byte offsets and leave no part behind on refusal"
 rationale = """
-A copy range is parsed by the same grammar as a read range, and the two forms with an implicit endpoint are where a second, copy-specific parser diverges first: a suffix range counts backwards from the end and an open-ended one runs to it, and getting either wrong copies a span the client never asked for without any error to show for it. Both are asserted through the stored part sizes, so a parser that accepts the spelling and resolves it wrongly still fails."""
-polarity = "positive"
+The suffix and open-ended forms work on a read. A part copy must reject them. Copy the same spans with explicit endpoints on different part numbers and check that only the two closed spans were stored."""
+polarity = "negative"
 operation = "UploadPartCopy"
 tags = ["range", "multipart", "wire-bytes"]
 timeout_ms = 10000
@@ -26,8 +26,13 @@ kind = "rfc"
 
 [[case.evidence]]
 url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html"
-summary = "The documented part copy: the response root it uses and the byte span its range header names."
+summary = "An UploadPartCopy range specifies both byte offsets, including the last byte."
 kind = "aws-doc"
+
+[[case.evidence]]
+url = "https://github.com/rustfs/rustfs/pull/10186"
+summary = "Live S3 tests found that open ranges and end overruns return InvalidArgument, while a start past the object length returns InvalidRequest."
+kind = "observed"
 
 [clock]
 fixed = "2026-01-02T03:04:05Z"
@@ -60,11 +65,14 @@ sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential
 
 [exchanges.expect]
 kind = "response"
-status = 200
+status = 400
 connection_after = "open"
 
+[exchanges.expect.error]
+code = "InvalidArgument"
+
 [exchanges.expect.body]
-contains_utf8 = ["<CopyPartResult"]
+not_contains_utf8 = ["<CopyPartResult"]
 
 [[exchanges]]
 name = "from-byte-three-to-the-end"
@@ -73,6 +81,43 @@ name = "from-byte-three-to-the-end"
 method = "PUT"
 target = "/conf-copy/dst/0014?partNumber=2&uploadId=${capture.upload}"
 headers = { "x-amz-copy-source" = "/conf-copy/src/ten", "x-amz-copy-source-range" = "bytes=3-" }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[exchanges.expect.error]
+code = "InvalidArgument"
+
+[exchanges.expect.body]
+not_contains_utf8 = ["<CopyPartResult"]
+
+[[exchanges]]
+name = "closed-last-five"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-copy/dst/0014?partNumber=3&uploadId=${capture.upload}"
+headers = { "x-amz-copy-source" = "/conf-copy/src/ten", "x-amz-copy-source-range" = "bytes=5-9" }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+contains_utf8 = ["<CopyPartResult"]
+
+[[exchanges]]
+name = "closed-from-three"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-copy/dst/0014?partNumber=4&uploadId=${capture.upload}"
+headers = { "x-amz-copy-source" = "/conf-copy/src/ten", "x-amz-copy-source-range" = "bytes=3-9" }
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
 [exchanges.expect]
@@ -97,4 +142,5 @@ status = 200
 connection_after = "open"
 
 [exchanges.expect.body]
-contains_utf8 = ["<Size>5</Size>", "<Size>7</Size>"]
+contains_utf8 = ["<PartNumber>3</PartNumber>", "<Size>5</Size>", "<PartNumber>4</PartNumber>", "<Size>7</Size>"]
+not_contains_utf8 = ["<PartNumber>1</PartNumber>", "<PartNumber>2</PartNumber>"]
