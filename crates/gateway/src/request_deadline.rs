@@ -74,7 +74,8 @@ pub(crate) fn response_kind_of(method: &http::Method) -> ResponseKind {
 
 /// Settles the handler's answer after it drops an unverified body. An unread body may
 /// linger as in rustfs/gateway#794. A partially read body always closes the connection
-/// and only an explicit refusal can stand. An unverified body cannot produce success.
+/// and preserves the same retryable storage refusal as a short read, or a handler's
+/// explicit refusal. An unverified body cannot produce success.
 pub(crate) fn dropped_body_answer<X>(
     answer: Result<X, HandlerError>,
     response: ResponseKind,
@@ -82,7 +83,11 @@ pub(crate) fn dropped_body_answer<X>(
     partially_read: bool,
 ) -> S3Error {
     match answer {
-        Err(refusal) if !partially_read || refusal.preserves_partial_body_refusal() => {
+        Err(refusal)
+            if !partially_read
+                || refusal.preserves_partial_body_refusal()
+                || refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE =>
+        {
             let connection = if partially_read {
                 ConnectionIntent::Close
             } else {
@@ -427,6 +432,22 @@ mod tests {
     use super::*;
     use rustfs_gateway_core::HandlerError;
     use rustfs_gateway_types::ErrorCode;
+
+    #[test]
+    fn a_dropped_partial_body_only_preserves_quorum_or_explicit_refusals() {
+        for (answer, expected) in [
+            (Ok(()), ErrorCode::INCOMPLETE_BODY),
+            (Err(HandlerError::internal_error("ordinary refusal")), ErrorCode::INCOMPLETE_BODY),
+            (
+                Err(HandlerError::new(ErrorCode::SERVICE_UNAVAILABLE, "write quorum unavailable")),
+                ErrorCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let error = dropped_body_answer(answer, ResponseKind::Other, None, true);
+            assert_eq!(error.code(), Some(&expected));
+            assert_eq!(error.connection_intent(), ConnectionIntent::Close);
+        }
+    }
     use std::sync::{Arc, Mutex};
 
     fn bound<T: 'static>(
