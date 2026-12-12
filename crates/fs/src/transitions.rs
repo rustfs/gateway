@@ -160,7 +160,7 @@ pub(super) fn persisted_storage_class(value: String) -> Option<StorageClass> {
     .then(|| StorageClass::custom(value.to_owned()))
 }
 
-/// The storage class a `PutObject` or `CopyObject` names, as this backend will record it.
+/// The storage class a `PutObject`, `CopyObject` or `CreateMultipartUpload` names, as this backend will record it.
 ///
 /// Only the classes a record may carry are accepted, so a class this backend could store but never
 /// read back is refused before any byte is written rather than corrupting the version it names.

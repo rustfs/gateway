@@ -57,6 +57,32 @@ const BUCKET_CURSOR: CursorSpec = CursorSpec::opaque("continuation-token");
 const MAX_BUCKETS_PER_PAGE: i32 = 10_000;
 
 fn bucket_cursor(prefix: &str, bucket: &str) -> String {
+    format!("2.{}.{}", legacy_bucket_cursor(prefix, bucket), hex::encode(bucket))
+}
+
+// Older tokens carry only the digest and need a live boundary bucket.
+fn bucket_start(names: &[String], prefix: &str, token: &str) -> Result<usize, HandlerError> {
+    let token = BUCKET_CURSOR.accept(token).map_err(|_| bucket_cursor_error())?;
+    if let Some(payload) = token.strip_prefix("2.") {
+        let (_, encoded) = payload.split_once('.').ok_or_else(bucket_cursor_error)?;
+        let bytes = hex::decode(encoded).map_err(|_| bucket_cursor_error())?;
+        let marker = std::str::from_utf8(&bytes).map_err(|_| bucket_cursor_error())?;
+        if marker.is_empty() || !marker.starts_with(prefix) || bucket_cursor(prefix, marker) != token {
+            return Err(bucket_cursor_error());
+        }
+        return Ok(names.partition_point(|name| name.as_str() <= marker));
+    }
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(bucket_cursor_error());
+    }
+    names
+        .iter()
+        .position(|name| legacy_bucket_cursor(prefix, name) == token)
+        .map(|index| index + 1)
+        .ok_or_else(bucket_cursor_error)
+}
+
+fn legacy_bucket_cursor(prefix: &str, bucket: &str) -> String {
     hex::encode(Sha256::digest(format!("fs-list-buckets\0{prefix}\0{bucket}").as_bytes()))
 }
 
@@ -119,14 +145,7 @@ impl Handler<ListBuckets> for FsBackend {
         names.retain(|name| name.starts_with(prefix.as_str()));
         let start = match input.continuation_token.as_ref() {
             None => 0,
-            Some(token) => {
-                let accepted = BUCKET_CURSOR.accept(token.as_str()).map_err(|_| bucket_cursor_error())?;
-                names
-                    .iter()
-                    .position(|name| bucket_cursor(&prefix, name) == accepted)
-                    .map(|index| index + 1)
-                    .ok_or_else(bucket_cursor_error)?
-            }
+            Some(token) => bucket_start(&names, &prefix, token.as_str())?,
         };
         let available = names.len().saturating_sub(start);
         let page_len = available.min(page_size);

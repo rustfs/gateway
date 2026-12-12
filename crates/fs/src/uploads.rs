@@ -245,6 +245,10 @@ impl UploadChecksum {
         Ok(Self { algorithm, kind })
     }
 
+    pub(super) fn dto_algorithm(self) -> dto::ChecksumAlgorithm {
+        dto::ChecksumAlgorithm::custom(self.algorithm.wire_name())
+    }
+
     pub(super) fn dto_type(self) -> dto::ChecksumType {
         match self.kind {
             ChecksumType::Composite => dto::ChecksumType::COMPOSITE,
@@ -433,11 +437,22 @@ pub(super) struct UploadRecord {
     pub(super) upload_id: Option<String>,
     pub(super) initiated: Option<i64>,
     pub(super) checksum: Option<UploadChecksum>,
-    /// The user metadata and representation headers the initiating `CreateMultipartUpload` carried.
+    /// The storage class, metadata and representation headers the initiating `CreateMultipartUpload` carried.
     ///
-    /// Boxed because upload listing holds records beside bare common prefixes in one enum, and the
-    /// attributes are read only once, at completion.
+    /// Boxed because upload listing holds records beside bare common prefixes in one enum.
     pub(super) attributes: Box<ObjectAttributes>,
+}
+
+impl UploadRecord {
+    pub(super) fn part_checksum(&self, bytes: &[u8]) -> Result<Option<super::checksums::StoredChecksum>, HandlerError> {
+        self.checksum
+            .map(|selection| checksum_of(selection.algorithm, bytes).map(super::checksums::StoredChecksum::plain))
+            .transpose()
+    }
+
+    pub(super) fn storage_class(&self) -> dto::StorageClass {
+        self.attributes.storage_class.clone().unwrap_or(dto::StorageClass::STANDARD)
+    }
 }
 
 impl RecordedUpload for UploadRecord {
@@ -620,7 +635,14 @@ impl FsBackend {
             (Some(algorithm), Some(kind)) => Some(UploadChecksum::decode(algorithm, kind)?),
             _ => return Err(storage_error()),
         };
-        let attributes = decode_trailing_sections(&mut lines)?;
+        let class = lines.clone().next().and_then(|line| line.strip_prefix("storage-class/1 "));
+        if class.is_some() {
+            lines.next();
+        }
+        let mut attributes = decode_trailing_sections(&mut lines)?;
+        attributes.storage_class = class
+            .map(|value| super::transitions::persisted_storage_class(value.to_owned()).ok_or_else(storage_error))
+            .transpose()?;
         if attributes.checksum.is_some() || attributes.part_lengths.is_some() {
             return Err(storage_error());
         }
@@ -663,8 +685,13 @@ impl FsBackend {
         std::fs::create_dir(temporary.join(PARTS_DIR)).map_err(|_| storage_error())?;
         let (algorithm, kind) =
             checksum.map_or(("-", "-"), |checksum| (checksum.algorithm.wire_name(), checksum.kind.wire_name()));
+        let class = attributes
+            .storage_class
+            .as_ref()
+            .filter(|class| class.as_str() != "STANDARD")
+            .map_or_else(String::new, |class| format!("storage-class/1 {}\n", class.as_str()));
         let record = format!(
-            "{}\n{}\n{}\n{}\n{algorithm}\n{kind}\n{}{}",
+            "{}\n{}\n{}\n{}\n{algorithm}\n{kind}\n{class}{}{}",
             hex::encode(bucket.as_str()),
             hex::encode(key.as_str()),
             hex::encode(&upload_id),
@@ -755,32 +782,6 @@ fn invalid_checksum(message: &'static str) -> HandlerError {
 
 fn invalid_part_checksum(message: &'static str) -> HandlerError {
     HandlerError::new(ErrorCode::INVALID_PART, message)
-}
-
-/// Writes a completed upload's checksum into the one CompleteMultipartUpload member its algorithm
-/// names.
-///
-/// An algorithm this table does not know is a storage error rather than a silently omitted
-/// checksum: the record claimed one, and a response without it would tell the client none exists.
-pub(super) fn render_completed_checksum(
-    output: &mut dto::CompleteMultipartUploadOutput,
-    checksum: ChecksumSpec,
-) -> Result<(), HandlerError> {
-    let slot = match checksum.algorithm() {
-        ChecksumAlgorithm::Crc32 => &mut output.checksum_crc32,
-        ChecksumAlgorithm::Crc32c => &mut output.checksum_crc32c,
-        ChecksumAlgorithm::Crc64Nvme => &mut output.checksum_crc64nvme,
-        ChecksumAlgorithm::Sha1 => &mut output.checksum_sha1,
-        ChecksumAlgorithm::Sha256 => &mut output.checksum_sha256,
-        ChecksumAlgorithm::Sha512 => &mut output.checksum_sha512,
-        ChecksumAlgorithm::Md5 => &mut output.checksum_md5,
-        ChecksumAlgorithm::XxHash64 => &mut output.checksum_xxhash64,
-        ChecksumAlgorithm::XxHash3 => &mut output.checksum_xxhash3,
-        ChecksumAlgorithm::XxHash128 => &mut output.checksum_xxhash128,
-        _ => return Err(storage_error()),
-    };
-    *slot = Some(checksum.render_base64().to_owned());
-    Ok(())
 }
 
 #[cfg(test)]

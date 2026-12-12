@@ -92,8 +92,8 @@ const TYPED_CHECKSUM_SECTION: &str = "checksum/2";
 
 /// Everything a write stores beside an object version's bytes.
 ///
-/// A multipart upload record persists only `metadata` and `headers`; its tags are a `tags` file
-/// beside the record (rustfs/gateway#1000), and its storage class is not carried to completion yet.
+/// Multipart initiation persists the storage class, metadata, headers and lock settings.
+/// Tags live in a separate file beside the upload record (rustfs/gateway#1000).
 #[derive(Clone, Debug, Default)]
 pub(super) struct ObjectAttributes {
     /// The `x-amz-meta-*` map, keyed by the lowercase suffix.

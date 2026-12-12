@@ -329,3 +329,29 @@ async fn if_range_date_must_match_last_modified_exactly() {
         assert_eq!(text(&response, "content-range"), (status == 206).then_some("bytes 1-2/5"));
     }
 }
+
+#[tokio::test]
+async fn n_write_offset_cannot_turn_an_append_into_an_overwrite() {
+    let root = TestRoot::new();
+    let (service, _, _) = stored(&root, "offset").await;
+    let target = "/offset/object.txt";
+    for offset in ["0", "3", "5", "100"] {
+        let response = send(&service, http::Method::PUT, target, NEW, &[("x-amz-write-offset-bytes", offset)]).await;
+        let current = send(&service, http::Method::GET, target, b"", &[]).await;
+        assert_eq!(current.body().as_ref(), OLD, "offset {offset}");
+        assert_eq!((response.status().as_u16(), code(&response).as_str()), (501, "NotImplemented"));
+    }
+    assert_eq!(send(&service, http::Method::PUT, target, NEW, &[]).await.status(), 200);
+    assert_eq!(send(&service, http::Method::GET, target, b"", &[]).await.body().as_ref(), NEW);
+}
+
+#[tokio::test]
+async fn n_write_offset_cannot_create_a_missing_object() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "no-append").await;
+    let path = "/no-append/new";
+    let refused = send(&service, http::Method::PUT, path, NEW, &[("x-amz-write-offset-bytes", "0")]).await;
+    assert_eq!(code(&refused), "NotImplemented");
+    assert_eq!(send(&service, http::Method::GET, path, b"", &[]).await.status(), 404);
+}

@@ -97,7 +97,9 @@ async fn a_whole_source_copies_into_a_part() {
     assert_eq!(put(&service, "/src/obj", b"0123456789").await.status(), 200);
 
     let upload_id = initiate(&service, "dst", "copy").await;
-    let e_tag = copied_etag(&part_copy(&service, "/dst/copy", &upload_id, 1, "/src/obj", &[]).await);
+    let response = part_copy(&service, "/dst/copy", &upload_id, 1, "/src/obj", &[]).await;
+    let e_tag = copied_etag(&response);
+    assert!(!text(&response).contains("<Checksum"));
     let completed = complete(&service, "dst", "copy", &upload_id, &[(1, e_tag.as_str())]).await;
     assert_eq!(completed.status(), 200, "{}", text(&completed));
     assert_eq!(read(&service, "/dst/copy").await, b"0123456789");
@@ -207,4 +209,32 @@ async fn n_a_failed_source_condition_writes_no_part() {
     .await;
     assert_eq!(refused.status(), 412, "{}", text(&refused));
     assert_eq!(part_count(&service, "/src/dest", &upload_id).await, 0);
+}
+
+#[tokio::test]
+async fn copied_range_reports_the_negotiated_part_checksum_and_completes() {
+    use super::multipart_checksums::{checksum, complete_checksum, completion_with_checksum, initiate_checksum};
+    use rustfs_gateway::ChecksumAlgorithm;
+
+    for (algorithm, kind, field) in [
+        (ChecksumAlgorithm::Sha256, "COMPOSITE", "ChecksumSHA256"),
+        (ChecksumAlgorithm::Crc32, "FULL_OBJECT", "ChecksumCRC32"),
+    ] {
+        let root = TestRoot::new();
+        let (_, service) = service(&root);
+        create_bucket(&service, "copy-checks").await;
+        let source = "/copy-checks/source";
+        let target = "/copy-checks/target";
+        assert_eq!(put(&service, source, b"0123456789").await.status(), 200);
+        let begun = initiate_checksum(&service, "copy-checks", "target", algorithm.wire_name(), kind).await;
+        let id = element(begun.body(), "UploadId").unwrap();
+        let response = part_copy(&service, target, &id, 1, source, &[("x-amz-copy-source-range", "bytes=2-6")]).await;
+        let tag = copied_etag(&response);
+        let expected = checksum(algorithm, b"23456");
+        assert_eq!(element(response.body(), field).as_deref(), Some(expected.render_base64()));
+        let manifest = completion_with_checksum(1, &tag, algorithm, expected.render_base64());
+        let completed = complete_checksum(&service, "copy-checks", "target", &id, manifest).await;
+        assert_eq!(completed.status(), 200, "{}", text(&completed));
+        assert_eq!(read(&service, target).await, b"23456");
+    }
 }

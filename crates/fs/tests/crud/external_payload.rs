@@ -319,3 +319,16 @@ async fn a_download_consumer_cannot_claim_eof_without_reading() {
     assert_eq!(result.response().status(), 400);
     assert!(result.into_parts().1.is_none());
 }
+
+#[tokio::test]
+async fn n_write_offset_cannot_admit_an_external_upload() {
+    let root = TestRoot::new();
+    let service = external_service(&root);
+    create_bucket(&service, "bucket").await;
+    let target = "/bucket/object";
+    let (result, accepted) = upload(&service, target, b"data", &[("x-amz-write-offset-bytes", "0")], false).await;
+    assert_eq!(accepted, 0);
+    assert_eq!(result.status(), 501, "{}", String::from_utf8_lossy(result.body()));
+    let get = exchange(&service, signed(http::Method::GET, target, Bytes::new())).await;
+    assert_eq!(get.status(), 404);
+}

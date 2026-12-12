@@ -131,12 +131,19 @@ version becomes visible, and the storage class its `x-amz-storage-class` names. 
 records the class the request names, `STANDARD` when it names none, copies the source's tags
 under the default tagging directive and takes the request's under `REPLACE`; a self copy that only
 names a class is a change. A class a record cannot carry is refused as `InvalidStorageClass`
-before anything is written. `CreateMultipartUpload` carries its `x-amz-tagging` tags to the completed object; it does not yet
-carry its class.
+before anything is written. `CreateMultipartUpload` carries tags and the requested class to completion.
+A pending upload with a non-default class stores a `storage-class/1` line after checksum negotiation.
+Older records default to `STANDARD`. Complete or abort these non-default uploads before downgrading
+because older readers reject the new line. This backend has no directory buckets, so a
+[`PutObject` offset](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) returns
+`NotImplemented` without creating or replacing an object.
 
 `ListBuckets` answers every bucket under the single-tenant data root in byte order, with the
 configured owner, a prefix filter, a region filter, and `max-buckets` pages resumed by a minted
-opaque cursor. `DeleteObjects` runs every authorized key through the same single-key deletion
+opaque cursor. New cursors retain the position even if the last bucket on a page is deleted.
+Older digest-only cursors still work while that bucket exists.
+
+`DeleteObjects` runs every authorized key through the same single-key deletion
 `DeleteObject` uses and reports each key exactly once, as deleted or as an error; quiet mode reports
 only the errors. Each [batch ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)
 is checked against its own target under the version lock, independently of the legacy single-delete
@@ -162,7 +169,10 @@ or changing object bytes. The same validated tag pairs drive lifecycle `Tag` and
 Multipart state remains separate from published objects. Completion validates a strictly ordered,
 duplicate-free part list, retires the upload capability, and publishes the assembled bytes through
 the version authority. Negotiated multipart checksums persist with the upload and require matching
-composite claims on `UploadPart`. Completion may omit those already-verified claims; it computes
+composite claims on `UploadPart`. [`UploadPartCopy`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html)
+computes the negotiated checksum over the selected range. Both multipart listings report the
+storage class and checksum settings. `ListParts` also returns each current part's negotiated checksum.
+Completion may omit those already-verified claims. It computes
 each selected part's checksum from its stored bytes, validates any supplied claim, and reports
 either a composite checksum or the assembled full-object CRC. Empty, malformed, conflicting or
 wrong supplied values still fail before publication, leaving the upload retryable. Native RustFS

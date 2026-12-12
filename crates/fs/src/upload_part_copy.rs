@@ -66,21 +66,20 @@ impl Handler<UploadPartCopy> for FsBackend {
             }
             None => representation.bytes.as_slice(),
         };
-        if let Some(checksum) = record.checksum {
-            // A copied part carries no client checksum, so a composite upload refuses it here
-            // exactly as it refuses an `UploadPart` without one.
-            checksum.validate_part(None, bytes)?;
-        }
+        // The server supplies the part bytes, so it also computes the negotiated checksum.
+        let checksum = record.part_checksum(bytes)?;
         self.store_part(input.bucket.as_str(), &upload_id, input.part_number, bytes)
             .await?;
         let encryption = record.attributes.headers.encryption();
-        Ok(Resp::new(UploadPartCopyOutput {
+        let mut output = UploadPartCopyOutput {
             server_side_encryption: encryption.reported_algorithm(),
             ssekms_key_id: encryption.kms_key_id,
             e_tag: etag(bytes)?,
             last_modified: Some(Timestamp::from_secs(self.clock.now().unix_seconds())),
             copy_source_version_id: source.version_id().map(ToOwned::to_owned).or(representation.version_id),
             ..UploadPartCopyOutput::default()
-        }))
+        };
+        set_object_checksum!(output, checksum);
+        Ok(Resp::new(output))
     }
 }

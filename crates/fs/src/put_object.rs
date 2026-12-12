@@ -26,7 +26,7 @@ use super::tagging::tags_from_header;
 use super::transitions::requested_storage_class;
 use super::{FsBackend, drain_with_trailers, etag};
 use rustfs_gateway::dto::{PutObject, PutObjectOutput, ServerSideEncryption};
-use rustfs_gateway::{Handler, HandlerResult, Req, Resp, Timestamp, request_checksum};
+use rustfs_gateway::{Handler, HandlerError, HandlerResult, Req, Resp, Timestamp, request_checksum};
 
 impl Handler<PutObject> for FsBackend {
     async fn call(&self, request: Req<PutObject>) -> HandlerResult<PutObject> {
@@ -38,6 +38,13 @@ impl FsBackend {
         let input = request.into_input();
         if gate.is_external() {
             self.require_bucket(input.bucket.as_str()).await?;
+        }
+        if input.write_offset_bytes.is_some() {
+            // Only directory buckets support append. Never turn it into a replacement PUT.
+            if !gate.is_external() {
+                drain_with_trailers(input.body).await?;
+            }
+            return Err(HandlerError::not_implemented("the filesystem backend does not support offset writes"));
         }
         gate.accept().await?;
         // The body is drained before any attribute is judged, so a refusal is reported as itself

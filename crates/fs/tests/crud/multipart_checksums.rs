@@ -585,3 +585,103 @@ async fn corrupt_persisted_checksum_negotiation_fails_closed_after_restart() {
         404
     );
 }
+
+#[tokio::test]
+async fn multipart_listings_use_current_part_bytes_and_initiation_settings_after_restart() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    create_bucket(&initial, "pending").await;
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-amz-storage-class", "STANDARD_IA".parse().unwrap());
+    headers.insert("x-amz-checksum-algorithm", "SHA256".parse().unwrap());
+    headers.insert("x-amz-checksum-type", "COMPOSITE".parse().unwrap());
+    let started = exchange(
+        &initial,
+        signed_with_headers(http::Method::POST, "/pending/key?uploads", Bytes::new(), headers),
+    )
+    .await;
+    let id = element(started.body(), "UploadId").unwrap();
+    for data in [b"old", b"new"] {
+        let value = checksum(ChecksumAlgorithm::Sha256, data);
+        let part = put_checksum_part(&initial, "pending", "key", &id, 1, value, data).await;
+        assert_eq!(part.status(), 200);
+    }
+    drop(initial);
+    let (_, reopened) = service(&root);
+    let parts = exchange(&reopened, signed(http::Method::GET, &format!("/pending/key?uploadId={id}"), Bytes::new())).await;
+    let uploads = exchange(&reopened, signed(http::Method::GET, "/pending?uploads", Bytes::new())).await;
+    let expected = checksum(ChecksumAlgorithm::Sha256, b"new");
+    assert_eq!(element(parts.body(), "ChecksumSHA256").as_deref(), Some(expected.render_base64()));
+    for page in [parts, uploads] {
+        assert_eq!(element(page.body(), "ChecksumAlgorithm").as_deref(), Some("SHA256"));
+        assert_eq!(element(page.body(), "ChecksumType").as_deref(), Some("COMPOSITE"));
+        assert_eq!(element(page.body(), "StorageClass").as_deref(), Some("STANDARD_IA"));
+    }
+}
+
+#[tokio::test]
+async fn multipart_storage_class_survives_completion_without_checksum_negotiation() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    create_bucket(&initial, "tier").await;
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-amz-storage-class", "ONEZONE_IA".parse().unwrap());
+    let started = exchange(
+        &initial,
+        signed_with_headers(http::Method::POST, "/tier/key?uploads", Bytes::new(), headers),
+    )
+    .await;
+    let id = element(started.body(), "UploadId").unwrap();
+    let tag = upload_part(&initial, "tier", "key", &id, 1, b"body").await;
+    drop(initial);
+    let (_, reopened) = service(&root);
+    let parts = exchange(&reopened, signed(http::Method::GET, &format!("/tier/key?uploadId={id}"), Bytes::new())).await;
+    assert_eq!(parts.status(), 200);
+    assert!(!String::from_utf8_lossy(parts.body()).contains("<Checksum"));
+    let published = complete(&reopened, "tier", "key", &id, &[(1, &tag)]).await;
+    assert_eq!(published.status(), 200);
+    let head = exchange(&reopened, signed(http::Method::HEAD, "/tier/key", Bytes::new())).await;
+    assert_eq!(header(&head, "x-amz-storage-class").and_then(|v| v.to_str().ok()), Some("ONEZONE_IA"));
+}
+
+#[tokio::test]
+async fn n_invalid_multipart_storage_class_leaves_no_pending_upload() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "invalid-tier").await;
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-amz-storage-class", "UNKNOWN".parse().unwrap());
+    let started = exchange(
+        &service,
+        signed_with_headers(http::Method::POST, "/invalid-tier/key?uploads", Bytes::new(), headers),
+    )
+    .await;
+    assert_eq!(error_code(&started).as_deref(), Some("InvalidStorageClass"));
+    let listed = exchange(&service, signed(http::Method::GET, "/invalid-tier?uploads", Bytes::new())).await;
+    assert_eq!(listed.status(), 200);
+    assert!(element(listed.body(), "UploadId").is_none());
+}
+
+#[tokio::test]
+async fn n_corrupt_multipart_storage_class_never_falls_back_to_standard() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    create_bucket(&initial, "class-record").await;
+    let id = initiate(&initial, "class-record", "key").await;
+    let path = upload_record(&root, "class-record", &id);
+    let legacy = std::fs::read_to_string(&path).unwrap();
+    drop(initial);
+    for section in [
+        "storage-class/1 UNKNOWN\n",
+        "storage-class/1 GLACIER\nstorage-class/1 STANDARD_IA\n",
+    ] {
+        std::fs::write(&path, format!("{legacy}{section}")).unwrap();
+        let (_, reopened) = service(&root);
+        let page = exchange(&reopened, signed(http::Method::GET, "/class-record?uploads", Bytes::new())).await;
+        assert_eq!(page.status(), 500);
+    }
+    std::fs::write(&path, legacy).unwrap();
+    let (_, reopened) = service(&root);
+    let page = exchange(&reopened, signed(http::Method::GET, "/class-record?uploads", Bytes::new())).await;
+    assert_eq!(element(page.body(), "StorageClass").as_deref(), Some("STANDARD"));
+}
