@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# WHAT THIS CHECKS
-#   Workspace tests, persistence goldens, the official signing suite, guard mutations split over six runners,
-#   build-backed mutations split over three runners, target-consolidation mutations, quirk-ledger
-#   mutations, error-status mutations and TSAN run on separate CI runners, while the
-#   branch-protected Test check waits for every worker. This keeps the gate wall time below ten
-#   minutes as coverage grows.
+# The Test aggregate covers product tests. Maintenance exercises the guard
+# scripts independently on a schedule or by manual dispatch.
 
 ROOT="${GATEWAY_CHECK_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WORKFLOW="$ROOT/.github/workflows/ci.yml"
@@ -23,6 +19,12 @@ fail() {
 ruby -ryaml - "$WORKFLOW" <<'RUBY' || exit 1
 workflow = YAML.load_file(ARGV.fetch(0))
 jobs = workflow.fetch("jobs")
+maintenance = YAML.load_file(File.join(File.dirname(ARGV.fetch(0)), "maintenance.yml"))
+workers = maintenance.fetch("jobs")
+events = maintenance["on"] || maintenance.fetch(true)
+abort("ERROR: maintenance must run nightly or manually") unless events.keys.sort == %w[schedule workflow_dispatch]
+abort("ERROR: maintenance jobs must stay out of PRs") unless (jobs.keys & workers.keys).empty?
+abort("ERROR: maintenance defaults may override failure propagation") if maintenance.key?("defaults")
 
 def require_equal(actual, expected, message)
   abort("ERROR: #{message}") unless actual == expected
@@ -31,6 +33,7 @@ end
 abort("ERROR: workflow defaults may not override split-job failure propagation") if workflow.key?("defaults")
 workflow_env_keys = [
   "CARGO_TERM_COLOR",
+  "GATEWAY_CI_BUDGET_MODE",
   "CARGO_SEMVER_CHECKS_TOOL",
   "CARGO_HACK_TOOL",
   "CARGO_LLVM_COV_TOOL",
@@ -46,17 +49,17 @@ workspaces = workspace_ids.map { |job_id| jobs.fetch(job_id) }
 external_payload = jobs.fetch("external-payload-tests")
 signing_suite = jobs.fetch("signing-suite")
 persistence_goldens = jobs.fetch("persistence-goldens")
-guard = jobs.fetch("guard-self-test")
+guard = workers.fetch("guard-self-test")
 guard_group_ids = ["guard-self-test", "guard-self-test-2", "guard-self-test-3", "guard-self-test-4", "guard-self-test-5", "guard-self-test-6"]
-guard_groups = guard_group_ids.map { |job_id| jobs.fetch(job_id) }
-target = jobs.fetch("target-consolidation-self-test")
+guard_groups = guard_group_ids.map { |job_id| workers.fetch(job_id) }
+target = workers.fetch("target-consolidation-self-test")
 quirk_ledger_ids = [
   "quirk-ledger-self-test",
   "quirk-ledger-self-test-2",
   "quirk-ledger-self-test-3"
 ]
-quirk_ledgers = quirk_ledger_ids.map { |job_id| jobs.fetch(job_id) }
-dto_compiler = jobs.fetch("dto-compiler-self-test")
+quirk_ledgers = quirk_ledger_ids.map { |job_id| workers.fetch(job_id) }
+dto_compiler = workers.fetch("dto-compiler-self-test")
 build_guard_ids = [
   "build-guard-self-test",
   "build-guard-self-test-2",
@@ -64,8 +67,8 @@ build_guard_ids = [
   "build-guard-self-test-4",
   "build-guard-self-test-5"
 ]
-build_guards = build_guard_ids.map { |job_id| jobs.fetch(job_id) }
-error_status = jobs.fetch("error-status-self-test")
+build_guards = build_guard_ids.map { |job_id| workers.fetch(job_id) }
+error_status = workers.fetch("error-status-self-test")
 aggregate = jobs.fetch("test")
 
 worker_keys = ["name", "runs-on", "timeout-minutes", "steps"]
@@ -88,8 +91,7 @@ require_equal(persistence_goldens.keys, worker_keys,
 require_equal(persistence_goldens.values_at("name", "runs-on", "timeout-minutes"),
               ["Persistence goldens", "sm-standard-4", 4],
               "persistence-goldens identity or budget changed")
-# Six runners, one per sixth of the case ordinals. Six minutes each keeps the longest
-# dependency path (a guard runner plus the one-minute Test aggregate) at seven of the ten.
+# Each maintenance runner owns one sixth of the case ordinals.
 guard_groups.each_with_index do |job, index|
   expected_name = index.zero? ? "Guard self-test" : "Guard self-test #{index + 1}"
   require_equal(job.values_at("name", "runs-on", "timeout-minutes"),
@@ -368,20 +370,9 @@ require_equal(build_guard_runs.uniq.length, 5,
 require_equal(error_status.fetch("steps").last.fetch("run"), error_status_run,
               "error-status-self-test command changed or can hide a failure")
 
-# Every timed command behind the Test aggregate must report the margin it had left.
-#
-# rustfs/gateway#188 and #217 are the same failure twice. A job grows with every merge until it
-# crosses its hard `timeout`, and what CI prints is `exit code 124` after every case has said ok
-# — no failing assertion, nothing naming the clock — on whichever branch happened to be next
-# through the gate. Both times the margin had been shrinking for weeks and nothing reported it,
-# because a bare `timeout` is silent right up until the moment it is fatal.
-#
-# So a bare `timeout` is no longer allowed in these jobs. The budget goes through
-# scripts/ci_budget.sh, which prints the margin on every run, raises a ::warning:: annotation
-# past 80% of budget while there is still room to act cheaply, and turns an overrun into an
-# explicit OUT OF TIME diagnosis instead of an opaque 124. A new job cannot be added to the
-# gate without one.
+# Product tests report elapsed time. Only job timeouts bound PR execution.
 aggregate.fetch("needs").each do |job_id|
+  abort("ERROR: Test must not depend on maintenance job #{job_id}") if workers.key?(job_id)
   budgeted = 0
   jobs.fetch(job_id).fetch("steps").each do |step|
     run = step["run"]
@@ -405,7 +396,7 @@ end
 aggregate_keys = ["name", "needs", "if", "runs-on", "timeout-minutes", "steps"]
 require_equal(aggregate.keys, aggregate_keys, "the Test job changed its dependency, failure, or budget contract")
 require_equal(aggregate.values_at("name", "needs", "if", "runs-on", "timeout-minutes"),
-              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "guard-self-test", "guard-self-test-2", "guard-self-test-3", "guard-self-test-4", "guard-self-test-5", "guard-self-test-6", "target-consolidation-self-test", "quirk-ledger-self-test", "quirk-ledger-self-test-2", "quirk-ledger-self-test-3", "dto-compiler-self-test", "build-guard-self-test", "build-guard-self-test-2", "build-guard-self-test-3", "build-guard-self-test-4", "build-guard-self-test-5", "error-status-self-test", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "sm-standard-2", 1],
+              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "sm-standard-2", 1],
               "the Test job no longer aggregates all required workers within the budget")
 steps = aggregate.fetch("steps")
 require_equal(steps.length, 1, "the Test job must have exactly one result-checking step")
@@ -418,23 +409,6 @@ expected_env = {
   "TRANSPORT_PARITY_2_RESULT" => "${{ needs.transport-parity-2.result }}",
   "PERSISTENCE_GOLDENS_RESULT" => "${{ needs.persistence-goldens.result }}",
   "SIGNING_SUITE_RESULT" => "${{ needs.signing-suite.result }}",
-  "GUARD_RESULT" => "${{ needs.guard-self-test.result }}",
-  "GUARD_2_RESULT" => "${{ needs.guard-self-test-2.result }}",
-  "GUARD_3_RESULT" => "${{ needs.guard-self-test-3.result }}",
-  "GUARD_4_RESULT" => "${{ needs.guard-self-test-4.result }}",
-  "GUARD_5_RESULT" => "${{ needs.guard-self-test-5.result }}",
-  "GUARD_6_RESULT" => "${{ needs.guard-self-test-6.result }}",
-  "TARGET_CONSOLIDATION_RESULT" => "${{ needs.target-consolidation-self-test.result }}",
-  "QUIRK_LEDGER_RESULT" => "${{ needs.quirk-ledger-self-test.result }}",
-  "QUIRK_LEDGER_2_RESULT" => "${{ needs.quirk-ledger-self-test-2.result }}",
-  "QUIRK_LEDGER_3_RESULT" => "${{ needs.quirk-ledger-self-test-3.result }}",
-  "DTO_COMPILER_RESULT" => "${{ needs.dto-compiler-self-test.result }}",
-  "BUILD_GUARD_RESULT" => "${{ needs.build-guard-self-test.result }}",
-  "BUILD_GUARD_2_RESULT" => "${{ needs.build-guard-self-test-2.result }}",
-  "BUILD_GUARD_3_RESULT" => "${{ needs.build-guard-self-test-3.result }}",
-  "BUILD_GUARD_4_RESULT" => "${{ needs.build-guard-self-test-4.result }}",
-  "BUILD_GUARD_5_RESULT" => "${{ needs.build-guard-self-test-5.result }}",
-  "ERROR_STATUS_RESULT" => "${{ needs.error-status-self-test.result }}",
   "TSAN_RESULT" => "${{ needs.gateway-tsan.result }}",
   "DOCS_RESULT" => "${{ needs.docs.result }}",
   "EXAMPLES_RESULT" => "${{ needs.examples.result }}",
@@ -449,23 +423,6 @@ expected_run = <<~'RUN'
   test "$TRANSPORT_PARITY_2_RESULT" = success
   test "$PERSISTENCE_GOLDENS_RESULT" = success
   test "$SIGNING_SUITE_RESULT" = success
-  test "$GUARD_RESULT" = success
-  test "$GUARD_2_RESULT" = success
-  test "$GUARD_3_RESULT" = success
-  test "$GUARD_4_RESULT" = success
-  test "$GUARD_5_RESULT" = success
-  test "$GUARD_6_RESULT" = success
-  test "$TARGET_CONSOLIDATION_RESULT" = success
-  test "$QUIRK_LEDGER_RESULT" = success
-  test "$QUIRK_LEDGER_2_RESULT" = success
-  test "$QUIRK_LEDGER_3_RESULT" = success
-  test "$DTO_COMPILER_RESULT" = success
-  test "$BUILD_GUARD_RESULT" = success
-  test "$BUILD_GUARD_2_RESULT" = success
-  test "$BUILD_GUARD_3_RESULT" = success
-  test "$BUILD_GUARD_4_RESULT" = success
-  test "$BUILD_GUARD_5_RESULT" = success
-  test "$ERROR_STATUS_RESULT" = success
   test "$TSAN_RESULT" = success
   test "$DOCS_RESULT" = success
   test "$EXAMPLES_RESULT" = success
@@ -533,7 +490,7 @@ fi
 # The guard self-test stops itself just before the CI `timeout` would kill it, so that an
 # overrun reads as "the suite ran out of time" instead of an unexplained exit 124. That only
 # works while the budget the script defends and the timeout CI enforces are the same number.
-python3 - "$WORKFLOW" "$GUARD_SELF_TEST" <<'PY' || exit 1
+python3 - "$ROOT/.github/workflows/maintenance.yml" "$GUARD_SELF_TEST" <<'PY' || exit 1
 import re
 import sys
 from pathlib import Path
@@ -619,4 +576,4 @@ if build_groups != [0, 1, 2, 3, 4]:
     )
 PY
 
-printf 'OK: three workspace shards, two transport parity shards, persistence goldens, signing suite, six guard shards, target-consolidation, three quirk-ledger shards, DTO compiler, five build guard shards, error-status and TSAN workers are parallel behind Test\n'
+printf 'OK: Test aggregates product checks and maintenance runs the guard suites separately\n'

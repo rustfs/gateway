@@ -1,0 +1,441 @@
+name: Maintenance
+
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    name: Repository checks
+    runs-on: sm-standard-4
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Repository guards
+        run: |
+          for guard in scripts/check_*.sh; do
+            # PR metadata has no meaning on a scheduled run. Build-backed
+            # checks run in the dedicated self-test workers below.
+            if grep -Eq '^# REQUIRES-(PR|BUILD)$' "$guard"; then
+              continue
+            fi
+            echo "::group::$guard"
+            bash "$guard"
+            echo "::endgroup::"
+          done
+
+  msrv:
+    name: MSRV
+    runs-on: sm-standard-4
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - run: cargo check --workspace --all-targets
+
+  # The five-minute promise lives in xtask/src/bootstrap.rs, which times itself and returns
+  # FAILURE naming the seconds it took. The old wrapper here was `timeout 300s`, the same number,
+  # so on every run that crossed the line the kill arrived first and the job printed exit 124
+  # with nothing naming the clock — measured 282s green once and 318-326s at 124 five times in
+  # nine runs of main. The wrapper is now a strictly larger ci_budget.sh budget, so the
+  # five-minute contract is the thing that speaks and its verdict carries the measurement.
+  # Raising this number does not relax that contract; only bootstrap.rs can.
+  bootstrap:
+    name: Cold bootstrap
+    runs-on: sm-standard-4
+    timeout-minutes: 8
+    # Same-host AB/BA runs reduced cold build time; keep developer profiles unchanged.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+          components: rustfmt, clippy, rust-src, rust-analyzer
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      # No cargo cache: the five-minute measurement includes compiling xtask itself.
+      - name: Bootstrap from a cold checkout (maximum 5 minutes)
+        run: |
+          scripts/ci_budget.sh 420 "cold bootstrap" cargo xtask bootstrap
+
+  feedback-loop:
+    name: Operation feedback loop
+    runs-on: sm-standard-4
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Prebuild operation verification targets
+        run: |
+          cargo test -p xtask --no-default-features --features operation --bin xtask --no-run
+          cargo build -p xtask-launcher
+          cargo build -p xtask --no-default-features --features operation
+      - name: Three operation samples (maximum 30 seconds each)
+        run: |
+          scripts/ci_budget.sh 30 "verify --op GetObject" cargo xtask verify --op GetObject
+          scripts/ci_budget.sh 30 "verify --op PutObject" cargo xtask verify --op PutObject
+          scripts/ci_budget.sh 30 "verify --op ListObjectsV2" cargo xtask verify --op ListObjectsV2
+
+  # The guard self-test is split over six runners because it grows with every merge:
+  # AGENTS.md requires a mutation per new assertion, so its case count only ever goes
+  # up. On one runner it reached 479s of a 480s timeout and started dying at exit 124
+  # with every case still printing ok — on pull requests that had nothing to do with
+  # it, and on pristine main's own scheduled runs (32097529045, 32197900452).
+  # Each runner takes every sixth case ordinal and splits its share again across
+  # worker processes, and each proves it executed exactly its own share, so the six
+  # green jobs together are a complete run. Four runners lasted from 2026-08 until the
+  # third of them stopped itself at 270s of its 300s slice on main (2026-09-10) with
+  # every case still printing ok; five lasted until the first of them did the same on
+  # every pull request of 2026-09-18 (runs 35292973579 and 35293671982); adding the
+  # next runner is this block plus the shard count in scripts/check_ci_test_split.sh
+  # and the subjects in test_guard_scripts.sh. GATEWAY_GUARD_BUDGET_SECONDS
+  # matches the timeout so the suite can stop and say "out of time" instead of being
+  # killed with an unexplained 124.
+
+  guard-self-test:
+    name: Guard self-test
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 1 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 1/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=0 bash scripts/test_guard_scripts.sh
+
+  guard-self-test-2:
+    name: Guard self-test 2
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 2 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 2/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=1 bash scripts/test_guard_scripts.sh
+
+  guard-self-test-3:
+    name: Guard self-test 3
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 3 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 3/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=2 bash scripts/test_guard_scripts.sh
+
+  guard-self-test-4:
+    name: Guard self-test 4
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 4 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 4/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=3 bash scripts/test_guard_scripts.sh
+
+  guard-self-test-5:
+    name: Guard self-test 5
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 5 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 5/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=4 bash scripts/test_guard_scripts.sh
+
+  guard-self-test-6:
+    name: Guard self-test 6
+    runs-on: sm-standard-4
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --script-guards
+      - name: Guard mutations 6 of 6 (maximum 5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 300 "guard mutations 6/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=5 bash scripts/test_guard_scripts.sh
+
+  target-consolidation-self-test:
+    name: Target consolidation self-test
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --python-guards
+      - name: Target consolidation mutations (maximum 2 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 120 "target consolidation self-test" bash scripts/test_test_target_consolidation.sh
+          scripts/ci_budget.sh 45 "test target coverage self-test" bash scripts/test_test_target_coverage.sh
+
+  # Read scripts/test_guard_scripts.sh before changing any budget below. The suite stops itself
+  # at `budget - 30`, a FLAT reserve, not a fraction: at the 60s these three shards used to carry
+  # it had 30s of working time and spent 22-31s of it, so two of the three stopped themselves on
+  # 33641327259 and 33646920592 with every case still printing ok. Adding a fourth shard could not
+  # have fixed that — the reserve is absolute, so a 60s budget buys 30s of work no matter how thin
+  # the shards are sliced. 150s buys 120s. The suite now refuses a budget whose reserve is more
+  # than a quarter of it, so this trap cannot be re-set by writing a smaller number here.
+  #
+  # These three, the DTO-compiler job and the error-status job also now hand the suite the budget
+  # CI enforces. Before this they did not: the suite defended its 480s default while ci_budget.sh
+  # enforced 60s or 90s, so an overrun would have been killed at 124 with no diagnosis at all.
+  quirk-ledger-self-test:
+    name: Quirk ledger self-test 1
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --python-guards
+      - name: Quirk ledger mutations 1/3 (maximum 2.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 150 "quirk ledger mutations 1/3" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_QUIRK_LEDGER_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=3 GATEWAY_GUARD_SHARD_GROUP=0 bash scripts/test_guard_scripts.sh
+
+  quirk-ledger-self-test-2:
+    name: Quirk ledger self-test 2
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --python-guards
+      - name: Quirk ledger mutations 2/3 (maximum 2.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 150 "quirk ledger mutations 2/3" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_QUIRK_LEDGER_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=3 GATEWAY_GUARD_SHARD_GROUP=1 bash scripts/test_guard_scripts.sh
+
+  quirk-ledger-self-test-3:
+    name: Quirk ledger self-test 3
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh --python-guards
+      - name: Quirk ledger mutations 3/3 (maximum 2.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 150 "quirk ledger mutations 3/3" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_QUIRK_LEDGER_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=3 GATEWAY_GUARD_SHARD_GROUP=2 bash scripts/test_guard_scripts.sh
+
+  dto-compiler-self-test:
+    name: DTO compiler self-test
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: DTO compiler mutations (maximum 2.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 150 "DTO compiler self-test" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_DTO_COMPILER_ONLY=1 bash scripts/test_guard_scripts.sh
+
+  build-guard-self-test:
+    name: Build guard self-test 1
+    runs-on: sm-standard-4
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Build-backed guards 1 of 5 (maximum 6.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 380 "build-backed guards 1/5" env GATEWAY_GUARD_BUDGET_SECONDS=380 GATEWAY_GUARD_BUILD_GUARDS_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=5 GATEWAY_GUARD_SHARD_GROUP=0 bash scripts/test_guard_scripts.sh
+
+  build-guard-self-test-2:
+    name: Build guard self-test 2
+    runs-on: sm-standard-4
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Build-backed guards 2 of 5 (maximum 6.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 380 "build-backed guards 2/5" env GATEWAY_GUARD_BUDGET_SECONDS=380 GATEWAY_GUARD_BUILD_GUARDS_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=5 GATEWAY_GUARD_SHARD_GROUP=1 bash scripts/test_guard_scripts.sh
+
+  build-guard-self-test-3:
+    name: Build guard self-test 3
+    runs-on: sm-standard-4
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Build-backed guards 3 of 5 (maximum 6.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 380 "build-backed guards 3/5" env GATEWAY_GUARD_BUDGET_SECONDS=380 GATEWAY_GUARD_BUILD_GUARDS_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=5 GATEWAY_GUARD_SHARD_GROUP=2 bash scripts/test_guard_scripts.sh
+
+  build-guard-self-test-4:
+    name: Build guard self-test 4
+    runs-on: sm-standard-4
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Build-backed guards 4 of 5 (maximum 6.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 380 "build-backed guards 4/5" env GATEWAY_GUARD_BUDGET_SECONDS=380 GATEWAY_GUARD_BUILD_GUARDS_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=5 GATEWAY_GUARD_SHARD_GROUP=3 bash scripts/test_guard_scripts.sh
+
+  build-guard-self-test-5:
+    name: Build guard self-test 5
+    runs-on: sm-standard-4
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Build-backed guards 5 of 5 (maximum 6.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 380 "build-backed guards 5/5" env GATEWAY_GUARD_BUDGET_SECONDS=380 GATEWAY_GUARD_BUILD_GUARDS_ONLY=1 GATEWAY_GUARD_SHARD_GROUPS=5 GATEWAY_GUARD_SHARD_GROUP=4 bash scripts/test_guard_scripts.sh
+
+  error-status-self-test:
+    name: Error status self-test
+    runs-on: sm-standard-4
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: Error status mutations (maximum 2.5 minutes after setup)
+        run: |
+          scripts/ci_budget.sh 150 "error status self-test" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_ERROR_STATUS_ONLY=1 bash scripts/test_guard_scripts.sh

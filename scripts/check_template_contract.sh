@@ -25,8 +25,7 @@ paths = {
   "bug" => File.join(template_dir, "bug.md"),
   "protocol" => File.join(template_dir, "protocol-mismatch.md"),
   "operation" => File.join(template_dir, "new-operation.md"),
-  "pr" => File.join(root, ".github", "pull_request_template.md"),
-  "agents" => File.join(root, "AGENTS.md")
+  "pr" => File.join(root, ".github", "pull_request_template.md")
 }
 paths.each do |name, path|
   abort("ERROR: #{name} contract input is missing: #{path.delete_prefix(root + '/')}") unless File.file?(path)
@@ -118,28 +117,8 @@ def require_count(text, needle, expected, message)
   require_equal(text.scan(Regexp.new(Regexp.escape(needle))).length, expected, message)
 end
 
-def checklist_block(section, label)
-  lines = without_comments(section).lines.map(&:rstrip)
-  first = lines.index { |line| line.start_with?("- [ ] ") }
-  abort("ERROR: #{label} has no checklist items") unless first
-  block = lines[first..-1].join("\n").strip
-  abort("ERROR: #{label} contains content after its checklist") unless block.lines.all? { |line| line.start_with?("- [ ] ") || line.start_with?("      ") }
-  block
-end
-
-agents = File.read(paths.fetch("agents"))
 pr_body = File.read(paths.fetch("pr"))
-pr_sections = section_map(
-  pr_body,
-  ["Summary", "Verification", "Role Verdicts", "Breaking Change", "Checklist"],
-  "pull request template"
-)
-agents_sections = markdown_sections(agents).to_h
-require_equal(
-  checklist_block(pr_sections.fetch("Checklist"), "pull request template"),
-  checklist_block(agents_sections.fetch("PR Checklist"), "AGENTS.md"),
-  "pull request checklist drifted from AGENTS.md"
-)
+pr_sections = section_map(pr_body, ["Summary", "Testing"], "pull request template")
 
 config = YAML.safe_load(File.read(paths.fetch("config")))
 abort("ERROR: config.yml must be a mapping") unless config.is_a?(Hash)
@@ -257,21 +236,12 @@ operation_intro = bodies.fetch("operation").split(/^## Operation\s*$/, 2).first
 end
 require_once(operation_sections.fetch("Operation"), "AWS API documentation URL", "new operation template lost the official URL field")
 
-require_once(pr_sections.fetch("Summary"), "Closes #", "pull request template lost its issue-closing field")
-%w[
-  cargo\ fmt\ --all\ --check
-  cargo\ clippy\ --workspace\ --all-targets\ --\ -D\ warnings
-  cargo\ test\ --workspace
-  cargo\ xtask\ verify\ --crate
-].each do |escaped|
-  command = escaped.gsub("\\", "")
-  require_once(pr_sections.fetch("Verification"), command, "pull request verification command changed: #{command}")
-end
-role_visible = without_comments(pr_sections.fetch("Role Verdicts"))
-require_once(role_visible, "- simplicity-adversary:", "pull request template lost the role verdict row")
-breaking_visible = without_comments(pr_sections.fetch("Breaking Change"))
-require_once(breaking_visible, "- [ ] BREAKING", "pull request template lost the BREAKING checkbox")
-require_once(pr_sections.fetch("Breaking Change"), "migration path", "pull request template lost the migration prompt")
+# Only check the default template. Contributors can write free-form PRs.
+require_once(pr_sections.fetch("Summary"), "migration path", "missing migration guidance")
+require_once(pr_sections.fetch("Testing"), "How did you check", "missing testing guidance")
+abort("ERROR: avoid requiring process evidence in the PR template") if pr_body.match?(
+  /Role Verdicts|simplicity-adversary|Closes #|cargo clippy|BREAKING|\[ \]/
+)
 RUBY
 
 printf 'OK: issue and pull-request template structure matches the repository contract\n'

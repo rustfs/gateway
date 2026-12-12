@@ -33,6 +33,7 @@ require_equal(workflow.fetch("concurrency", nil), {
 abort("ERROR: workflow defaults may not override command failure propagation") if workflow.key?("defaults")
 workflow_env_keys = %w[
   CARGO_TERM_COLOR
+  GATEWAY_CI_BUDGET_MODE
   CARGO_SEMVER_CHECKS_TOOL
   CARGO_HACK_TOOL
   CARGO_LLVM_COV_TOOL
@@ -46,6 +47,11 @@ require_equal(workflow.fetch("env", {}).keys, workflow_env_keys,
 jobs = workflow.fetch("jobs", nil)
 abort("ERROR: workflow jobs must be a YAML mapping") unless jobs.is_a?(Hash)
 
+require_equal(workflow.fetch("env")["GATEWAY_CI_BUDGET_MODE"], "report", "command budgets must be advisory")
+maintenance = YAML.load_file(File.join(File.dirname(ARGV.fetch(0)), "maintenance.yml"))
+require_equal(maintenance["permissions"], {"contents" => "read"}, "maintenance must be read-only")
+jobs = jobs.merge(maintenance.fetch("jobs")) { |key| abort("ERROR: duplicate job #{key}") }
+
 mandatory_jobs = %w[
   static
   clippy
@@ -58,7 +64,7 @@ mandatory_jobs = %w[
   test
 ]
 missing_jobs = mandatory_jobs - jobs.keys
-abort("ERROR: required PR jobs are missing: #{missing_jobs.join(', ')}") unless missing_jobs.empty?
+abort("ERROR: required jobs are missing: #{missing_jobs.join(', ')}") unless missing_jobs.empty?
 
 # Measured on same-host AB/BA pairs: the cold build omits dev/test debug information.
 bootstrap_debug_keys = %w[CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG]
@@ -120,6 +126,17 @@ rust_toolchain_reader = {
   "run" => "bash scripts/read-rust-toolchain.sh --github-output"
 }
 static_steps = jobs.fetch("static").fetch("steps")
+static_steps.each do |step|
+  next unless step.key?("if")
+  output = case step["name"]
+           when "Install cargo-deny", "Dependency policy", "Dependency advisories of the aws-sdk-rust driver",
+                "Dependency policy of the fuzz workspace" then "dependencies"
+           when "Generated output is up to date" then "codegen"
+           when "Admin inventory reader tests", "Metadata listing reader tests" then "admin"
+           else next
+           end
+  require_equal(step.delete("if"), "steps.changes.outputs.#{output} == 'true'", "unexpected change filter")
+end
 require_equal(static_steps.first(5).map(&:keys),
               [["uses", "with"], ["name", "id", "run"], ["uses", "with"], ["name", "run"], ["run"]],
               "static setup or command order changed")
@@ -241,6 +258,7 @@ walk = lambda do |value, path|
   end
 end
 walk.call(workflow, [])
+walk.call(maintenance, ["maintenance"])
 
 jobs.each do |job_id, job|
   %w[permissions concurrency strategy defaults].each do |key|

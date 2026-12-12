@@ -81,6 +81,7 @@ begin
   resolver_command = "bash scripts/read-rust-toolchain.sh --github-output"
   toolchain_action = %r{\Adtolnay/rust-toolchain@}
   forbidden = ["if", "continue-on-error"]
+  require_contract(workflow_files.any? { |file| File.basename(file) == "maintenance.yml" }, "missing maintenance workflow")
   nightly_jobs = [["ci.yml", "gateway-tsan"], ["fuzz-nightly.yml", "fuzz"]]
   action_pins = Hash.new { |hash, repo| hash[repo] = {} }
 
@@ -92,7 +93,7 @@ begin
     require_contract(jobs.is_a?(Hash), "#{name} jobs must be a mapping")
     env = workflow.fetch("env", {})
 
-    if name == "ci.yml"
+    if name == "maintenance.yml"
       msrv_job = jobs.fetch("msrv")
       require_contract(msrv_job.is_a?(Hash) && (msrv_job.keys & forbidden).empty?,
                        "CI msrv job must always run and fail closed")
@@ -109,7 +110,7 @@ begin
       steps = job.fetch("steps").select { |step| step.is_a?(Hash) }
       location = "#{name} job #{id}"
       installers = steps.select { |step| step.fetch("uses", "").match?(toolchain_action) }
-      if name == "ci.yml" && steps.any? { |step| step["run"].to_s.include?("cargo") }
+      if %w[ci.yml maintenance.yml].include?(name) && steps.any? { |step| step["run"].to_s.include?("cargo") }
         require_contract(installers.length == 1, "#{location} runs cargo without exactly one toolchain action")
       end
 
@@ -149,7 +150,7 @@ begin
                          "#{location} must resolve the channel before installing Rust")
       end
 
-      next unless [name, id] == ["ci.yml", "bootstrap"]
+      next unless [name, id] == ["maintenance.yml", "bootstrap"]
       command = steps.index do |step|
         step.fetch("run", "").match?(/^\s*scripts\/ci_budget\.sh \d+ "[^"]+" cargo xtask bootstrap\s*$/)
       end

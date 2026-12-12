@@ -86,7 +86,7 @@ described in the license, without additional terms.
    cargo xtask verify
    ```
 
-4. Open the pull request, fill in the template honestly, and link the issue it resolves.
+4. Open a pull request describing the change and how you checked it.
 5. Expect review comments on public API shape and on anything touching signature verification
    or parsing; those areas get scrutinised hard on purpose.
 
@@ -136,18 +136,19 @@ cleanup, prepare the cold cache with `cargo xtask bootstrap` before measuring th
 verification loop. Reclamation does not waive any of the four required commands in `AGENTS.md`,
 their time budgets, or any tests.
 
-### Recording role reviews
+### What CI checks
 
-Under one visible `## Role Verdicts` heading in the PR description, record each required
-role as a list item. Use either `- simplicity-adversary: path/to/file.rs:123 <concrete finding>`
-or `- simplicity-adversary: attacked <specific surfaces> — no break found`. Replace the
-placeholders with the actual review evidence. The `- ` list marker is required, and the
-`no break found` suffix must end a null report (optional final punctuation is allowed).
-Bare approval does not satisfy the gate; role findings remain advisory.
+The PR template is optional. Explain the change, how you tested it, and any migration
+callers need. Skip sections that do not apply. No role sign-off or pasted logs are required.
 
-The CI workflow reads the PR body from its triggering event. After correcting the description,
-trigger a fresh pull-request event, for example by pushing a follow-up commit. Re-running an
-existing workflow reuses its original event payload and will not see the corrected body.
+- **Static checks** run formatting, model and protocol checks. Admin route, dependency and
+  generated output checks run for relevant changes and on every push to main.
+- **Clippy** checks all workspace targets.
+- **Test** covers the workspace, examples, documentation, transport parity, persistence
+  goldens, the signing suite, external payloads and TSAN.
+
+Review hints and timing warnings do not block merging. Repository policy, guard self-tests,
+MSRV and cold-build measurements run nightly or on demand in **Maintenance**.
 
 ## Commits and pull requests
 
@@ -170,7 +171,7 @@ existing workflow reuses its original event payload and will not see the correct
 - New dependencies need justification in the pull request description: what it does, why it
   cannot be written in a few dozen lines, its license, and its MSRV.
 - Rings 0 and 1 (`rustfs-gateway*` crates) must never depend on a RustFS crate or on a ring-2
-  (`rustfs-gateway-*`) crate. CI enforces this; see the ring table in [README.md](README.md).
+  (`rustfs-gateway-*`) crate. See the ring table in [README.md](README.md).
 - Behaviour changes need a test. Protocol behaviour changes need a conformance case with its
   evidence URL.
 

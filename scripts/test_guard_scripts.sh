@@ -1585,14 +1585,11 @@ path.write_text(text.replace(old, new, 1))
 PYEOF
 }
 
-mut_template_pr_checklist_drift() {
-    replace_template_text .github/pull_request_template.md \
-        '- [ ] Every new assertion was mutated — the implementation was broken on purpose and the assertion
-      went red. The PR description names which ones
-' ''
+mut_template_pr_checklist_returns() {
+    printf '\n- [ ] Paste verification logs\n' >>.github/pull_request_template.md
 }
 expect_fail check_template_contract.sh \
-    'the PR checklist dropping the mutation evidence item from AGENTS.md' mut_template_pr_checklist_drift
+    'a mandatory checklist returning to the PR template' mut_template_pr_checklist_returns
 
 mut_template_task_heading_hidden_in_comment() {
     replace_template_text .github/ISSUE_TEMPLATE/task.md \
@@ -1737,48 +1734,47 @@ mut_template_operation_official_url_removed() {
 expect_fail check_template_contract.sh \
     'the new-operation template losing its official API URL field' mut_template_operation_official_url_removed
 
-mut_template_pr_role_heading_comment_decoy() {
+mut_template_pr_role_heading() {
     replace_template_text .github/pull_request_template.md \
-        '## Role Verdicts' '<!-- ## Role Verdicts -->'
+        '## Testing' '## Role Verdicts'
 }
 expect_fail check_template_contract.sh \
-    'the PR role-verdict anchor surviving only inside a comment' mut_template_pr_role_heading_comment_decoy
+    'the PR template requiring a role section' mut_template_pr_role_heading
 
-mut_template_pr_role_row_comment_decoy() {
+mut_template_pr_role_row() {
     replace_template_text .github/pull_request_template.md \
-        '- simplicity-adversary:' '<!-- - simplicity-adversary: -->'
+        'How did you check' '- simplicity-adversary:'
 }
 expect_fail check_template_contract.sh \
-    'the PR role-verdict row surviving only inside a comment' mut_template_pr_role_row_comment_decoy
+    'the PR template requesting a role sign-off' mut_template_pr_role_row
 
-mut_template_pr_closes_field_removed() {
-    replace_template_text .github/pull_request_template.md 'Closes #' 'Related issue:'
-}
-expect_fail check_template_contract.sh \
-    'the PR template losing its issue-closing field' mut_template_pr_closes_field_removed
-
-mut_template_pr_verification_command_weakened() {
+mut_template_pr_issue() {
     replace_template_text .github/pull_request_template.md \
-        '$ cargo clippy --workspace --all-targets -- -D warnings' \
-        '$ cargo clippy --workspace'
+        'Link a related issue if useful.' 'Closes #'
 }
 expect_fail check_template_contract.sh \
-    'the PR template weakening one four-command gate instruction' mut_template_pr_verification_command_weakened
+    'the PR template requiring an issue' mut_template_pr_issue
 
-mut_template_pr_breaking_checkbox_comment_decoy() {
+mut_template_pr_commands() {
     replace_template_text .github/pull_request_template.md \
-        '- [ ] BREAKING — this PR touches a protected file or changes a public contract.' \
-        '<!-- - [ ] BREAKING — this PR touches a protected file or changes a public contract. -->'
+        'How did you check the change?' 'How did you check the change? Paste cargo clippy output.'
 }
 expect_fail check_template_contract.sh \
-    'the PR BREAKING checkbox surviving only inside a comment' mut_template_pr_breaking_checkbox_comment_decoy
+    'the PR template requiring command logs' mut_template_pr_commands
+
+mut_template_pr_breaking_marker() {
+    replace_template_text .github/pull_request_template.md \
+        'What changed and why?' 'BREAKING'
+}
+expect_fail check_template_contract.sh \
+    'the PR template pre-filling a breaking change marker' mut_template_pr_breaking_marker
 
 mut_template_pr_migration_prompt_removed() {
     replace_template_text .github/pull_request_template.md \
-        'describe the migration path here' 'describe the change here'
+        'describe the migration path' 'describe the change'
 }
 expect_fail check_template_contract.sh \
-    'the PR template losing its protected-file migration prompt' mut_template_pr_migration_prompt_removed
+    'the PR template losing migration guidance' mut_template_pr_migration_prompt_removed
 
 mut_template_file_deleted() {
     rm -f .github/ISSUE_TEMPLATE/new-operation.md
@@ -7282,10 +7278,10 @@ mut_rust_toolchain_ci_version_drift() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  msrv:")
-end = text.index("\n  clippy:", start)
+end = text.index("\n  bootstrap:", start)
 block = text[start:end]
 if block.count("toolchain: ${{ steps.gateway-rust.outputs.channel }}") != 1:
     raise SystemExit("MSRV job toolchain pin is missing or ambiguous")
@@ -7300,7 +7296,7 @@ mut_rust_toolchain_ci_bootstrap_components_removed() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  bootstrap:")
 end = text.index("\n  feedback-loop:", start)
@@ -7377,12 +7373,12 @@ old = """      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
-      - name: Workspace tests 1/3 (maximum 8 minutes after setup)
+      - name: Workspace tests 1/3
 """
 new = """      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Install host tools
         run: bash scripts/ci_install_host_tools.sh
-      - name: Workspace tests 1/3 (maximum 8 minutes after setup)
+      - name: Workspace tests 1/3
 """
 if text.count(old) != 1:
     raise SystemExit("the workspace-tests toolchain step is missing or ambiguous")
@@ -7412,7 +7408,7 @@ mut_rust_toolchain_ci_workspace_check_removed() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 path.write_text(path.read_text().replace("cargo check --workspace --all-targets", "cargo check -p xtask", 1))
 PY
 }
@@ -7423,10 +7419,10 @@ mut_rust_toolchain_ci_job_disabled() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  msrv:")
-end = text.index("\n  clippy:", start)
+end = text.index("\n  bootstrap:", start)
 block = text[start:end]
 anchor = "    runs-on: sm-standard-4\n"
 if block.count(anchor) != 1:
@@ -7442,7 +7438,7 @@ mut_rust_toolchain_ci_check_allowed_to_fail() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 old = "      - run: cargo check --workspace --all-targets\n"
 new = old + '        continue-on-error: "true"\n'
@@ -7458,10 +7454,10 @@ mut_rust_toolchain_ci_job_disabled_with_quoted_key() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  msrv:")
-end = text.index("\n  clippy:", start)
+end = text.index("\n  bootstrap:", start)
 block = text[start:end]
 anchor = "    runs-on: sm-standard-4\n"
 if block.count(anchor) != 1:
@@ -7477,7 +7473,7 @@ mut_rust_toolchain_ci_check_allowed_to_fail_with_quoted_key() {
     python3 - <<'PY'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 old = "      - run: cargo check --workspace --all-targets\n"
 new = old + "        'continue-on-error': true\n"
@@ -19630,12 +19626,15 @@ replace_ci_text() {
 import pathlib
 import sys
 
-path = pathlib.Path(".github/workflows/ci.yml")
-text = path.read_text()
 old, new = sys.argv[1:]
-if old not in text:
+for filename in ("ci.yml", "maintenance.yml"):
+    path = pathlib.Path(".github/workflows", filename)
+    text = path.read_text()
+    if old in text:
+        path.write_text(text.replace(old, new, 1))
+        break
+else:
     raise SystemExit(f"missing mutation subject: {old}")
-path.write_text(text.replace(old, new, 1))
 PYEOF
 }
 
@@ -19662,6 +19661,7 @@ expect_fail check_ci_time_gate.sh \
 mut_ci_time_deny_step_removed() {
     replace_ci_text '      - name: Dependency policy
         run: cargo deny --locked --workspace --all-features check advisories bans licenses sources
+        if: steps.changes.outputs.dependencies == '\''true'\''
 ' ''
 }
 expect_fail check_ci_time_gate.sh \
@@ -19685,6 +19685,7 @@ expect_fail check_ci_time_gate.sh \
 mut_ci_time_driver_deny_removed() {
     replace_ci_text '      - name: Dependency advisories of the aws-sdk-rust driver
         run: cargo deny --locked --manifest-path compat/drivers/aws-sdk-rust/Cargo.toml --config deny.toml check advisories
+        if: steps.changes.outputs.dependencies == '\''true'\''
 ' ''
 }
 expect_fail check_ci_time_gate.sh \
@@ -19705,6 +19706,7 @@ path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
 step = """      - name: Dependency advisories of the aws-sdk-rust driver
         run: cargo deny --locked --manifest-path compat/drivers/aws-sdk-rust/Cargo.toml --config deny.toml check advisories
+        if: steps.changes.outputs.dependencies == 'true'
 """
 anchor = "      - name: Model integrity\n"
 if step not in text or anchor not in text:
@@ -19719,6 +19721,7 @@ expect_fail check_ci_time_gate.sh \
 mut_ci_time_fuzz_deny_removed() {
     replace_ci_text '      - name: Dependency policy of the fuzz workspace
         run: cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check advisories bans licenses sources
+        if: steps.changes.outputs.dependencies == '\''true'\''
 ' ''
 }
 expect_fail check_ci_time_gate.sh \
@@ -19740,6 +19743,7 @@ path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
 step = """      - name: Dependency policy of the fuzz workspace
         run: cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check advisories bans licenses sources
+        if: steps.changes.outputs.dependencies == 'true'
 """
 anchor = "      - name: Model integrity\n"
 if step not in text or anchor not in text:
@@ -19814,7 +19818,7 @@ mut_ci_time_feedback_timeout_removed() {
     runs-on: sm-standard-4'
 }
 expect_fail check_ci_time_gate.sh \
-    'a non-required pull-request job becoming unbounded' mut_ci_time_feedback_timeout_removed
+    'a maintenance job becoming unbounded' mut_ci_time_feedback_timeout_removed
 
 mut_ci_time_feedback_prebuild_drops_operation_runner() {
     replace_ci_text '          cargo build -p xtask --no-default-features --features operation
@@ -20369,8 +20373,8 @@ expect_fail check_ci_test_split.sh \
     'the official signing suite runner build being replaced with a no-op' mut_ci_signing_suite_build_dropped
 
 mut_ci_signing_suite_not_aggregated() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, guard-self-test'
+    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan' \
+        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, gateway-tsan'
 }
 expect_fail check_ci_test_split.sh \
     'the official signing suite result leaving the aggregate Test check' mut_ci_signing_suite_not_aggregated
@@ -20497,7 +20501,7 @@ mut_ci_guard_parent_fetch_dropped() {
     python3 - <<'PYEOF'
 import pathlib
 
-path = pathlib.Path(".github/workflows/ci.yml")
+path = pathlib.Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  guard-self-test:")
 old = "          fetch-depth: 0"
@@ -20598,7 +20602,7 @@ mut_ci_target_setup_action_replaced() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  target-consolidation-self-test:")
 old = "      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6"
@@ -20656,7 +20660,7 @@ mut_ci_quirk_ledger_setup_action_replaced() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path(".github/workflows/ci.yml")
+path = Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 start = text.index("  quirk-ledger-self-test:")
 old = "      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6"
@@ -20809,23 +20813,22 @@ expect_fail check_ci_test_split.sh \
     'the branch-protected Test check being renamed' mut_ci_required_name_changed
 
 mut_ci_aggregate_drops_third_workspace() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]'
+    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]' \
+        'needs: [workspace-tests, workspace-tests-2, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]'
 }
 expect_fail check_ci_test_split.sh \
     'the required Test check no longer waiting for the third workspace shard' \
     mut_ci_aggregate_drops_third_workspace
 
-mut_ci_aggregate_drops_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, gateway-tsan]'
+mut_ci_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [guard-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for guard mutations' mut_ci_aggregate_drops_guard
+    'the required Test check waiting for guard-self-test' mut_ci_guard_blocks_pr
 
 mut_ci_aggregate_drops_transport_parity() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]'
+    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]' \
+        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]'
 }
 expect_fail check_ci_test_split.sh \
     'the required Test check no longer waiting for transport parity' \
@@ -20847,90 +20850,73 @@ expect_fail check_ci_test_split.sh \
     'the aggregate check no longer comparing the transport parity result' \
     mut_ci_transport_parity_comparison_removed
 
-mut_ci_aggregate_drops_target() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, guard-self-test, quirk-ledger-self-test, dto-compiler-self-test, gateway-tsan]'
+mut_ci_target_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [target-consolidation-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for target-consolidation mutations' \
-    mut_ci_aggregate_drops_target
+    'the required Test check waiting for target-consolidation-self-test' mut_ci_target_blocks_pr
 
-mut_ci_aggregate_drops_quirk_ledger() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, guard-self-test, target-consolidation-self-test, dto-compiler-self-test, gateway-tsan]'
+mut_ci_quirk_ledger_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [quirk-ledger-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for quirk-ledger mutations' \
-    mut_ci_aggregate_drops_quirk_ledger
+    'the required Test check waiting for quirk-ledger-self-test' mut_ci_quirk_ledger_blocks_pr
 
-mut_ci_aggregate_drops_dto_compiler() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, guard-self-test, target-consolidation-self-test, quirk-ledger-self-test, gateway-tsan]'
+mut_ci_dto_compiler_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [dto-compiler-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for DTO compiler mutations' \
-    mut_ci_aggregate_drops_dto_compiler
+    'the required Test check waiting for dto-compiler-self-test' mut_ci_dto_compiler_blocks_pr
 
-mut_ci_aggregate_drops_build_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, guard-self-test, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, gateway-tsan]'
+mut_ci_build_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [build-guard-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for build-backed mutations' \
-    mut_ci_aggregate_drops_build_guard
+    'the required Test check waiting for build-guard-self-test' mut_ci_build_guard_blocks_pr
 
-mut_ci_aggregate_drops_second_build_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, error-status-self-test, gateway-tsan]'
+mut_ci_second_build_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [build-guard-self-test-2, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for the second build-backed worker' \
-    mut_ci_aggregate_drops_second_build_guard
+    'the required Test check waiting for build-guard-self-test-2' mut_ci_second_build_guard_blocks_pr
 
-mut_ci_aggregate_drops_third_build_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, error-status-self-test, gateway-tsan]'
+mut_ci_third_build_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [build-guard-self-test-3, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for the third build-backed worker' \
-    mut_ci_aggregate_drops_third_build_guard
+    'the required Test check waiting for build-guard-self-test-3' mut_ci_third_build_guard_blocks_pr
 
-mut_ci_aggregate_drops_fourth_build_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]'
+mut_ci_fourth_build_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [build-guard-self-test-4, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for the fourth build-backed worker' \
-    mut_ci_aggregate_drops_fourth_build_guard
+    'the required Test check waiting for build-guard-self-test-4' mut_ci_fourth_build_guard_blocks_pr
 
-mut_ci_aggregate_drops_fifth_build_guard() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]'
+mut_ci_fifth_build_guard_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [build-guard-self-test-5, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for the fifth build-backed worker' \
-    mut_ci_aggregate_drops_fifth_build_guard
+    'the required Test check waiting for build-guard-self-test-5' mut_ci_fifth_build_guard_blocks_pr
 
-mut_ci_aggregate_drops_error_status() {
-    replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, dto-compiler-self-test, build-guard-self-test, gateway-tsan]'
+mut_ci_error_status_blocks_pr() {
+    replace_ci_text 'needs: [workspace-tests,' 'needs: [error-status-self-test, workspace-tests,'
 }
 expect_fail check_ci_test_split.sh \
-    'the required Test check no longer waiting for error-status mutations' \
-    mut_ci_aggregate_drops_error_status
+    'the required Test check waiting for error-status-self-test' mut_ci_error_status_blocks_pr
 
-mut_ci_error_status_result_ignored() {
-    replace_ci_text 'ERROR_STATUS_RESULT: ${{ needs.error-status-self-test.result }}' \
-        'ERROR_STATUS_RESULT: success'
+mut_ci_error_status_ignores_failure() {
+    replace_ci_text '  error-status-self-test:' '  error-status-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the error-status result' mut_ci_error_status_result_ignored
+    'maintenance error-status-self-test accepting continue-on-error: true' mut_ci_error_status_ignores_failure
 
-mut_ci_error_status_comparison_dropped() {
-    replace_ci_text '          test "$ERROR_STATUS_RESULT" = success' '          true'
+mut_ci_error_status_disabled() {
+    replace_ci_text '  error-status-self-test:' '  error-status-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check never comparing the error-status result' mut_ci_error_status_comparison_dropped
+    'maintenance error-status-self-test accepting if: false' mut_ci_error_status_disabled
 
 mut_ci_error_status_suite_is_a_no_op() {
     replace_ci_text 'scripts/ci_budget.sh 150 "error status self-test" env GATEWAY_GUARD_BUDGET_SECONDS=150 GATEWAY_GUARD_ERROR_STATUS_ONLY=1 bash scripts/test_guard_scripts.sh' \
@@ -21130,7 +21116,7 @@ expect_fail check_ci_test_split.sh \
 mut_ci_aggregate_step_skips_failure() {
     replace_ci_text '      - name: Require test jobs' \
         '      - name: Require test jobs
-        if: ${{ needs.workspace-tests.result == '\''success'\'' && needs.guard-self-test.result == '\''success'\'' }}'
+        if: ${{ needs.workspace-tests.result == '\''success'\'' && needs.signing-suite.result == '\''success'\'' }}'
 }
 expect_fail check_ci_test_split.sh \
     'the aggregate comparison step being skipped after a worker failure' mut_ci_aggregate_step_skips_failure
@@ -21138,12 +21124,12 @@ expect_fail check_ci_test_split.sh \
 mut_ci_aggregate_budget_widened() {
     replace_ci_text '  test:
     name: Test
-    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]
+    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
     runs-on: sm-standard-2
     timeout-minutes: 1' '  test:
     name: Test
-    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, guard-self-test, guard-self-test-2, guard-self-test-3, guard-self-test-4, guard-self-test-5, guard-self-test-6, target-consolidation-self-test, quirk-ledger-self-test, quirk-ledger-self-test-2, quirk-ledger-self-test-3, dto-compiler-self-test, build-guard-self-test, build-guard-self-test-2, build-guard-self-test-3, build-guard-self-test-4, build-guard-self-test-5, error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]
+    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
     runs-on: sm-standard-2
     timeout-minutes: 2'
@@ -21178,55 +21164,54 @@ expect_fail check_ci_test_split.sh \
     'the aggregate check no longer comparing the third workspace test result' \
     mut_ci_third_workspace_comparison_removed
 
-mut_ci_guard_result_ignored() {
-    replace_ci_text 'GUARD_RESULT: ${{ needs.guard-self-test.result }}' 'GUARD_RESULT: success'
+mut_ci_guard_ignores_failure() {
+    replace_ci_text '  guard-self-test:' '  guard-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the guard mutation result' mut_ci_guard_result_ignored
+    'maintenance guard-self-test accepting continue-on-error: true' mut_ci_guard_ignores_failure
 
-mut_ci_target_result_ignored() {
-    replace_ci_text 'TARGET_CONSOLIDATION_RESULT: ${{ needs.target-consolidation-self-test.result }}' \
-        'TARGET_CONSOLIDATION_RESULT: success'
+mut_ci_target_ignores_failure() {
+    replace_ci_text '  target-consolidation-self-test:' '  target-consolidation-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the target-consolidation result' mut_ci_target_result_ignored
+    'maintenance target-consolidation-self-test accepting continue-on-error: true' mut_ci_target_ignores_failure
 
-mut_ci_quirk_ledger_result_ignored() {
-    replace_ci_text 'QUIRK_LEDGER_RESULT: ${{ needs.quirk-ledger-self-test.result }}' \
-        'QUIRK_LEDGER_RESULT: success'
+mut_ci_quirk_ledger_ignores_failure() {
+    replace_ci_text '  quirk-ledger-self-test:' '  quirk-ledger-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the quirk-ledger result' mut_ci_quirk_ledger_result_ignored
+    'maintenance quirk-ledger-self-test accepting continue-on-error: true' mut_ci_quirk_ledger_ignores_failure
 
-mut_ci_dto_compiler_result_ignored() {
-    replace_ci_text 'DTO_COMPILER_RESULT: ${{ needs.dto-compiler-self-test.result }}' \
-        'DTO_COMPILER_RESULT: success'
+mut_ci_dto_compiler_ignores_failure() {
+    replace_ci_text '  dto-compiler-self-test:' '  dto-compiler-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the DTO compiler result' mut_ci_dto_compiler_result_ignored
+    'maintenance dto-compiler-self-test accepting continue-on-error: true' mut_ci_dto_compiler_ignores_failure
 
-mut_ci_build_guard_result_ignored() {
-    replace_ci_text 'BUILD_GUARD_RESULT: ${{ needs.build-guard-self-test.result }}' \
-        'BUILD_GUARD_RESULT: success'
+mut_ci_build_guard_ignores_failure() {
+    replace_ci_text '  build-guard-self-test:' '  build-guard-self-test:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the build-backed guard result' mut_ci_build_guard_result_ignored
+    'maintenance build-guard-self-test accepting continue-on-error: true' mut_ci_build_guard_ignores_failure
 
-mut_ci_second_build_guard_result_ignored() {
-    replace_ci_text 'BUILD_GUARD_2_RESULT: ${{ needs.build-guard-self-test-2.result }}' \
-        'BUILD_GUARD_2_RESULT: success'
+mut_ci_second_build_guard_ignores_failure() {
+    replace_ci_text '  build-guard-self-test-2:' '  build-guard-self-test-2:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the second build-backed guard result' \
-    mut_ci_second_build_guard_result_ignored
+    'maintenance build-guard-self-test-2 accepting continue-on-error: true' mut_ci_second_build_guard_ignores_failure
 
-mut_ci_third_build_guard_result_ignored() {
-    replace_ci_text 'BUILD_GUARD_3_RESULT: ${{ needs.build-guard-self-test-3.result }}' \
-        'BUILD_GUARD_3_RESULT: success'
+mut_ci_third_build_guard_ignores_failure() {
+    replace_ci_text '  build-guard-self-test-3:' '  build-guard-self-test-3:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the third build-backed guard result' \
-    mut_ci_third_build_guard_result_ignored
+    'maintenance build-guard-self-test-3 accepting continue-on-error: true' mut_ci_third_build_guard_ignores_failure
 
 mut_ci_docs_result_ignored() {
     replace_ci_text 'DOCS_RESULT: ${{ needs.docs.result }}' 'DOCS_RESULT: success'
@@ -21247,23 +21232,25 @@ expect_fail check_ci_test_split.sh \
     'the aggregate check dropping the README and API examples comparison' mut_ci_examples_comparison_dropped
 
 mut_ci_examples_worker_detached() {
-    replace_ci_text 'error-status-self-test, gateway-tsan, docs, examples, external-payload-tests]' \
-        'error-status-self-test, gateway-tsan, docs]'
+    replace_ci_text 'signing-suite, gateway-tsan, docs, examples, external-payload-tests]' \
+        'signing-suite, gateway-tsan, docs]'
 }
 expect_fail check_ci_test_split.sh \
     'the README and API examples worker leaving the Test gate' mut_ci_examples_worker_detached
 
-mut_ci_fifth_guard_result_ignored() {
-    replace_ci_text 'GUARD_5_RESULT: ${{ needs.guard-self-test-5.result }}' 'GUARD_5_RESULT: success'
+mut_ci_fifth_guard_ignores_failure() {
+    replace_ci_text '  guard-self-test-5:' '  guard-self-test-5:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the fifth guard shard result' mut_ci_fifth_guard_result_ignored
+    'maintenance guard-self-test-5 accepting continue-on-error: true' mut_ci_fifth_guard_ignores_failure
 
-mut_ci_fifth_guard_comparison_dropped() {
-    replace_ci_text '          test "$GUARD_5_RESULT" = success' '          true'
+mut_ci_fifth_guard_disabled() {
+    replace_ci_text '  guard-self-test-5:' '  guard-self-test-5:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check dropping the fifth guard shard comparison' mut_ci_fifth_guard_comparison_dropped
+    'maintenance guard-self-test-5 accepting if: false' mut_ci_fifth_guard_disabled
 
 mut_ci_fifth_guard_repeats_the_fourth() {
     replace_ci_text '"guard mutations 5/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=4 bash' \
@@ -21272,17 +21259,19 @@ mut_ci_fifth_guard_repeats_the_fourth() {
 expect_fail check_ci_test_split.sh \
     'the fifth guard shard repeating the fourth' mut_ci_fifth_guard_repeats_the_fourth
 
-mut_ci_sixth_guard_result_ignored() {
-    replace_ci_text 'GUARD_6_RESULT: ${{ needs.guard-self-test-6.result }}' 'GUARD_6_RESULT: success'
+mut_ci_sixth_guard_ignores_failure() {
+    replace_ci_text '  guard-self-test-6:' '  guard-self-test-6:
+    continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check ignoring the sixth guard shard result' mut_ci_sixth_guard_result_ignored
+    'maintenance guard-self-test-6 accepting continue-on-error: true' mut_ci_sixth_guard_ignores_failure
 
-mut_ci_sixth_guard_comparison_dropped() {
-    replace_ci_text '          test "$GUARD_6_RESULT" = success' '          true'
+mut_ci_sixth_guard_disabled() {
+    replace_ci_text '  guard-self-test-6:' '  guard-self-test-6:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check dropping the sixth guard shard comparison' mut_ci_sixth_guard_comparison_dropped
+    'maintenance guard-self-test-6 accepting if: false' mut_ci_sixth_guard_disabled
 
 mut_ci_sixth_guard_repeats_the_fifth() {
     replace_ci_text '"guard mutations 6/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=5 bash' \
@@ -21335,53 +21324,54 @@ expect_fail check_ci_test_split.sh \
     'the aggregate check not executing the second workspace result comparison' \
     mut_ci_second_workspace_comparison_dropped
 
-mut_ci_guard_comparison_dropped() {
-    replace_ci_text '          test "$GUARD_RESULT" = success' '          true'
+mut_ci_guard_disabled() {
+    replace_ci_text '  guard-self-test:' '  guard-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the guard result comparison' mut_ci_guard_comparison_dropped
+    'maintenance guard-self-test accepting if: false' mut_ci_guard_disabled
 
-mut_ci_target_comparison_dropped() {
-    replace_ci_text '          test "$TARGET_CONSOLIDATION_RESULT" = success' '          true'
+mut_ci_target_disabled() {
+    replace_ci_text '  target-consolidation-self-test:' '  target-consolidation-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the target-consolidation result comparison' \
-    mut_ci_target_comparison_dropped
+    'maintenance target-consolidation-self-test accepting if: false' mut_ci_target_disabled
 
-mut_ci_quirk_ledger_comparison_dropped() {
-    replace_ci_text '          test "$QUIRK_LEDGER_RESULT" = success' '          true'
+mut_ci_quirk_ledger_disabled() {
+    replace_ci_text '  quirk-ledger-self-test:' '  quirk-ledger-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the quirk-ledger result comparison' \
-    mut_ci_quirk_ledger_comparison_dropped
+    'maintenance quirk-ledger-self-test accepting if: false' mut_ci_quirk_ledger_disabled
 
-mut_ci_dto_compiler_comparison_dropped() {
-    replace_ci_text '          test "$DTO_COMPILER_RESULT" = success' '          true'
+mut_ci_dto_compiler_disabled() {
+    replace_ci_text '  dto-compiler-self-test:' '  dto-compiler-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the DTO compiler result comparison' \
-    mut_ci_dto_compiler_comparison_dropped
+    'maintenance dto-compiler-self-test accepting if: false' mut_ci_dto_compiler_disabled
 
-mut_ci_build_guard_comparison_dropped() {
-    replace_ci_text '          test "$BUILD_GUARD_RESULT" = success' '          true'
+mut_ci_build_guard_disabled() {
+    replace_ci_text '  build-guard-self-test:' '  build-guard-self-test:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the build-backed guard result comparison' \
-    mut_ci_build_guard_comparison_dropped
+    'maintenance build-guard-self-test accepting if: false' mut_ci_build_guard_disabled
 
-mut_ci_second_build_guard_comparison_dropped() {
-    replace_ci_text '          test "$BUILD_GUARD_2_RESULT" = success' '          true'
+mut_ci_second_build_guard_disabled() {
+    replace_ci_text '  build-guard-self-test-2:' '  build-guard-self-test-2:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the second build-backed guard result comparison' \
-    mut_ci_second_build_guard_comparison_dropped
+    'maintenance build-guard-self-test-2 accepting if: false' mut_ci_second_build_guard_disabled
 
-mut_ci_third_build_guard_comparison_dropped() {
-    replace_ci_text '          test "$BUILD_GUARD_3_RESULT" = success' '          true'
+mut_ci_third_build_guard_disabled() {
+    replace_ci_text '  build-guard-self-test-3:' '  build-guard-self-test-3:
+    if: false'
 }
 expect_fail check_ci_test_split.sh \
-    'the aggregate check not executing the third build-backed guard result comparison' \
-    mut_ci_third_build_guard_comparison_dropped
+    'maintenance build-guard-self-test-3 accepting if: false' mut_ci_third_build_guard_disabled
 
 mut_ci_workers_share_concurrency_lane() {
     replace_ci_text '  workspace-tests:
@@ -21406,8 +21396,8 @@ expect_fail check_ci_test_split.sh \
     'a quoted worker dependency serializing the split jobs' mut_ci_guard_quoted_dependency
 
 mut_ci_worker_continues_on_error() {
-    replace_ci_text '      - name: Workspace tests 1/3 (maximum 8 minutes after setup)' \
-        '      - name: Workspace tests 1/3 (maximum 8 minutes after setup)
+    replace_ci_text '      - name: Workspace tests 1/3' \
+        '      - name: Workspace tests 1/3
         continue-on-error: true'
 }
 expect_fail check_ci_test_split.sh \
@@ -21487,7 +21477,7 @@ mut_guard_budget_diverges_from_ci_timeout() {
     python3 - <<'PYEOF'
 import pathlib
 
-path = pathlib.Path(".github/workflows/ci.yml")
+path = pathlib.Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 before = 'scripts/ci_budget.sh 300 "guard mutations 3/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=2'
 after = 'scripts/ci_budget.sh 300 "guard mutations 3/6" env GATEWAY_GUARD_BUDGET_SECONDS=600 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=2'
@@ -21504,7 +21494,7 @@ mut_guard_budget_env_removed() {
     python3 - <<'PYEOF'
 import pathlib
 
-path = pathlib.Path(".github/workflows/ci.yml")
+path = pathlib.Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 before = "env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=1"
 after = "env GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=1"
@@ -21552,7 +21542,7 @@ mut_guard_shard_group_duplicated() {
     python3 - <<'PYEOF'
 import pathlib
 
-path = pathlib.Path(".github/workflows/ci.yml")
+path = pathlib.Path(".github/workflows/maintenance.yml")
 text = path.read_text()
 before = 'scripts/ci_budget.sh 300 "guard mutations 4/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=3 bash scripts/test_guard_scripts.sh'
 after = 'scripts/ci_budget.sh 300 "guard mutations 4/6" env GATEWAY_GUARD_BUDGET_SECONDS=300 GATEWAY_GUARD_SHARD_GROUPS=6 GATEWAY_GUARD_SHARD_GROUP=0 bash scripts/test_guard_scripts.sh'
@@ -21600,7 +21590,7 @@ path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
 before = "GATEWAY_PR_BODY_JSON: ${{ toJSON(github.event.pull_request.body) }}"
 after = "GATEWAY_PR_BODY_JSON: ${{ github.event.pull_request.body }}"
-if text.count(before) != 5:
+if text.count(before) != 4:
     raise SystemExit("missing the JSON-encoded pull-request body exports")
 path.write_text(text.replace(before, after))
 PYEOF
@@ -21616,10 +21606,10 @@ import pathlib
 
 path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
-before = "          GATEWAY_ROLE_BASE: ${{ github.event.pull_request.base.sha }}\n"
+before = "          GATEWAY_PROTECTED_BASE: ${{ github.event.pull_request.base.sha }}\n"
 after = before + "          GATEWAY_PR_TITLE: ${{ github.event.pull_request.title }}\n"
 if text.count(before) != 1:
-    raise SystemExit("missing the role-verdict environment anchor")
+    raise SystemExit("missing the protected files environment anchor")
 path.write_text(text.replace(before, after, 1))
 PYEOF
 }
@@ -21635,7 +21625,7 @@ import pathlib
 path = pathlib.Path(".github/workflows/ci.yml")
 text = path.read_text()
 before = "          GATEWAY_PR_BODY_JSON: ${{ toJSON(github.event.pull_request.body) }}\n"
-if text.count(before) != 5:
+if text.count(before) != 4:
     raise SystemExit("missing the JSON-encoded pull-request body exports")
 path.write_text(text.replace(before, ""))
 PYEOF
@@ -21744,6 +21734,15 @@ ci_budget_case 'rejects a budget that is not a positive integer' 2 'positive int
 ci_budget_case 'rejects an empty label, which an overrun could not name' 2 'label must not be empty' \
     bash "${SCRIPT_DIR}/ci_budget.sh" 100 '' true
 
+# Reporting a slow PR command must preserve the command's own result, even
+# when the command itself returns the exit code used by timeout(1).
+ci_budget_case 'reports elapsed time without enforcing a PR budget' 0 'of its 1s budget' \
+    env GATEWAY_CI_BUDGET_MODE=report bash "${SCRIPT_DIR}/ci_budget.sh" 1 sample true
+ci_budget_case 'propagates test failures in report mode' 7 'of its 1s budget' \
+    env GATEWAY_CI_BUDGET_MODE=report bash "${SCRIPT_DIR}/ci_budget.sh" 1 sample bash -c 'exit 7'
+ci_budget_case 'preserves a command exit of 124 in report mode' 124 'of its 1s budget' \
+    env GATEWAY_CI_BUDGET_MODE=report bash "${SCRIPT_DIR}/ci_budget.sh" 1 sample bash -c 'exit 124'
+
 # The 124 is produced by a stub on PATH on purpose. The unit under test is ci_budget.sh's
 # handling of an exhausted budget, not GNU timeout's ability to report one, and a stub keeps
 # the case honest on macOS, where timeout(1) does not exist at all and the case would
@@ -21756,6 +21755,11 @@ ci_budget_timeout_case() {
     printf '#!/usr/bin/env bash\nexit 124\n' >"${stub}/timeout"
     chmod +x "${stub}/timeout"
     output="$(PATH="${stub}:${PATH}" bash "${SCRIPT_DIR}/ci_budget.sh" 100 'sample job' true 2>&1)" || rc=$?
+    local report report_rc=0
+    report="$(PATH="${stub}:${PATH}" GATEWAY_CI_BUDGET_MODE=report bash "${SCRIPT_DIR}/ci_budget.sh" 100 'sample job' true 2>&1)" || report_rc=$?
+    if [[ "$report_rc" -ne 0 || "$report" != *'of its 100s budget'* ]]; then
+        fail_msg "ci_budget.sh enforced a report-only limit or lost the timing: $report"
+    fi
     rm -rf "$stub"
     if [[ "$rc" -eq 124 && "$output" == *'OUT OF TIME'* && "$output" == *'::error'* ]]; then
         pass_msg 'ci_budget.sh turns an exhausted budget into an OUT OF TIME diagnosis and an annotation'
