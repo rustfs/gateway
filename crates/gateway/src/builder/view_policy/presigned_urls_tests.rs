@@ -63,6 +63,7 @@ fn remove(pairs: &mut Vec<(&'static str, String)>, name: &str) {
 
 fn refusal_at(query: &str, headers: &HeaderMap, method: &Method, now: i64, mode: PresignedRefusals) -> Refusal {
     let head = SignedHead {
+        implicit_payload_services: &[],
         method,
         headers,
         query,

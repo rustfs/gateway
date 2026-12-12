@@ -606,7 +606,7 @@ impl SigV4Authenticator {
 
 /// Whether `raw_path` is one of `prefixes`, or continues one with `/`. Only an absolute prefix of
 /// at least one segment, without a trailing `/`, names anything.
-fn under_any(prefixes: &[&str], raw_path: &str) -> bool {
+pub(crate) fn under_any(prefixes: &[&str], raw_path: &str) -> bool {
     prefixes.iter().any(|prefix| {
         prefix.len() > 1
             && prefix.starts_with('/')

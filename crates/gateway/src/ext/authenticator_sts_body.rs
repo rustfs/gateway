@@ -14,7 +14,7 @@
 
 //! Header signatures whose payload digest is computed from a bounded request body.
 //!
-//! Responsible for: reading S3 Vectors bodies within the service's limits and preserving RustFS's
+//! Responsible for: reading S3 Vectors, S3 Tables and configured dialect bodies within service limits and preserving RustFS's
 //! STS body reading after credential lookup, using the body's digest when the payload header is
 //! absent, retaining a body-read refusal before signature comparison, turning a verification
 //! failure into the trait's answer, and reporting whether a header signature covers the body.
@@ -48,6 +48,7 @@ impl<'a> Authentication<'a> {
         operation: &str,
         config: &crate::ServiceConfig,
     ) -> Self {
+        self.implicit_payload_services = config.implicit_payload_services(self.claimed, self.raw_path());
         self.sts_body = reader.map(|reader| StsBodyReading {
             reader,
             ceilings: BodyCeilings::of(operation, config.max_buffered_body_bytes()),
@@ -69,7 +70,7 @@ impl<'a> Authentication<'a> {
                 || self.payload().digest().is_some()
                 || matches!(self.payload(), PayloadMode::StreamingSigned { .. } | PayloadMode::StreamingEcdsa { .. }))
     }
-    /// The verified SHA-256 digest of a bounded STS or S3 Vectors body hashed when
+    /// The verified SHA-256 digest of a bounded request body hashed when
     /// `x-amz-content-sha256` was absent, once the signature comparison over that digest succeeded.
     pub(crate) fn signed_sts_body_digest(&self) -> Option<[u8; 32]> {
         self.sts_body.as_ref().and_then(|reading| reading.signed.get().copied())
@@ -114,7 +115,12 @@ impl SigV4Authenticator {
         let tables = request.sealed().expected_service() == rustfs_gateway_sig::SigService::S3Tables;
         let legacy_sts =
             self.scope_policy.legacy_services && presented.scope().service() == Some(rustfs_gateway_sig::SigService::Sts);
-        if (!vectors && !tables && !legacy_sts)
+        let claimed_payload = presented
+            .scope()
+            .service()
+            .is_some_and(|service| request.implicit_payload_services.contains(&service));
+        let bounded_payload = vectors || tables || claimed_payload;
+        if (!bounded_payload && !legacy_sts)
             || request.sealed().marker().location() != SigLocation::Header
             || request.sealed().view().headers().contains_key("x-amz-content-sha256")
         {
@@ -135,7 +141,7 @@ impl SigV4Authenticator {
         let reading = request.sts_body.as_ref().ok_or(AuthError::SignatureDoesNotMatch)?;
         let digest = reading
             .reader
-            .digest(reading.timeouts, (vectors || tables).then_some(reading.ceilings))
+            .digest(reading.timeouts, bounded_payload.then_some(reading.ceilings))
             .await
             .map_err(VerificationFailure::Body)?;
         let _ = reading.digested.set(digest);
