@@ -1219,6 +1219,30 @@ when_queries = ["partNumber", "uploadId", "acl"]
 reason = "A valid UploadPart PUT carrying partNumber, uploadId, and acl reaches the default UploadPart handler while the pinned s3s oracle refuses its unimplemented PutObjectAcl operation. Only this exact complete outcome pair under all three literal query names is accepted; malformed partNumber, malformed ACL XML, and other refusals remain unregistered (https://github.com/rustfs/gateway/issues/1431)."
 expires = "2027-03-31"
 
+# Decode: overlapping legal-hold and multipart-part selectors (nightly issue #1686).
+
+[[diff]]
+id = "kd-decode-0118"
+kind = "decode"
+operation = "UploadPart"
+item = "route"
+gateway = "UploadPart"
+s3s = "PutObjectLegalHold"
+when_queries = ["legal-hold", "uploadId", "partNumber"]
+reason = "The default table selects UploadPart at precedence 410 before PutObjectLegalHold at 540 when all three selectors occur on an object PUT, while the pinned s3s selects PutObjectLegalHold. The original 1246-byte nightly input and its 41-byte reduction reproduce this pair (https://github.com/rustfs/gateway/issues/1686). This records the existing selector policies for overlapping operations, not an AWS precedence claim; all three literal query names and both operation pins are required, and non-route findings require their own exact records."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0119"
+kind = "decode"
+operation = "UploadPart"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: PutObjectLegalHold is not implemented yet"
+when_queries = ["legal-hold", "uploadId", "partNumber"]
+reason = "The matrix's valid legal-hold XML on a part-upload PUT reaches the default UploadPart handler, while the pinned oracle refuses its unimplemented PutObjectLegalHold handler. This exact complete outcome accompanies kd-decode-0118 under all three literal selectors (https://github.com/rustfs/gateway/issues/1686); malformed XML, invalid part numbers and other refusals remain unregistered."
+expires = "2027-03-31"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]

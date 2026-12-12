@@ -446,3 +446,106 @@ fn upload_part_acl_overlap_other_methods_do_not_match_put_route_overlap() {
         );
     }
 }
+
+fn upload_part_legal_hold_route() -> Finding {
+    Finding {
+        kind: Kind::Decode,
+        operation: "UploadPart".to_owned(),
+        priority: Priority::Route,
+        item: Item::Route,
+        gateway: "UploadPart".to_owned(),
+        s3s: "PutObjectLegalHold".to_owned(),
+    }
+}
+
+fn upload_part_legal_hold_outcome() -> Finding {
+    Finding {
+        item: Item::Outcome,
+        priority: Priority::Fail,
+        gateway: "handled".to_owned(),
+        s3s: "501 NotImplemented: PutObjectLegalHold is not implemented yet".to_owned(),
+        ..upload_part_legal_hold_route()
+    }
+}
+
+/// Both nightly artifacts remain compared requests with their exact route difference.
+#[test]
+fn upload_part_legal_hold_artifacts_keep_the_decode_property() {
+    for input in [
+        &include_bytes!("../../../../fuzz/seeds/decode_diff/legal-hold-upload-part-original")[..],
+        &include_bytes!("../../../../fuzz/seeds/decode_diff/legal-hold-upload-part-minimal")[..],
+    ] {
+        let request = crate::fuzz::request_of(input).expect("the artifact remains in the compared domain");
+        let diff = crate::decode_diff(&request).expect("both stacks run");
+        assert!(diff.findings().contains(&upload_part_legal_hold_route()), "{diff:?}");
+        assert_eq!(crate::fuzz::check_decode(input), Ok(()));
+    }
+}
+
+/// Every literal selector is required; values, case changes, escapes and fragments cannot supply it.
+#[test]
+fn upload_part_legal_hold_requires_all_three_selectors() {
+    let register = KnownDiffs::checked_in().expect("the register parses");
+    for finding in [upload_part_legal_hold_route(), upload_part_legal_hold_outcome()] {
+        for target in [
+            "/bkt/k",
+            "/bkt/k?uploadId=u&partNumber=1",
+            "/bkt/k?legal-hold&partNumber=1",
+            "/bkt/k?legal-hold&uploadId=u",
+            "/bkt/k?uploadId=u&partNumber=1&prefix=legal-hold",
+            "/bkt/k?legal-hold&partNumber=1&prefix=uploadId",
+            "/bkt/k?legal-hold&uploadId=u&prefix=partNumber",
+            "/bkt/k?Legal-hold&uploadId=u&partNumber=1",
+            "/bkt/k?legal-hold&UploadId=u&partNumber=1",
+            "/bkt/k?legal-hold&uploadId=u&PartNumber=1",
+            "/bkt/k?%6cegal-hold&uploadId=u&partNumber=1",
+            "/bkt/k?legal-hold&%75ploadId=u&partNumber=1",
+            "/bkt/k?legal-hold&uploadId=u&%70artNumber=1",
+            "/bkt/k?uploadId=u&partNumber=1#&legal-hold",
+            "/bkt/k?legal-hold&partNumber=1#&uploadId=u",
+            "/bkt/k?legal-hold&uploadId=u#&partNumber=1",
+        ] {
+            let request = RawRequest::put(target, b"");
+            assert!(!register.verdict_for(&request, vec![finding.clone()]).passed(), "{target}");
+        }
+    }
+}
+
+/// Only the scoped route and complete outcome are accepted; other findings remain red.
+#[test]
+fn upload_part_legal_hold_rejects_other_findings() {
+    let register = KnownDiffs::checked_in().expect("the register parses");
+    let request = RawRequest::put("/bkt/k?legal-hold&uploadId=u&partNumber=1", b"");
+    for base in [upload_part_legal_hold_route(), upload_part_legal_hold_outcome()] {
+        assert!(!register.verdict(vec![base.clone()]).passed());
+        let mut operation = base.clone();
+        operation.operation = "PutObject".to_owned();
+        let mut gateway = base.clone();
+        gateway.gateway = "PutObject".to_owned();
+        let mut legacy = base.clone();
+        legacy.s3s = "PutObject".to_owned();
+        let mut item = base;
+        item.item = if item.item == Item::Route {
+            Item::Outcome
+        } else {
+            Item::Route
+        };
+        for finding in [operation, gateway, legacy, item] {
+            assert!(!register.verdict_for(&request, vec![finding.clone()]).passed(), "{finding:?}");
+        }
+    }
+}
+
+/// Malformed XML and invalid part numbers cannot borrow the valid overlap's complete outcome.
+#[test]
+fn upload_part_legal_hold_malformed_outcomes_stay_unregistered() {
+    let register = KnownDiffs::checked_in().expect("the register parses");
+    for request in [
+        RawRequest::put("/bkt/k?legal-hold&uploadId=u&partNumber=1", b"<LegalHold>"),
+        RawRequest::put("/bkt/k?legal-hold&uploadId=u&partNumber=0", b"<LegalHold><Status>ON</Status></LegalHold>"),
+    ] {
+        let diff = crate::decode_diff(&request).expect("both stacks run");
+        let verdict = register.verdict_for(&request, diff.findings());
+        assert!(!verdict.passed(), "{verdict:?}");
+    }
+}
