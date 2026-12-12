@@ -53,6 +53,7 @@
 //! (rustfs/gateway#1107). It is named for what it does, set only through
 //! [`NamePolicy::with_legacy_rustfs_key_floor`], and reported by the start-up posture.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use percent_encoding::percent_decode_str;
@@ -522,10 +523,18 @@ impl std::fmt::Debug for NamePolicy {
 /// [`NameRejection::InvalidUtf8`] when the decoded bytes are not UTF-8. Never lossy: replacing a
 /// bad byte with U+FFFD invents a key the client did not send.
 pub fn decode_once(encoded: &str) -> Result<String, NameRejection> {
+    decode_once_cow(encoded).map(std::borrow::Cow::into_owned)
+}
+
+/// Borrowing fast path for [`decode_once`], returning `Cow::Borrowed` when no `%` is present.
+pub fn decode_once_cow(encoded: &str) -> Result<Cow<'_, str>, NameRejection> {
+    if !encoded.as_bytes().contains(&b'%') {
+        return Ok(Cow::Borrowed(encoded));
+    }
     let decode = |value: &str| match DECODED_UTF8_POLICY {
         DecodedUtf8Policy::Strict => percent_decode_str(value)
             .decode_utf8()
-            .map(std::borrow::Cow::into_owned)
+            .map(Cow::into_owned)
             .map_err(|_| NameRejection::InvalidUtf8),
         DecodedUtf8Policy::Lossy => Ok(percent_decode_str(value).decode_utf8_lossy().into_owned()),
     };
@@ -539,7 +548,7 @@ pub fn decode_once(encoded: &str) -> Result<String, NameRejection> {
             decoded = next;
         }
     }
-    Ok(decoded)
+    Ok(Cow::Owned(decoded))
 }
 
 /// Whether a once-decoded value still spells a separator or a traversal in percent-encoding.
@@ -549,7 +558,7 @@ pub fn decode_once(encoded: &str) -> Result<String, NameRejection> {
 /// is one careless helper away. Only the separator spellings are refused: `%25` on its own is an
 /// ordinary key byte and `100%done` stays a legal key.
 fn has_encoded_separator(decoded: &str) -> bool {
-    if RESIDUAL_ENCODED_DANGER_POLICY == ResidualEncodedDangerPolicy::Allow {
+    if RESIDUAL_ENCODED_DANGER_POLICY == ResidualEncodedDangerPolicy::Allow || !decoded.as_bytes().contains(&b'%') {
         return false;
     }
     let lower = decoded.to_ascii_lowercase();
@@ -719,34 +728,35 @@ fn is_ipv4_shaped(name: &str) -> bool {
 ///
 /// The [`NameRejection`] naming the first rule that refused it, in the order documented at the top
 /// of this module.
-pub(crate) fn normalize_key(encoded: &str, policy: &NamePolicy) -> Result<String, NameRejection> {
-    let decoded = decode_once(encoded)?;
-    // The RustFS key floor keeps a literal escape as key text: `KeyFloor::refuses_residual_escapes`.
+pub(crate) fn normalize_key<'a>(encoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
+    let decoded = decode_once_cow(encoded)?;
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
     }
-    normalize_decoded_key_owned(decoded, policy)
+    normalize_decoded_cow(decoded, policy)
 }
 
 /// Applies [`SlashPolicy`], the floor, and the validator to an already-decoded key without a
 /// second percent-decode.
-pub(crate) fn normalize_decoded_key(decoded: &str, policy: &NamePolicy) -> Result<String, NameRejection> {
-    normalize_decoded_key_owned(decoded.to_owned(), policy)
+pub(crate) fn normalize_decoded_key<'a>(decoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
+    normalize_decoded_cow(Cow::Borrowed(decoded), policy)
 }
 
-fn normalize_decoded_key_owned(decoded: String, policy: &NamePolicy) -> Result<String, NameRejection> {
+fn normalize_decoded_cow<'a>(decoded: Cow<'a, str>, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
     let slashes = match policy.slash_policy() {
         SlashPolicy::AwsPreserve => decoded,
-        SlashPolicy::Collapse => collapse_slashes(&decoded),
-        SlashPolicy::RustfsLegacy => fold_rooted_slashes(decoded),
+        SlashPolicy::Collapse if !decoded.starts_with('/') && !decoded.contains("//") => decoded,
+        SlashPolicy::Collapse => Cow::Owned(collapse_slashes(&decoded)),
+        SlashPolicy::RustfsLegacy if !decoded.starts_with('/') => decoded,
+        SlashPolicy::RustfsLegacy => Cow::Owned(fold_rooted_slashes(decoded.into_owned())),
     };
     let unicode = match UNICODE_NORMALIZATION {
         UnicodeNormalizationPolicy::None => slashes,
-        UnicodeNormalizationPolicy::Nfc => slashes.nfc().collect(),
+        UnicodeNormalizationPolicy::Nfc => Cow::Owned(slashes.nfc().collect()),
     };
     let normalised = match CASE_FOLDING {
         CaseFoldingPolicy::None => unicode,
-        CaseFoldingPolicy::Lowercase => unicode.to_lowercase(),
+        CaseFoldingPolicy::Lowercase => Cow::Owned(unicode.to_lowercase()),
     };
     // Floor first, validator second, and the two are AND-ed: a validator has no way to reach a
     // value the floor already refused, because the floor returned before it was consulted.

@@ -126,7 +126,7 @@ impl<O: Operation> Req<O> {
     ) -> Self {
         let (input, resources, read, context) = authorized.into_parts(context);
         Self {
-            input: Box::new(input),
+            input,
             resources,
             read,
             sse,

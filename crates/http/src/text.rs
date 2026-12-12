@@ -66,23 +66,63 @@ impl AsciiBuf {
     }
 }
 
+const SWAR_LO_SPACE: u64 = 0x2020_2020_2020_2020;
+const SWAR_LO_GRAPHIC: u64 = 0x2121_2121_2121_2121;
+const SWAR_HI_DEL: u64 = 0x0101_0101_0101_0101;
+const SWAR_MSB: u64 = 0x8080_8080_8080_8080;
+
+/// 128-bit mask for RFC 9110 §5.6.2 `tchar` (every valid `tchar` is ASCII `< 128`).
+const TCHAR_MASK: u128 = {
+    let mut mask = 0_u128;
+    let mut b = 0_u8;
+    while b < 128 {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            mask |= 1_u128.wrapping_shl(b as u32);
+        }
+        b = b.wrapping_add(1);
+    }
+    mask
+};
+
 /// Whether the slice contains a byte HTTP forbids inside a field value.
 ///
 /// CR and LF are the header-injection primitives; NUL and the remaining C0 controls (horizontal
 /// tab excepted, which RFC 9110 permits in a field value) are what smuggle a terminator past a
 /// downstream parser that trims differently.
 pub(crate) fn contains_forbidden_control(bytes: &[u8]) -> bool {
-    bytes.iter().any(|byte| is_forbidden_control(*byte))
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_ne_bytes(chunk);
+        let outside = (word | word.wrapping_sub(SWAR_LO_SPACE) | word.wrapping_add(SWAR_HI_DEL)) & SWAR_MSB;
+        if outside != 0 && chunk.iter().any(|&b| is_forbidden_control(b)) {
+            return true;
+        }
+    }
+    tail.iter().any(|&b| is_forbidden_control(b))
 }
 
 /// Whether one byte is forbidden inside a field value.
-pub(crate) fn is_forbidden_control(byte: u8) -> bool {
+pub(crate) const fn is_forbidden_control(byte: u8) -> bool {
     matches!(byte, 0x00..=0x08 | 0x0A..=0x1F | 0x7F)
 }
 
 /// Whether every byte is a visible ASCII character, with no space and no control.
 pub(crate) fn is_all_ascii_graphic(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(u8::is_ascii_graphic)
+    if bytes.is_empty() {
+        return false;
+    }
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut any_outside = 0_u64;
+    for &chunk in chunks {
+        let word = u64::from_ne_bytes(chunk);
+        any_outside |= (word | word.wrapping_sub(SWAR_LO_GRAPHIC) | word.wrapping_add(SWAR_HI_DEL)) & SWAR_MSB;
+    }
+    any_outside == 0 && tail.iter().all(u8::is_ascii_graphic)
 }
 
 /// Trims optional whitespace (RFC 9110 `OWS`: spaces and horizontal tabs, nothing else) from both
@@ -98,15 +138,59 @@ pub(crate) fn trim_ows(mut value: &[u8]) -> &[u8] {
 }
 
 /// Whether the byte is a valid HTTP token character (RFC 9110 §5.6.2 `tchar`).
-pub(crate) fn is_tchar(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
-        )
+pub(crate) const fn is_tchar(byte: u8) -> bool {
+    byte < 128 && (TCHAR_MASK.wrapping_shr(byte as u32) & 1) != 0
 }
 
 /// Whether the slice is a non-empty HTTP token.
 pub(crate) fn is_token(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|byte| is_tchar(*byte))
+    !bytes.is_empty() && bytes.iter().all(|&byte| is_tchar(byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Negative — SWAR byte scanners must agree with scalar byte predicates for all 256 octet
+    /// values across every lane `0..=7`, the unaligned tail, and adjacent carry/borrow sentinels.
+    #[test]
+    fn n_swar_control_and_graphic_checks_catch_every_lane_and_boundary() {
+        for fill in [0x00_u8, 0x01, 0x1F, 0x20, 0x21, b'a', 0x7E, 0x7F, b'\t', 0x80, 0xFF] {
+            let fill_has_ctrl = is_forbidden_control(fill);
+            let fill_is_graphic = fill.is_ascii_graphic();
+            for byte in 0_u8..=255 {
+                let expected_ctrl = fill_has_ctrl || is_forbidden_control(byte);
+                let expected_graphic = fill_is_graphic && byte.is_ascii_graphic();
+                for pos in 0..19 {
+                    let mut buf = [fill; 19];
+                    if let Some(slot) = buf.get_mut(pos) {
+                        *slot = byte;
+                    }
+                    assert_eq!(
+                        contains_forbidden_control(&buf),
+                        expected_ctrl,
+                        "control mismatch for fill={fill:#x} byte={byte:#x} pos={pos}"
+                    );
+                    assert_eq!(
+                        is_all_ascii_graphic(&buf),
+                        expected_graphic,
+                        "graphic mismatch for fill={fill:#x} byte={byte:#x} pos={pos}"
+                    );
+                }
+            }
+        }
+        assert!(!contains_forbidden_control(
+            b"AWS4-HMAC-SHA256 Credential=AKIA/20260102/us-east-1/s3/aws4_request"
+        ));
+        assert!(is_all_ascii_graphic(b"AKIAIOSFODNN7EXAMPLE-0123456789~"));
+        assert!(!is_all_ascii_graphic(b""));
+        for byte in 0_u8..=255 {
+            let expected = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+                );
+            assert_eq!(is_tchar(byte), expected, "TCHAR_MASK mismatch for {byte:#x}");
+        }
+    }
 }

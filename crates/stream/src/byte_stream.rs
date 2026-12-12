@@ -33,7 +33,6 @@ use core::task::{Context, Poll};
 
 use bytes::Bytes;
 
-use crate::adapt::MemoryStream;
 use crate::body::Body;
 use crate::caps::{CapsInconsistency, PayloadCaps, validate_caps};
 use crate::error::StreamError;
@@ -83,13 +82,18 @@ impl From<Option<u64>> for RemainingLength {
     }
 }
 
+enum StreamInner {
+    Bytes(Option<Bytes>),
+    Boxed(BoxPayloadStream),
+}
+
 /// A push-model body with the length bookkeeping a consumer would otherwise repeat.
 ///
 /// This is the type the generated streaming fields wrap. It is itself a [`PayloadStream`], so
 /// wrapping costs nothing at the type level and the length check cannot be bypassed by reading
 /// the inner producer directly — the inner producer is private.
 pub struct ByteStream {
-    inner: BoxPayloadStream,
+    inner: StreamInner,
     /// A file region this stream hands to the response transport whole, with the counters that
     /// transport records its choice of path in.
     #[cfg(unix)]
@@ -105,7 +109,7 @@ impl ByteStream {
         validate_caps(inner.caps(), inner.len_hint())?;
         let declared = inner.len_hint();
         Ok(Self {
-            inner,
+            inner: StreamInner::Boxed(inner),
             #[cfg(unix)]
             file: None,
             declared,
@@ -119,7 +123,7 @@ impl ByteStream {
     pub fn from_bytes(bytes: Bytes) -> Self {
         let declared = bytes.len() as u64;
         Self {
-            inner: Box::pin(MemoryStream::new([bytes], TrailingHeaders::empty())),
+            inner: StreamInner::Bytes((!bytes.is_empty()).then_some(bytes)),
             #[cfg(unix)]
             file: None,
             declared: Some(declared),
@@ -139,7 +143,7 @@ impl ByteStream {
     pub fn from_file_region(region: FileRegion, metrics: std::sync::Arc<StreamMetrics>) -> Self {
         let declared = region.len();
         Self {
-            inner: Box::pin(MemoryStream::new([], TrailingHeaders::empty())),
+            inner: StreamInner::Bytes(None),
             file: Some((region, metrics)),
             declared: Some(declared),
             observed: 0,
@@ -179,6 +183,12 @@ impl ByteStream {
         if let Some((region, metrics)) = self.file.take() {
             return Body::from_payload_with_metrics(Payload::File(region), metrics);
         }
+        if self.observed == 0
+            && !self.ended
+            && let StreamInner::Bytes(bytes) = &mut self.inner
+        {
+            return Body::from_payload(bytes.take().map_or(Payload::Empty, Payload::from_bytes));
+        }
         Body::from_payload(Payload::Stream(Box::pin(self)))
     }
 }
@@ -194,7 +204,16 @@ impl PayloadStream for ByteStream {
             this.ended = true;
             return Poll::Ready(Err(StreamError::upstream(Box::new(AdaptRefusal::NeedsIoDriver))));
         }
-        match this.inner.as_mut().poll_read(cx) {
+        let read = match &mut this.inner {
+            StreamInner::Bytes(bytes) => match bytes.take() {
+                Some(chunk) => Poll::Ready(Ok(PayloadRead::Chunk(chunk))),
+                None => Poll::Ready(Ok(PayloadRead::Eof {
+                    trailers: TrailingHeaders::empty(),
+                })),
+            },
+            StreamInner::Boxed(inner) => inner.as_mut().poll_read(cx),
+        };
+        match read {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(err)) => {
                 this.ended = true;
@@ -230,7 +249,13 @@ impl PayloadStream for ByteStream {
         if self.file.is_some() {
             return PayloadCaps::KNOWN_LENGTH | PayloadCaps::FILE_REGION;
         }
-        let caps = self.inner.caps() | PayloadCaps::PUSH;
+        let inner_caps = match &self.inner {
+            StreamInner::Bytes(_) => {
+                PayloadCaps::IN_MEMORY | PayloadCaps::KNOWN_LENGTH | PayloadCaps::VECTORED | PayloadCaps::PUSH
+            }
+            StreamInner::Boxed(inner) => inner.caps(),
+        };
+        let caps = inner_caps | PayloadCaps::PUSH;
         if self.declared.is_some() {
             caps | PayloadCaps::KNOWN_LENGTH
         } else {

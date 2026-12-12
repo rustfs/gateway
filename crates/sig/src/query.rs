@@ -51,6 +51,25 @@ pub(crate) fn query_name_matches(raw: &str, name: &str) -> bool {
     percent_decode(raw).map_or_else(|_| raw.as_bytes() == name.as_bytes(), |key| key == name.as_bytes())
 }
 
+/// Bytes that pass through single-pass S3 path canonicalisation unchanged: RFC 3986 unreserved
+/// ASCII (`A-Z a-z 0-9 - _ . ~`) plus `/`.
+const CANONICAL_PATH_LUT: [bool; 256] = {
+    let mut lut = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        lut[i] = is_unreserved(b) || b == b'/';
+        i += 1;
+    }
+    lut
+};
+
+/// Whether every byte in `path` is already canonical under S3's single-pass path encoding, so
+/// percent-decoding and re-encoding would produce the exact same bytes.
+pub(crate) fn is_already_canonical_path(path: &str) -> bool {
+    path.bytes().all(|b| CANONICAL_PATH_LUT[usize::from(b)])
+}
+
 /// The unreserved set of RFC 3986, which SigV4 leaves unencoded: `A-Z a-z 0-9 - _ . ~`.
 const fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~')

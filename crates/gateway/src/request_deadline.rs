@@ -88,7 +88,7 @@ pub(crate) fn dropped_body_answer<X>(
 }
 
 pub(crate) async fn handler_with_body_monitor<T>(
-    mut handler: BoxFuture<'static, T>,
+    handler: impl Future<Output = T>,
     cancellation: HandlerCancellationSource,
     cleanup_grace: Duration,
     mut monitor: Option<BodyMonitor>,
@@ -96,6 +96,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
     let Some(ref mut monitor) = monitor else {
         return BodyMonitoredOutcome::Completed(handler.await);
     };
+    let mut handler = pin!(handler);
     let mut body_event = pin!(monitor.next_event());
     let raced = poll_fn(|context| {
         // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
@@ -193,6 +194,59 @@ pub(crate) async fn handler_with_body_monitor<T>(
     }
 }
 
+/// Races `future` against a deadline built lazily by `make_deadline`.
+///
+/// Polls `future` first and invokes `make_deadline` only if `future` returns [`Poll::Pending`],
+/// avoiding timer registration on synchronous completions; the timeout starts when the deadline is
+/// armed after that first pending poll. Returns `Err(())` immediately without polling `future` or
+/// calling `make_deadline` when `timeout` is zero.
+pub(crate) async fn race_after_first_poll<T, F, D, B>(future: Pin<&mut F>, timeout: Duration, make_deadline: B) -> Result<T, ()>
+where
+    F: Future<Output = T>,
+    D: Future<Output = ()> + Unpin,
+    B: FnMut(Duration) -> D,
+{
+    race_after_first_poll_with_elapsed(future, timeout, || Duration::ZERO, make_deadline).await
+}
+
+/// Like [`race_after_first_poll`], but subtracts elapsed work before arming the timer.
+pub(crate) async fn race_after_first_poll_with_elapsed<T, F, D, B>(
+    mut future: Pin<&mut F>,
+    timeout: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    mut make_deadline: B,
+) -> Result<T, ()>
+where
+    F: Future<Output = T>,
+    D: Future<Output = ()> + Unpin,
+    B: FnMut(Duration) -> D,
+{
+    if timeout.is_zero() {
+        return Err(());
+    }
+    let mut deadline: Option<D> = None;
+    poll_fn(move |cx| {
+        if let Poll::Ready(result) = future.as_mut().poll(cx) {
+            return Poll::Ready(Ok(result));
+        }
+        let delay = match &mut deadline {
+            Some(delay) => delay,
+            None => {
+                let remaining = timeout.saturating_sub(elapsed());
+                if remaining.is_zero() {
+                    return Poll::Ready(Err(()));
+                }
+                deadline.insert(make_deadline(remaining))
+            }
+        };
+        if Pin::new(delay).poll(cx).is_ready() {
+            return Poll::Ready(Err(()));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// The timer for one configured deadline, or none for [`crate::NO_DEADLINE`]: a deadline the host
 /// lifted arms nothing (ADR-0034).
 pub(crate) fn armed(deadline: Duration) -> Option<futures_timer::Delay> {
@@ -200,23 +254,29 @@ pub(crate) fn armed(deadline: Duration) -> Option<futures_timer::Delay> {
 }
 
 /// [`armed`] as the future a deadline race polls: one that never completes when nothing is armed.
-fn expiry(deadline: Duration) -> impl Future<Output = ()> + Send {
-    let delay = armed(deadline);
-    async move {
-        match delay {
-            Some(delay) => delay.await,
-            None => core::future::pending().await,
-        }
+///
+/// Constructing the timer inside the async function defers registration until this future is first
+/// polled, so `commit_with_progress_deadline` (which polls work first) skips timer creation on
+/// immediate completions. `handler_with_request_cancellation` polls expiry first and still arms
+/// immediately when a finite deadline is configured.
+async fn expiry(deadline: Duration) {
+    match armed(deadline) {
+        Some(delay) => delay.await,
+        None => core::future::pending().await,
     }
 }
 
 pub(crate) async fn handler_with_request_cancellation<T>(
-    mut handler: BoxFuture<'static, T>,
+    handler: impl Future<Output = T>,
     cancellation: HandlerCancellationSource,
     deadline: Duration,
     cleanup_grace: Duration,
     request_cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> HandlerCancellationOutcome<T> {
+    if deadline == crate::NO_DEADLINE && request_cancellation.is_none() {
+        return HandlerCancellationOutcome::Completed(handler.await);
+    }
+    let mut handler = pin!(handler);
     let mut deadline = pin!(expiry(deadline));
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {

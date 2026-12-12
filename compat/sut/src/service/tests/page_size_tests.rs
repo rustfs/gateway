@@ -37,22 +37,22 @@ async fn listing_bucket(root: &TestRoot) -> S3Service {
 }
 
 /// Positive — Hadoop S3A's 5000 and the RustFS e2e suite's 1001 list the whole bucket and echo the
-/// ceiling on every listing, as RustFS answers them.
+/// requested page size on every listing, as live S3 answers them (rustfs/gateway#1715).
 #[tokio::test]
-async fn an_oversized_max_keys_lists_under_the_rustfs_ceiling() {
+async fn an_oversized_max_keys_echoes_the_request_and_lists_the_bucket() {
     let root = TestRoot::new();
     let service = listing_bucket(&root).await;
 
-    for target in [
-        "/pages?list-type=2&max-keys=1001",
-        "/pages?list-type=2&max-keys=5000",
-        "/pages?max-keys=5000",
-        "/pages?versions&max-keys=5000",
+    for (target, requested) in [
+        ("/pages?list-type=2&max-keys=1001", "1001"),
+        ("/pages?list-type=2&max-keys=5000", "5000"),
+        ("/pages?max-keys=5000", "5000"),
+        ("/pages?versions&max-keys=5000", "5000"),
     ] {
         let listed = exchange(&service, as_main(http::Method::GET, target, Bytes::new())).await;
         let body = body_of(&listed);
         assert_eq!(listed.status(), 200, "{target}: {body}");
-        assert!(body.contains("<MaxKeys>1000</MaxKeys>"), "{target}: {body}");
+        assert!(body.contains(&format!("<MaxKeys>{requested}</MaxKeys>")), "{target}: {body}");
         for key in ["<Key>a</Key>", "<Key>b</Key>", "<Key>c</Key>"] {
             assert!(body.contains(key), "{target}: {body}");
         }

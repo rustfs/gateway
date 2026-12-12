@@ -21,8 +21,8 @@
 //! Upstream: `rustfs-gateway-sig`'s parsers. Downstream: `super::SigV4Authenticator`.
 
 use rustfs_gateway_sig::{
-    AUTHORIZATION_HEADER, AmzDate, AuthError, CredentialScope, PostPolicy, PostPolicyError, PostPolicyLimits, PresignedParams,
-    RegionRule, SealedAws, SessionToken, SigLocation, SigV4Authorization, Signature,
+    AmzDate, AuthError, CredentialScope, PostPolicy, PostPolicyError, PostPolicyLimits, PresignedParams, RegionRule, SealedAws,
+    SessionToken, SigLocation, SigV4Authorization, Signature,
 };
 
 pub(super) struct PostAuthentication<'a> {
@@ -62,15 +62,15 @@ impl<'a> super::Authentication<'a> {
 /// the authenticator can publish the verified seed directly into [`super::ChunkVerification`]
 /// without downstream re-parsing of wire strings.
 pub(super) enum Presented<'a> {
-    Header(Box<SigV4Authorization>, [u8; 32]),
-    Query(Box<PresignedParams>, [u8; 32]),
+    Header(SigV4Authorization, &'a str),
+    Query(PresignedParams, [u8; 32]),
     Form(Box<PostPolicy>),
     UnroutedForm(&'a rustfs_gateway_sig::UnroutedPostPolicy),
 }
 
 impl<'a> Presented<'a> {
     pub(super) fn read(
-        sealed: &SealedAws<'_>,
+        sealed: &SealedAws<'a>,
         location: SigLocation,
         rule: RegionRule,
         unrouted: Option<&'a rustfs_gateway_sig::UnroutedPostPolicy>,
@@ -85,7 +85,7 @@ impl<'a> Presented<'a> {
                     .map_err(|_| AuthError::AuthorizationHeaderMalformed)?
                     .ok_or(AuthError::AuthorizationHeaderMalformed)?;
                 let seed = decode_hex_lower_32(&raw_signature).ok_or(AuthError::AuthorizationHeaderMalformed)?;
-                Ok(Self::Query(Box::new(parsed), seed))
+                Ok(Self::Query(parsed, seed))
             }
             SigLocation::FormField => {
                 if let Some(policy) = unrouted {
@@ -107,13 +107,12 @@ impl<'a> Presented<'a> {
                 let raw = sealed
                     .view()
                     .headers()
-                    .get(AUTHORIZATION_HEADER)
+                    .get(http::header::AUTHORIZATION)
                     .ok_or(AuthError::AuthorizationHeaderMalformed)?
                     .to_str()
                     .map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
                 let parsed = SigV4Authorization::parse_with(raw, rule)?;
-                let seed = header_signature_seed(raw)?;
-                Ok(Self::Header(Box::new(parsed), seed))
+                Ok(Self::Header(parsed, raw))
             }
             _ => Err(AuthError::AuthorizationHeaderMalformed),
         }
@@ -136,11 +135,13 @@ impl<'a> Presented<'a> {
         }
     }
 
-    /// The 32-byte request-head signature decoded alongside the strict grammar parse, to be
-    /// published into [`super::ChunkVerification`] only after constant-time verification succeeds.
-    pub(super) const fn chunk_seed(&self) -> Option<[u8; 32]> {
+    /// The 32-byte request-head signature decoded lazily when streaming chunk signatures need a
+    /// seed, to be published into [`super::ChunkVerification`] only after constant-time
+    /// verification succeeds.
+    pub(super) fn chunk_seed(&self) -> Option<[u8; 32]> {
         match self {
-            Self::Header(_, seed) | Self::Query(_, seed) => Some(*seed),
+            Self::Header(_, raw) => header_signature_seed(raw).ok(),
+            Self::Query(_, seed) => Some(*seed),
             Self::Form(_) | Self::UnroutedForm(_) => None,
         }
     }

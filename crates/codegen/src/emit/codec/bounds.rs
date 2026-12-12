@@ -23,9 +23,10 @@
 //!
 //! Because the IR cannot hold them. `spec/ir.schema.json` is frozen: `Type::Integer` carries no
 //! range, `field` has no `min`/`max`, and the overlay reader has no key that could supply either.
-//! A part number above ten thousand and a page size above a thousand are protocol refusals AWS
-//! makes and the pinned Smithy model does not state, so today there is nowhere in the generated
-//! IR to put them.
+//! A part number above ten thousand is a protocol refusal AWS makes and the pinned Smithy model
+//! does not state. A listing page size is accepted across the signed 32-bit range and echoed back
+//! (AWS caps the returned page at 1000 entries in the handler), so only values outside that
+//! integer range are refused. Neither boundary is in the pinned model.
 //!
 //! What is data, and what is not:
 //!
@@ -143,7 +144,7 @@ fn protocol_bound(operation: &str, field: &Field) -> Option<Bound> {
             max: 10_000,
             code: Some("INVALID_PART_NUMBER"),
         }),
-        ("ListObjects" | "ListObjectVersions", "MaxKeys", Type::Integer) => Some(Bound::int(0, 1_000)),
+        ("ListObjects" | "ListObjectVersions", "MaxKeys", Type::Integer) => Some(Bound::int(0, i32::MAX)),
         ("ListMultipartUploads", "MaxUploads", Type::Integer) => Some(Bound::int(1, 1_000)),
         // `c-mpu-0048` / `q-mpu-marker-0040`: `max-parts > 1000` is capped to 1000 by the handler,
         // while negative values are refused at decode.

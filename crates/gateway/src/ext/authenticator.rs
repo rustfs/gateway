@@ -526,11 +526,13 @@ impl SigV4Authenticator {
             .credentials
             .lookup(presented.scope().access_key_id().access_key_id())
             .await;
-        // An unknown key derives from a placeholder rather than returning early, so that the
-        // uniform wire response does not still carry two distinct latency classes.
+        // An unknown key derives from a static placeholder rather than returning early or
+        // allocating per request, preserving T1 work parity with the borrowed found-key path.
+        static PLACEHOLDER_SECRET: std::sync::LazyLock<rustfs_gateway_sig::SecretBytes> =
+            std::sync::LazyLock::new(timing::placeholder_secret);
         let secret = match &resolved {
-            Ok(CredentialLookup::Found(credentials)) => credentials.secret().clone_secret(),
-            Ok(CredentialLookup::NotFound) | Err(_) => timing::placeholder_secret(),
+            Ok(CredentialLookup::Found(credentials)) => credentials.secret(),
+            Ok(CredentialLookup::NotFound) | Err(_) => &*PLACEHOLDER_SECRET,
         };
 
         // Decided here, answered at the bottom. The session rules — expiry, and the binding
@@ -566,7 +568,7 @@ impl SigV4Authenticator {
             }
         };
         let payload = sts_payload.as_ref().unwrap_or_else(|| request.payload());
-        let key = signing_key(&secret, &verified);
+        let key = signing_key(secret, &verified);
         let date = presented.signed_at(sealed);
         let (mut proof, mismatch_detail) = match &presented {
             Presented::Form(policy) => (policy.verify(&key).ok(), None),
@@ -599,18 +601,19 @@ impl SigV4Authenticator {
                 }
                 let mut matched = None;
                 let mut detail = None;
-                for candidate in spec.candidates().map_err(legacy_answer)? {
+                spec.for_each_candidate(|candidate| {
                     let string_to_sign = candidate.string_to_sign(&date, presented.scope());
                     let derived = calculate_signature(&key, &string_to_sign);
                     if request.verbose_signature_errors {
-                        detail = Some(rustfs_gateway_sig::SignatureMismatchDetail::new(&candidate, &string_to_sign));
+                        detail = Some(rustfs_gateway_sig::SignatureMismatchDetail::new(candidate, &string_to_sign));
                     }
                     // Every candidate is derived and compared even after one has matched:
                     // returning early would make the number of HMAC rounds observable.
                     if let Ok(equal) = signature.ct_verify(&derived) {
-                        matched = matched.or(Some(equal));
+                        matched.get_or_insert(equal);
                     }
-                }
+                })
+                .map_err(legacy_answer)?;
                 (matched, detail)
             }
         };

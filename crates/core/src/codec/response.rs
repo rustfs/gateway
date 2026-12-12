@@ -100,10 +100,10 @@ impl EncodedResponse {
     /// does. The one class this must never silently drop is user metadata, which
     /// `rustfs-gateway-http`'s acceptance rules have already constrained on the way in.
     pub fn set_header(&mut self, name: &'static str, value: &str) {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Some(name) = static_header_name(name).or_else(|| HeaderName::from_bytes(name.as_bytes()).ok()) else {
             return;
         };
-        let Ok(value) = HeaderValue::from_str(value) else {
+        let Some(value) = static_header_value(value).or_else(|| HeaderValue::from_str(value).ok()) else {
             return;
         };
         self.headers.insert(name, value);
@@ -115,10 +115,10 @@ impl EncodedResponse {
     /// Used for multi-valued response headers such as `Set-Cookie`, where overwriting via
     /// [`Self::set_header`] would drop earlier values.
     pub fn append_header(&mut self, name: &'static str, value: &str) {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Some(name) = static_header_name(name).or_else(|| HeaderName::from_bytes(name.as_bytes()).ok()) else {
             return;
         };
-        let Ok(value) = HeaderValue::from_str(value) else {
+        let Some(value) = static_header_value(value).or_else(|| HeaderValue::from_str(value).ok()) else {
             return;
         };
         self.headers.append(name, value);
@@ -214,6 +214,74 @@ pub enum BodyAllowance {
     ZeroLength,
     /// No content, and no framing header describing one — `1xx`, `204`, `304`.
     Bodyless,
+}
+
+fn static_header_name(name: &'static str) -> Option<HeaderName> {
+    use http::header;
+    Some(match name {
+        "accept-ranges" => header::ACCEPT_RANGES,
+        "cache-control" => header::CACHE_CONTROL,
+        "content-disposition" => header::CONTENT_DISPOSITION,
+        "content-encoding" => header::CONTENT_ENCODING,
+        "content-language" => header::CONTENT_LANGUAGE,
+        "content-length" => header::CONTENT_LENGTH,
+        "content-range" => header::CONTENT_RANGE,
+        "content-type" => header::CONTENT_TYPE,
+        "etag" => header::ETAG,
+        "expires" => header::EXPIRES,
+        "last-modified" => header::LAST_MODIFIED,
+        "location" => header::LOCATION,
+        "set-cookie" => header::SET_COOKIE,
+        "vary" => header::VARY,
+        "x-amz-version-id" => HeaderName::from_static("x-amz-version-id"),
+        "x-amz-delete-marker" => HeaderName::from_static("x-amz-delete-marker"),
+        "x-amz-expiration" => HeaderName::from_static("x-amz-expiration"),
+        "x-amz-restore" => HeaderName::from_static("x-amz-restore"),
+        "x-amz-server-side-encryption" => HeaderName::from_static("x-amz-server-side-encryption"),
+        "x-amz-server-side-encryption-aws-kms-key-id" => HeaderName::from_static("x-amz-server-side-encryption-aws-kms-key-id"),
+        "x-amz-server-side-encryption-bucket-key-enabled" => {
+            HeaderName::from_static("x-amz-server-side-encryption-bucket-key-enabled")
+        }
+        "x-amz-server-side-encryption-customer-algorithm" => {
+            HeaderName::from_static("x-amz-server-side-encryption-customer-algorithm")
+        }
+        "x-amz-server-side-encryption-customer-key-md5" => {
+            HeaderName::from_static("x-amz-server-side-encryption-customer-key-md5")
+        }
+        "x-amz-request-charged" => HeaderName::from_static("x-amz-request-charged"),
+        "x-amz-replication-status" => HeaderName::from_static("x-amz-replication-status"),
+        "x-amz-storage-class" => HeaderName::from_static("x-amz-storage-class"),
+        "x-amz-tagging-count" => HeaderName::from_static("x-amz-tagging-count"),
+        "x-amz-mp-parts-count" => HeaderName::from_static("x-amz-mp-parts-count"),
+        "x-amz-object-lock-mode" => HeaderName::from_static("x-amz-object-lock-mode"),
+        "x-amz-object-lock-retain-until-date" => HeaderName::from_static("x-amz-object-lock-retain-until-date"),
+        "x-amz-object-lock-legal-hold" => HeaderName::from_static("x-amz-object-lock-legal-hold"),
+        "x-amz-website-redirect-location" => HeaderName::from_static("x-amz-website-redirect-location"),
+        "x-amz-checksum-crc32" => HeaderName::from_static("x-amz-checksum-crc32"),
+        "x-amz-checksum-crc32c" => HeaderName::from_static("x-amz-checksum-crc32c"),
+        "x-amz-checksum-crc64nvme" => HeaderName::from_static("x-amz-checksum-crc64nvme"),
+        "x-amz-checksum-sha1" => HeaderName::from_static("x-amz-checksum-sha1"),
+        "x-amz-checksum-sha256" => HeaderName::from_static("x-amz-checksum-sha256"),
+        "x-amz-checksum-type" => HeaderName::from_static("x-amz-checksum-type"),
+        "x-amz-missing-meta" => HeaderName::from_static("x-amz-missing-meta"),
+        _ => return None,
+    })
+}
+
+fn static_header_value(value: &str) -> Option<HeaderValue> {
+    Some(match value {
+        "binary/octet-stream" => HeaderValue::from_static("binary/octet-stream"),
+        "application/octet-stream" => HeaderValue::from_static("application/octet-stream"),
+        "application/xml" => HeaderValue::from_static("application/xml"),
+        "application/json" => HeaderValue::from_static("application/json"),
+        "bytes" => HeaderValue::from_static("bytes"),
+        "AES256" => HeaderValue::from_static("AES256"),
+        "aws:kms" => HeaderValue::from_static("aws:kms"),
+        "true" => HeaderValue::from_static("true"),
+        "false" => HeaderValue::from_static("false"),
+        "0" => HeaderValue::from_static("0"),
+        _ => return None,
+    })
 }
 
 /// The one decision behind both body invariants.
@@ -354,6 +422,72 @@ mod tests {
             assert!(response.headers.get(http::header::CONTENT_LENGTH).is_none());
             assert_eq!(body_allowance(&Method::GET, status), BodyAllowance::Bodyless);
         }
+    }
+
+    #[test]
+    fn static_response_header_tables_match_dynamic_parsers_verbatim() {
+        for name in [
+            "accept-ranges",
+            "cache-control",
+            "content-disposition",
+            "content-encoding",
+            "content-language",
+            "content-length",
+            "content-range",
+            "content-type",
+            "etag",
+            "expires",
+            "last-modified",
+            "location",
+            "set-cookie",
+            "vary",
+            "x-amz-version-id",
+            "x-amz-delete-marker",
+            "x-amz-expiration",
+            "x-amz-restore",
+            "x-amz-server-side-encryption",
+            "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-server-side-encryption-bucket-key-enabled",
+            "x-amz-server-side-encryption-customer-algorithm",
+            "x-amz-server-side-encryption-customer-key-md5",
+            "x-amz-request-charged",
+            "x-amz-replication-status",
+            "x-amz-storage-class",
+            "x-amz-tagging-count",
+            "x-amz-mp-parts-count",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date",
+            "x-amz-object-lock-legal-hold",
+            "x-amz-website-redirect-location",
+            "x-amz-checksum-crc32",
+            "x-amz-checksum-crc32c",
+            "x-amz-checksum-crc64nvme",
+            "x-amz-checksum-sha1",
+            "x-amz-checksum-sha256",
+            "x-amz-checksum-type",
+            "x-amz-missing-meta",
+        ] {
+            let expected = HeaderName::from_bytes(name.as_bytes()).expect("valid header name");
+            assert_eq!(static_header_name(name), Some(expected), "drift on {name}");
+        }
+        assert_eq!(static_header_name("x-amz-unlisted"), None);
+
+        for value in [
+            "binary/octet-stream",
+            "application/octet-stream",
+            "application/xml",
+            "application/json",
+            "bytes",
+            "AES256",
+            "aws:kms",
+            "true",
+            "false",
+            "0",
+        ] {
+            let expected = HeaderValue::from_str(value).expect("valid header value");
+            assert_eq!(static_header_value(value), Some(expected), "drift on {value}");
+        }
+        assert_eq!(static_header_value("custom-value"), None);
     }
 
     #[test]
