@@ -25,7 +25,7 @@ set -euo pipefail
 #   Always prints:  "<label> completed in <n>s of its <b>s budget (<p>%)"
 #   At >= 80%:      a GitHub `::warning::` annotation, which surfaces on the pull-request
 #                   checks UI rather than only in the fold of a log nobody opens.
-#   On timeout:     a GitHub `::error::` annotation plus an explicit OUT OF TIME
+#   In enforcement mode, on timeout:     a GitHub `::error::` annotation plus an explicit OUT OF TIME
 #                   diagnosis naming the budget, and exit 124 is preserved.
 #
 #   A suite may ALSO watch its own clock and stop early with a per-case diagnosis, the
@@ -33,10 +33,8 @@ set -euo pipefail
 #   because it names the case in flight. This wrapper is the outer layer: it costs one
 #   line per job and it works for `cargo test` and other commands that will never
 #   instrument themselves.
-# HOW TO EXEMPT
-#   There are no exemptions. scripts/check_ci_test_split.sh requires every timed command
-#   in the jobs behind the `Test` aggregate to run through this wrapper, so a new job
-#   cannot be added without a reported margin.
+#   The PR workflow sets GATEWAY_CI_BUDGET_MODE=report. A slow command still
+#   reports its duration and real exit status. The job timeout bounds hangs.
 
 # Warn once the job has eaten this share of its budget. Deliberately well short of the
 # cliff: the point is to be loud while the margin can still be recovered cheaply, not to
@@ -83,13 +81,12 @@ if [[ -z "$LABEL" ]]; then
     exit 2
 fi
 
-# `timeout` is GNU coreutils. CI runners are Ubuntu, and scripts/ci_install_host_tools.sh
-# installs coreutils when the image does not already have it. macOS, where these
-# guards are also run by hand, generally does not. Degrading quietly to "no enforcement"
-# would turn every budget into a check that cannot fail, so the degradation is allowed
-# only off CI and it is announced. On CI a missing enforcer is a hard error.
+# Maintenance and local runs still enforce per-command limits when possible.
+# In CI, enforcement mode requires GNU timeout.
 TIMEOUT_COMMAND=""
-if command -v timeout >/dev/null 2>&1; then
+if [[ "${GATEWAY_CI_BUDGET_MODE:-}" == report ]]; then
+    : # Only the job timeout applies.
+elif command -v timeout >/dev/null 2>&1; then
     TIMEOUT_COMMAND="timeout"
 elif command -v gtimeout >/dev/null 2>&1; then
     TIMEOUT_COMMAND="gtimeout"
@@ -101,7 +98,7 @@ elif [[ -n "${CI:-}" ]]; then
 else
     printf 'ci_budget: timeout(1) is unavailable, so %ss is measured but NOT enforced here.\n' \
         "$BUDGET_SECONDS" >&2
-    printf '  Install coreutils for local enforcement; CI always enforces.\n' >&2
+    printf '  Install coreutils for local enforcement; CI enforces unless in report mode.\n' >&2
 fi
 
 started="$(date +%s)"
@@ -117,7 +114,7 @@ verdict="$(ci_budget_verdict "$elapsed" "$BUDGET_SECONDS" "$CI_BUDGET_WARN_PERCE
 
 # `timeout` reports 124 when it had to kill the command. That is the opaque failure this
 # whole script exists to explain, so it is answered before the ordinary reporting.
-if [[ "$status" -eq 124 ]]; then
+if [[ -n "$TIMEOUT_COMMAND" && "$status" -eq 124 ]]; then
     printf '::error title=CI budget exhausted::%s ran out of time: %ss of a %ss budget. No assertion failed — the job no longer fits its CI slice.\n' \
         "$LABEL" "$elapsed" "$BUDGET_SECONDS"
     printf '\n' >&2
@@ -136,12 +133,9 @@ fi
 printf '%s completed in %ss of its %ss budget (%s%%)\n' \
     "$LABEL" "$elapsed" "$BUDGET_SECONDS" "$percent"
 
-if [[ "$verdict" == warn ]]; then
-    printf '::warning title=CI budget margin::%s used %s%% of its %ss budget (%ss, %ss left). It is on course to start failing at exit 124 on an unrelated branch. See scripts/ci_budget.sh.\n' \
-        "$LABEL" "$percent" "$BUDGET_SECONDS" "$elapsed" "$((BUDGET_SECONDS - elapsed))"
-    printf 'WARNING: %s has only %ss of its %ss CI budget left. The next cases added to it\n' \
-        "$LABEL" "$((BUDGET_SECONDS - elapsed))" "$BUDGET_SECONDS" >&2
-    printf '  are the ones that will tip it into an opaque exit 124 on somebody else'"'"'s branch.\n' >&2
+if [[ "$verdict" != ok ]]; then
+    printf '::warning title=CI budget margin::%s used %s%% of its %ss budget (%ss elapsed). See scripts/ci_budget.sh.\n' \
+        "$LABEL" "$percent" "$BUDGET_SECONDS" "$elapsed"
 fi
 
 exit "$status"

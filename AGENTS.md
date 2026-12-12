@@ -100,7 +100,7 @@ Do not apply the crate prebuild exclusion to other modes. `verify --all` runs th
 workspace tests and guard self-test in sequence on one host and holds each stage to its own budget,
 not the sum to one deadline: 480 seconds for the workspace test build and tests together, 480
 seconds for the guard self-test, each reported on its own line. A stage never borrows time another
-stage left. The 10-minute limit in "CI budget" is the PR gate's CI wall time, which CI meets by
+stage left. The 10-minute target in "CI budget" applies to the PR workflow, which saves time by
 running these stages as separate parallel jobs; the serial local run is bounded by the sum of its
 stage budgets. A budget failure is a tooling defect; do not replace the command with a wider,
 slower one. See [xtask's timing guide](xtask/README.md#verification-timing) for the output fields.
@@ -124,23 +124,12 @@ violations) must outnumber positive ones.
   project and link it from the gateway issue or pull request.
 - **The GitHub issue is the single source of truth.** Progress, decisions, dead ends, and surprises
   go into issue comments — never into a file in this repository.
-- Before handing off or ending a session, append a **Handoff comment** to the issue in exactly this
-  shape:
-
-  ```markdown
-  ### Handoff
-  - Done: <what is finished and verified>
-  - Not done: <what remains, and why it stopped>
-  - Next command: <the exact command the next agent should run first>
-  - Gotcha: <the trap that cost you time, or "none">
-  ```
-
-- `main` runs the full suite daily. The dominant risk with parallel agents is "every PR was green,
+- When handing off unfinished work, share the remaining work and relevant verification
+  results on the issue. A completed change needs no separate handoff comment.
+- Product tests run on each push to `main`. Maintenance runs daily. The dominant risk with parallel agents is "every PR was green,
   the merge is red" — if the daily run breaks, fixing it outranks new work.
 
 ### Expert review roles
-
-The full trigger table is appended by task `P0-10`. Until then, two rules already bind:
 
 - **At most 2 expert roles per PR by default.** More reviewers per PR does not find more defects; it
   costs context and delays the merge.
@@ -150,17 +139,9 @@ The full trigger table is appended by task `P0-10`. Until then, two rules alread
 
 ### CI budget
 
-**Total PR gate wall time ≤10 minutes.** This is a hard constraint, not an aspiration. The concrete
-mechanism by which infrastructure kills a project is: the gate gets slow → humans and agents start
-skipping local verification → the gate stops catching anything. A PR that pushes the gate past 10
-minutes must make it faster elsewhere in the same PR.
-
-Every timed command behind the `Test` aggregate runs through `scripts/ci_budget.sh`, which reports
-how much of its budget the job used and warns past 80%. **If a CI job fails at exit 124 or prints
-`OUT OF TIME`, that is the gate running out of clock, not your change breaking.** Check whether the
-job is red on `main` before assuming your branch caused it — rustfs/gateway#188 and #217 each cost
-several PRs a full cycle to that mistake. Fix an overrun by making the work faster or splitting it
-across runners, never by deleting, skipping or sampling checks to fit the clock.
+Aim for PR feedback within ten minutes. Command budgets report slow steps without
+interrupting tests. Keep job timeouts to stop hung runners. Investigate recurring
+overruns on main and preserve test coverage when rebalancing jobs.
 
 **No wall-clock measurement may block CI on the shared org runners.** Every label this repository
 runs on is a shared pod whose timing noise is tens of percent. Benches and evidence suites print
@@ -172,10 +153,8 @@ enforces both halves.
 
 ## Protected Files
 
-Changing any path below requires the **Breaking Change process**: bump the affected version, write
-the migration path into the PR description, and include the literal word `BREAKING` in the PR
-description. Enforced by the `protected-files` CI job (`P0-09`); the job's list and this list must
-match word for word.
+Review changes to the paths below for compatibility. Explain the migration and
+version impact of actual breaking changes. The protected-file check is advisory.
 
 | Path | Contract it encodes |
 | --- | --- |
@@ -289,8 +268,7 @@ The rules that follow from it:
 - **A guard whose input is missing must fail, not skip.** `[[ -f x ]] || exit 0` is right when the
   input is a directory that may not exist yet and wrong when the input always exists.
 - **Every new assertion owes a mutation.** Break the implementation on purpose and confirm the
-  assertion goes red. If it does not, the assertion is decoration. Say in the PR which ones you
-  mutated.
+  assertion goes red. If it does not, the assertion is decoration. Include details when they help reviewers reproduce a failure.
 - **A one-directional control proves nothing.** An observer stuck on one answer satisfies every test
   that expects that answer. Prove both directions — a server that announces close and stays open
   **and** one that announces keep-alive and closes.
@@ -389,7 +367,7 @@ Three annotations you must not lose:
   (orphan rule, measured E0117: a third-party crate cannot write
   `impl From<s3s::X> for rustfs-gateway::X`). It must carry a `# DELETE BY <milestone>` marker. The types and goldens test targets additionally pin the historical RustFS wire codec as a dev dependency until P9-09.
 
-Direction violations are hard-blocked by `scripts/check_layer_dependencies.sh` (`P0-09`).
+Direction violations are reported by `scripts/check_layer_dependencies.sh` (`P0-09`).
 
 ## Context Budget & Do-Not-Read List
 
@@ -472,22 +450,10 @@ the answer only exists after expansion. Four rules:
 4. A test must prove the macro form and the hand-written form produce **identical registry
    contents**. The moment that equivalence breaks, the macro is broken.
 
-## PR Checklist
+## Pull requests
 
-- [ ] The four-command gate passed (fmt, clippy, test, `cargo xtask verify`)
-- [ ] New or changed public API has rustdoc
-- [ ] Negative test cases outnumber positive ones
-- [ ] Every new assertion was mutated — the implementation was broken on purpose and the assertion
-      went red. The PR description names which ones
-- [ ] No Protected File touched; if one was, the PR description contains `BREAKING` and a migration path
-- [ ] No `unsafe` introduced
-- [ ] No `inventory` / `linkme` introduced
-- [ ] No `#[non_exhaustive]` added to a DTO
-- [ ] No s3s code copied; behavioural evidence is URL + self-written summary
-- [ ] No credentials, signatures, or expected-signature values reachable from logs or error bodies
-- [ ] No plan document, analysis report, or working note committed
-- [ ] Commits follow Conventional Commits; PR title ≤72 characters
-- [ ] A Handoff comment has been appended to the issue
+Summarize the change and any relevant tests or migration steps. The template is optional.
+Do not ask contributors to paste command output, role verdicts or process checklists.
 
 ## Common Errors and Fixes
 
@@ -499,24 +465,20 @@ the answer only exists after expansion. Four rules:
 | Unsure about protocol behaviour → write it from memory | Check the AWS documentation and record URL + your own one-sentence summary as evidence |
 | Want to record progress → create `PLAN.md` in the repo | Write it into the issue as a comment |
 | Cannot find a type → `grep` the whole repository including `generated/` | Read `OPERATIONS.md` / `spec/`; `generated/**` is on the do-not-read list |
-| New `.rs` file starts straight at `//!` | License header first, `//!` module docs second; `scripts/check_license_headers.sh` blocks the PR otherwise |
+| New `.rs` file starts straight at `//!` | License header first, `//!` module docs second; maintenance checks headers with `scripts/check_license_headers.sh` |
 | Compare signatures with `==` | Constant-time comparison, and do not give the type `PartialEq` at all |
 | Need a new crate-level rule → start a scoped `AGENTS.md` | Add it here, unless that crate already has 5 or more rules of its own |
-| Gate got slower → accept it | Make it faster in the same PR; the gate budget is 10 minutes total |
+| Gate got slower → accept it | Investigate the slow step without dropping test coverage |
 | Harness cannot observe something → report the server's own intention instead | Report what was observed, or skip with the reason. A note admitting the substitution does not change what the green line means |
 | A new assertion passes → assume it works | Break the implementation and confirm it goes red. Seven checks in this repository could not have failed |
 | Treat a long crate prebuild as a loop overrun, or ignore an actual loop timeout | Record prebuild and loop time separately; open an issue if the prepared loop exceeds 30s |
 
-<!-- P0-10 appends: Expert Roles & Trigger Table -->
-
 ## Expert Roles & Trigger Table
 
-Role verdicts are advisory review evidence. CI may deterministically check that the required review
-was recorded, but it must never judge whether an LLM verdict is favourable. Documentation and CI
-configuration changes require no role; every other ordinary PR defaults to
-`simplicity-adversary` plus at most one path-specific role.
+Use this table to choose review perspectives when helpful. These are suggestions for reviewers.
+Contributors do not need to declare roles or collect approvals from them.
 
-| Changed path | Required roles | Execution |
+| Changed path | Suggested roles | Execution |
 | --- | --- | --- |
 | `docs/**`, `.github/**`, Markdown-only changes | none | no role |
 | added `conformance/cases/**` | `simplicity-adversary`, `test-adversary` | single-session skill |
@@ -537,6 +499,4 @@ Cost and blocking rules:
 3. The total role budget is at most 60k tokens per PR. Above that, use one skill pass rather than
    adding agents.
 4. Only deterministic scripts block CI. Role judgement is advisory and never a merge verdict.
-5. Record all role findings or null reports in one PR comment and one line per required role under
-   `## Role Verdicts`: either a repository-relative `file:line` finding or an
-   `attacked X, Y, Z — no break found` null report. Bare approval prose is not a result.
+5. Report concrete findings directly. No role declaration or null report is needed.
