@@ -35,7 +35,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rustfs_gateway::{MonotonicClock, SystemMonotonic};
+use rustfs_gateway::{HostQuery, HostResolver, MonotonicClock, PathStyleOnly, SystemMonotonic};
+use rustfs_gateway_core::route::{LegacySelection, RouteRequestParts, legacy_rustfs_selection};
+use rustfs_gateway_http::{HeaderView, Limits, QueryIndex, QueryView, effective_host};
 use sha2::{Digest as _, Sha256};
 
 use self::encode::replay_encode_diff;
@@ -447,6 +449,36 @@ pub fn run(options: &Options) -> Result<Report, String> {
     Ok(report)
 }
 
+/// Selects the corpus's path-style object reads using the candidate's existing route rules.
+fn selects_object_payload(request: &RawRequest) -> bool {
+    let Some(head) = request.http_head().ok().and_then(|builder| builder.body(()).ok()) else {
+        return false;
+    };
+    let Ok(host) = effective_host(&head) else {
+        return false;
+    };
+    let resolved = PathStyleOnly.resolve(&HostQuery {
+        host: &host,
+        path: head.uri().path(),
+        method: head.method(),
+    });
+    let raw_query = head.uri().query().unwrap_or_default();
+    let Ok(index) = QueryIndex::parse(raw_query, &Limits::default()) else {
+        return false;
+    };
+    let parts = RouteRequestParts {
+        method: head.method(),
+        path: head.uri().path(),
+        target: resolved.target,
+        host_class: resolved.host_class,
+        arn_form: resolved.arn_form,
+        query: QueryView::new(raw_query, &index),
+        headers: HeaderView::new(head.headers()),
+        host_named_bucket: false,
+    };
+    matches!(legacy_rustfs_selection(&parts), LegacySelection::Selected("GetObject"))
+}
+
 fn replay_decode_diff(
     options: &Options,
     endpoint: &Endpoint,
@@ -494,6 +526,7 @@ fn replay_decode_diff(
                     }
                 } else if (response.status == 200 || (400..500).contains(&response.status))
                     && expects_xml_body(&response)
+                    && !(response.status == 200 && selects_object_payload(&request))
                     && let Err(xml_err) = validate_xml_document(&response.body)
                 {
                     let detail = format!(
