@@ -52,7 +52,8 @@
 //! 4. **A refusal is named and final.** Every refusal of an in-memory wire carries a `ChunkReject`,
 //!    leaves the body uncommittable, and every later poll is an error rather than bytes or EOF.
 //! 5. **No truncation of an accepted body is accepted.** Every strict prefix of an accepted body of
-//!    at most [`SWEEP_LIMIT`] bytes is refused as `TruncatedStream`.
+//!    at most [`SWEEP_LIMIT`] bytes is refused. An empty legacy trailer section is refused for
+//!    its missing declaration or signature; every other prefix is refused as truncated.
 
 #![allow(dead_code)] // The fuzz binary calls `check` only; the replay also reads the constants.
 
@@ -173,9 +174,17 @@ pub(crate) fn check(input: &[u8]) -> Option<Outcome> {
     }
 
     if outcome.verdict.is_ok() && case.body.len() <= SWEEP_LIMIT {
+        let empty_section_cut = empty_legacy_trailer_cut(&case);
         for cut in 0..case.body.len() {
             let truncated = run(&case, &case.body[..cut]);
-            let expected_truncation = if case.trailers {
+            let expected_refusal = if Some(cut) == empty_section_cut {
+                let missing = if case.signed {
+                    ChunkReject::TrailerSignatureMissing
+                } else {
+                    ChunkReject::DeclaredTrailerMismatch
+                };
+                truncated.verdict.as_ref().err() == Some(&missing)
+            } else if case.trailers {
                 matches!(
                     truncated.verdict.as_ref().err(),
                     Some(ChunkReject::TruncatedStream | ChunkReject::TruncatedBeforeTrailer)
@@ -184,14 +193,35 @@ pub(crate) fn check(input: &[u8]) -> Option<Outcome> {
                 truncated.verdict.as_ref().err() == Some(&ChunkReject::TruncatedStream)
             };
             assert!(
-                expected_truncation,
-                "the first {cut} bytes of an accepted {}-byte body were refused as {:?}, not truncated",
+                expected_refusal,
+                "the first {cut} bytes of an accepted {}-byte body were refused as {:?}, contrary to the prefix framing",
                 case.body.len(),
                 truncated.verdict,
             );
         }
     }
     Some(outcome)
+}
+
+/// Locates a complete empty trailer section without asking the decoder for its verdict.
+/// The legacy separator is also a complete empty section when EOF follows it.
+fn empty_legacy_trailer_cut(case: &Case<'_>) -> Option<usize> {
+    if !case.trailers || !case.limits.accepts_empty_line_before_trailers() {
+        return None;
+    }
+    let mut offset = 0usize;
+    loop {
+        let rest = case.body.get(offset..)?;
+        let end = rest.windows(2).position(|pair| pair == b"\r\n")?;
+        let size = rest.get(..end)?.split(|byte| *byte == b';').next()?;
+        let size = usize::from_str_radix(core::str::from_utf8(size).ok()?, 16).ok()?;
+        offset = offset.checked_add(end)?.checked_add(2)?;
+        if size == 0 {
+            let empty_end = offset.checked_add(2)?;
+            return (case.body.get(offset..empty_end)? == b"\r\n").then_some(empty_end);
+        }
+        offset = offset.checked_add(size)?.checked_add(2)?;
+    }
 }
 
 /// Builds the pipeline for `case` over `body`, drives it to its end, and asserts the invariants

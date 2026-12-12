@@ -32,7 +32,7 @@ mod chunked_decode;
 use chunked_decode::{Outcome, check};
 
 /// The seeds the property's two directions rest on. Each must exist; none may be skipped.
-const REQUIRED_SEEDS: [&str; 11] = [
+const REQUIRED_SEEDS: [&str; 13] = [
     "valid-signed",
     "oversized-chunk",
     "truncated-data",
@@ -44,6 +44,8 @@ const REQUIRED_SEEDS: [&str; 11] = [
     "bad-signed-trailer-sig",
     "undeclared-trailer",
     "oversized-trailer",
+    "legacy-empty-trailer-prefix",
+    "legacy-signed-empty-trailer-prefix",
 ];
 
 fn seed_dir() -> PathBuf {
@@ -162,6 +164,17 @@ fn n_the_undeclared_trailer_seed_is_refused() {
 fn n_the_oversized_trailer_seed_is_refused() {
     let outcome = replay("oversized-trailer");
     assert_eq!(outcome.verdict, Err(ChunkReject::TrailerSizeExceeded));
+}
+
+/// These accepted bodies must reach the strict-prefix sweep, rather than merely be refused.
+#[test]
+fn legacy_trailer_regression_seeds_deliver_the_whole_body() {
+    for (name, payload) in [
+        ("legacy-empty-trailer-prefix", b"hel(o"),
+        ("legacy-signed-empty-trailer-prefix", b"hello"),
+    ] {
+        assert_eq!(replay(name).verdict, Ok(payload.to_vec()), "{name} must reach the prefix sweep");
+    }
 }
 
 /// Every committed seed — the five above and any minimised regression added later — replays
