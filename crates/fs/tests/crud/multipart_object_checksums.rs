@@ -306,3 +306,27 @@ async fn n_malformed_or_contradictory_typed_checksum_records_are_refused() {
         assert_eq!(response.status(), 500, "{section}");
     }
 }
+
+#[tokio::test]
+async fn multipart_listings_preserve_the_checksum_type_without_returning_the_digest() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    create_bucket(&initial, BUCKET).await;
+    for kind in ["COMPOSITE", "FULL_OBJECT"] {
+        let (id, body, _) = upload(&initial, kind, kind).await;
+        assert_eq!(complete_checksum(&initial, BUCKET, kind, &id, body).await.status(), 200);
+    }
+    drop(initial);
+    let (_, reopened) = service(&root);
+    for kind in ["COMPOSITE", "FULL_OBJECT"] {
+        for query in ["", "list-type=2&", "versions&"] {
+            let target = format!("/{BUCKET}?{query}prefix={kind}");
+            let page = exchange(&reopened, signed(http::Method::GET, &target, Bytes::new())).await;
+            assert_eq!(page.status(), 200);
+            assert_eq!(element(page.body(), "Key").as_deref(), Some(kind));
+            assert_eq!(element(page.body(), "ChecksumAlgorithm").as_deref(), Some("CRC32"));
+            assert_eq!(element(page.body(), "ChecksumType").as_deref(), Some(kind));
+            assert!(!String::from_utf8_lossy(page.body()).contains("<ChecksumCRC32>"));
+        }
+    }
+}

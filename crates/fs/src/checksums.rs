@@ -18,11 +18,11 @@
 //! NOT responsible for: checksum computation, the record grammar or request-mode decisions.
 //! Upstream: the filesystem record and write handlers. Downstream: read/copy handlers and response codecs.
 
-use rustfs_gateway::{ChecksumSpec, ChecksumType, dto};
+use rustfs_gateway::{ChecksumAlgorithm, ChecksumSpec, ChecksumType, dto};
 
 /// A checksum and whether its stored representation explicitly reports its type.
 ///
-/// Plain PUT reports no type; multipart completion does, even for FULL_OBJECT values whose
+/// Plain PUT omits the type header. Multipart completion includes it even for FULL_OBJECT values whose
 /// bytes alone are indistinguishable from a plain PUT checksum.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StoredChecksum {
@@ -30,7 +30,32 @@ pub(super) struct StoredChecksum {
     pub(super) report_type: bool,
 }
 
+/// Keep the digest out of the bucket-wide census. Listings describe how it was computed,
+/// even for a single PUT whose response omits the optional checksum type header.
+#[derive(Clone, Copy)]
+pub(super) struct ListingChecksum {
+    algorithm: ChecksumAlgorithm,
+    kind: ChecksumType,
+}
+
+impl ListingChecksum {
+    pub(super) fn algorithm(self) -> dto::ChecksumAlgorithm {
+        dto::ChecksumAlgorithm::custom(self.algorithm.wire_name())
+    }
+
+    pub(super) fn kind(self) -> dto::ChecksumType {
+        dto::ChecksumType::custom(self.kind.wire_name())
+    }
+}
+
 impl StoredChecksum {
+    pub(super) fn listing(self) -> ListingChecksum {
+        ListingChecksum {
+            algorithm: self.value.algorithm(),
+            kind: self.value.checksum_type(),
+        }
+    }
+
     pub(super) fn plain(value: ChecksumSpec) -> Self {
         Self {
             value,

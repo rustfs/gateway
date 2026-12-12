@@ -69,6 +69,11 @@ under `REPLACE`, and a browser `POST` stores the media type the form pipeline ha
 A verified `PutObject` checksum, supplied in a header or trailer, is stored in a final optional
 `checksum/1 1` section followed by `<algorithm> <base64 value>`. `GET` and `HEAD` return it when
 `ChecksumMode=ENABLED` and no range was requested. A plain overwrite stores no checksum.
+`ListObjects`, `ListObjectsV2` and `ListObjectVersions` report the algorithm and type for each
+checksummed [object](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Object.html) or
+[version](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ObjectVersion.html), without the digest.
+A [single PUT](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) has type
+`FULL_OBJECT` in listings. Delete markers and objects without a checksum omit both fields.
 `CopyObject` keeps the source checksum unless its `ChecksumAlgorithm` requests a recalculation.
 Earlier records remain readable without a checksum, but older builds refuse the new section;
 keep a pre-upgrade data copy for rollback instead of deleting checksums from new records.
@@ -172,6 +177,7 @@ the version authority. Negotiated multipart checksums persist with the upload an
 composite claims on `UploadPart`. [`UploadPartCopy`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html)
 computes the negotiated checksum over the selected range. Both multipart listings report the
 storage class and checksum settings. `ListParts` also returns each current part's negotiated checksum.
+`ListParts` and `GetObjectAttributes` both reject negative part markers with `InvalidArgument`.
 Completion may omit those already-verified claims. It computes
 each selected part's checksum from its stored bytes, validates any supplied claim, and reports
 either a composite checksum or the assembled full-object CRC. Empty, malformed, conflicting or

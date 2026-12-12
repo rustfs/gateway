@@ -281,3 +281,20 @@ async fn version_pages_keep_zero_and_one_boundaries() {
     assert_eq!(element(second.body(), "Key").as_deref(), Some("b"));
     assert!(element(second.body(), "NextKeyMarker").is_none());
 }
+
+#[tokio::test]
+async fn n_list_parts_rejects_invalid_markers_without_restarting_the_page() {
+    let root = TestRoot::new();
+    let (_, running) = service(&root);
+    let upload = parts(&running, "part-markers", 2).await;
+    let target = format!("/part-markers/key?uploadId={upload}&part-number-marker=");
+    for marker in ["-1", "-2147483648", "2147483648", "bad"] {
+        let response = get(&running, &format!("{target}{marker}")).await;
+        refused(&response);
+        assert_eq!(count(&response, "Part"), 0);
+    }
+    for (marker, expected) in [("0", 2), ("1", 1), ("2", 0), ("10001", 0)] {
+        let response = get(&running, &format!("{target}{marker}")).await;
+        page(&response, "Part", expected, ("PartNumberMarker", marker), false);
+    }
+}

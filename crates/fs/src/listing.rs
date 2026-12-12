@@ -34,6 +34,7 @@ use rustfs_gateway::{
 };
 use sha2::{Digest as _, Sha256};
 
+use super::checksums::ListingChecksum;
 use super::uploads::{UploadChecksum, UploadRecord};
 use super::versioning::CurrentObjectRecord;
 use super::{FsBackend, storage_error};
@@ -167,6 +168,15 @@ fn marker_index(candidates: &[Candidate], marker: &str) -> usize {
     candidates.partition_point(|candidate| candidate.name().as_bytes() <= marker.as_bytes())
 }
 
+pub(super) fn part_number_marker(value: Option<&str>) -> Result<i32, HandlerError> {
+    let invalid = || HandlerError::new(ErrorCode::INVALID_ARGUMENT, "part-number-marker must be a non-negative integer");
+    let marker = value.unwrap_or("0").parse::<i32>().map_err(|_| invalid())?;
+    if marker < 0 {
+        return Err(invalid());
+    }
+    Ok(marker)
+}
+
 fn page_entries(page: &[Candidate], owner: Option<&Owner>) -> Result<(Vec<Object>, Vec<CommonPrefix>), HandlerError> {
     let mut contents = Vec::new();
     let mut common_prefixes = Vec::new();
@@ -178,6 +188,8 @@ fn page_entries(page: &[Candidate], owner: Option<&Owner>) -> Result<(Vec<Object
                 e_tag: Some(ETag::new(record.e_tag.clone()).map_err(|_| storage_error())?),
                 size: record.size,
                 storage_class: record.storage_class.clone(),
+                checksum_algorithm: record.checksum.into_iter().map(ListingChecksum::algorithm).collect(),
+                checksum_type: record.checksum.map(ListingChecksum::kind),
                 owner: owner.cloned(),
                 ..Object::default()
             }),
