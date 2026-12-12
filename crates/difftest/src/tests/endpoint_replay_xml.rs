@@ -277,6 +277,101 @@ fn n_decode_diff_replay_validates_xml_on_200_and_4xx() {
     assert_eq!(exit, EXIT_PASSED, "{text}");
 }
 
+/// Object data is opaque even with XML media types; protocol XML and errors still need parsing.
+#[test]
+fn object_payloads_and_protocol_xml_are_distinguished() {
+    for (name, target, status, content_type, body, expected) in [
+        (
+            "object-tag",
+            "/bkt/k",
+            "200 OK",
+            "application/octet-stream",
+            &b"<object\xff"[..],
+            EXIT_PASSED,
+        ),
+        ("object-xml", "/bkt/k", "200 OK", "application/xml", &b"\xffobject"[..], EXIT_PASSED),
+        (
+            "object-unknown-query",
+            "/bkt/k?respo&-exd&te",
+            "200 OK",
+            "application/xml",
+            &b"\xffobject"[..],
+            EXIT_PASSED,
+        ),
+        (
+            "object-override",
+            "/bkt/k?response-content-type=text%2Fxml",
+            "200 OK",
+            "text/xml",
+            &b"<opaque object"[..],
+            EXIT_PASSED,
+        ),
+        ("object-error", "/bkt/k", "404 Not Found", "application/xml", &b"<Error"[..], EXIT_FAILURE),
+        (
+            "bucket-slash",
+            "/bkt/",
+            "200 OK",
+            "application/xml",
+            &b"<ListBucketResult"[..],
+            EXIT_FAILURE,
+        ),
+        (
+            "object-acl",
+            "/bkt/k?acl",
+            "200 OK",
+            "application/xml",
+            &b"<AccessControlPolicy"[..],
+            EXIT_FAILURE,
+        ),
+        (
+            "object-tagging",
+            "/bkt/k?tagging",
+            "200 OK",
+            "application/xml",
+            &b"<Tagging"[..],
+            EXIT_FAILURE,
+        ),
+        (
+            "object-parts",
+            "/bkt/k?uploadId=example",
+            "200 OK",
+            "application/xml",
+            &b"<ListPartsResult"[..],
+            EXIT_FAILURE,
+        ),
+    ] {
+        let body = body.to_vec();
+        let server = MockServer::start(move |_, _, stream| {
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).expect("response head");
+            stream.write_all(&body).expect("response body");
+        });
+        let corpus = scratch(name);
+        std::fs::write(corpus.join("seed"), format!("GET {target}\n\n")).expect("write seed");
+        let report = run(&Options {
+            endpoint: server.endpoint.clone(),
+            target: Target::DecodeDiff,
+            corpus_dirs: vec![corpus],
+            credentials: None,
+            bucket: "fuzz-encode-diff".to_owned(),
+            artifacts_dir: None,
+            timeout: Duration::from_secs(2),
+            health_path: None,
+            max_inputs: None,
+        })
+        .expect("replay completes");
+        assert_eq!(report.requests_sent, 1, "{name} must attempt one input");
+        let (exit, text) = report.conclude(Target::DecodeDiff, &server.endpoint);
+        assert_eq!(exit, expected, "{name}: {text}");
+        if expected == EXIT_FAILURE {
+            assert!(text.contains("malformed XML"), "{name} must fail for malformed XML: {text}");
+        }
+    }
+}
+
 /// Negative — `encode_diff` must not blindly strip all `is_ascii_control()` bytes from every
 /// listing sample: URL-encoded listings preserve ASCII control characters for differential
 /// comparison and live endpoint replay catches raw illegal XML 1.0 control bytes in responses.
