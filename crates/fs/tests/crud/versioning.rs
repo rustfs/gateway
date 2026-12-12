@@ -721,3 +721,45 @@ async fn n_a_zero_page_of_versions_is_not_truncated() {
         "{one}"
     );
 }
+
+#[tokio::test]
+async fn versions_and_delete_markers_keep_the_same_order_at_every_page_size() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    let bucket = "ordered-versions";
+    create_bucket(&service, bucket).await;
+    assert_eq!(set_versioning(&service, bucket, "Enabled").await.status(), 200);
+    // The fixture clock is fixed. Neither timestamps nor opaque IDs can recover this order.
+    let mut expected = Vec::new();
+    for value in [b"first".as_slice(), b"second"] {
+        expected.push(version_of(&service, bucket, "a", value).await);
+        let deleted = exchange(&service, signed(http::Method::DELETE, "/ordered-versions/a", Bytes::new())).await;
+        assert_eq!(deleted.status(), 204);
+        expected.push(header_text(&deleted, "x-amz-version-id").expect("a delete marker").to_owned());
+    }
+    expected.reverse();
+    expected.push(version_of(&service, bucket, "b", b"last").await);
+
+    for size in [1, 2, 3, 5] {
+        let mut ids = Vec::new();
+        let mut query = format!("max-keys={size}");
+        for _ in 0..expected.len() {
+            let page = list_versions(&service, bucket, &query).await;
+            assert_eq!(page.status(), 200, "{}", body(&page));
+            let xml = body(&page);
+            ids.extend(
+                xml.split("<VersionId>")
+                    .skip(1)
+                    .map(|part| part.split_once('<').expect("closed ID").0.to_owned()),
+            );
+            if element(page.body(), "IsTruncated").as_deref() == Some("false") {
+                break;
+            }
+            let key = element(page.body(), "NextKeyMarker").expect("a key marker");
+            let version = element(page.body(), "NextVersionIdMarker").expect("a version marker");
+            assert_eq!(ids.last(), Some(&version), "the cursor must name the last wire entry at page size {size}");
+            query = format!("max-keys={size}&key-marker={key}&version-id-marker={version}");
+        }
+        assert_eq!(ids, expected, "page size {size}");
+    }
+}

@@ -18,10 +18,6 @@
 # evaluator lives in `ops/shared/precondition.rs` — a rule split across six operation files gets
 # fixed in five of them.
 #
-# Two of the entries below record where S3 answers differently from RFC 9110. They are the two most
-# expensive rows in this file: an implementation written from the RFC alone is wrong on both, and
-# no client compensates, because every client was written against S3.
-#
 # `summary` and every `evidence.summary` are sentences written by this project. Upstream issue and
 # documentation prose stays under its author's copyright and is never pasted here.
 
@@ -47,43 +43,43 @@ cases   = ["c-cond-0001", "c-cond-0006"]
 
 [[quirk]]
 id      = "q-cond-0042"
-kind    = "aws_deviation"
+kind    = "conditional_read"
 classification = "contract"
 mutation_dimension = "if_match_date_precedence"
-contract_value = "suppress_modified_since"
+contract_value = "evaluate_modified_since"
 target  = "GetObject"
-summary = "A matching If-Match suppresses a failing If-Modified-Since and the object is served with 200, where RFC 9110 evaluation order would answer 304."
+summary = "A matching If-Match leaves If-Modified-Since in effect."
 cases   = ["c-cond-0016"]
 
   [[quirk.evidence]]
   kind    = "aws-doc"
   ref     = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"
-  summary = "The request-header section states the outcome for the combination of a satisfied entity-tag condition and an unsatisfied modification-date condition."
+  summary = "The date condition paired with If-Match in the S3 example is If-Unmodified-Since."
 
   [[quirk.evidence]]
   kind    = "rfc"
   ref     = "https://www.rfc-editor.org/rfc/rfc9110#section-13.2.2"
-  summary = "The specification's precedence list evaluates the modification-date condition independently of the entity-tag condition, which is the behaviour S3 departs from."
+  summary = "Without If-None-Match, the read still evaluates If-Modified-Since. The object has not changed, so the response is 304."
 
 [[quirk]]
 id      = "q-cond-0043"
-kind    = "aws_deviation"
+kind    = "conditional_read"
 classification = "contract"
 mutation_dimension = "if_none_date_precedence"
-contract_value = "not_modified"
+contract_value = "proceed"
 target  = "GetObject"
-summary = "An If-None-Match that does not match combined with an If-Unmodified-Since that does is answered with 304, where RFC 9110 would serve the representation."
+summary = "A missed If-None-Match and a satisfied If-Unmodified-Since allow the read."
 cases   = ["c-cond-0017"]
 
   [[quirk.evidence]]
   kind    = "aws-doc"
   ref     = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"
-  summary = "The request-header section states the outcome for the combination of an unsatisfied entity-tag condition and a satisfied modification-date condition."
+  summary = "The date condition paired with If-None-Match in the S3 example is If-Modified-Since."
 
   [[quirk.evidence]]
   kind    = "rfc"
   ref     = "https://www.rfc-editor.org/rfc/rfc9110#section-13.2.2"
-  summary = "Under the specification neither of those two conditions produces a not-modified response, which is the behaviour S3 departs from."
+  summary = "If-Unmodified-Since succeeds and the cached tag differs. Both checks allow the server to return the object."
 
 [[quirk]]
 id      = "q-cond-0044"
@@ -173,7 +169,7 @@ mutation_dimension = "not_modified_etag_policy"
 contract_value = "include_selected"
 target  = "GetObject"
 summary = "A not-modified response carries the selected representation's entity tag so a cache can update its validator."
-cases   = ["c-cond-0017", "c-cond-0022"]
+cases   = ["c-cond-0016", "c-cond-0022"]
 
   [[quirk.evidence]]
   kind    = "rfc"

@@ -42,16 +42,10 @@
 //! and the object's validators as plain values, and returning a verdict, makes every one of them a
 //! table-driven test, a `proptest` property, or a replayed differential — with no store in reach.
 //!
-//! # The two places S3 does not follow RFC 9110
+//! # Mixed conditional headers
 //!
-//! Both are hard-coded here rather than offered as a setting. A switch would not be a choice a
-//! caller is qualified to make — S3 compatibility is not a spectrum — and it would double the case
-//! matrix for a behaviour no deployment wants configured.
-//!
-//! | Request | RFC 9110 | S3 |
-//! |---|---|---|
-//! | `If-Match` matches, `If-Modified-Since` does not | 304 | 200 |
-//! | `If-None-Match` does not match, `If-Unmodified-Since` does | 200 | 304 |
+//! RFC 9110 §13.2.2 pairs `If-Match` with `If-Unmodified-Since` and `If-None-Match` with
+//! `If-Modified-Since`. A tag condition takes precedence only over its paired date.
 //!
 //! # What the members declare, and the one thing none of them can
 //!
@@ -297,8 +291,7 @@ impl ConditionalOutcome {
 /// Evaluates a request's preconditions against the representation it selected.
 ///
 /// The order is fixed — `If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since` —
-/// with the two S3 overrides described in the module documentation applied on top. It never reads
-/// a clock, never touches storage, and never allocates.
+/// with the precedence described above. It never reads a clock, touches storage, or allocates.
 ///
 /// # Errors
 ///
@@ -394,8 +387,6 @@ pub fn evaluate(
                 RequestKind::Write => ConditionalOutcome::PreconditionFailed(Some(FailedCondition::IfNoneMatch)),
             });
         }
-        // S3 deviation: a missed `If-None-Match` alongside a satisfied `If-Unmodified-Since` is a
-        // 304, where RFC 9110 would serve the representation.
         if unmodified_since_hit && kind == RequestKind::Read {
             return Ok(match IF_NONE_DATE_PRECEDENCE {
                 IfNoneDatePrecedence::NotModified => ConditionalOutcome::NotModified,
@@ -405,8 +396,7 @@ pub fn evaluate(
         return Ok(ConditionalOutcome::Proceed);
     }
 
-    // Step 4: If-Modified-Since. Reads only — RFC 9110 requires the field to be ignored on any
-    // other method, and S3 skips it entirely once `If-Match` has matched.
+    // Step 4: If-Modified-Since applies to reads without If-None-Match.
     if kind == RequestKind::Read
         && (!if_match_hit || matches!(IF_MATCH_DATE_PRECEDENCE, IfMatchDatePrecedence::EvaluateModifiedSince))
         && let Some(bound) = conditions.if_modified_since
@@ -683,7 +673,8 @@ fn if_range_matches(if_range: &IfRange, validators: &ObjectValidators) -> bool {
             .etag
             .as_ref()
             .is_some_and(|current| etag_matches(ConditionalHeader::IfMatch.comparison(), requested, current)),
-        IfRange::Date(bound) => validators.last_modified.is_some_and(|modified| modified <= *bound),
+        // RFC 9110 §13.1.5 requires an exact match, unlike If-Unmodified-Since.
+        IfRange::Date(bound) => validators.last_modified == Some(*bound),
         // A validator nobody could read confirms nothing, so the range is dropped and the whole
         // object served. Matching here would splice two representations together.
         IfRange::Unrecognised => false,
@@ -783,16 +774,16 @@ mod wildcard_without_an_entity_tag {
     }
 
     #[test]
-    fn a_matching_if_match_wildcard_still_suppresses_if_modified_since() {
+    fn a_matching_if_match_wildcard_still_evaluates_if_modified_since() {
         let conditions = Preconditions {
             if_match: Some(ETag::ANY),
             if_modified_since: Some(Timestamp::from_secs(0)),
             ..Preconditions::default()
         };
-        assert_eq!(
-            evaluate(&conditions, &untagged(), RequestKind::Read),
-            Ok(ConditionalOutcome::Proceed),
-            "the S3 deviation keys off a satisfied If-Match, whichever form satisfied it"
-        );
+        let validators = ObjectValidators {
+            last_modified: Some(Timestamp::from_secs(0)),
+            ..untagged()
+        };
+        assert_eq!(evaluate(&conditions, &validators, RequestKind::Read), Ok(ConditionalOutcome::NotModified));
     }
 }

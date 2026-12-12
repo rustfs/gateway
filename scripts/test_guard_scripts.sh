@@ -10551,12 +10551,12 @@ expect_role_result fail 'a one-word pass synonym presented as a verdict' \
 expect_role_result fail 'two-word approval prose presented as a verdict' \
     $'M\tscripts/check_example.sh' \
     $'## Role Verdicts\n- simplicity-adversary: looks good'
-# The repository template uses indented comment closures; those are not code fences.
+# A contributor may append a verdict to the free-form template.
 role_template_path=.github/pull_request_template.md
 # Check Git spelling even on case-insensitive filesystems.
 git -C "$REPO_ROOT" ls-files --error-unmatch -- "$role_template_path" >/dev/null
 role_template_body="$(<"${REPO_ROOT}/${role_template_path}")"
-role_template_body="${role_template_body/- simplicity-adversary:/- simplicity-adversary: attacked template instructions and hidden verdicts — no break found}"
+role_template_body+=$'\n\n## Role Verdicts\n- simplicity-adversary: attacked template instructions and hidden verdicts — no break found'
 expect_role_result pass 'the actual PR template with a filled role verdict' \
     $'M\tscripts/check_example.sh' "$role_template_body"
 expect_role_result pass 'a balanced comment whose closing delimiter is indented' \

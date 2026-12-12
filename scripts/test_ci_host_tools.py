@@ -130,25 +130,32 @@ class HostTools(unittest.TestCase):
         result, calls = self.run_installer('--unknown', missing='python3')
         self.assertEqual((result.returncode, calls), (2, []))
 
+    def check_workflows(self, ci, maintenance):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / '.github/workflows'
+            target.mkdir(parents=True)
+            (target / 'ci.yml').write_text(ci)
+            (target / 'maintenance.yml').write_text(maintenance)
+            return subprocess.run(['bash', str(ROOT / 'scripts/check_ci_time_gate.sh')],
+                env=dict(os.environ, GATEWAY_CHECK_ROOT=directory), capture_output=True, text=True)
+
     def test_ci_requires_the_correct_installation_scope(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
+        maintenance = (ROOT / '.github/workflows/maintenance.yml').read_text()
         narrow = 'bash scripts/ci_install_host_tools.sh --python-guards'
         normal = 'bash scripts/ci_install_host_tools.sh'
-        for name, text, expected in (
-            ('correct', workflow, 0),
-            ('target reinstalls unrelated tools', workflow.replace(narrow, normal), 1),
-            ('static omits build tools', workflow.replace(normal + '\n', narrow + '\n', 1), 1),
+        for name, pr, scheduled, expected in (
+            ('correct', ci, maintenance, 0),
+            ('target reinstalls unrelated tools', ci, maintenance.replace(narrow, normal), 1),
+            ('static omits build tools', ci.replace(normal + '\n', narrow + '\n', 1), maintenance, 1),
         ):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                target = Path(directory) / '.github/workflows'
-                target.mkdir(parents=True)
-                (target / 'ci.yml').write_text(text)
-                result = subprocess.run(['bash', str(ROOT / 'scripts/check_ci_time_gate.sh')],
-                    env=dict(os.environ, GATEWAY_CHECK_ROOT=directory), capture_output=True, text=True)
+            with self.subTest(name=name):
+                result = self.check_workflows(pr, scheduled)
                 self.assertEqual(result.returncode, expected, result.stderr)
 
     def assert_ci_jobs_require_scope(self, jobs, scope, replacements):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
+        workflow = (ROOT / '.github/workflows/maintenance.yml').read_text()
         normal = 'bash scripts/ci_install_host_tools.sh'
         scoped = normal + ' ' + scope
         for job in jobs:
@@ -157,14 +164,10 @@ class HostTools(unittest.TestCase):
                        if match.start() > start)
             block = workflow[start:end]
             for replacement in (normal, *(normal + ' ' + option for option in replacements)):
-                with self.subTest(job=job, replacement=replacement), tempfile.TemporaryDirectory() as directory:
+                with self.subTest(job=job, replacement=replacement):
                     self.assertIn(scoped, block)
-                    target = Path(directory) / '.github/workflows'
-                    target.mkdir(parents=True)
                     changed = workflow[:start] + block.replace(scoped, replacement) + workflow[end:]
-                    (target / 'ci.yml').write_text(changed)
-                    result = subprocess.run(['bash', str(ROOT / 'scripts/check_ci_time_gate.sh')],
-                        env=dict(os.environ, GATEWAY_CHECK_ROOT=directory), capture_output=True, text=True)
+                    result = self.check_workflows(ci, changed)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(f'ERROR: {job} must install host tools exactly once', result.stderr)
 

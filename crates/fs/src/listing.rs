@@ -24,6 +24,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustfs_gateway::dto::{
     CommonPrefix, ListMultipartUploads, ListMultipartUploadsOutput, ListObjects, ListObjectsOutput, ListObjectsV2,
     ListObjectsV2Output, MultipartUpload, Object, Owner,
@@ -99,7 +100,19 @@ fn build_candidates(records: Vec<CurrentObjectRecord>, prefix: &str, delimiter: 
     candidates
 }
 
-fn cursor_for(bucket: &str, prefix: &str, delimiter: Option<&str>, candidate: &Candidate) -> String {
+// A cursor records a position in byte order. The object or common prefix that
+// occupied that position may have changed or vanished between requests.
+fn cursor_for(bucket: &str, prefix: &str, delimiter: Option<&str>, marker: &str) -> String {
+    let mut digest = Sha256::new();
+    for field in [bucket, prefix, delimiter.unwrap_or_default(), marker] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    format!("2.{}.{}", URL_SAFE_NO_PAD.encode(digest.finalize()), URL_SAFE_NO_PAD.encode(marker))
+}
+
+// Old tokens only stored a digest, so they can resume while the original entry still exists.
+fn legacy_cursor_for(bucket: &str, prefix: &str, delimiter: Option<&str>, candidate: &Candidate) -> String {
     let (version_id, sequence) = candidate.version_identity();
     hex::encode(Sha256::digest(
         format!(
@@ -127,16 +140,27 @@ fn start_index(
     continuation: Option<&str>,
     start_after: Option<&str>,
 ) -> Result<usize, HandlerError> {
-    if let Some(raw) = continuation {
-        let accepted = CONTINUATION_CURSOR.accept(raw).map_err(|_| cursor_error())?;
-        return candidates
-            .iter()
-            .position(|candidate| cursor_for(bucket, prefix, delimiter, candidate) == accepted)
-            .map(|index| index + 1)
-            .ok_or_else(cursor_error);
+    let Some(raw) = continuation else {
+        return Ok(start_after.map_or(0, |key| marker_index(candidates, key)));
+    };
+    let token = CONTINUATION_CURSOR.accept(raw).map_err(|_| cursor_error())?;
+    if let Some(payload) = token.strip_prefix("2.") {
+        let (_, encoded) = payload.split_once('.').ok_or_else(cursor_error)?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| cursor_error())?;
+        let marker = std::str::from_utf8(&bytes).map_err(|_| cursor_error())?;
+        if marker.is_empty() || cursor_for(bucket, prefix, delimiter, marker) != token {
+            return Err(cursor_error());
+        }
+        return Ok(marker_index(candidates, marker));
     }
-    let Some(start_after) = start_after else { return Ok(0) };
-    Ok(candidates.partition_point(|candidate| candidate.name().as_bytes() <= start_after.as_bytes()))
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(cursor_error());
+    }
+    candidates
+        .iter()
+        .position(|candidate| legacy_cursor_for(bucket, prefix, delimiter, candidate) == token)
+        .map(|index| index + 1)
+        .ok_or_else(cursor_error)
 }
 
 fn marker_index(candidates: &[Candidate], marker: &str) -> usize {
@@ -234,7 +258,7 @@ impl Handler<ListObjectsV2> for FsBackend {
         let next_continuation_token = is_truncated
             .then(|| {
                 page.last()
-                    .map(|candidate| cursor_for(bucket.as_str(), &prefix, delimiter.as_deref(), candidate))
+                    .map(|candidate| cursor_for(bucket.as_str(), &prefix, delimiter.as_deref(), candidate.name()))
             })
             .flatten()
             .map(Into::into);
@@ -396,7 +420,27 @@ impl Handler<ListMultipartUploads> for FsBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LISTING_PAGE, page_size};
+    use super::{Candidate, MAX_LISTING_PAGE, cursor_for, page_size, start_index};
+
+    #[test]
+    fn a_cursor_for_a_maximum_length_key_round_trips() {
+        let marker = "é".repeat(512);
+        let token = cursor_for("bucket", "", None, &marker);
+        let candidates = [Candidate::CommonPrefix(marker)];
+        assert_eq!(start_index(&candidates, "bucket", "", None, Some(&token), None).expect("valid cursor"), 1);
+    }
+
+    #[test]
+    fn legacy_cursors_still_resume_at_the_original_entry() {
+        // A token minted for the common prefix `a/` by the digest-only codec.
+        let token = "b6c8615233893e94a183b7e8e33e4d586f044644745f53f572fd815e0cfcdfd0";
+        let candidates = [Candidate::CommonPrefix("a/".to_owned())];
+        assert_eq!(
+            start_index(&candidates, "bucket", "", Some("/"), Some(token), None).expect("legacy cursor"),
+            1
+        );
+        assert!(start_index(&[], "bucket", "", Some("/"), Some(token), None).is_err());
+    }
 
     #[test]
     fn an_oversized_page_size_is_capped_at_the_aws_listing_maximum() {

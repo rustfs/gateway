@@ -478,7 +478,7 @@ async fn a_success_answered_to_a_head_carries_no_content_and_still_reports_a_len
 /// Negative — a `304` carries no content and no framing header describing one, whichever method
 /// asked for it. A `304` announcing bytes it will never send desynchronises a connection exactly as
 /// the `HEAD` case does, and the framing header goes with the content here and only here — which is
-/// what `c-cond-0005`, `c-cond-0007`, `c-cond-0010`, `c-cond-0017` and `c-cond-0022` pin, and why
+/// what `c-cond-0005`, `c-cond-0007`, `c-cond-0010`, `c-cond-0016` and `c-cond-0022` pin, and why
 /// this is the one status where the length is *not* kept.
 #[tokio::test]
 async fn a_not_modified_refusal_carries_neither_content_nor_a_framing_header() {

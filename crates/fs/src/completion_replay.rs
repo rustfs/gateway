@@ -171,7 +171,7 @@ impl FsBackend {
         }
         let encryption = current.headers.encryption();
         let mut output = CompleteMultipartUploadOutput {
-            location: Some(format!("/{bucket}/{key}")),
+            location: Some(super::completion::object_location(bucket, key)),
             bucket: Some(input.bucket.clone()),
             key: Some(input.key.clone()),
             e_tag: Some(current.e_tag),

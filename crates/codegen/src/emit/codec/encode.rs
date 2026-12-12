@@ -330,19 +330,7 @@ fn xml_body(ir: &OperationIr) -> Result<String, String> {
         }
     } else {
         order::open_root(&mut out, ir, &members, root, xmlns)?;
-        for name in ordered_members(ir, &members) {
-            let Some(field) = members.iter().find(|f| f.name == name) else {
-                continue;
-            };
-            out.push_str(&body_member(
-                ir,
-                &plan,
-                &omit_plan,
-                field,
-                &format!("output.{}", naming::field_name(&field.name)),
-                8,
-            )?);
-        }
+        order::write_members(&mut out, ir, &members, &plan, &omit_plan)?;
         out.push_str("        writer.close();\n");
     }
 

@@ -136,6 +136,7 @@ impl Handler<ListObjectVersions> for FsBackend {
         let is_truncated = limit > 0 && start.saturating_add(selected.len()) < entries.len();
         let mut versions = Vec::new();
         let mut delete_markers = Vec::new();
+        let mut positions = Vec::new();
         let mut common_prefixes = Vec::new();
         for entry in &selected {
             let record = match entry {
@@ -160,13 +161,16 @@ impl Handler<ListObjectVersions> for FsBackend {
                     owner: self.reported_owner().cloned(),
                     ..ObjectVersion::default()
                 }),
-                RecordKind::DeleteMarker => delete_markers.push(DeleteMarkerEntry {
-                    key: ObjectKey::new(record.key.clone()).map_err(|_| storage_error())?,
-                    version_id: record.version_id.clone().into(),
-                    is_latest,
-                    last_modified: Timestamp::from_secs(record.modified),
-                    owner: self.reported_owner().cloned(),
-                }),
+                RecordKind::DeleteMarker => {
+                    positions.push(versions.len() + delete_markers.len());
+                    delete_markers.push(DeleteMarkerEntry {
+                        key: ObjectKey::new(record.key.clone()).map_err(|_| storage_error())?,
+                        version_id: record.version_id.clone().into(),
+                        is_latest,
+                        last_modified: Timestamp::from_secs(record.modified),
+                        owner: self.reported_owner().cloned(),
+                    });
+                }
             }
         }
         let next = is_truncated.then(|| selected.last()).flatten();
@@ -185,6 +189,7 @@ impl Handler<ListObjectVersions> for FsBackend {
             delete_markers,
             common_prefixes,
             ..ListObjectVersionsOutput::default()
-        }))
+        })
+        .with_delete_marker_positions(positions))
     }
 }

@@ -24,10 +24,12 @@ external-payload = ["rustfs-gateway/external-payload"]
 
 [dependencies]
 rustfs-gateway = { workspace = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
 md-5 = { workspace = true }
+percent-encoding = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }

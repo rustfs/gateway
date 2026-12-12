@@ -84,7 +84,7 @@ fn n_a_head_whose_backend_names_no_type_answers_the_s3_default() {
 
 /// Negative — a `304` describes no representation (RFC 9110 §15.4.5), so the default is not
 /// written on one: a revalidation answer that names a type the client never asked about is what
-/// `c-cond-0005`, `c-cond-0007`, `c-cond-0017` and `c-cond-0022` refuse.
+/// `c-cond-0005`, `c-cond-0007`, `c-cond-0016` and `c-cond-0022` refuse.
 #[test]
 fn n_a_not_modified_answer_carries_no_default_type() {
     let request = accepted("GET", "/photos/a.png", &[("if-none-match", "\"abc\"")]);
