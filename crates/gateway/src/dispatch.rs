@@ -73,7 +73,7 @@ use crate::request_config::{Authorized, RequestConfig};
 use crate::request_deadline::{HandlerCancellationOutcome, commit_with_progress_deadline, handler_with_request_cancellation};
 
 /// A `Resp<O>`'s output whose `O` this table has forgotten.
-type ErasedOutput = Box<dyn std::any::Any + Send>;
+type ErasedOutput = (Box<dyn std::any::Any + Send>, Option<Box<[usize]>>);
 
 /// What a backend answered with, once the operation type is gone.
 ///
@@ -223,12 +223,12 @@ impl OperationDispatch {
                             HandlerError::internal_error("the registered dispatch received another operation's response")
                         })?;
                         let response = response.map_commit_work(|work| commit_with_progress_deadline(work, commit_progress));
-                        let (answer, status, extra_headers) = response.into_parts();
+                        let (answer, status, extra_headers, positions) = response.into_encoding_parts();
                         if !extra_headers.is_empty() && !matches!(answer, CoreAnswer::Settled(_)) {
                             return Err(HandlerError::internal_error("extra response headers apply only to a settled answer"));
                         }
                         let answer = match answer {
-                            CoreAnswer::Settled(output) => ErasedAnswer::Settled(Box::new(output) as ErasedOutput, extra_headers),
+                            CoreAnswer::Settled(output) => ErasedAnswer::Settled((Box::new(output), positions), extra_headers),
                             CoreAnswer::Committed(committed) => {
                                 ErasedAnswer::Committed(StaticCommittedResponse::erase(committed))
                             }
@@ -240,18 +240,20 @@ impl OperationDispatch {
             },
         );
 
-        let encode: Encode = Arc::new(|output: ErasedOutput, meta: &MetaView<'_>, status: u16, extra: http::HeaderMap| {
-            // Unreachable through the service, which looks the entry up by the same name it
-            // invoked. Answered rather than panicked: a table bug must not take the process down.
-            let output = output
-                .downcast::<O::Output>()
-                .map_err(|_| CodecError::internal("the registered codec was handed another operation's output"))?;
-            let mut encoded = O::encode(*output, meta, status)?;
-            encoded.apply_response_overrides(meta, O::RESPONSE_OVERRIDES);
-            encoded.append_extra_headers(extra)?;
-            encoded.enforce_http_invariants(meta.method());
-            Ok(encoded)
-        });
+        let encode: Encode = Arc::new(
+            |(output, positions): ErasedOutput, meta: &MetaView<'_>, status: u16, extra: http::HeaderMap| {
+                // Unreachable through the service, which looks the entry up by the same name it
+                // invoked. Answered rather than panicked: a table bug must not take the process down.
+                let output = output
+                    .downcast::<O::Output>()
+                    .map_err(|_| CodecError::internal("the registered codec was handed another operation's output"))?;
+                let mut encoded = O::encode_with_order(*output, meta, status, positions.as_deref())?;
+                encoded.apply_response_overrides(meta, O::RESPONSE_OVERRIDES);
+                encoded.append_extra_headers(extra)?;
+                encoded.enforce_http_invariants(meta.method());
+                Ok(encoded)
+            },
+        );
 
         Self {
             #[cfg(feature = "external-payload")]

@@ -96,6 +96,15 @@ impl OperationCodec for dto::ListObjectVersions {
     }
 
     fn encode(output: Self::Output, request: &MetaView<'_>, status: u16) -> Result<EncodedResponse, CodecError> {
+        Self::encode_with_order(output, request, status, None)
+    }
+
+    fn encode_with_order(
+        output: Self::Output,
+        request: &MetaView<'_>,
+        status: u16,
+        positions: Option<&[usize]>,
+    ) -> Result<EncodedResponse, CodecError> {
         let mut response = EncodedResponse::of(status);
         response.status = status_code(status)?;
         // RequestCharged — header `x-amz-request-charged`.
@@ -121,7 +130,23 @@ impl OperationCodec for dto::ListObjectVersions {
         let mut writer = rustfs_gateway_xml::XmlWriter::document();
         writer.legacy_layout(request.rustfs_response_layout());
         writer.open("ListVersionsResult", Some(rustfs_gateway_xml::S3_XMLNS));
-        writer.order_children(rustfs_order::RESPONSE);
+        if positions.is_some() && !output.versions.is_empty() && !output.delete_markers.is_empty() {
+            writer.order_children(&[
+                "CommonPrefixes",
+                "Delimiter",
+                "EncodingType",
+                "IsTruncated",
+                "KeyMarker",
+                "MaxKeys",
+                "Name",
+                "NextKeyMarker",
+                "NextVersionIdMarker",
+                "Prefix",
+                "VersionIdMarker",
+            ]);
+        } else {
+            writer.order_children(rustfs_order::RESPONSE);
+        }
         {
             let v = &output.name;
             writer.element("Name", v.as_str());
@@ -159,15 +184,28 @@ impl OperationCodec for dto::ListObjectVersions {
             let v = &output.is_truncated;
             writer.element("IsTruncated", if *v { "true" } else { "false" });
         }
-        for item in &output.versions {
-            writer.open("Version", None);
-            write_object_version(&mut writer, item, url_encoding)?;
+        let mut versions = output.versions.iter();
+        let mut markers = output.delete_markers.iter();
+        let mut indices = positions.unwrap_or_default().iter().copied().peekable();
+        let invalid = || CodecError::internal("invalid delete marker positions");
+        for index in 0..versions.len() + markers.len() {
+            let is_marker = match positions {
+                Some(_) => indices.next_if_eq(&index).is_some(),
+                None => versions.len() == 0,
+            };
+            if is_marker {
+                let item = markers.next().ok_or_else(invalid)?;
+                writer.open("DeleteMarker", None);
+                write_delete_marker_entry(&mut writer, item, url_encoding)?;
+            } else {
+                let item = versions.next().ok_or_else(invalid)?;
+                writer.open("Version", None);
+                write_object_version(&mut writer, item, url_encoding)?;
+            }
             writer.close();
         }
-        for item in &output.delete_markers {
-            writer.open("DeleteMarker", None);
-            write_delete_marker_entry(&mut writer, item, url_encoding)?;
-            writer.close();
+        if indices.next().is_some() {
+            return Err(invalid());
         }
         for item in &output.common_prefixes {
             writer.open("CommonPrefixes", None);
