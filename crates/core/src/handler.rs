@@ -269,6 +269,8 @@ pub struct Resp<O: Operation> {
     status: u16,
     /// Headers the output cannot express; see `Resp::with_extra_headers`.
     pub(crate) extra_headers: http::HeaderMap,
+    // ListObjectVersions has two DTO lists but one history, including same-second writes.
+    delete_marker_positions: Option<Box<[usize]>>,
 }
 
 impl<O: Operation> Resp<O> {
@@ -282,6 +284,7 @@ impl<O: Operation> Resp<O> {
             answer: Answer::Settled(output),
             status: O::spec().success_status,
             extra_headers: http::HeaderMap::new(),
+            delete_marker_positions: None,
         }
     }
 
@@ -292,6 +295,7 @@ impl<O: Operation> Resp<O> {
             answer: Answer::Settled(output),
             status,
             extra_headers: http::HeaderMap::new(),
+            delete_marker_positions: None,
         }
     }
 
@@ -307,6 +311,7 @@ impl<O: Operation> Resp<O> {
             answer: Answer::EventStream(stream),
             status: O::spec().success_status,
             extra_headers: http::HeaderMap::new(),
+            delete_marker_positions: None,
         }
     }
 
@@ -373,6 +378,12 @@ impl<O: Operation> Resp<O> {
         (self.answer, self.status, self.extra_headers)
     }
 
+    /// Decomposes a response for wire encoding, retaining the order of mixed version pages.
+    #[doc(hidden)]
+    pub fn into_encoding_parts(self) -> (Answer<O>, u16, http::HeaderMap, Option<Box<[usize]>>) {
+        (self.answer, self.status, self.extra_headers, self.delete_marker_positions)
+    }
+
     /// Wraps a committed continuation, leaving every other answer and the status untouched.
     ///
     /// The framework's one way to put something around the work a backend committed to — a
@@ -390,6 +401,7 @@ impl<O: Operation> Resp<O> {
             answer,
             status,
             extra_headers,
+            delete_marker_positions,
         } = self;
         let answer = match answer {
             Answer::Committed(committed) => Answer::Committed(committed.map_work(f)),
@@ -399,7 +411,20 @@ impl<O: Operation> Resp<O> {
             answer,
             status,
             extra_headers,
+            delete_marker_positions,
         }
+    }
+}
+
+impl Resp<rustfs_gateway_types::dto::ListObjectVersions> {
+    /// Places delete markers at the given zero-based positions among versions and markers.
+    ///
+    /// Exclude common prefixes. Both DTO lists must already be in listing order. The encoder
+    /// rejects duplicate, out-of-bounds or missing positions instead of dropping an entry.
+    #[must_use]
+    pub fn with_delete_marker_positions(mut self, positions: Vec<usize>) -> Self {
+        self.delete_marker_positions = Some(positions.into_boxed_slice());
+        self
     }
 }
 
@@ -416,6 +441,7 @@ impl<O: DeferredOperation> Resp<O> {
             answer: Answer::Committed(CommittedResponse::new(head, work, O::RESPONSE_HEADERS, O::RESPONSE_HEADER_PREFIXES)),
             status: O::spec().success_status,
             extra_headers: http::HeaderMap::new(),
+            delete_marker_positions: None,
         }
     }
 
@@ -426,6 +452,7 @@ impl<O: DeferredOperation> Resp<O> {
             answer: Answer::Committed(CommittedResponse::new(head, work, O::RESPONSE_HEADERS, O::RESPONSE_HEADER_PREFIXES)),
             status,
             extra_headers: http::HeaderMap::new(),
+            delete_marker_positions: None,
         }
     }
 }

@@ -94,7 +94,7 @@ impl<O: OperationCodec> ErasedCommittedWork for TypedCommittedWork<O> {
             Poll::Ready(Err(error)) => return Poll::Ready(Err(StaticCommittedError::Handler(error))),
             Poll::Pending => return Poll::Pending,
         };
-        let encoded = match encode::<O>(output, meta, status) {
+        let encoded = match encode::<O>(output, meta, status, None) {
             Ok(encoded) => encoded,
             Err(error) => return Poll::Ready(Err(StaticCommittedError::Codec(error))),
         };
@@ -308,14 +308,14 @@ where
             .map_err(StaticDispatchError::Input)?;
         let authorized = authorize::<O>(decoded, &decisions).map_err(StaticDispatchError::Denied)?;
         let response = invoke_handler(backend, authorized.into_request(sse, context), request_guard).await?;
-        let (answer, status, extra_headers) = response.into_parts();
+        let (answer, status, extra_headers, positions) = response.into_encoding_parts();
         if !extra_headers.is_empty() && !matches!(answer, Answer::Settled(_)) {
             return Err(StaticDispatchError::Codec(CodecError::internal(
                 "extra response headers apply only to a settled answer",
             )));
         }
         match answer {
-            Answer::Settled(output) => encode::<O>(output, meta, status)
+            Answer::Settled(output) => encode::<O>(output, meta, status, positions.as_deref())
                 .and_then(|mut encoded| encoded.append_extra_headers(extra_headers).map(|()| encoded))
                 .map(StaticDispatchOutcome::Settled)
                 .map_err(StaticDispatchError::Codec),
@@ -418,8 +418,9 @@ pub(crate) fn encode<O: OperationCodec>(
     output: O::Output,
     meta: &MetaView<'_>,
     status: u16,
+    positions: Option<&[usize]>,
 ) -> Result<EncodedResponse, CodecError> {
-    let mut encoded = O::encode(output, meta, status)?;
+    let mut encoded = O::encode_with_order(output, meta, status, positions)?;
     encoded.apply_response_overrides(meta, O::RESPONSE_OVERRIDES);
     encoded.enforce_http_invariants(meta.method());
     Ok(encoded)

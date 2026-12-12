@@ -36,7 +36,7 @@ pub(super) fn finalize_typed_response<O: OperationCodec>(
     commit_progress: Duration,
 ) -> Answer {
     let response = response.map_commit_work(|work| commit_with_progress_deadline(work, commit_progress));
-    let (answer, status, extra_headers) = response.into_parts();
+    let (answer, status, extra_headers, positions) = response.into_encoding_parts();
     if !extra_headers.is_empty() && !matches!(answer, CoreAnswer::Settled(_)) {
         return Err(DispatchInvokeError::Handler(HandlerError::internal_error(
             "extra response headers apply only to a settled answer",
@@ -44,7 +44,8 @@ pub(super) fn finalize_typed_response<O: OperationCodec>(
     }
     match answer {
         CoreAnswer::Settled(output) => {
-            let mut encoded = O::encode(output, meta, status).map_err(DispatchInvokeError::Codec)?;
+            let mut encoded =
+                O::encode_with_order(output, meta, status, positions.as_deref()).map_err(DispatchInvokeError::Codec)?;
             encoded.apply_response_overrides(meta, O::RESPONSE_OVERRIDES);
             encoded
                 .append_extra_headers(extra_headers)
