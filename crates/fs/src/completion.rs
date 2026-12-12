@@ -28,7 +28,7 @@ use std::io;
 
 use md5::{Digest as _, Md5};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use rustfs_gateway::dto::{CompleteMultipartUpload, CompleteMultipartUploadOutput};
+use rustfs_gateway::dto::{CompleteMultipartUpload, CompleteMultipartUploadInput, CompleteMultipartUploadOutput};
 use rustfs_gateway::{ETag, ErrorCode, Handler, HandlerError, HandlerResult, Req, Resp, Timestamp};
 
 use super::{
@@ -46,6 +46,34 @@ pub(super) fn object_location(bucket: &str, key: &str) -> String {
     format!("/{bucket}/{}", utf8_percent_encode(key, ESCAPE))
 }
 
+pub(super) fn validate_checksum_headers(
+    input: &CompleteMultipartUploadInput,
+    selection: Option<uploads::UploadChecksum>,
+) -> Result<(), HandlerError> {
+    if let Some(checksum) = selection {
+        checksum.validate_completion_type(input.checksum_type.as_ref())
+    } else if input.checksum_type.is_some() || input.checksum_spec.is_some() {
+        Err(HandlerError::new(
+            ErrorCode::INVALID_REQUEST,
+            "the completion names a checksum without checksum negotiation",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+// https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html
+// The declared size covers only the selected parts, including an empty final part.
+pub(super) fn validate_size(expected: Option<i64>, actual: usize) -> Result<(), HandlerError> {
+    if expected.is_some_and(|size| usize::try_from(size) != Ok(actual)) {
+        return Err(HandlerError::new(
+            ErrorCode::INVALID_REQUEST,
+            "the assembled object size differs from x-amz-mp-object-size",
+        ));
+    }
+    Ok(())
+}
+
 impl Handler<CompleteMultipartUpload> for FsBackend {
     async fn call(&self, request: Req<CompleteMultipartUpload>) -> HandlerResult<CompleteMultipartUpload> {
         let input = request.into_input();
@@ -55,15 +83,7 @@ impl Handler<CompleteMultipartUpload> for FsBackend {
             Ok(found) => found,
             Err(missing) => return self.replay_completion(&input, missing).await,
         };
-        let completion_claim = input.checksum_spec;
-        if let Some(checksum) = record.checksum {
-            checksum.validate_completion_type(input.checksum_type.as_ref())?;
-        } else if input.checksum_type.is_some() || completion_claim.is_some() {
-            return Err(HandlerError::new(
-                ErrorCode::INVALID_REQUEST,
-                "the completion names a checksum type for an upload without checksum negotiation",
-            ));
-        }
+        validate_checksum_headers(&input, record.checksum)?;
         let completed = &input.multipart_upload.parts;
         if completed.is_empty() {
             return Err(HandlerError::new(ErrorCode::INVALID_PART, "the completion names no uploaded part"));
@@ -74,11 +94,7 @@ impl Handler<CompleteMultipartUpload> for FsBackend {
             let number = part.part_number;
             uploads::validate_completion_part_number(record.checksum, previous, number)?;
             previous = number;
-            let checksum = record
-                .checksum
-                .map(|selection| selection.completed_part(part))
-                .transpose()?
-                .flatten();
+            let checksum = uploads::UploadChecksum::completed_part(record.checksum, part)?;
             let entity_tag = part
                 .e_tag
                 .clone()
@@ -134,13 +150,14 @@ impl Handler<CompleteMultipartUpload> for FsBackend {
             part_lengths.push(bytes.len() as u64);
             completed_bytes.extend_from_slice(&bytes);
         }
+        validate_size(input.mpu_object_size, completed_bytes.len())?;
         let composite = ETag::from_part_digests(&part_digests).map_err(|_| storage_error())?;
         let completed_checksum = record
             .checksum
             .map(|selection| selection.complete(&part_checksums, &completed_bytes))
             .transpose()?;
         if let (Some(selection), Some(actual)) = (record.checksum, completed_checksum.as_ref()) {
-            selection.validate_completed_object(completion_claim, actual)?;
+            selection.validate_completed_object(input.checksum_spec, actual)?;
         }
 
         let mut attributes = (*record.attributes).clone();

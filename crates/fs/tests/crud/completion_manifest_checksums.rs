@@ -252,3 +252,78 @@ async fn n_an_omitted_checksum_does_not_allow_a_nonconsecutive_part() {
         200
     );
 }
+
+#[tokio::test]
+async fn completion_size_is_checked_before_publication_and_on_replay() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    let (id, tag, _) = pending(&service, ChecksumAlgorithm::Crc32, 1).await;
+    let target = format!("/{BUCKET}/object?uploadId={id}");
+    for (size, published) in [
+        (0, false),
+        (BODY.len() + 1, false),
+        (BODY.len(), true),
+        (BODY.len() - 1, true),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-amz-mp-object-size", size.into());
+        let response = exchange(&service, signed_with_headers(http::Method::POST, &target, manifest(1, &tag, ""), headers)).await;
+        if size == BODY.len() {
+            assert_eq!(response.status(), 200);
+        } else {
+            assert_eq!(error_code(&response).as_deref(), Some("InvalidRequest"));
+            if !published {
+                assert_absent(&service).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn replay_revalidates_part_object_and_type_claims_after_restart() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let (id, tag, value) = pending(&initial, ChecksumAlgorithm::Crc32, 1).await;
+    let completed = complete_checksum(&initial, BUCKET, "object", &id, manifest(1, &tag, "")).await;
+    assert_eq!(completed.status(), 200);
+    drop(initial);
+    let (_, restarted) = service(&root);
+    let target = format!("/{BUCKET}/object?uploadId={id}");
+    let wrong = checksum(ChecksumAlgorithm::Crc32, b"other");
+    let bad_part = format!("<ChecksumCRC32>{}</ChecksumCRC32>", wrong.render_base64());
+    let refused = complete_checksum(&restarted, BUCKET, "object", &id, manifest(1, &tag, &bad_part)).await;
+    assert_eq!(error_code(&refused).as_deref(), Some("XAmzContentChecksumMismatch"));
+    for (name, claim) in [
+        ("x-amz-checksum-crc32", wrong.render_base64()),
+        ("x-amz-checksum-type", "FULL_OBJECT"),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(name, claim.parse().unwrap());
+        let response = exchange(
+            &restarted,
+            signed_with_headers(http::Method::POST, &target, manifest(1, &tag, ""), headers),
+        )
+        .await;
+        assert_eq!(error_code(&response).as_deref(), Some("BadDigest"), "{name}");
+    }
+    let valid = format!("<ChecksumCRC32>{}</ChecksumCRC32>", value.render_base64());
+    let replay = complete_checksum(&restarted, BUCKET, "object", &id, manifest(1, &tag, &valid)).await;
+    assert_eq!(replay.body(), completed.body());
+}
+
+#[tokio::test]
+async fn completion_cannot_add_part_checksums_to_an_unnegotiated_upload() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, BUCKET).await;
+    let id = initiate(&service, BUCKET, "object").await;
+    let tag = upload_part(&service, BUCKET, "object", &id, 1, BODY).await;
+    let bad = manifest(1, &tag, "<ChecksumCRC32>AAAAAA==</ChecksumCRC32>");
+    let first = complete_checksum(&service, BUCKET, "object", &id, bad.clone()).await;
+    assert_eq!(error_code(&first).as_deref(), Some("InvalidRequest"));
+    assert_absent(&service).await;
+    let valid = complete_checksum(&service, BUCKET, "object", &id, manifest(1, &tag, "")).await;
+    assert_eq!(valid.status(), 200);
+    let replay = complete_checksum(&service, BUCKET, "object", &id, bad).await;
+    assert_eq!(error_code(&replay).as_deref(), Some("InvalidRequest"));
+}

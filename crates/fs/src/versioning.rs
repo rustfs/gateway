@@ -608,11 +608,20 @@ impl Handler<GetBucketVersioning> for FsBackend {
 }
 
 impl FsBackend {
-    /// Deletes one key, or one explicit version of it, under the bucket's versioning state.
-    ///
-    /// This is the one deletion both `DeleteObject` and every entry of a `DeleteObjects` batch run,
-    /// so a key removed singly and a key removed in a batch cannot diverge in what they leave
-    /// behind or report.
+    /// Deletes a batch entry under its own ETag condition, with no governance bypass.
+    pub(super) async fn delete_batch_entry(
+        &self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+        tag: Option<&ETag>,
+    ) -> Result<DeleteObjectOutput, HandlerError> {
+        let condition = tag.map(DeleteIfMatch::Batch);
+        self.delete_object_version_if(bucket, key, version_id, condition.as_ref(), false)
+            .await
+    }
+
+    #[cfg(test)]
     pub(super) async fn delete_object_version(
         &self,
         bucket: &str,
@@ -622,14 +631,13 @@ impl FsBackend {
         self.delete_object_version_if(bucket, key, version_id, None, false).await
     }
 
-    /// [`Self::delete_object_version`] under a delete's `If-Match`, judged inside the version lock
-    /// and held until the delete is done, so a write racing it cannot change what was judged.
+    /// Hold the version lock from the condition check through deletion for both delete operations.
     async fn delete_object_version_if(
         &self,
         bucket: &str,
         key: &str,
         version_id: Option<&str>,
-        condition: Option<&DeleteIfMatch>,
+        condition: Option<&DeleteIfMatch<'_>>,
         bypass_governance: bool,
     ) -> Result<DeleteObjectOutput, HandlerError> {
         let guard = self.version_lock.lock().await?;

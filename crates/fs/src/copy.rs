@@ -34,7 +34,7 @@ use super::records::ObjectAttributes;
 use super::tagging::{read_persisted_tags, tags_from_header};
 use super::transitions::requested_storage_class;
 use super::versioning::PublishedObject;
-use super::{FsBackend, etag};
+use super::{FsBackend, conditions, etag};
 
 fn directive(input: &CopyObjectInput) -> Result<MetadataSource, HandlerError> {
     MetadataSource::parse(input.metadata_directive.as_ref().map(MetadataDirective::as_str))
@@ -140,8 +140,23 @@ async fn publish(
     attributes: &ObjectAttributes,
 ) -> Result<(PublishedObject, ETag), HandlerError> {
     let e_tag = etag(&source.bytes)?;
+    // The destination guards must be judged under the same version lock as publication.
+    let guards = conditions::conditions(
+        input.if_match.as_deref(),
+        None,
+        input.if_none_match.as_deref(),
+        None,
+        Timestamp::from_secs(backend.clock.now().unix_seconds()),
+    )?;
     let published = backend
-        .publish_object(input.bucket.as_str(), input.key.as_str(), &source.bytes, &e_tag, attributes)
+        .publish_object_if(
+            input.bucket.as_str(),
+            input.key.as_str(),
+            &source.bytes,
+            &e_tag,
+            attributes,
+            conditions::any(&guards).then_some(&guards),
+        )
         .await?;
     Ok((published, e_tag))
 }
@@ -179,9 +194,18 @@ impl Handler<CopyObject> for FsBackend {
             .representation(source_bucket.as_str(), source.key().as_str(), source.version_id())
             .await
             .map_err(HandlerError::as_copy_source_refusal)?;
-        // Naming a storage class is itself a change, so a self copy that only moves the object to
-        // another class is not refused as a no-op.
-        let changes_the_object = metadata_source.changes_the_object() || storage_class.is_some();
+        // The destination's encryption is the copy request's own, or the bucket default: never the
+        // source's, whichever directive copied the other headers.
+        let encryption = self
+            .write_encryption(
+                input.bucket.as_str(),
+                input.server_side_encryption.as_ref().map(ServerSideEncryption::as_str),
+                input.ssekms_key_id.as_deref(),
+            )
+            .await?;
+        let changes_the_object = metadata_source.changes_the_object()
+            || storage_class.is_some()
+            || (input.server_side_encryption.is_some() && encryption != source_representation.headers.encryption());
         let self_copy = classify_self_copy(&source, &input.bucket, &input.key, changes_the_object);
         if let Some(rejection) = self_copy.rejection() {
             return Err(HandlerError::new(rejection.code().clone(), rejection.reason()));
@@ -201,15 +225,6 @@ impl Handler<CopyObject> for FsBackend {
             (MetadataSource::FromSource, Some(directory)) => read_persisted_tags(directory).await?,
             (MetadataSource::FromSource, None) => Vec::new(),
         };
-        // The destination's encryption is the copy request's own, or the bucket default: never the
-        // source's, whichever directive copied the other headers.
-        let encryption = self
-            .write_encryption(
-                input.bucket.as_str(),
-                input.server_side_encryption.as_ref().map(ServerSideEncryption::as_str),
-                input.ssekms_key_id.as_deref(),
-            )
-            .await?;
         let checksum = match checksum_algorithm {
             Some(algorithm) => Some(super::checksums::StoredChecksum::plain(super::uploads::checksum_of(
                 algorithm,

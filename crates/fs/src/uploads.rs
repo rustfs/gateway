@@ -201,6 +201,13 @@ pub(super) struct UploadChecksum {
 }
 
 impl UploadChecksum {
+    pub(super) fn from_completed(value: ChecksumSpec) -> Self {
+        Self {
+            algorithm: value.algorithm(),
+            kind: value.checksum_type(),
+        }
+    }
+
     pub(super) fn negotiate(
         algorithm: Option<&dto::ChecksumAlgorithm>,
         kind: Option<&dto::ChecksumType>,
@@ -256,13 +263,18 @@ impl UploadChecksum {
         if claimed.algorithm() != self.algorithm {
             return Err(invalid_checksum("the part checksum algorithm differs from the initiated upload"));
         }
+        Self::check_part_digest(claimed, actual)?;
+        Ok(actual)
+    }
+
+    pub(super) fn check_part_digest(claimed: ChecksumSpec, actual: ChecksumSpec) -> Result<(), HandlerError> {
         if claimed != actual {
             return Err(HandlerError::new(
                 ErrorCode::X_AMZ_CONTENT_CHECKSUM_MISMATCH,
                 "the part checksum did not match the received bytes",
             ));
         }
-        Ok(actual)
+        Ok(())
     }
 
     pub(super) fn validate_completed_part(
@@ -278,7 +290,7 @@ impl UploadChecksum {
         }
     }
 
-    pub(super) fn completed_part(self, part: &CompletedPart) -> Result<Option<ChecksumSpec>, HandlerError> {
+    pub(super) fn completed_part(selection: Option<Self>, part: &CompletedPart) -> Result<Option<ChecksumSpec>, HandlerError> {
         let values = [
             (ChecksumAlgorithm::Crc32, part.checksum_crc32.as_deref()),
             (ChecksumAlgorithm::Crc32c, part.checksum_crc32c.as_deref()),
@@ -295,7 +307,10 @@ impl UploadChecksum {
         let Some((algorithm, Some(value))) = present.next() else {
             return Ok(None);
         };
-        if present.next().is_some() || algorithm != self.algorithm {
+        let Some(selection) = selection else {
+            return Err(invalid_checksum("a completed part names a checksum without checksum negotiation"));
+        };
+        if present.next().is_some() || algorithm != selection.algorithm {
             return Err(invalid_part_checksum(
                 "a completed part checksum differs from the initiated upload algorithm",
             ));

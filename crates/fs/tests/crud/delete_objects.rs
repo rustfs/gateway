@@ -327,3 +327,72 @@ async fn n_quiet_mode_reports_a_refused_key_and_the_default_backend_deletes_it()
     assert!(!text.contains("<Error>"), "{text}");
     assert_eq!(status_of(&default, "/default/refused/a").await, 404);
 }
+
+#[tokio::test]
+async fn batch_etags_guard_each_key_even_in_quiet_mode() {
+    for quiet in [false, true] {
+        let root = TestRoot::new();
+        let (_, service) = service(&root);
+        create_bucket(&service, "guarded").await;
+        let kept = put(&service, "/guarded/keep").await;
+        let tag = header(&kept, "etag").unwrap().to_str().unwrap();
+        put(&service, "/guarded/remove").await;
+        let document = format!(
+            "<Delete><Quiet>{quiet}</Quiet>\
+             <Object><Key>keep</Key><ETag>\"stale\"</ETag></Object>\
+             <Object><Key>remove</Key><ETag>{tag}</ETag></Object></Delete>"
+        );
+        let response = delete_objects(&service, "guarded", document.into()).await;
+        let text = body_text(&response);
+        assert_eq!(status_of(&service, "/guarded/keep").await, 200, "{text}");
+        assert_eq!(status_of(&service, "/guarded/remove").await, 404);
+        assert_eq!(text.matches("<Error>").count(), 1, "{text}");
+        assert!(
+            text.contains("<Key>keep</Key>") && text.contains("<Code>PreconditionFailed</Code>"),
+            "{text}"
+        );
+        assert_eq!(text.contains("<Key>remove</Key>"), !quiet);
+    }
+}
+
+#[tokio::test]
+async fn batch_etags_protect_named_versions_and_do_not_create_spurious_markers() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "history").await;
+    enable_versioning(&service, "history").await;
+    let saved = put(&service, "/history/key").await;
+    let version = header(&saved, "x-amz-version-id").unwrap().to_str().unwrap();
+    let document = format!(
+        "<Delete><Object><Key>key</Key><VersionId>{version}</VersionId><ETag>\"wrong\"</ETag></Object>\
+         <Object><Key>absent</Key><ETag>*</ETag></Object></Delete>"
+    );
+    let response = delete_objects(&service, "history", document.into()).await;
+    let text = body_text(&response);
+    assert_eq!(text.matches("<Code>PreconditionFailed</Code>").count(), 2, "{text}");
+    assert_eq!(status_of(&service, &format!("/history/key?versionId={version}")).await, 200);
+    let listing = exchange(&service, signed(http::Method::GET, "/history?versions", Bytes::new())).await;
+    assert_eq!(listing.status(), 200);
+    assert!(!body_text(&listing).contains("<DeleteMarker>"));
+}
+
+#[tokio::test]
+async fn batch_etags_only_treat_a_bare_star_as_an_existence_check() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "wildcard").await;
+    let saved = put(&service, "/wildcard/key").await;
+    let tag = header(&saved, "etag").unwrap().to_str().unwrap();
+    for condition in ["\"*\"".to_owned(), format!("W/{tag}"), "*".to_owned()] {
+        let document = format!("<Delete><Object><Key>key</Key><ETag>{condition}</ETag></Object></Delete>");
+        let result = delete_objects(&service, "wildcard", document.into()).await;
+        let text = body_text(&result);
+        if condition == "*" {
+            assert!(text.contains("<Deleted>"), "{text}");
+            assert_eq!(status_of(&service, "/wildcard/key").await, 404);
+        } else {
+            assert!(text.contains("<Code>PreconditionFailed</Code>"), "{text}");
+            assert_eq!(status_of(&service, "/wildcard/key").await, 200);
+        }
+    }
+}

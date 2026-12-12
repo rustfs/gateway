@@ -569,3 +569,15 @@ fn delete_objects_error_keys_preserve_empty_text_escaping_and_duplicate_entries(
     assert!(body.contains(&format!("{empty}{long}{empty}")), "{body}");
     assert!(dto::DeleteKeyEcho::new("a\0b").is_err());
 }
+
+#[test]
+fn delete_objects_preserves_bare_wildcards_and_literal_tags_in_both_readers() {
+    for reading in [DocumentReading::Tree, DocumentReading::RustFs] {
+        for (raw, wildcard) in [("*", true), (r#""*""#, false), (r#"W/"*""#, false)] {
+            let xml = format!("<Delete><Object><Key>object</Key><ETag>{raw}</ETag></Object></Delete>");
+            let input = decode_as::<dto::DeleteObjects>(reading, "/photos?delete", TargetKind::Bucket, &xml).unwrap();
+            let tag = input.delete.objects[0].e_tag.as_ref().unwrap().etag().unwrap();
+            assert_eq!(tag.is_any(), wildcard, "{reading:?} {raw}");
+        }
+    }
+}

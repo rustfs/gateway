@@ -22,7 +22,7 @@
 //! NOT responsible for: the request's `Content-MD5`/checksum requirement or its XML grammar, which
 //! the framework enforces before this handler runs, or what a deletion does under each versioning
 //! state, which is `super::versioning`'s.
-//! Upstream: `FsBackend::delete_object_version`. Downstream: the CRUD registry.
+//! Upstream: `FsBackend::delete_batch_entry`. Downstream: the CRUD registry.
 
 use rustfs_gateway::dto::{DeleteKeyEcho, DeleteObjectOutput, DeleteObjects, DeleteObjectsOutput, DeletedObject, Error};
 use rustfs_gateway::{ErrorCode, Handler, HandlerError, HandlerResult, ObjectKey, Req, Resp};
@@ -95,11 +95,11 @@ impl Handler<DeleteObjects> for FsBackend {
             let version_id = entry.version_id;
             let echo =
                 || DeleteKeyEcho::new(entry.key.as_str()).map_err(|_| HandlerError::internal_error("invalid XML key echo"));
-            let conditioned = entry.e_tag.as_ref().is_some_and(|tag| tag.is_strong_empty());
+            let empty_tag = entry.e_tag.as_ref().is_some_and(|tag| tag.is_strong_empty());
             let permitted = entry
                 .key
                 .object_key()
-                .filter(|key| !conditioned && !refusal.is_some_and(|refuses| refuses(key.as_str())));
+                .filter(|key| !empty_tag && !refusal.is_some_and(|refuses| refuses(key.as_str())));
             let Some(key) = permitted else {
                 errors.push(Error {
                     key: Some(echo()?),
@@ -109,7 +109,11 @@ impl Handler<DeleteObjects> for FsBackend {
                 });
                 continue;
             };
-            match self.delete_object_version(bucket, key.as_str(), version_id.as_deref()).await {
+            let tag = entry.e_tag.as_ref().and_then(|condition| condition.etag());
+            match self
+                .delete_batch_entry(bucket, key.as_str(), version_id.as_deref(), tag)
+                .await
+            {
                 // Quiet mode reports only the keys that failed; a success is the absence of an
                 // error entry.
                 Ok(_) if quiet => {}

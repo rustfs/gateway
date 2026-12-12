@@ -138,7 +138,9 @@ carry its class.
 configured owner, a prefix filter, a region filter, and `max-buckets` pages resumed by a minted
 opaque cursor. `DeleteObjects` runs every authorized key through the same single-key deletion
 `DeleteObject` uses and reports each key exactly once, as deleted or as an error; quiet mode reports
-only the errors. A browser `POST` Object upload is stored through the same publication as
+only the errors. Each [batch ETag](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)
+is checked against its own target under the version lock, independently of the legacy single-delete
+option. A browser `POST` Object upload is stored through the same publication as
 `PutObject`, with its `x-amz-meta-*` form fields.
 
 `CopyObject` resolves its source only through the framework's derived-resource authorization proof.
@@ -148,7 +150,10 @@ for that ARN. This includes a single leading slash; it does not implement either
 It selects current or explicit-version bytes before opening the destination, applies the shared
 copy-source conditional contract before publication, inherits metadata for `COPY`, rebuilds it from
 the request for `REPLACE` (including an empty map), and refuses a self copy that changes nothing.
-The result reports the source and destination version identities independently.
+An explicit change to the encryption algorithm or key ID also permits a self copy.
+[Destination conditions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html)
+are checked under the same lock as the destination write. The result reports the source and
+destination version identities independently.
 
 Object tags are atomically replaced beside the selected version record. Current and explicit-version
 reads, idempotent deletion, and restart recovery all use that authority without minting a new version
@@ -162,6 +167,8 @@ each selected part's checksum from its stored bytes, validates any supplied clai
 either a composite checksum or the assembled full-object CRC. Empty, malformed, conflicting or
 wrong supplied values still fail before publication, leaving the upload retryable. Native RustFS
 ignores a completion field for another algorithm; this backend keeps its existing refusal.
+A supplied `x-amz-mp-object-size` must match the assembled length. Completion retries check
+the size, checksum type, object digest and individual part claims against the committed version.
 Abort retires the capability before removing its parts.
 
 Lifecycle configuration is one atomically replaced bucket record encoded with the historical
