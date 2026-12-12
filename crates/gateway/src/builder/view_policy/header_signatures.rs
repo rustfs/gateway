@@ -52,7 +52,7 @@
 //! 8. no `x-amz-content-sha256` on an `s3`-scoped request: `400 InvalidRequest` "missing header:
 //!    x-amz-content-sha256". An `sts` scope on an S3 or unrouted operation, an `s3vectors` scope on
 //!    the S3 Vectors service, and an `s3tables` scope on the S3 Tables service are verified over
-//!    their body instead.
+//!    their body. Claimed routes can also opt into this check for specific signing services.
 //!
 //! A header-signed SigV2 request (`AWS <key>:<signature>`) is dated by a single `x-amz-date`,
 //! else by a single `Date`, and refused, before the lookup: without either, `400 InvalidRequest`
@@ -99,6 +99,8 @@ pub(crate) enum HeaderRefusals {
 
 /// The request head the refusals are read from.
 pub(crate) struct SignedHead<'a> {
+    /// Signing services opted into hashing the received body on this claimed path.
+    pub(crate) implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     /// The request method.
     pub(crate) method: &'a Method,
     /// The headers as the caller sent them.
@@ -205,6 +207,14 @@ fn sigv4_refusal(
     match unique_value(head.headers, "x-amz-content-sha256") {
         Some(declared) if is_malformed_payload(declared) => {
             refused(ErrorCode::SIGNATURE_DOES_NOT_MATCH, "invalid header: x-amz-content-sha256")
+        }
+        None if !head.headers.contains_key("x-amz-content-sha256")
+            && head
+                .implicit_payload_services
+                .iter()
+                .any(|service| service.as_str() == credential.scope.service) =>
+        {
+            None
         }
         None if !matches!(
             (credential.scope.service, expected_service),

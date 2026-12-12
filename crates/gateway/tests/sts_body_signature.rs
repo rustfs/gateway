@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! RustFS's absent payload header under an STS-scoped header signature (rustfs/gateway#1230).
+//! Header-signed requests with an implicit payload hash on STS and claimed Iceberg routes.
 //!
-//! Responsible for: the 8192-byte inclusive bound, lookup/read/comparison ordering, independent
-//! body-digest signing and replay into streaming and buffered S3 operations.
+//! Responsible for: credential lookup, body limits, signature verification and replay of the
+//! received bytes into streaming and buffered operations.
 //! NOT responsible for: STS operation selection or credentials issued by an STS backend.
 //! Upstream: the assembled facade with the RustFS signature readings. Downstream: none.
 
@@ -29,6 +29,8 @@ use rustfs_gateway::{
     BoxFuture, CredentialLookup, CredentialProvider, Credentials, Handler, HandlerResult, ProviderError, Req, Resp, S3Service,
     ServiceBuilder, SigV4Authenticator, allow_when, dto,
 };
+use rustfs_gateway_dialect_rustfs_admin::ops::post_iceberg_by_warehouse_namespaces::PostIcebergByWarehouseNamespaces as CreateNamespace;
+use rustfs_gateway_dialect_rustfs_admin::{AdminResponse, TABLE_CATALOG_PREFIXES, rustfs_admin_dialect};
 use sha2::{Digest as _, Sha256};
 
 use crate::support;
@@ -118,6 +120,74 @@ fn service() -> (S3Service, Arc<Mutex<Record>>) {
         .build()
         .expect("a complete assembly");
     (service, record)
+}
+
+impl Handler<CreateNamespace> for Backend {
+    async fn call(&self, request: Req<CreateNamespace>) -> HandlerResult<CreateNamespace> {
+        let bytes = request
+            .into_input()
+            .into_body()
+            .collect()
+            .await
+            .expect("verified body")
+            .to_bytes();
+        self.0.lock().expect("record").stored.push(bytes.to_vec());
+        Ok(Resp::new(AdminResponse::json("{}")))
+    }
+}
+
+#[tokio::test]
+async fn iceberg_catalog_verifies_the_received_body_on_claimed_routes() {
+    use rustfs_gateway::sig::SigService;
+    let record = Arc::new(Mutex::new(Record::default()));
+    let backend = Arc::new(Backend(Arc::clone(&record)));
+    let dialect = rustfs_admin_dialect().expect("catalog routes");
+    let config = rustfs_gateway::ServiceConfig::new(64)
+        .with_implicit_sigv4_payload_under(TABLE_CATALOG_PREFIXES, &[SigService::S3, SigService::S3Tables]);
+    let (builder, _) = ServiceBuilder::new().config(config);
+    let service = builder
+        .dialect(&dialect)
+        .authenticator(
+            SigV4Authenticator::new(
+                Arc::new(Provider(Arc::clone(&record))),
+                rustfs_gateway::RegionSet::new(["us-east-1"]).expect("region"),
+            )
+            .accept_legacy_rustfs_signing_services(),
+        )
+        .answer_header_signatures_as_legacy_rustfs()
+        .authorizer(allow_when(|_| true))
+        .clock_with_skew_ack(
+            support::fixed_clock(),
+            rustfs_gateway::ClockSkewAck::i_understand_a_skewed_clock_can_disable_signature_expiry(),
+        )
+        .register::<CreateNamespace, _>(Arc::clone(&backend))
+        .register::<dto::PutObject, _>(backend)
+        .build()
+        .expect("catalog service");
+
+    let body = Bytes::from_static(br#"{"namespace":["test"]}"#);
+    for (prefix, scope) in [("/iceberg/v1", "s3"), ("/_iceberg/v1", "s3tables")] {
+        let path = format!("{prefix}/warehouse/namespaces");
+        let post = |signed: &[u8], received: Bytes| {
+            let length = received.len();
+            let mut request = signed_method(Method::POST, &path, scope, "AKIDEXAMPLE", "secret", signed, received);
+            request.headers_mut().insert(http::header::CONTENT_LENGTH, length.into());
+            request
+        };
+        let (status, _) = support::exchange(&service, post(&body, body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{scope}");
+        let (status, _) = support::exchange(&service, post(b"{}", body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{scope} must verify the received bytes");
+        let oversized = Bytes::from(vec![b'a'; 65]);
+        let (status, _) = support::exchange(&service, post(&oversized, oversized.clone())).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{scope} must enforce the configured limit");
+    }
+
+    let ordinary = signed("/iceberg/v10/object", "s3", "AKIDEXAMPLE", "secret", &body, body.clone());
+    let (status, message) = support::exchange(&service, ordinary).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("missing header: x-amz-content-sha256"));
+    assert_eq!(record.lock().expect("record").stored, [body.to_vec(), body.to_vec()]);
 }
 
 struct Frames {

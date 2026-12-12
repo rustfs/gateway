@@ -207,6 +207,7 @@ pub struct Authentication<'a> {
     /// authenticator publishes one, and only on a refusal.
     legacy_refusal: std::sync::OnceLock<LegacyRefusal>,
     sts_body: Option<sts_body::StsBodyReading<'a>>,
+    implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     body_refusal: std::sync::OnceLock<crate::render::S3Error>,
     /// Whether routing placed the request inside a dialect's claim (`with_claimed_route`).
     pub(super) claimed: bool,
@@ -255,6 +256,7 @@ impl<'a> Authentication<'a> {
             signature_mismatch: std::sync::OnceLock::new(),
             legacy_refusal: std::sync::OnceLock::new(),
             sts_body: None,
+            implicit_payload_services: &[],
             body_refusal: std::sync::OnceLock::new(),
             claimed: false,
             verbose_signature_errors: false,

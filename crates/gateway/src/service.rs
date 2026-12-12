@@ -744,6 +744,7 @@ impl S3Service {
             None => head_view,
         };
         let signed_head = crate::builder::view_policy::header_signatures::SignedHead {
+            implicit_payload_services: config.config().implicit_payload_services(claimed, wire.raw_path().as_str()),
             method: wire.method(),
             headers: &headers,
             query: wire.query().as_str(),
