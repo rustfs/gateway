@@ -37,6 +37,7 @@ arc-swap = "1.9"
 # the `fips` features (ADR-0057). Default features off so no non-FIPS AWS-LC build is ever pulled in,
 # and `1.19` so a RustFS build resolves the one `aws-lc-rs` it already links.
 aws-lc-rs = { version = "1.19", default-features = false }
+base64 = "0.23"
 bitflags = "2.13"
 bytes = "1.12"
 command-group = "5.0.1"

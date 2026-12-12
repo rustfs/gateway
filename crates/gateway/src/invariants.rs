@@ -40,7 +40,7 @@
 //! rewriting it to `0` turns "this object is 5 bytes and I am not sending them" into "this object is
 //! empty", which is a wrong answer rather than a missing one. So the bytes go and the number stays.
 //! Only the statuses that carry no content *and* no framing — `1xx`, `204`, `304` — lose the
-//! header too, which is what `c-cond-0005`, `c-cond-0007`, `c-cond-0010`, `c-cond-0017` and
+//! header too, which is what `c-cond-0005`, `c-cond-0007`, `c-cond-0010`, `c-cond-0016` and
 //! `c-cond-0022` pin for the `304`; `205 Reset Content` carries no content and declares
 //! `Content-Length: 0` (RFC 9110 §15.3.6).
 //!

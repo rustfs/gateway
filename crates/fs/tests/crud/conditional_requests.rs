@@ -283,3 +283,49 @@ async fn n_only_one_of_many_racing_create_if_absent_writes_wins() {
     assert_eq!(statuses.iter().filter(|status| **status == 200).count(), 1, "{statuses:?}");
     assert_eq!(statuses.iter().filter(|status| **status == 412).count(), 15, "{statuses:?}");
 }
+
+#[tokio::test]
+async fn mixed_read_conditions_only_override_their_paired_date() {
+    let root = TestRoot::new();
+    let (service, tag, date) = stored(&root, "mixed-conditions").await;
+    for method in [http::Method::GET, http::Method::HEAD] {
+        for (etag, time, status) in [
+            (("if-match", tag.as_str()), ("if-modified-since", date.as_str()), 304),
+            (("if-none-match", "\"other\""), ("if-unmodified-since", date.as_str()), 200),
+            (("if-match", tag.as_str()), ("if-unmodified-since", LONG_AGO), 200),
+            (("if-none-match", tag.as_str()), ("if-modified-since", LONG_AGO), 304),
+        ] {
+            let response = send(&service, method.clone(), "/mixed-conditions/object.txt", b"", &[etag, time]).await;
+            assert_eq!(response.status(), status, "{method} {etag:?} {time:?}");
+            let expected = if method == http::Method::GET && status == 200 {
+                OLD
+            } else {
+                b""
+            };
+            assert_eq!(response.body().as_ref(), expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn if_range_date_must_match_last_modified_exactly() {
+    let root = TestRoot::new();
+    let (service, _, modified) = stored(&root, "range-dates").await;
+    for (date, status, body) in [
+        (modified.as_str(), 206, &OLD[1..3]),
+        (LONG_AGO, 200, OLD),
+        ("Thu, 01 Jan 2099 00:00:00 GMT", 200, OLD),
+    ] {
+        let response = send(
+            &service,
+            http::Method::GET,
+            "/range-dates/object.txt",
+            b"",
+            &[("range", "bytes=1-2"), ("if-range", date)],
+        )
+        .await;
+        assert_eq!(response.status(), status, "{date}");
+        assert_eq!(response.body().as_ref(), body);
+        assert_eq!(text(&response, "content-range"), (status == 206).then_some("bytes 1-2/5"));
+    }
+}

@@ -181,3 +181,23 @@ async fn n_unawaited_multipart_completion_racing_put_and_get_never_returns_500()
     assert_eq!(final_get.status(), 200, "{}", text(&final_get));
     assert_eq!(final_get.body().as_ref(), b"final-ok");
 }
+
+#[tokio::test]
+async fn completion_and_replay_return_a_usable_location_for_special_keys() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "locations").await;
+    let path = "dir//a%20b%3F%23%2520%2B/%E9%9B%AA";
+    let upload = initiate(&service, "locations", path).await;
+    let part = upload_part(&service, "locations", path, &upload, 1, b"part").await;
+    let mut locations = Vec::new();
+    for _ in 0..2 {
+        let response = complete(&service, "locations", path, &upload, &[(1, part.as_str())]).await;
+        assert_eq!(response.status(), 200, "{}", text(&response));
+        assert_eq!(element(response.body(), "Key").as_deref(), Some("dir//a b?#%20+/\u{96ea}"));
+        locations.push(element(response.body(), "Location").expect("a location"));
+    }
+    assert_eq!(locations, [format!("/locations/{path}"), format!("/locations/{path}")]);
+    let read = exchange(&service, signed(http::Method::GET, &locations[0], Bytes::new())).await;
+    assert_eq!(read.body().as_ref(), b"part");
+}

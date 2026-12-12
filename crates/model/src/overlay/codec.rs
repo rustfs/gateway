@@ -180,7 +180,7 @@ pub enum ConditionalWildcardWriteValue {
 pub enum IfMatchDatePrecedenceValue {
     /// A satisfied If-Match suppresses If-Modified-Since.
     SuppressModifiedSince,
-    /// Mutation alternative that evaluates If-Modified-Since anyway.
+    /// Evaluate If-Modified-Since independently.
     EvaluateModifiedSince,
 }
 
@@ -189,7 +189,7 @@ pub enum IfMatchDatePrecedenceValue {
 pub enum IfNoneDatePrecedenceValue {
     /// Answer NotModified on a read.
     NotModified,
-    /// Mutation alternative that proceeds with the read.
+    /// Proceed with the read.
     Proceed,
 }
 

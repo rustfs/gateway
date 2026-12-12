@@ -196,13 +196,13 @@ fn conditional_runtime_contracts_each_change_the_generated_consumer_input() {
         ),
         (
             "q-cond-0042",
-            ContractValue::IfMatchDatePrecedence(IfMatchDatePrecedenceValue::EvaluateModifiedSince),
-            "IfMatchDatePrecedence::EvaluateModifiedSince",
+            ContractValue::IfMatchDatePrecedence(IfMatchDatePrecedenceValue::SuppressModifiedSince),
+            "IfMatchDatePrecedence::SuppressModifiedSince",
         ),
         (
             "q-cond-0043",
-            ContractValue::IfNoneDatePrecedence(IfNoneDatePrecedenceValue::Proceed),
-            "IfNoneDatePrecedence::Proceed",
+            ContractValue::IfNoneDatePrecedence(IfNoneDatePrecedenceValue::NotModified),
+            "IfNoneDatePrecedence::NotModified",
         ),
         (
             "q-cond-0044",

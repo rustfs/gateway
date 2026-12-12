@@ -293,38 +293,30 @@ fn a_date_condition_is_not_evaluated_on_a_write() {
     assert_eq!(evaluate(&conditions, &present(), RequestKind::Write), Ok(ConditionalOutcome::Proceed));
 }
 
-// ── the two S3 deviations from RFC 9110 ─────────────────────────────────────────────────────
+// ── mixed entity-tag and date conditions ─────────────────────────────────────────────────────
 
 #[test]
-fn a_matching_if_match_overrides_a_failing_if_modified_since() {
+fn a_matching_if_match_still_evaluates_if_modified_since() {
     let conditions = Preconditions {
         if_match: Some(tag("E1")),
         if_modified_since: Some(at("Fri, 02 Jan 2026 03:04:05 GMT")),
         ..Preconditions::default()
     };
-    assert_eq!(
-        evaluate(&conditions, &present(), RequestKind::Read),
-        Ok(ConditionalOutcome::Proceed),
-        "RFC 9110 would answer 304 here; S3 answers 200, and clients are written against S3"
-    );
+    assert_eq!(evaluate(&conditions, &present(), RequestKind::Read), Ok(ConditionalOutcome::NotModified));
 }
 
 #[test]
-fn a_missed_if_none_match_with_a_satisfied_if_unmodified_since_is_a_304() {
+fn a_missed_if_none_match_with_a_satisfied_if_unmodified_since_proceeds() {
     let conditions = Preconditions {
         if_none_match: Some(tag("E2")),
         if_unmodified_since: Some(at("Sun, 01 Feb 2026 00:00:00 GMT")),
         ..Preconditions::default()
     };
-    assert_eq!(
-        evaluate(&conditions, &present(), RequestKind::Read),
-        Ok(ConditionalOutcome::NotModified),
-        "RFC 9110 would serve the representation here; S3 answers 304"
-    );
+    assert_eq!(evaluate(&conditions, &present(), RequestKind::Read), Ok(ConditionalOutcome::Proceed));
 }
 
 #[test]
-fn the_second_deviation_does_not_leak_into_writes() {
+fn a_write_proceeds_when_both_conditions_hold() {
     let conditions = Preconditions {
         if_none_match: Some(tag("E2")),
         if_unmodified_since: Some(at("Sun, 01 Feb 2026 00:00:00 GMT")),
@@ -333,7 +325,7 @@ fn the_second_deviation_does_not_leak_into_writes() {
     assert_eq!(
         evaluate(&conditions, &present(), RequestKind::Write),
         Ok(ConditionalOutcome::Proceed),
-        "a write is never answered with 304, whichever read deviation would have applied"
+        "a write is never answered with 304"
     );
 }
 
@@ -612,23 +604,28 @@ fn a_repeated_range_header_serves_the_whole_object() {
 
 #[test]
 fn a_matching_if_range_keeps_the_range() {
-    let if_range = IfRange::Tag(tag("E1"));
-    let decision = evaluate_range(
-        &RangeSelectors {
-            range: Some("bytes=0-4"),
-            part_number: None,
-            if_range: Some(&if_range),
-        },
-        &present(),
-        10,
-    )
-    .expect("well-formed request");
-    assert_eq!(decision.status(), StatusCode::PARTIAL_CONTENT);
+    for if_range in [IfRange::Tag(tag("E1")), IfRange::Date(at("Fri, 02 Jan 2026 03:04:05 GMT"))] {
+        let decision = evaluate_range(
+            &RangeSelectors {
+                range: Some("bytes=0-4"),
+                part_number: None,
+                if_range: Some(&if_range),
+            },
+            &present(),
+            10,
+        )
+        .expect("well-formed request");
+        assert_eq!(decision.status(), StatusCode::PARTIAL_CONTENT);
+    }
 }
 
 #[test]
-fn a_stale_if_range_drops_the_range_and_serves_the_whole_object() {
-    for if_range in [IfRange::Tag(tag("E2")), IfRange::Date(at("Thu, 01 Jan 2026 00:00:00 GMT"))] {
+fn a_nonmatching_if_range_drops_the_range_and_serves_the_whole_object() {
+    for if_range in [
+        IfRange::Tag(tag("E2")),
+        IfRange::Date(at("Thu, 01 Jan 2026 00:00:00 GMT")),
+        IfRange::Date(at("Fri, 02 Jan 2026 03:04:06 GMT")),
+    ] {
         let decision = evaluate_range(
             &RangeSelectors {
                 range: Some("bytes=0-4"),

@@ -73,9 +73,9 @@ pub(crate) const OBJECT_LOCK_BUCKET_STATE_PRECONDITION: ObjectLockBucketStatePre
 /// Current conditional-write wildcard policy.
 pub(crate) const CONDITIONAL_WILDCARD_WRITE_POLICY: ConditionalWildcardWritePolicy = ConditionalWildcardWritePolicy::CompareAndCreate;
 /// Current If-Match/date precedence.
-pub(crate) const IF_MATCH_DATE_PRECEDENCE: IfMatchDatePrecedence = IfMatchDatePrecedence::SuppressModifiedSince;
+pub(crate) const IF_MATCH_DATE_PRECEDENCE: IfMatchDatePrecedence = IfMatchDatePrecedence::EvaluateModifiedSince;
 /// Current If-None-Match/date precedence.
-pub(crate) const IF_NONE_DATE_PRECEDENCE: IfNoneDatePrecedence = IfNoneDatePrecedence::NotModified;
+pub(crate) const IF_NONE_DATE_PRECEDENCE: IfNoneDatePrecedence = IfNoneDatePrecedence::Proceed;
 /// Current conflicting-condition policy.
 pub(crate) const CONDITION_CONFLICT_POLICY: ConditionConflictPolicy = ConditionConflictPolicy::Reject;
 /// Current conditional wildcard parse policy.

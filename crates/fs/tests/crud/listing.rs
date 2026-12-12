@@ -536,3 +536,65 @@ async fn n_a_metadata_listing_without_the_dialect_is_501_on_the_rustfs_profile()
     let response = exchange(&table, signed(http::Method::GET, "/meta?list-type=2&metadata=true", Bytes::new())).await;
     assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(response.body()));
 }
+
+#[tokio::test]
+async fn continuation_survives_changes_to_the_last_returned_entry() {
+    for (key, filter, overwrite) in [("b", "", false), ("b", "", true), ("b/child", "&delimiter=%2F", false)] {
+        let root = TestRoot::new();
+        let (_, running) = service(&root);
+        create_bucket(&running, "moving").await;
+        put(&running, "moving", key, b"old").await;
+        put(&running, "moving", "z", b"last").await;
+        let first = exchange(
+            &running,
+            signed(http::Method::GET, &format!("/moving?list-type=2&max-keys=1{filter}"), Bytes::new()),
+        )
+        .await;
+        let token = element(first.body(), "NextContinuationToken").expect("a first page");
+        if overwrite {
+            put(&running, "moving", key, b"replacement").await;
+        } else {
+            let deleted = exchange(&running, signed(http::Method::DELETE, &format!("/moving/{key}"), Bytes::new())).await;
+            assert_eq!(deleted.status(), 204);
+        }
+        put(&running, "moving", "a", b"before").await;
+        put(&running, "moving", "c", b"after").await;
+        drop(running);
+        let (_, restarted) = service(&root);
+        let target = format!("/moving?list-type=2{filter}&continuation-token={token}");
+        let next = exchange(&restarted, signed(http::Method::GET, &target, Bytes::new())).await;
+        assert_eq!(
+            next.status(),
+            200,
+            "{key} overwrite={overwrite}: {}",
+            String::from_utf8_lossy(next.body())
+        );
+        assert_eq!(elements(next.body(), "Key"), ["c", "z"]);
+        assert_eq!(element(next.body(), "IsTruncated").as_deref(), Some("false"));
+    }
+}
+
+#[tokio::test]
+async fn n_corrupt_or_rescoped_cursors_do_not_fall_back_to_start_after() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "cursors").await;
+    put(&service, "cursors", "a", b"a").await;
+    put(&service, "cursors", "z", b"z").await;
+    let first = exchange(&service, signed(http::Method::GET, "/cursors?list-type=2&max-keys=1", Bytes::new())).await;
+    let token = element(first.body(), "NextContinuationToken").expect("a first page");
+    let mut changed = token.clone();
+    let last = changed.pop();
+    changed.push(if last == Some('A') { 'B' } else { 'A' });
+    for query in [
+        changed,
+        format!("{token}&delimiter=%2F"),
+        "2.truncated".to_owned(),
+        "2.bad.!".to_owned(),
+    ] {
+        let target = format!("/cursors?list-type=2&start-after=a&continuation-token={query}");
+        let response = exchange(&service, signed(http::Method::GET, &target, Bytes::new())).await;
+        assert_eq!(response.status(), 400);
+        assert_eq!(element(response.body(), "Code").as_deref(), Some("InvalidArgument"));
+    }
+}

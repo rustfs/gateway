@@ -27,12 +27,24 @@
 use std::io;
 
 use md5::{Digest as _, Md5};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rustfs_gateway::dto::{CompleteMultipartUpload, CompleteMultipartUploadOutput};
 use rustfs_gateway::{ETag, ErrorCode, Handler, HandlerError, HandlerResult, Req, Resp, Timestamp};
 
 use super::{
     FsBackend, MIN_MULTIPART_PART_BYTES, completion_replay, conditions, etag, no_such_upload, storage_error, tagging, uploads,
 };
+
+/// Encode the decoded key once, preserving every slash in the object path.
+pub(super) fn object_location(bucket: &str, key: &str) -> String {
+    const ESCAPE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~')
+        .remove(b'/');
+    format!("/{bucket}/{}", utf8_percent_encode(key, ESCAPE))
+}
 
 impl Handler<CompleteMultipartUpload> for FsBackend {
     async fn call(&self, request: Req<CompleteMultipartUpload>) -> HandlerResult<CompleteMultipartUpload> {
@@ -194,7 +206,7 @@ impl Handler<CompleteMultipartUpload> for FsBackend {
             })
             .await?;
         let mut output = CompleteMultipartUploadOutput {
-            location: Some(format!("/{}/{}", input.bucket.as_str(), input.key.as_str())),
+            location: Some(object_location(input.bucket.as_str(), input.key.as_str())),
             bucket: Some(input.bucket),
             key: Some(input.key),
             e_tag: Some(composite),

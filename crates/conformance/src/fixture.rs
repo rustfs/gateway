@@ -1381,7 +1381,7 @@ fn require_upload<'i, 'f>(
 ///
 /// This backend does not decide anything here. Every rule that used to live in this file — the
 /// strong/weak split between the two entity-tag headers, the order the four are evaluated in, the
-/// `If-Match` suppression of `If-Modified-Since`, the future-clock exemption — is
+/// `If-Match` suppression of `If-Unmodified-Since`, the future-clock exemption — is
 /// [`rustfs_gateway::evaluate`]'s, and the only job left is turning wire values into its inputs.
 ///
 /// # Errors
