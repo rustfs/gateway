@@ -204,9 +204,7 @@ impl FsBackend {
             ssekms_key_id: encryption.kms_key_id,
             ..CompleteMultipartUploadOutput::default()
         };
-        if let Some(checksum) = current.checksum {
-            super::uploads::render_completed_checksum(&mut output, checksum.value)?;
-        }
+        set_object_checksum!(output, current.checksum);
         Ok(Resp::new(output))
     }
 }

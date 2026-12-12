@@ -159,3 +159,37 @@ async fn an_out_of_range_page_size_is_refused() {
         assert_eq!(refused.status(), 400, "{size}: {}", String::from_utf8_lossy(refused.body()));
     }
 }
+
+#[tokio::test]
+async fn bucket_cursor_survives_a_deleted_boundary_and_restart() {
+    let root = TestRoot::new();
+    let first_service = fixture(&root).await;
+    let first = list(&first_service, "/?max-buckets=2").await;
+    let token = element(first.body(), "ContinuationToken").unwrap();
+    let deleted = exchange(&first_service, signed(http::Method::DELETE, "/logs", Bytes::new())).await;
+    assert_eq!(deleted.status(), 204);
+    drop(first_service);
+    let (_, reopened) = service(&root);
+    create_bucket(&reopened, "before").await;
+    create_bucket(&reopened, "logs-new").await;
+    let page = list(&reopened, &format!("/?continuation-token={token}")).await;
+    assert_eq!(names(page.body()), ["logs-new", "photo-drafts", "photos"]);
+    let changed = format!("/?continuation-token={token}61");
+    assert_eq!(list(&reopened, &changed).await.status(), 400);
+}
+
+#[tokio::test]
+async fn legacy_bucket_cursor_only_resumes_with_the_original_boundary() {
+    let root = TestRoot::new();
+    let service = fixture(&root).await;
+    // A digest-only token issued for "logs" without a prefix.
+    let target = "/?continuation-token=884899da0b514aa807dcba0e26df8a9889cbb12c1357efb878aeecb3c4dfdcc3";
+    assert_eq!(names(list(&service, target).await.body()), ["photo-drafts", "photos"]);
+    assert_eq!(
+        exchange(&service, signed(http::Method::DELETE, "/logs", Bytes::new()))
+            .await
+            .status(),
+        204
+    );
+    assert_eq!(list(&service, target).await.status(), 400);
+}

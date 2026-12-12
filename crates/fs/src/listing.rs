@@ -34,7 +34,7 @@ use rustfs_gateway::{
 };
 use sha2::{Digest as _, Sha256};
 
-use super::uploads::UploadRecord;
+use super::uploads::{UploadChecksum, UploadRecord};
 use super::versioning::CurrentObjectRecord;
 use super::{FsBackend, storage_error};
 
@@ -362,6 +362,9 @@ fn upload_entries(page: &[UploadCandidate]) -> Result<(Vec<MultipartUpload>, Vec
                 upload_id: record.upload_id.clone(),
                 key: Some(ObjectKey::new(record.key.clone()).map_err(|_| storage_error())?),
                 initiated: record.initiated.map(Timestamp::from_secs),
+                checksum_algorithm: record.checksum.map(UploadChecksum::dto_algorithm),
+                checksum_type: record.checksum.map(UploadChecksum::dto_type),
+                storage_class: Some(record.storage_class()),
                 ..MultipartUpload::default()
             }),
             UploadCandidate::CommonPrefix(prefix) => common_prefixes.push(CommonPrefix { prefix: prefix.clone() }),

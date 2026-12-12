@@ -233,9 +233,7 @@ impl Handler<CompleteMultipartUpload> for FsBackend {
             ssekms_key_id: record.attributes.headers.encryption().kms_key_id,
             ..CompleteMultipartUploadOutput::default()
         };
-        if let Some(checksum) = completed_checksum {
-            uploads::render_completed_checksum(&mut output, checksum)?;
-        }
+        set_object_checksum!(output, attributes.checksum);
         Ok(Resp::new(output))
     }
 }

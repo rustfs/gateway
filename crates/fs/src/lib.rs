@@ -146,13 +146,13 @@ mod acl;
 mod bucket_cors;
 mod bucket_tagging;
 mod buckets;
-mod completion;
-mod completion_replay;
-mod conditions;
 #[macro_use]
 mod checksums;
 #[cfg(test)]
 mod cancellation_tests;
+mod completion;
+mod completion_replay;
+mod conditions;
 pub(crate) mod copy;
 mod deletes;
 mod encryption;
@@ -575,6 +575,7 @@ impl Handler<CreateMultipartUpload> for FsBackend {
             .await?;
         let attributes = ObjectAttributes {
             checksum: None,
+            storage_class: transitions::requested_storage_class(input.storage_class.as_ref())?,
             lock,
             tags: tagging::tags_from_header(input.tagging.as_deref())?,
             metadata: input.metadata.clone(),
@@ -624,7 +625,7 @@ impl Handler<ListParts> for FsBackend {
     async fn call(&self, request: Req<ListParts>) -> HandlerResult<ListParts> {
         let input = request.into_input();
         self.require_bucket(input.bucket.as_str()).await?;
-        let (upload_id, _) = self.resolve_upload(&input.upload_id, &input.bucket, &input.key)?;
+        let (upload_id, record) = self.resolve_upload(&input.upload_id, &input.bucket, &input.key)?;
         let upload = self.upload_path(input.bucket.as_str(), &upload_id);
         let marker = input
             .part_number_marker
@@ -650,13 +651,15 @@ impl Handler<ListParts> for FsBackend {
             let path = Self::part_path(&upload, number);
             let metadata = tokio::fs::symlink_metadata(&path).await.map_err(|_| storage_error())?;
             let bytes = tokio::fs::read(path).await.map_err(|_| storage_error())?;
-            parts.push(Part {
+            let mut part = Part {
                 e_tag: etag(&bytes)?,
                 last_modified: Some(last_modified(&metadata)),
                 part_number: number,
                 size: i64::try_from(bytes.len()).map_err(|_| storage_error())?,
                 ..Part::default()
-            });
+            };
+            set_object_checksum!(part, record.part_checksum(&bytes)?);
+            parts.push(part);
         }
         let next_part_number_marker = is_truncated
             .then(|| parts.last().map(|part| part.part_number.to_string()))
@@ -665,6 +668,9 @@ impl Handler<ListParts> for FsBackend {
             bucket: input.bucket,
             key: input.key,
             upload_id,
+            checksum_algorithm: record.checksum.map(uploads::UploadChecksum::dto_algorithm),
+            checksum_type: record.checksum.map(uploads::UploadChecksum::dto_type),
+            storage_class: Some(record.storage_class()),
             part_number_marker: input.part_number_marker,
             next_part_number_marker,
             max_parts: max_parts_value,
