@@ -497,6 +497,10 @@ async fn overlapping_transitions_resolve_deterministically_regardless_of_rule_or
         ("GLACIER_IR", "STANDARD_IA", "GLACIER_IR"),
         ("INTELLIGENT_TIERING", "STANDARD_IA", "INTELLIGENT_TIERING"),
         ("GLACIER_IR", "ONEZONE_IA", "GLACIER_IR"),
+        ("INTELLIGENT_TIERING", "ONEZONE_IA", "INTELLIGENT_TIERING"),
+        ("INTELLIGENT_TIERING", "GLACIER_IR", "INTELLIGENT_TIERING"),
+        ("INTELLIGENT_TIERING", "GLACIER", "GLACIER"),
+        ("INTELLIGENT_TIERING", "DEEP_ARCHIVE", "DEEP_ARCHIVE"),
     ];
 
     for (idx, (a, b, expected)) in pairs.into_iter().enumerate() {
@@ -560,5 +564,45 @@ async fn overlapping_transitions_resolve_deterministically_regardless_of_rule_or
                 "repeat sweep class for order {first} -> {second}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn overlapping_transitions_keep_the_winner_until_a_later_transition_is_due() {
+    const POLICY: &str = concat!(
+        "<LifecycleConfiguration><Rule><ID>auto</ID><Filter/><Status>Enabled</Status>",
+        "<Transition><Days>30</Days><StorageClass>INTELLIGENT_TIERING</StorageClass></Transition></Rule>",
+        "<Rule><ID>instant</ID><Filter/><Status>Enabled</Status>",
+        "<Transition><Days>30</Days><StorageClass>GLACIER_IR</StorageClass></Transition></Rule>",
+        "<Rule><ID>later</ID><Filter/><Status>Enabled</Status>",
+        "<Transition><Days>90</Days><StorageClass>ONEZONE_IA</StorageClass></Transition></Rule>",
+        "</LifecycleConfiguration>",
+    );
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let bucket = "lc-later";
+    create_bucket(&initial, bucket).await;
+    put_policy(&initial, bucket, POLICY, "Cwy6XdNbrZSdJHypRPp9Vw==", None).await;
+    assert_eq!(
+        super::lifecycle_expiration::put(&initial, bucket, "key", &[0; 131_072])
+            .await
+            .status(),
+        200
+    );
+    drop(initial);
+
+    for (day, changed, expected) in [
+        (30, 1, "INTELLIGENT_TIERING"),
+        (89, 0, "INTELLIGENT_TIERING"),
+        (90, 1, "ONEZONE_IA"),
+    ] {
+        let (backend, running) = transitioning_service(&root, SIGNED_AT_SECONDS + day);
+        assert_eq!(backend.transition_lifecycle_once().await.expect("sweep"), changed, "day {day}");
+        let read = head(&running, bucket, "key").await;
+        assert_eq!(
+            header(&read, "x-amz-storage-class").and_then(|value| value.to_str().ok()),
+            Some(expected),
+            "day {day}"
+        );
     }
 }
