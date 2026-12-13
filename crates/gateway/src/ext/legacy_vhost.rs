@@ -113,6 +113,30 @@ enum Reading<'a> {
     Unusable,
 }
 
+/// Built-in AWS S3 Express domain suffixes matched even when no custom server domains are
+/// configured, so AWS SDKs targeting standard S3 Express endpoints work out of the box without
+/// altering non-Express path-style resolution.
+const BUILTIN_EXPRESS_DOMAINS: [&str; 4] = ["amazonaws.com", "amazonaws.com.cn", "c2s.ic.gov", "sc2s.sgov.gov"];
+
+fn match_express_suffix<'a>(bare: &'a str, domains: &[&str]) -> Option<Reading<'a>> {
+    let host = bare.strip_suffix('.').unwrap_or(bare);
+    for domain in domains {
+        if let Some(prefix) = host.strip_suffix(domain).and_then(|prefix| prefix.strip_suffix('.'))
+            && let Some(express) = parse_express_prefix(prefix)
+        {
+            return match express {
+                ExpressPrefix::RegionalControl => Some(Reading::ExpressControl),
+                ExpressPrefix::ZonalData { bucket, zone_id, region } => Some(Reading::ExpressZonal { bucket, zone_id, region }),
+                ExpressPrefix::AccessPoint { alias, zone_id, region } => {
+                    Some(Reading::ExpressAccessPoint { alias, zone_id, region })
+                }
+                ExpressPrefix::MalformedAccessPoint => None,
+            };
+        }
+    }
+    None
+}
+
 impl LegacyRustfsVirtualHosts {
     /// Builds the reading of one RustFS domain list.
     ///
@@ -175,7 +199,7 @@ impl LegacyRustfsVirtualHosts {
     }
 
     fn read<'a>(&self, host: &'a str) -> Reading<'a> {
-        if self.domains.is_empty() || host.parse::<SocketAddr>().is_ok() || host.parse::<IpAddr>().is_ok() {
+        if host.parse::<SocketAddr>().is_ok() || host.parse::<IpAddr>().is_ok() {
             return Reading::Path;
         }
         let bare = strip_port(host);
@@ -197,6 +221,12 @@ impl LegacyRustfsVirtualHosts {
                 }
                 return Reading::Bucket(Cow::Borrowed(prefix));
             }
+        }
+        if let Some(reading) = match_express_suffix(bare, &BUILTIN_EXPRESS_DOMAINS) {
+            return reading;
+        }
+        if self.domains.is_empty() {
+            return Reading::Path;
         }
         if !is_domain(host) {
             return Reading::Unusable;

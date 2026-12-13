@@ -24,7 +24,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use http::Method;
-use rustfs_gateway_core::TargetKind;
+use rustfs_gateway_core::{ExpressEndpointKind, TargetKind};
 
 use super::*;
 use crate::ext::host::{Addressing, VhostHint};
@@ -213,4 +213,88 @@ fn an_already_selected_host_names_a_bucket_or_path_style() {
     assert_eq!(resolver.bucket_for_host_header("my_host"), Err(HostRefusal::UnusableHost));
     let none = LegacyRustfsVirtualHosts::new([] as [&str; 0]).expect("an empty list");
     assert_eq!(none.bucket_for_host_header("vhb.example.com"), Ok(None));
+}
+
+/// Positive — built-in AWS S3 Express suffixes resolve as Express even when no custom server
+/// domains are configured, while ordinary `*.s3.amazonaws.com` and non-Express hosts stay path-style.
+#[test]
+fn builtin_aws_express_suffixes_resolve_without_configured_domains() {
+    let none = LegacyRustfsVirtualHosts::new([] as [&str; 0]).expect("an empty list");
+
+    let resolve = |method: Method, path: &str, host: &str| {
+        let request = http::Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header("host", host)
+            .body(())
+            .expect("a valid request");
+        let effective = rustfs_gateway_http::effective_host(&request).expect("an acceptable host");
+        let query = HostQuery {
+            host: &effective,
+            path,
+            method: &method,
+        };
+        let resolved = none.resolve(&query);
+        let refusal = none.refusal(&query);
+        let signing = none.signing_bucket(&query, &resolved);
+        (resolved, refusal, signing)
+    };
+
+    for suffix in ["amazonaws.com", "amazonaws.com.cn", "c2s.ic.gov", "sc2s.sgov.gov"] {
+        let control = format!("s3express-control.us-east-1.{suffix}");
+        let (resolved, refusal, signing) = resolve(Method::GET, "/", &control);
+        assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::S3Express, "{control}");
+        assert_eq!(resolved.express_endpoint, Some(ExpressEndpointKind::RegionalControl), "{control}");
+        assert_eq!(resolved.target, TargetKind::Service, "{control}");
+        assert_eq!(refusal, None, "{control}");
+        assert_eq!(signing, None, "{control}");
+        assert_eq!(none.bucket_for_host_header(&control), Ok(None), "{control}");
+
+        let zonal = format!("app--use1-az1--x-s3.s3express-use1-az1.us-east-1.{suffix}:9000");
+        let (resolved, refusal, signing) = resolve(Method::GET, "/obj.txt", &zonal);
+        assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::S3Express, "{zonal}");
+        assert_eq!(
+            resolved.express_endpoint,
+            Some(ExpressEndpointKind::ZonalData {
+                zone_id: "use1-az1".to_owned(),
+            }),
+            "{zonal}"
+        );
+        assert_eq!(resolved.bucket().map(BucketName::as_str), Some("app--use1-az1--x-s3"), "{zonal}");
+        assert_eq!(resolved.region(), Some("us-east-1"), "{zonal}");
+        assert_eq!(resolved.target, TargetKind::Object, "{zonal}");
+        assert_eq!(refusal, None, "{zonal}");
+        assert_eq!(signing.as_deref(), Some("app--use1-az1--x-s3"), "{zonal}");
+
+        let ap = format!("myap--use1-az1--xa-s3.s3express-use1-az1.us-east-1.{suffix}");
+        let (resolved, refusal, signing) = resolve(Method::HEAD, "/", &ap);
+        assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::S3Express, "{ap}");
+        assert_eq!(
+            resolved.express_endpoint,
+            Some(ExpressEndpointKind::AccessPoint {
+                alias: "myap--use1-az1--xa-s3".to_owned(),
+                zone_id: "use1-az1".to_owned(),
+            }),
+            "{ap}"
+        );
+        assert_eq!(resolved.bucket().map(BucketName::as_str), Some("myap--use1-az1--xa-s3"), "{ap}");
+        assert_eq!(refusal, None, "{ap}");
+        assert_eq!(signing.as_deref(), Some("myap--use1-az1--xa-s3"), "{ap}");
+    }
+
+    // Non-Express AWS hosts remain path-style when no domains are configured.
+    for non_express in [
+        "bucket.s3.amazonaws.com",
+        "app--use1-az1--x-s3.s3.us-east-1.amazonaws.com",
+        "s3.us-east-1.amazonaws.com",
+        "vhb.example.com",
+        "localhost",
+    ] {
+        let (resolved, refusal, signing) = resolve(Method::GET, "/b/k", non_express);
+        assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::Standard, "{non_express}");
+        assert_eq!(resolved.express_endpoint, None, "{non_express}");
+        assert_eq!(resolved.bucket(), None, "{non_express}");
+        assert_eq!(refusal, None, "{non_express}");
+        assert_eq!(signing, None, "{non_express}");
+    }
 }
