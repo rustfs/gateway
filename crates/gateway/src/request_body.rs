@@ -23,7 +23,7 @@
 
 use core::future::{Future, poll_fn};
 use core::panic::AssertUnwindSafe;
-use core::pin::Pin;
+use core::pin::{Pin, pin};
 use core::task::{Context, Poll};
 use std::panic::catch_unwind;
 
@@ -221,7 +221,7 @@ impl BodyMonitor {
         let mut window_start_bytes = 0_u64;
         loop {
             let wake = {
-                let mut changed = Box::pin(self.progress.changed());
+                let mut changed = pin!(self.progress.changed());
                 poll_fn(|context| {
                     if let Poll::Ready(verdict) = Pin::new(&mut self.terminal).poll(context) {
                         return Poll::Ready(Wake::Terminal(verdict));

@@ -99,6 +99,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bytes::Bytes;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use rustfs_gateway_xml::XmlWriter;
 
@@ -228,6 +229,16 @@ impl HostId {
     }
 }
 
+fn id_buffer<const N: usize>(host: &[u8], request: &[u8]) -> Bytes {
+    let len = host.len() + request.len();
+    let mut storage = [0; N];
+    storage[..host.len()].copy_from_slice(host);
+    storage[host.len()..len].copy_from_slice(request);
+    let mut ids = Bytes::from_owner(storage);
+    ids.truncate(len);
+    ids
+}
+
 /// The identifiers of one request, and which of them its answer carries.
 ///
 /// Passed by reference down the pipeline. A stage that writes an identifier out takes one of these
@@ -296,27 +307,36 @@ impl RequestTrace {
     pub fn apply(&self, headers: &mut HeaderMap) {
         // Every identifier is ASCII letters, digits and `-` by construction, so no conversion below
         // can fail; a header value only rejects control bytes and non-ASCII.
-        let request_id = HeaderValue::from_str(self.request_id.as_str()).ok();
         match self.answer {
             Answer::Aws | Answer::Rustfs => {
-                if let Some(value) = request_id {
+                // Both IDs live for the same response. Share one allocation, including the
+                // RustFS alias, without making any header borrow the request trace.
+                let request = self.request_id.as_str().as_bytes();
+                let host = self.host_id.as_str().as_bytes();
+                let mut ids = if request.len() <= RequestId::LEN {
+                    id_buffer::<{ HostId::LEN + RequestId::LEN }>(host, request)
+                } else {
+                    id_buffer::<{ HostId::LEN + RequestId::MAX_LEN }>(host, request)
+                };
+                let host = ids.split_to(HostId::LEN);
+                if let Ok(value) = HeaderValue::from_maybe_shared(ids) {
                     if self.answer == Answer::Rustfs {
                         headers.insert(X_REQUEST_ID_HEADER, value.clone());
                     }
                     headers.insert(REQUEST_ID_HEADER, value);
                 }
-                if let Ok(value) = HeaderValue::from_str(self.host_id.as_str()) {
+                if let Ok(value) = HeaderValue::from_maybe_shared(host) {
                     headers.insert(HOST_ID_HEADER, value);
                 }
             }
             Answer::RequestIdOnly => {
-                if let Some(value) = request_id {
+                if let Ok(value) = HeaderValue::from_str(self.request_id.as_str()) {
                     headers.insert(REQUEST_ID_HEADER, value);
                 }
                 headers.remove(HOST_ID_HEADER);
             }
             Answer::LegacyRustfs => {
-                if let Some(value) = request_id {
+                if let Ok(value) = HeaderValue::from_str(self.request_id.as_str()) {
                     headers.insert(X_REQUEST_ID_HEADER, value.clone());
                     headers.insert(REQUEST_ID_HEADER, value);
                 }
