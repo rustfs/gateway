@@ -14,7 +14,7 @@
 
 //! The default-encryption family through the production registry, answered as RustFS answers it.
 //!
-//! Responsible for: the configuration stored and read back, the absent-configuration `404`, the
+//! Responsible for: the configuration stored and read back, the absent-configuration `400`, the
 //! idempotent `204` delete, the missing-bucket refusals, and the documents RustFS refuses beyond
 //! the shared contract (an algorithm it cannot apply, a rule with no default, a KMS default with
 //! no key id and no KMS to supply one), none of which is stored.
@@ -63,7 +63,7 @@ fn text(response: &WireResponse) -> String {
 }
 
 fn assert_absent(response: &WireResponse) {
-    assert_eq!(response.status(), 404, "{}", text(response));
+    assert_eq!(response.status(), 400, "{}", text(response));
     assert!(
         text(response).contains("<Code>ServerSideEncryptionConfigurationNotFoundError</Code>"),
         "{}",

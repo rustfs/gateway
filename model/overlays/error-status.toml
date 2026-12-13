@@ -635,7 +635,7 @@ status = 404
 [[code]]
 name = "ServerSideEncryptionConfigurationNotFoundError"
 constant = "SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND"
-status = 404
+status = 400
 
 
 # The bare code the HEAD operations answer with. Evidence: the HeadObject and HeadBucket

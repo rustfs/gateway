@@ -1,7 +1,7 @@
 [case]
 id = "c-encryption-0006"
 schema_version = 3
-title = "Configure, delete, read: the delete answers 204 and the read then answers the family's 404"
+title = "Configure, delete, read: the delete answers 204 and the read then answers the family's 400"
 rationale = """
 The teardown sequence a real operator runs, held together in one case because its meaning is in the ordering: the delete of an existing document is 204 with no body, and the very next read answers ServerSideEncryptionConfigurationNotFoundError — proof the delete actually removed the document rather than answering 204 over a configuration still in force. A delete that reports success while the KMS default quietly persists is the failure this sequence exists to catch: the operator believes encryption is off, the bucket keeps encrypting to the old key."""
 polarity = "positive"
@@ -16,8 +16,8 @@ summary = "The operation documents a 204 No Content success for removing the buc
 kind = "aws-doc"
 
 [[case.evidence]]
-url = "https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
-summary = "The error code list documents ServerSideEncryptionConfigurationNotFoundError with HTTP status 404."
+url = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html"
+summary = "S3 assigns HTTP 400 to ServerSideEncryptionConfigurationNotFoundError."
 kind = "aws-doc"
 
 
@@ -63,7 +63,7 @@ sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential
 
 [exchanges.expect]
 kind = "response"
-status = 404
+status = 400
 connection_after = "open"
 
 [exchanges.expect.error]

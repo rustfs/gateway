@@ -3,7 +3,7 @@ id = "c-encryption-0015"
 schema_version = 3
 title = "An empty ServerSideEncryptionConfiguration with no Rule is refused as MalformedXML"
 rationale = """
-Rules is a required member, so the empty document is not a legal spelling of anything — in particular it is not a spelling of "clear the configuration", which is DeleteBucketEncryption's job. Accepting it would create a stored third state between configured and unconfigured that the read has no honest answer for: a 200 with an empty document that every SDK parses as zero rules, and that the unconfigured 404 can no longer distinguish itself from."""
+Rules is a required member, so the empty document is not a legal spelling of anything — in particular it is not a spelling of "clear the configuration", which is DeleteBucketEncryption's job. Accepting it would create a stored third state between configured and unconfigured that the read has no honest answer for: a 200 with an empty document that every SDK parses as zero rules, and that the unconfigured 400 can no longer distinguish itself from."""
 polarity = "negative"
 operation = "PutBucketEncryption"
 tags = ["encryption", "xml", "error-shape"]

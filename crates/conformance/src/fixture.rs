@@ -3595,7 +3595,7 @@ impl Stub {
         Ok(Resp::new(dto::DeleteBucketLifecycleOutput::default()))
     }
 
-    /// The stored default-encryption document, or the family's defining 404.
+    /// The stored default-encryption document, or the family's defining 400.
     ///
     /// The bucket is resolved first, so a missing bucket is `NoSuchBucket` and only a bucket
     /// that exists without a document is `ServerSideEncryptionConfigurationNotFoundError` — two
