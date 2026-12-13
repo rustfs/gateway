@@ -387,76 +387,41 @@ impl CopyRange {
 
 /// Resolves `x-amz-copy-source-range` against the source's length.
 ///
-/// Three rules separate this from an ordinary read range, and every one of them is a refusal where
-/// a read would have answered:
-///
-/// - a span running past the end of the source is **not** clamped, it is refused. A read that asks
-///   for more than exists is answered with what exists; a copy that silently copies fewer bytes
-///   than the client asked for produces a part nobody notices is short. That is why the parse is
-///   matched on directly instead of going through [`RangeParse::resolve`], which trims `bytes=0-100`
-///   over a ten-byte source to `0-9` the way RFC 9110 §14.2 asks a *read* to.
-/// - more than one span is refused. A read answers a multi-range request with the whole object;
-///   there is no such fallback for a copy, and picking the first span would be a guess.
-/// - a value that is not a byte range at all is refused. RFC 9110 §14.2 has a recipient ignore an
-///   unreadable `Range` and serve the whole representation; doing that here copies the entire
-///   source under a header that asked for part of it, with a success attached.
-///
-/// The refusal is `InvalidArgument`, which is what AWS answers for this header: a `416` belongs to a
-/// *read* whose window could not be served, and nothing is being served here. The span is a length
-/// the client committed the part to, so one the source cannot honour is a bad argument.
-///
-/// A `None` header copies the whole source, including a source of zero bytes, which resolves to
-/// `None` rather than to an empty span — the copy of nothing is a legal copy and must not be an
-/// arithmetic edge (`q-copy-range-0085`).
+/// A missing header copies the whole object, including an empty one. An explicit range must
+/// name both offsets. Unlike a GET, a copy never fills in an endpoint or clamps the last byte.
+/// See [UploadPartCopy](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html)
+/// and the [S3 boundary observations](https://github.com/rustfs/rustfs/pull/10186).
 ///
 /// # Errors
 ///
-/// Returns a [`CopySourceRejection`] with `InvalidArgument` for a multi-range value, for a value
-/// the byte-range grammar does not admit, and for any span the source cannot satisfy in full.
+/// A first offset strictly past the source length yields `InvalidRequest`. Malformed ranges
+/// and an end offset at or beyond the source length yield `InvalidArgument`.
 pub fn resolve_copy_range(header: Option<&str>, source_len: u64) -> Result<Option<CopyRange>, CopySourceRejection> {
     let Some(header) = header else {
         return Ok(None);
     };
-    if header.contains(',') {
+    let RangeParse::One(ByteRange::FromTo { first, last }) = RangeParse::parse(header) else {
         return Err(CopySourceRejection::new(
             ErrorCode::INVALID_ARGUMENT,
-            "x-amz-copy-source-range accepts one byte span",
+            "x-amz-copy-source-range requires one closed byte range",
+        ));
+    };
+    if first > source_len {
+        return Err(CopySourceRejection::new(
+            ErrorCode::INVALID_REQUEST,
+            "x-amz-copy-source-range starts beyond the source object",
         ));
     }
-    let RangeParse::One(range) = RangeParse::parse(header) else {
+    if last >= source_len {
         return Err(CopySourceRejection::new(
             ErrorCode::INVALID_ARGUMENT,
-            "x-amz-copy-source-range is not a byte range",
+            "x-amz-copy-source-range ends outside the source object",
         ));
-    };
-    // A source of zero bytes has no byte a span could name, so every span is outside it. Answered
-    // before the arithmetic rather than saturated through it: `last_byte` is what every arm below
-    // compares against, and there is no honest value for it here.
-    let Some(last_byte) = source_len.checked_sub(1) else {
-        return Err(outside_the_source());
-    };
-    let (start, end_inclusive) = match range {
-        // The end is compared as the client wrote it; `last.min(last_byte)` here would be the clamp
-        // this function exists to refuse.
-        ByteRange::FromTo { first, last } if first <= last_byte && last <= last_byte => (first, last),
-        // `bytes=first-` names the end of the source rather than an offset, so it is never short of
-        // what was asked for and never clamped.
-        ByteRange::From { first } if first <= last_byte => (first, last_byte),
-        // A suffix longer than the source is the same clamp in the other spelling: a read answers
-        // `bytes=-100` over ten bytes with all ten, and a copy that did would report success for
-        // ninety bytes it never wrote.
-        ByteRange::Suffix { length } if length > 0 && length <= source_len => (source_len - length, last_byte),
-        _ => return Err(outside_the_source()),
-    };
-    Ok(Some(CopyRange { start, end_inclusive }))
-}
-
-/// The one refusal every span the source cannot satisfy in full shares.
-///
-/// A constant, like every other reason in this module: a message that named the offsets would echo
-/// the caller's own header back into an error document.
-fn outside_the_source() -> CopySourceRejection {
-    CopySourceRejection::new(ErrorCode::INVALID_ARGUMENT, "x-amz-copy-source-range lies outside the source object")
+    }
+    Ok(Some(CopyRange {
+        start: first,
+        end_inclusive: last,
+    }))
 }
 
 /// Splits the version off the raw header value as legacy RustFS does: at the first `?versionId=`,

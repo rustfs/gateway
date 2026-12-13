@@ -137,11 +137,30 @@ fn a_copied_span_is_end_minus_start_plus_one() {
 }
 
 #[test]
-fn the_suffix_and_open_ended_forms_parse_as_they_do_for_a_read() {
-    let last_five = resolve_copy_range(Some("bytes=-5"), 100).expect("resolves").expect("a span");
-    assert_eq!((last_five.start, last_five.end_inclusive), (95, 99));
-    let from_three = resolve_copy_range(Some("bytes=3-"), 100).expect("resolves").expect("a span");
-    assert_eq!((from_three.start, from_three.end_inclusive), (3, 99));
+fn a_part_copy_requires_both_offsets_even_when_a_read_would_resolve_the_range() {
+    for header in [
+        "bytes=-5",
+        "bytes=3-",
+        "bytes=-10",
+        "bytes=0-",
+        "bytes=-0",
+        "bytes=+1-4",
+        "bytes=0 - 9",
+        "Bytes=0-9",
+    ] {
+        let err = resolve_copy_range(Some(header), 10).expect_err("a closed byte range is required");
+        assert_eq!(err.code(), &ErrorCode::INVALID_ARGUMENT, "{header}");
+    }
+}
+
+#[test]
+fn only_a_start_strictly_past_the_source_length_is_invalid_request() {
+    for header in ["bytes=11-11", "bytes=100-200"] {
+        let err = resolve_copy_range(Some(header), 10).expect_err("start past the source");
+        assert_eq!(err.code(), &ErrorCode::INVALID_REQUEST, "{header}");
+    }
+    let err = resolve_copy_range(Some("bytes=10-10"), 10).expect_err("end beyond the last byte");
+    assert_eq!(err.code(), &ErrorCode::INVALID_ARGUMENT);
 }
 
 #[test]
@@ -159,18 +178,17 @@ fn a_zero_byte_source_copies_without_a_span_and_without_faulting() {
 /// of the length the client committed the upload to, with a `200` to go with it.
 #[test]
 fn a_span_the_source_cannot_satisfy_in_full_is_refused_rather_than_clamped() {
-    for header in ["bytes=100-200", "bytes=0-100", "bytes=9-10", "bytes=0-10", "bytes=-100"] {
+    for header in ["bytes=0-100", "bytes=9-10", "bytes=0-10", "bytes=-100"] {
         let err = resolve_copy_range(Some(header), 10).expect_err("refused");
         assert_eq!(err.code(), &ErrorCode::INVALID_ARGUMENT, "{header}");
     }
-    // The boundaries themselves are not refusals: the last byte of a ten-byte source is nine,
-    // and a suffix exactly as long as the source is the whole source rather than an overrun.
+    // Leading zeros leave both inclusive offsets unchanged.
     let whole = Ok(Some(CopyRange {
         start: 0,
         end_inclusive: 9,
     }));
     assert_eq!(resolve_copy_range(Some("bytes=0-9"), 10), whole);
-    assert_eq!(resolve_copy_range(Some("bytes=-10"), 10), whole);
+    assert_eq!(resolve_copy_range(Some("bytes=000-009"), 10), whole);
 }
 
 /// A read ignores a `Range` it cannot parse and serves the whole representation. Doing that on
