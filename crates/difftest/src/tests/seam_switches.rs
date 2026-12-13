@@ -32,13 +32,13 @@ use std::collections::BTreeSet;
 /// identifiers, and the final build. Every other call of the RustFS profile's builder chain is a
 /// switch.
 ///
-/// The identifiers (`trace_source`, `identify_requests_as_legacy_rustfs`) change nothing the seam
+/// The identifiers (`trace_source`, `identify_s3_requests_as_rustfs`, `identify_requests_as_legacy_rustfs`) change nothing the seam
 /// converts: only the headers and error-document elements the service stamps on every answer, which
 /// this diff reads as placeholders held to the minted format (`normalize`) and registered once for
 /// every operation (`kd-encode-0001`, `kd-encode-0002`). The RustFS profile's identifiers are pinned
 /// where they are measured: against the legacy stack in `crates/goldens` (`error_parity`), through
 /// `compat/sut`'s own assembly (`request_id_tests`), and through the facade (`host_request_id`).
-const ASSEMBLY_CALLS: [&str; 13] = [
+const ASSEMBLY_CALLS: [&str; 14] = [
     "authenticator",
     "authorizer",
     "security_floor",
@@ -50,6 +50,7 @@ const ASSEMBLY_CALLS: [&str; 13] = [
     "register_cors",
     "op_layer",
     "trace_source",
+    "identify_s3_requests_as_rustfs",
     "identify_requests_as_legacy_rustfs",
     "build",
 ];

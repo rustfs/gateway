@@ -65,7 +65,8 @@
 //! | `bound_claimed_route_bodies_as_legacy_rustfs` | a claimed route's body over 1 MiB refused before its access check | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
 //! | `drain_unread_request_bodies` (300 s idle) | an unread HTTP/1 body drained behind the answer, then the connection closed | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1120`, `rustfs/rustfs#7019`) |
 //! | `enforce_unsigned_post_policies_as_legacy_rustfs` | a form policy no signature covers enforced, its refusals in RustFS's codes and words | `rustfs/gateway#1634` (security; origin: `rustfs/backlog#2734`) |
-//! | `identify_requests_as_legacy_rustfs` | one UUID in `x-amz-request-id` and `x-request-id`, no `x-amz-id-2` | `rustfs/gateway#1634` (origin: ruling R10) |
+//! | `identify_requests_as_legacy_rustfs` | non-S3 services keep the two request ID aliases without an extended ID | `rustfs/gateway#1634` (origin: ruling R10) |
+//! | `identify_s3_requests_as_rustfs` | one request ID in both aliases and an extended S3 request ID | `rustfs/gateway#1634` (origin: ruling R10) |
 //! | `ignore_unknown_checksum_algorithms` | an unknown checksum algorithm header ignored | "unknown-algorithm checksum headers ignored" |
 //! | `leave_anonymous_streaming_payloads_undecoded` | an anonymous aws-chunked upload refused, not decoded | "anonymous aws-chunked upload not decoded" |
 //! | `leave_bodies_of_bodyless_operations_unread` | a body on a bodyless operation never polled | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
@@ -200,6 +201,9 @@ impl ServiceBuilder {
     /// The profile uses the model's namespaced XML for bucket encryption, bucket policy status,
     /// public access block, Object Lock configuration, legal hold and retention reads. Call
     /// [`Self::write_responses_as_rustfs`] afterwards for exact legacy output on these reads.
+    ///
+    /// S3 responses carry an extended ID in `x-amz-id-2` and in XML errors. For the previous
+    /// format, call [`Self::identify_requests_as_legacy_rustfs`] after the preset.
     ///
     /// Idempotent. A floor set before it keeps its skew window and custom schemes. The three
     /// readings that carry a value are written by the preset with RustFS's defaults — no fallback
@@ -354,9 +358,8 @@ impl ServiceBuilder {
             .answer_heads_as_legacy_rustfs()
             // RustFS reads an optional header whose one line is empty as absent (rustfs/gateway#1087).
             .read_empty_headers_as_absent()
-            // RustFS names an answer's request with one UUID in `x-amz-request-id` and
-            // `x-request-id`, writes no `x-amz-id-2` (ruling R10).
-            .identify_requests_as_legacy_rustfs()
+            // Keep the host's ID under both names and include S3's extended request ID.
+            .identify_s3_requests_as_rustfs()
             // RustFS asks a `HEAD`, tag or ACL request naming a version its unversioned action, and
             // the base `s3:PutObject` alone for a tagging or ACL header (GHSA-3ppv).
             .authorize_versions_as_legacy_rustfs()
@@ -528,7 +531,7 @@ mod tests {
             "enforce_unsigned_post_policies_as_legacy_rustfs",
             ServiceBuilder::enforce_unsigned_post_policies_as_legacy_rustfs,
         ),
-        ("identify_requests_as_legacy_rustfs", ServiceBuilder::identify_requests_as_legacy_rustfs),
+        ("identify_s3_requests_as_rustfs", ServiceBuilder::identify_s3_requests_as_rustfs),
         ("ignore_unknown_checksum_algorithms", ServiceBuilder::ignore_unknown_checksum_algorithms),
         (
             "leave_anonymous_streaming_payloads_undecoded",

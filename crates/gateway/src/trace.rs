@@ -117,9 +117,7 @@ pub const HOST_ID_HEADER: HeaderName = HeaderName::from_static("x-amz-id-2");
 /// The second header legacy RustFS writes its request identifier under, beside
 /// [`REQUEST_ID_HEADER`].
 ///
-/// Written only by an assembly that identifies its answers as legacy RustFS does
-/// (`ServiceBuilder::identify_requests_as_legacy_rustfs`); every other assembly leaves the name to
-/// whoever else wants it.
+/// Both the RustFS preset and its legacy override write this alias on S3 responses.
 pub const X_REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 /// The identifier of one request, as it appears on the wire.
@@ -300,8 +298,11 @@ impl RequestTrace {
         // can fail; a header value only rejects control bytes and non-ASCII.
         let request_id = HeaderValue::from_str(self.request_id.as_str()).ok();
         match self.answer {
-            Answer::Aws => {
+            Answer::Aws | Answer::Rustfs => {
                 if let Some(value) = request_id {
+                    if self.answer == Answer::Rustfs {
+                        headers.insert(X_REQUEST_ID_HEADER, value.clone());
+                    }
                     headers.insert(REQUEST_ID_HEADER, value);
                 }
                 if let Ok(value) = HeaderValue::from_str(self.host_id.as_str()) {
@@ -331,7 +332,7 @@ impl RequestTrace {
     /// Writes the identifier elements this answer's error document carries, last in the document.
     pub(crate) fn write_document_elements(&self, xml: &mut XmlWriter) {
         match self.answer {
-            Answer::Aws => {
+            Answer::Aws | Answer::Rustfs => {
                 xml.element("RequestId", self.request_id.as_str());
                 xml.element("HostId", self.host_id.as_str());
             }
