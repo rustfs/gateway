@@ -95,6 +95,8 @@ Blockers are cleared by evidence, never by editing the verdict:
   the nested forms stay in the shared refusal matrix. Nested leniency would be a production
   compatibility extension, not evidence this crate can claim.
 
+For Notification source (a), the pinned s3s persistence codec determines which XML fixtures qualify for migration (rustfs/backlog#2107). RustFS accepts four `<FilterRuleList>` fixtures through its custom `BucketNotificationConfig::from_xml` parser. Both persistence codecs reject them, so `src/notification/corpus_cases/source_a.rs` records them as refusals and excludes them from D1–D5 and backup ZIP samples. Both codecs read the historical CloudWatch fixture but discard its routes (rustfs/backlog#2109).
+
 The current counts are pinned on purpose, so they have to be updated in the same change:
 `tests/cli.rs`, `src/acceptance_census/tests.rs`, `src/historical_writer/tests.rs`, and the
 sample totals in `src/bin/four-way.rs` and `src/corpus/backup_zip.rs`.
