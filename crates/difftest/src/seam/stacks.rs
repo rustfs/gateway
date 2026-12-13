@@ -240,7 +240,7 @@ impl GatewaySeam {
             .refuse_plaintext_customer_keys_before_routing()
             .answer_customer_key_refusals_as_legacy_rustfs()
             .read_request_documents_as_rustfs()
-            .write_responses_as_rustfs()
+            .write_rustfs_profile_responses()
             .host_resolver(Resolver::new(false))
             .observer(RouteObserver {
                 routed: Arc::clone(&routed),
