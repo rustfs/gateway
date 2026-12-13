@@ -10,14 +10,12 @@ set -euo pipefail
 #   A workflow that listens to pull_request must cancel superseded runs.
 #
 # WHY
-#   GitHub-hosted runners are billed per job-minute, and a one-minute job is
-#   billed as one minute. The labels below are the ones rustfs/rustfs already
-#   runs on. A missing timeout or a missing install step is how a move to those
-#   runners goes green in review and red on the first pod.
+#   Keep routine checks off the org queue without moving specialized or
+#   timing-sensitive jobs to a different host class.
 #
 # HOW TO EXEMPT
-#   Only the listed ci.yml jobs may use ubuntu-latest. Other workflows must
-#   use an org self-hosted label.
+#   Only the listed workflow/job pairs run on ubuntu-latest. All other
+#   jobs must use an org self-hosted label.
 #
 # USAGE
 #   scripts/check_no_github_hosted_runners.sh
@@ -43,10 +41,18 @@ fi
 
 ruby -ryaml - "${workflow_files[@]}" <<'RUBY'
 ALLOWED = %w[sm-standard-2 sm-standard-4 dind-sm-standard-2].freeze
-HOSTED_CI_JOBS = %w[
-  static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3
-  external-payload-tests persistence-goldens signing-suite test
-].freeze
+HOSTED_JOBS = {
+  "ci.yml" => %w[
+    static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3
+    external-payload-tests persistence-goldens signing-suite test
+  ],
+  "known-diffs-review.yml" => %w[review],
+  "model-drift.yml" => %w[drift],
+  "maintenance.yml" => %w[
+    repository msrv target-consolidation-self-test quirk-ledger-self-test
+    quirk-ledger-self-test-2 quirk-ledger-self-test-3 dto-compiler-self-test error-status-self-test
+  ]
+}.freeze
 INSTALL = "scripts/ci_install_host_tools.sh"
 
 def abort_check(message)
@@ -86,8 +92,7 @@ ARGV.each do |path|
   jobs.each do |job_id, job|
     abort_check("#{relative} job #{job_id} must be a mapping") unless job.is_a?(Hash)
     runner = job["runs-on"]
-    allowed = ALLOWED
-    allowed += ["ubuntu-latest"] if relative == ".github/workflows/ci.yml" && HOSTED_CI_JOBS.include?(job_id)
+    allowed = HOSTED_JOBS.fetch(File.basename(path), []).include?(job_id) ? ["ubuntu-latest"] : ALLOWED
     unless allowed.include?(runner)
       abort_check(
         "#{relative} job #{job_id} runs on #{runner.inspect}; " \

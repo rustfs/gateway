@@ -101,19 +101,19 @@ end
 require_equal(target.keys, worker_keys,
               "target-consolidation-self-test changed its parallel three-minute contract")
 require_equal(target.values_at("name", "runs-on", "timeout-minutes"),
-              ["Target consolidation self-test", "sm-standard-4", 3],
+              ["Target consolidation self-test", "ubuntu-latest", 3],
               "target-consolidation-self-test identity or budget changed")
 quirk_ledgers.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
                 "#{quirk_ledger_ids[index]} changed its parallel three-minute contract")
   require_equal(job.values_at("name", "runs-on", "timeout-minutes"),
-                ["Quirk ledger self-test #{index + 1}", "sm-standard-4", 3],
+                ["Quirk ledger self-test #{index + 1}", "ubuntu-latest", 3],
                 "#{quirk_ledger_ids[index]} identity or budget changed")
 end
 require_equal(dto_compiler.keys, worker_keys,
               "dto-compiler-self-test changed its parallel three-minute contract")
 require_equal(dto_compiler.values_at("name", "runs-on", "timeout-minutes"),
-              ["DTO compiler self-test", "sm-standard-4", 3],
+              ["DTO compiler self-test", "ubuntu-latest", 3],
               "dto-compiler-self-test identity or budget changed")
 build_guards.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
@@ -125,7 +125,7 @@ end
 require_equal(error_status.keys, worker_keys,
               "error-status-self-test changed its parallel three-minute contract")
 require_equal(error_status.values_at("name", "runs-on", "timeout-minutes"),
-              ["Error status self-test", "sm-standard-4", 3],
+              ["Error status self-test", "ubuntu-latest", 3],
               "error-status-self-test identity or budget changed")
 
 require_equal(external_payload.keys, worker_keys,
