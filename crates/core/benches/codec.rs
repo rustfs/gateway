@@ -188,6 +188,6 @@ fn main() {
 }
 
 /// Committed ceilings, measured on this revision; they may only be lowered.
-const LIST_ENCODE_CEILING: u64 = 6_021;
+const LIST_ENCODE_CEILING: u64 = 3_020;
 const DELETE_DECODE_CEILING: u64 = 5_045;
-const GET_HEAD_CEILING: u64 = 11;
+const GET_HEAD_CEILING: u64 = 9;

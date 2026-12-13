@@ -44,6 +44,7 @@
 //! both quotes escaped, as legacy RustFS escapes them.
 
 use core::fmt::Write as _;
+use core::ops::Range;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -67,7 +68,9 @@ pub const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 #[derive(Debug, Default)]
 pub struct XmlWriter {
     out: String,
-    open: Vec<String>,
+    // The opening name precedes its children, so reordering those children cannot
+    // invalidate its byte range. Ancestors are reordered only after it closes.
+    open: Vec<Range<usize>>,
     /// Whether this document is written in legacy RustFS's layout ([`XmlWriter::legacy_layout`]).
     legacy: bool,
     /// The open elements whose children are written in a declared order, innermost last.
@@ -227,23 +230,18 @@ impl XmlWriter {
 
     /// Opens an element, optionally carrying the S3 namespace.
     pub fn open(&mut self, name: &str, xmlns: Option<&str>) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         if let Some(namespace) = xmlns {
             self.out.push_str(" xmlns=\"");
             escape_attribute(namespace, &mut self.out);
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
     }
 
     /// Opens an element with attributes.
     pub fn open_with(&mut self, name: &str, attributes: &[(&str, &str)]) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         for (attribute, value) in attributes {
             self.out.push(' ');
             self.out.push_str(attribute);
@@ -252,7 +250,14 @@ impl XmlWriter {
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
+    }
+
+    fn start_element(&mut self, name: &str) {
+        self.child_starts(name);
+        self.out.push('<');
+        let start = self.out.len();
+        self.out.push_str(name);
+        self.open.push(start..self.out.len());
     }
 
     /// Closes the most recently opened element. A close with nothing open writes nothing.
@@ -262,7 +267,7 @@ impl XmlWriter {
             return;
         };
         self.out.push_str("</");
-        self.out.push_str(&name);
+        self.out.extend_from_within(name);
         self.out.push('>');
     }
 
