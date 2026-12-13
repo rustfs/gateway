@@ -309,15 +309,17 @@ impl ETag {
         if self.any {
             return Cow::Borrowed("*");
         }
-        match ctx {
-            EtagRender::HeaderQuoted => {
-                let body = escape_quoted_string(&self.tag);
-                let prefix = if self.weak { "W/" } else { "" };
-                Cow::Owned(format!("{prefix}\"{body}\""))
-            }
-            EtagRender::XmlQuoted => Cow::Owned(format!("\"{}\"", self.tag)),
-            EtagRender::XmlBare => Cow::Borrowed(self.tag.as_ref()),
-        }
+        let (prefix, body) = match ctx {
+            EtagRender::HeaderQuoted => (if self.weak { "W/" } else { "" }, escape_quoted_string(&self.tag)),
+            EtagRender::XmlQuoted => ("", Cow::Borrowed(self.tag.as_ref())),
+            EtagRender::XmlBare => return Cow::Borrowed(self.tag.as_ref()),
+        };
+        let mut quoted = String::with_capacity(prefix.len() + body.len() + 2);
+        quoted.push_str(prefix);
+        quoted.push('"');
+        quoted.push_str(&body);
+        quoted.push('"');
+        Cow::Owned(quoted)
     }
 
     /// The normalised opaque tag, without quotes and without the `W/` prefix — or, for a tag built
