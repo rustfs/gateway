@@ -305,7 +305,7 @@
                                                               "wire_name": "Bucket",
                                                               "required": true,
                                                               "binding": { "kind": "BodyXml" },
-                                                              "type": { "kind": "BucketName" },
+                                                              "type": { "kind": "String" },
                                                               "hot": false,
                                                               "quirk_refs": []
                                                             },

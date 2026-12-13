@@ -2024,7 +2024,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `InventoryDestination` (Structure) — `S3BucketDestination: Structure(InventoryS3BucketDestination)`
 - `InventoryEncryption` (Structure) — `SSES3: Structure(SSES3)`, `SSEKMS: Structure(SSEKMS)`
 - `InventoryFilter` (Structure) — `Prefix: String`
-- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: BucketName`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
+- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: String`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
 - `InventorySchedule` (Structure) — `Frequency: StringEnum`
 - `SSEKMS` (Structure) — `KeyId: String`
 - `SSES3` (Structure)
@@ -3389,7 +3389,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `InventoryDestination` (Structure) — `S3BucketDestination: Structure(InventoryS3BucketDestination)`
 - `InventoryEncryption` (Structure) — `SSES3: Structure(SSES3)`, `SSEKMS: Structure(SSEKMS)`
 - `InventoryFilter` (Structure) — `Prefix: String`
-- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: BucketName`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
+- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: String`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
 - `InventorySchedule` (Structure) — `Frequency: StringEnum`
 - `SSEKMS` (Structure) — `KeyId: String`
 - `SSES3` (Structure)
@@ -4237,7 +4237,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `InventoryDestination` (Structure) — `S3BucketDestination: Structure(InventoryS3BucketDestination)`
 - `InventoryEncryption` (Structure) — `SSES3: Structure(SSES3)`, `SSEKMS: Structure(SSEKMS)`
 - `InventoryFilter` (Structure) — `Prefix: String`
-- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: BucketName`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
+- `InventoryS3BucketDestination` (Structure) — `AccountId: String`, `Bucket: String`, `Format: StringEnum`, `Prefix: String`, `Encryption: Structure(InventoryEncryption)`
 - `InventorySchedule` (Structure) — `Frequency: StringEnum`
 - `SSEKMS` (Structure) — `KeyId: String`
 - `SSES3` (Structure)
