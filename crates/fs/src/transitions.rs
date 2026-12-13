@@ -107,7 +107,7 @@ fn selected_class(
                 && transition_size_allows(lifecycle, rule, object.size, &class)
                 && selected
                     .as_ref()
-                    .is_none_or(|prior| archive_priority(&class) >= archive_priority(prior))
+                    .is_none_or(|prior| transition_priority(&class) > transition_priority(prior))
             {
                 selected = Some(class);
             }
@@ -116,12 +116,16 @@ fn selected_class(
     Ok(selected)
 }
 
-/// Archive transitions take precedence over an overlapping IA rule, regardless of XML order.
+/// Deeper storage classes take precedence over overlapping shallower rules, regardless of XML order.
 /// https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-conflicts.html
-fn archive_priority(class: &StorageClass) -> u8 {
+fn transition_priority(class: &StorageClass) -> u8 {
     match class.as_str() {
-        "DEEP_ARCHIVE" => 2,
-        "GLACIER" => 1,
+        "DEEP_ARCHIVE" => 6,
+        "GLACIER" => 5,
+        "GLACIER_IR" => 4,
+        "ONEZONE_IA" => 3,
+        "INTELLIGENT_TIERING" => 2,
+        "STANDARD_IA" => 1,
         _ => 0,
     }
 }
@@ -136,7 +140,15 @@ pub(super) fn allows_transition(from: &StorageClass, to: &StorageClass) -> bool 
         "GLACIER" => to.as_str() == "DEEP_ARCHIVE",
         "ONEZONE_IA" | "GLACIER_IR" => matches!(to.as_str(), "GLACIER" | "DEEP_ARCHIVE"),
         "INTELLIGENT_TIERING" => matches!(to.as_str(), "ONEZONE_IA" | "GLACIER_IR" | "GLACIER" | "DEEP_ARCHIVE"),
-        current => current != to.as_str(),
+        "STANDARD_IA" => matches!(
+            to.as_str(),
+            "INTELLIGENT_TIERING" | "ONEZONE_IA" | "GLACIER_IR" | "GLACIER" | "DEEP_ARCHIVE"
+        ),
+        "STANDARD" | "REDUCED_REDUNDANCY" => matches!(
+            to.as_str(),
+            "STANDARD_IA" | "INTELLIGENT_TIERING" | "ONEZONE_IA" | "GLACIER_IR" | "GLACIER" | "DEEP_ARCHIVE"
+        ),
+        _ => false,
     }
 }
 
@@ -230,6 +242,54 @@ mod tests {
         assert!(!allowed("GLACIER_IR", "ONEZONE_IA"));
         assert!(!allowed("GLACIER_IR", "INTELLIGENT_TIERING"));
         assert!(allowed("STANDARD_IA", "INTELLIGENT_TIERING"));
+    }
+
+    #[test]
+    fn allows_transition_strictly_increases_priority_and_blocks_returns() {
+        let targets = [
+            "STANDARD_IA",
+            "INTELLIGENT_TIERING",
+            "ONEZONE_IA",
+            "GLACIER_IR",
+            "GLACIER",
+            "DEEP_ARCHIVE",
+        ];
+        let priorities: std::collections::BTreeSet<u8> = targets
+            .iter()
+            .map(|name| transition_priority(&StorageClass::custom((*name).to_owned())))
+            .collect();
+        assert_eq!(priorities.len(), targets.len());
+        assert!(!priorities.contains(&0));
+
+        let all_classes = [
+            "STANDARD",
+            "REDUCED_REDUNDANCY",
+            "STANDARD_IA",
+            "INTELLIGENT_TIERING",
+            "ONEZONE_IA",
+            "GLACIER_IR",
+            "GLACIER",
+            "DEEP_ARCHIVE",
+            "UNKNOWN",
+        ];
+        for from in all_classes {
+            let from_class = StorageClass::custom(from.to_owned());
+            for to in all_classes {
+                let to_class = StorageClass::custom(to.to_owned());
+                if allows_transition(&from_class, &to_class) {
+                    assert!(
+                        transition_priority(&to_class) > transition_priority(&from_class),
+                        "{from} -> {to} must strictly increase priority"
+                    );
+                    assert!(transition_storage_class(to).is_some(), "{from} -> {to} must be a target class");
+                }
+            }
+            for non_target in ["STANDARD", "REDUCED_REDUNDANCY", "UNKNOWN"] {
+                let non_target_class = StorageClass::custom(non_target.to_owned());
+                assert!(!allows_transition(&from_class, &non_target_class), "{from} -> {non_target}");
+            }
+            assert!(!allows_transition(&from_class, &from_class), "{from} -> {from}");
+        }
     }
 
     #[test]
