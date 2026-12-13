@@ -254,3 +254,33 @@ async fn n_corrupt_policy_prevents_partial_expiration() {
     assert!(backend.expire_lifecycle_once().await.is_err());
     assert_eq!(get(&reopened, "a-expirable", "key").await.status(), 200);
 }
+
+#[tokio::test]
+async fn real_day_expiration_waits_for_the_advertised_midnight() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let bucket = "lc-expiry-midnight";
+    create_bucket(&initial, bucket).await;
+    put_policy(&initial, bucket, EXPIRE_ALL, EXPIRE_ALL_MD5).await;
+    let written = put(&initial, bucket, "key", b"body").await;
+    assert_eq!(
+        header(&written, "x-amz-expiration"),
+        Some(&http::HeaderValue::from_static(
+            "expiry-date=\"Sun, 04 Jan 2026 00:00:00 GMT\", rule-id=\"expire-all\""
+        ))
+    );
+    drop(initial);
+
+    let midnight = 1_767_484_800;
+    for (now, count, status) in [
+        (SIGNED_AT_SECONDS + 86_400, 0, 200),
+        (midnight - 1, 0, 200),
+        (midnight, 1, 404),
+    ] {
+        let backend = FsBackend::open_with_clock(&root.0, Arc::new(FixedClock::at_unix_seconds(now))).expect("a test backend");
+        let (backend, running) = service_with_backend(Arc::new(backend));
+        let expired = backend.expire_lifecycle_once().await.expect("a valid sweep");
+        let read = get(&running, bucket, "key").await;
+        assert_eq!((expired, read.status().as_u16()), (count, status), "at {now}");
+    }
+}

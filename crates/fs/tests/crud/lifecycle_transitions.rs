@@ -20,6 +20,8 @@
 //! authorities. Downstream: the reference SUT lifecycle worker and crate verification gate.
 
 use super::*;
+use base64::Engine as _;
+use md5::{Digest as _, Md5};
 use std::time::Duration;
 
 pub(super) const DUE: &str = concat!(
@@ -401,4 +403,162 @@ async fn n_historical_version_remains_in_standard() {
     let versions = std::str::from_utf8(versions.body()).expect("version listing XML is UTF-8");
     assert!(versions.contains("<StorageClass>STANDARD_IA</StorageClass>"));
     assert!(versions.contains("<StorageClass>STANDARD</StorageClass>"));
+}
+
+#[tokio::test]
+async fn real_day_transition_waits_for_utc_midnight() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let bucket = "lc-transition-midnight";
+    create_bucket(&initial, bucket).await;
+    put_policy(&initial, bucket, DUE, DUE_MD5, None).await;
+    assert_eq!(
+        super::lifecycle_expiration::put(&initial, bucket, "key", b"body")
+            .await
+            .status(),
+        200
+    );
+    drop(initial);
+
+    // Created at 03:04:05 UTC on January 2. One day rounds up to January 4.
+    let midnight = 1_767_484_800;
+    for (now, count, class) in [
+        (SIGNED_AT_SECONDS + 86_400, 0, None),
+        (midnight - 1, 0, None),
+        (midnight, 1, Some("STANDARD_IA")),
+    ] {
+        let backend = FsBackend::open_with_clock(&root.0, Arc::new(FixedClock::at_unix_seconds(now))).expect("a test backend");
+        let (backend, running) = service_with_backend(Arc::new(backend));
+        let changed = backend.transition_lifecycle_once().await.expect("a valid sweep");
+        let read = get(&running, bucket, "key").await;
+        let stored = header(&read, "x-amz-storage-class").map(|value| value.to_str().expect("an ASCII header"));
+        assert_eq!((changed, read.status().as_u16(), stored), (count, 200, class), "at {now}");
+    }
+}
+
+#[tokio::test]
+async fn overlapping_transitions_do_not_prefer_the_last_rule_over_glacier() {
+    const OVERLAP: &str = concat!(
+        "<LifecycleConfiguration><Rule><ID>archive</ID><Filter/><Status>Enabled</Status>",
+        "<Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition></Rule>",
+        "<Rule><ID>cool</ID><Filter/><Status>Enabled</Status>",
+        "<Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition></Rule>",
+        "</LifecycleConfiguration>",
+    );
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let bucket = "lc-overlap";
+    create_bucket(&initial, bucket).await;
+    put_policy(&initial, bucket, OVERLAP, "aZpLmdOPbLNlBxEcNOndIg==", None).await;
+    assert_eq!(
+        super::lifecycle_expiration::put(&initial, bucket, "key", &[0; 131_072])
+            .await
+            .status(),
+        200
+    );
+    drop(initial);
+
+    let (backend, running) = transitioning_service(&root, SIGNED_AT_SECONDS + 30);
+    backend.transition_lifecycle_once().await.expect("a valid sweep");
+    let read = head(&running, bucket, "key").await;
+    assert_eq!(header(&read, "x-amz-storage-class"), Some(&http::HeaderValue::from_static("GLACIER")));
+    assert_eq!(backend.transition_lifecycle_once().await.expect("repeat sweep"), 0);
+}
+
+#[tokio::test]
+async fn a_replaced_policy_cannot_transition_an_archive_back_to_ia() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    let bucket = "lc-no-reverse";
+    create_bucket(&initial, bucket).await;
+    put_policy(&initial, bucket, SMALL_GLACIER, SMALL_GLACIER_MD5, Some("varies_by_storage_class")).await;
+    assert_eq!(
+        super::lifecycle_expiration::put(&initial, bucket, "key", b"body")
+            .await
+            .status(),
+        200
+    );
+    drop(initial);
+
+    let (backend, running) = transitioning_service(&root, SIGNED_AT_SECONDS + 1);
+    assert_eq!(backend.transition_lifecycle_once().await.expect("archive"), 1);
+    put_policy(&running, bucket, DUE, DUE_MD5, None).await;
+    let changed = backend.transition_lifecycle_once().await.expect("repeat sweep");
+    let read = head(&running, bucket, "key").await;
+    assert_eq!(
+        (changed, header(&read, "x-amz-storage-class")),
+        (0, Some(&http::HeaderValue::from_static("GLACIER")))
+    );
+}
+
+#[tokio::test]
+async fn overlapping_transitions_resolve_deterministically_regardless_of_rule_order() {
+    let pairs = [
+        ("GLACIER_IR", "STANDARD_IA", "GLACIER_IR"),
+        ("INTELLIGENT_TIERING", "STANDARD_IA", "INTELLIGENT_TIERING"),
+        ("GLACIER_IR", "ONEZONE_IA", "GLACIER_IR"),
+    ];
+
+    for (idx, (a, b, expected)) in pairs.into_iter().enumerate() {
+        for (order_idx, (first, second)) in [(a, b), (b, a)].into_iter().enumerate() {
+            let xml = format!(
+                concat!(
+                    "<LifecycleConfiguration>",
+                    "<Rule><ID>r1</ID><Filter/><Status>Enabled</Status>",
+                    "<Transition><Days>30</Days><StorageClass>{first}</StorageClass></Transition></Rule>",
+                    "<Rule><ID>r2</ID><Filter/><Status>Enabled</Status>",
+                    "<Transition><Days>30</Days><StorageClass>{second}</StorageClass></Transition></Rule>",
+                    "</LifecycleConfiguration>"
+                ),
+                first = first,
+                second = second,
+            );
+            let checksum = base64::engine::general_purpose::STANDARD.encode(Md5::digest(xml.as_bytes()));
+            let bucket = format!("lc-overlap-{idx}-{order_idx}");
+
+            let root = TestRoot::new();
+            let (_, initial) = service(&root);
+            create_bucket(&initial, &bucket).await;
+
+            let mut headers = http::HeaderMap::new();
+            headers.insert("content-md5", http::HeaderValue::from_str(&checksum).expect("a valid header"));
+            let put_lc = exchange(
+                &initial,
+                signed_with_headers(http::Method::PUT, &format!("/{bucket}?lifecycle"), Bytes::from(xml), headers),
+            )
+            .await;
+            assert_eq!(put_lc.status(), 200, "{}", String::from_utf8_lossy(put_lc.body()));
+            assert_eq!(
+                super::lifecycle_expiration::put(&initial, &bucket, "key", &[0; 131_072])
+                    .await
+                    .status(),
+                200
+            );
+            drop(initial);
+
+            let (backend, running) = transitioning_service(&root, SIGNED_AT_SECONDS + 30);
+            assert_eq!(
+                backend.transition_lifecycle_once().await.expect("first sweep"),
+                1,
+                "order {first} -> {second}"
+            );
+            let read = head(&running, &bucket, "key").await;
+            assert_eq!(
+                header(&read, "x-amz-storage-class").and_then(|value| value.to_str().ok()),
+                Some(expected),
+                "order {first} -> {second}"
+            );
+            assert_eq!(
+                backend.transition_lifecycle_once().await.expect("repeat sweep"),
+                0,
+                "repeat sweep for order {first} -> {second}"
+            );
+            let read_again = head(&running, &bucket, "key").await;
+            assert_eq!(
+                header(&read_again, "x-amz-storage-class").and_then(|value| value.to_str().ok()),
+                Some(expected),
+                "repeat sweep class for order {first} -> {second}"
+            );
+        }
+    }
 }

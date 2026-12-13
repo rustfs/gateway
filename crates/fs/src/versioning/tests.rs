@@ -622,3 +622,27 @@ async fn n_complete_multipart_stages_receipt_and_blocks_put_until_tombstone_remo
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn n_a_stale_transition_cannot_move_an_archived_version_back_to_ia() {
+    let (root, backend) = backend_with_bucket("stale-transition");
+    let tag = etag(b"body").expect("tag");
+    let object = backend
+        .publish_version("racing", "object", Some("v1"), Some(b"body"), Some(&tag), &ObjectAttributes::default())
+        .await
+        .expect("object");
+    // Transitions update the class in place. Both sweeps observed the same sequence.
+    for (class, expected) in [
+        ("GLACIER", true),
+        ("STANDARD_IA", false),
+        ("DEEP_ARCHIVE", true),
+        ("GLACIER", false),
+    ] {
+        let changed = backend
+            .transition_current_if_unchanged("racing", "object", object.sequence, &StorageClass::custom(class.to_owned()))
+            .await
+            .expect("a valid transition attempt");
+        assert_eq!(changed, expected, "{class}");
+    }
+    std::fs::remove_dir_all(root).expect("test cleanup");
+}

@@ -266,7 +266,7 @@ impl FsBackend {
         if record.sequence != observed_sequence || !matches!(record.kind, RecordKind::Object) {
             return Ok(false);
         }
-        if record.storage_class.as_str() == storage_class.as_str() {
+        if !super::transitions::allows_transition(&record.storage_class, storage_class) {
             return Ok(false);
         }
         let mut updated = record.clone();
