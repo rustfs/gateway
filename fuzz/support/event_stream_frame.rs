@@ -178,8 +178,9 @@ fn event_frame(kind: EventKind, payload: &[u8]) -> Result<Frame, EventStreamErro
         EventKind::Cont => ("Cont", None),
         EventKind::End => ("End", None),
     };
-    let mut headers = vec![pair(":message-type", "event"), pair(":event-type", name)];
+    let mut headers = vec![pair(":event-type", name)];
     headers.extend(content_type.map(|value| pair(":content-type", value)));
+    headers.push(pair(":message-type", "event"));
     Ok((headers, payload.to_vec()))
 }
 

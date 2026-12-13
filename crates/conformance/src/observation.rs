@@ -558,7 +558,14 @@ mod tests {
         let types: Vec<&str> = events.iter().map(|event| event.event_type.as_str()).collect();
         assert_eq!(types, ["Records", "Stats", "End"]);
         assert_eq!(events[0].payload, b"a,b\n");
-        assert_eq!(events[0].headers[0], (":message-type".to_owned(), "event".to_owned()));
+        assert_eq!(
+            events[0].headers,
+            [
+                (":event-type".to_owned(), "Records".to_owned()),
+                (":content-type".to_owned(), "application/octet-stream".to_owned()),
+                (":message-type".to_owned(), "event".to_owned()),
+            ]
+        );
     }
 
     /// Negative — a frame whose message CRC no longer covers its bytes is not an observation.
