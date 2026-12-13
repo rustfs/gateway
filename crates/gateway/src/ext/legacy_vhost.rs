@@ -135,7 +135,7 @@ fn reading_from_express_prefix(prefix_lower: &str) -> Option<Reading<'static>> {
             zone_id: zone_id.to_owned(),
             region: region.to_owned(),
         }),
-        ExpressPrefix::MalformedExpress => Some(Reading::Path),
+        ExpressPrefix::MalformedExpress => Some(Reading::Unusable),
     }
 }
 

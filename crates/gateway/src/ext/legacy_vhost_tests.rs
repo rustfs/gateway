@@ -389,9 +389,10 @@ fn mixed_case_express_hosts_match_while_preserving_raw_for_signing() {
     }
 }
 
-/// Negative — malformed or zone-mismatched `--xa-s3` Express hostnames (including `<= 63`-char
-/// hosts that would otherwise look like valid dotted CNAME buckets) resolve as `Reading::Path`
-/// both when `self.domains` is empty and when `self.domains` is non-empty.
+/// Negative — malformed or zone-mismatched Express hostnames (including `<= 63`-char hosts that
+/// would otherwise look like valid dotted CNAME buckets or fall through to path-style serving)
+/// fail closed with `HostRefusal::UnusableHost` (`400 InvalidRequest`) both when `self.domains`
+/// is empty (for built-in AWS Express suffixes) and when `self.domains` is non-empty.
 #[test]
 fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
     let none = LegacyRustfsVirtualHosts::new([] as [&str; 0]).expect("an empty list");
@@ -400,42 +401,50 @@ fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
     // Every sample is <= 63 chars so the legacy dotted-CNAME fallback would accept it as a bucket
     // if `MalformedExpress` fell through. Covers malformed/mismatched `--xa-s3`, wrong-AZ `--x-s3`,
     // plain non-directory labels, reserved prefixes, and invalid underscore labels.
-    let malformed_hosts = [
+    let builtin_malformed_hosts = [
         "bad--xa-s3.s3express-use1-az1.us-east-1.amazonaws.com",
         "BAD--XA-S3.S3EXPRESS-USE1-AZ1.US-EAST-1.AMAZONAWS.COM",
         "ap--usw2-az2--xa-s3.s3express-use1-az1.us-east-1.amazonaws.com",
-        "bad--xa-s3.s3express-use1-az1.us-east-1.example.com",
-        "BAD--XA-S3.S3EXPRESS-USE1-AZ1.US-EAST-1.EXAMPLE.COM",
         "b--usw2-az2--x-s3.s3express-use1-az1.us-east-1.amazonaws.com",
         "bad--x-s3.s3express-use1-az1.us-east-1.amazonaws.com",
         "plain.s3express-use1-az1.us-east-1.amazonaws.com",
+    ];
+    let configured_malformed_hosts = [
+        "bad--xa-s3.s3express-use1-az1.us-east-1.example.com",
+        "BAD--XA-S3.S3EXPRESS-USE1-AZ1.US-EAST-1.EXAMPLE.COM",
         "sthree-b.s3express-use1-az1.us-east-1.example.com",
         "bad_bkt.s3express-use1-az1.us-east-1.example.com",
     ];
 
-    for resolver in [&none, &configured] {
-        for host in malformed_hosts {
-            assert!(host.len() <= 63, "fixture must exercise <= 63 char CNAME fallback: {host}");
-            let req = http::Request::builder()
-                .method(Method::GET)
-                .uri("/bucket/key")
-                .header("host", host)
-                .body(())
-                .expect("valid request");
-            let effective = rustfs_gateway_http::effective_host(&req).expect("acceptable host");
-            let query = HostQuery {
-                host: &effective,
-                path: "/bucket/key",
-                method: &Method::GET,
-            };
-            let resolved = resolver.resolve(&query);
-            assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::Standard, "{host}");
-            assert_eq!(resolved.express_endpoint, None, "{host}");
-            assert_eq!(resolved.addressing, Addressing::Path, "{host}");
-            assert_eq!(resolved.bucket(), None, "{host}");
-            assert_eq!(resolver.refusal(&query), None, "{host}");
-            assert_eq!(resolver.signing_bucket(&query, &resolved), None, "{host}");
-            assert_eq!(resolver.bucket_for_host_header(host), Ok(None), "{host}");
-        }
+    let assert_refused = |resolver: &LegacyRustfsVirtualHosts, host: &str| {
+        assert!(host.len() <= 63, "fixture must exercise <= 63 char CNAME fallback: {host}");
+        let req = http::Request::builder()
+            .method(Method::GET)
+            .uri("/bucket/key")
+            .header("host", host)
+            .body(())
+            .expect("valid request");
+        let effective = rustfs_gateway_http::effective_host(&req).expect("acceptable host");
+        let query = HostQuery {
+            host: &effective,
+            path: "/bucket/key",
+            method: &Method::GET,
+        };
+        let resolved = resolver.resolve(&query);
+        assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::Standard, "{host}");
+        assert_eq!(resolved.express_endpoint, None, "{host}");
+        assert_eq!(resolved.addressing, Addressing::Path, "{host}");
+        assert_eq!(resolved.bucket(), None, "{host}");
+        assert_eq!(resolver.refusal(&query), Some(HostRefusal::UnusableHost), "{host}");
+        assert_eq!(resolver.signing_bucket(&query, &resolved), None, "{host}");
+        assert_eq!(resolver.bucket_for_host_header(host), Err(HostRefusal::UnusableHost), "{host}");
+    };
+
+    for host in builtin_malformed_hosts {
+        assert_refused(&none, host);
+        assert_refused(&configured, host);
+    }
+    for host in configured_malformed_hosts {
+        assert_refused(&configured, host);
     }
 }

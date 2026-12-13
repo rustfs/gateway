@@ -659,6 +659,26 @@ async fn mixed_case_express_host_verifies_sigv4_and_routes_under_legacy_vhost() 
     let (status, body) = exchange(&service, zonal_req).await;
     assert_eq!(status, StatusCode::OK, "mixed-case zonal host: {body}");
 
+    // Negative: wrong-AZ Express zonal host fails closed with 400 InvalidRequest on both `HEAD /`
+    // and path-style `GET /other-bucket/key`, never falling through to path-style serving.
+    let wrong_az_host = "mybucket--use1-az4--x-s3.s3express-use1-az5.us-east-1.amazonaws.com";
+    for (method, path) in [(Method::HEAD, "/"), (Method::GET, "/other-bucket/key")] {
+        let bad_req = sign_header_host(
+            method.clone(),
+            wrong_az_host,
+            path,
+            "",
+            &[],
+            SigningCredentials::new(LONG_TERM_KEY, SECRET).expect("creds"),
+            SigService::S3Express,
+        );
+        let (status, body) = exchange(&service, bad_req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "wrong-AZ {method} {path}: {body}");
+        if method != Method::HEAD {
+            assert!(body.contains("<Code>InvalidRequest</Code>"), "{body}");
+        }
+    }
+
     let events = backend.events.lock().expect("lock").clone();
     assert_eq!(
         events,
