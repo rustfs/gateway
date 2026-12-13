@@ -56,7 +56,7 @@ http-body-util = "0.1"                              # `Limited` and `collect`; t
 httparse = "1.10"
 # default-features off: the facade only implements `hyper::service::Service`. It listens on
 # nothing and speaks no protocol version itself, so http1/http2/client/server belong to P7-02.
-hyper = { version = "1.13", default-features = false }
+hyper = { version = "1.12", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
 jsonschema = { version = "0.64.0", default-features = false }
