@@ -37,8 +37,20 @@ use rustfs_gateway::{
 use rustfs_gateway_core::route::{RouteRequestParts, RouteTable, SHADOWING, generated_entries};
 use rustfs_gateway_http::HeaderView;
 
-/// Base domains configured on both virtual-host resolvers.
+/// Base domains configured on `LegacyRustfsVirtualHosts` (which also recognizes built-in AWS S3
+/// Express suffixes automatically).
 pub const DOMAINS: [&str; 2] = ["example.com", "storage.internal"];
+
+/// Base domains configured on `VirtualHostStyle`, aligned with `LegacyRustfsVirtualHosts` plus its
+/// built-in AWS S3 Express suffixes so both resolvers share the exact same Express domain surface.
+const VHOST_DOMAINS: [&str; 6] = [
+    "example.com",
+    "storage.internal",
+    "amazonaws.com",
+    "amazonaws.com.cn",
+    "c2s.ic.gov",
+    "sc2s.sgov.gov",
+];
 
 const METHODS: [Method; 5] = [Method::GET, Method::PUT, Method::HEAD, Method::DELETE, Method::POST];
 const QUERIES: [&str; 6] = [
@@ -50,7 +62,7 @@ const QUERIES: [&str; 6] = [
     "uploads",
 ];
 
-static VHOST: LazyLock<VirtualHostStyle> = LazyLock::new(|| VirtualHostStyle::new(DOMAINS).expect("valid domains"));
+static VHOST: LazyLock<VirtualHostStyle> = LazyLock::new(|| VirtualHostStyle::new(VHOST_DOMAINS).expect("valid domains"));
 static LEGACY: LazyLock<LegacyRustfsVirtualHosts> =
     LazyLock::new(|| LegacyRustfsVirtualHosts::new(DOMAINS).expect("valid domains"));
 static ROUTES: LazyLock<RouteTable> = LazyLock::new(|| {
@@ -229,7 +241,12 @@ pub fn check(input: &[u8]) -> HostCheckOutcome {
             assert_eq!(resolved.host_class, HostClass::S3Express);
             assert!(matches!(resolved.addressing, Addressing::VirtualHosted { .. }));
             assert_ne!(zone_id, "control", "control must never resolve as ZonalData");
-            assert!(resolved.bucket().is_some(), "zonal data host must carry a bucket");
+            let bucket = resolved.bucket().expect("zonal data host must carry a bucket");
+            assert_eq!(
+                parse_directory_bucket_az(bucket.as_str()),
+                Some(zone_id.as_str()),
+                "zonal data bucket AZ must match endpoint zone"
+            );
         }
         Some(ExpressEndpointKind::AccessPoint { alias, zone_id }) => {
             assert_eq!(resolved.host_class, HostClass::S3Express);

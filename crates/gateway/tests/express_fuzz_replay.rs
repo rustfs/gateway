@@ -127,9 +127,26 @@ fn express_host_seeds_and_mutations_hold() {
     assert_eq!(legacy.host_class, Some(HostClass::Standard));
     assert_eq!(legacy.express_endpoint, None);
 
+    // FUZZ-P0-3 regressions: wrong-AZ `--x-s3`, underscore/plain labels, mixed-case AWS suffixes,
+    // and root-dot+port Express hosts must agree between VirtualHostStyle and LegacyRustfsVirtualHosts.
+    let wrong_az = express_host::check(&encode_lp(&[b"alpha--use1-az9--x-s3", b"usw2-az1", b"us-west-2", b"k"], &[1, 0, 0]));
+    assert_eq!(wrong_az.host_class, Some(HostClass::Standard));
+    assert_eq!(wrong_az.express_endpoint, None);
+
+    let bad_underscore = express_host::check(&encode_lp(&[b"bad_bkt", b"usw2-az1", b"us-west-2", b"k"], &[1, 0, 0]));
+    assert_eq!(bad_underscore.host_class, Some(HostClass::Standard));
+    assert_eq!(bad_underscore.express_endpoint, None);
+
+    let aws_mixed = express_host::check(&encode_lp(
+        &[b"S3EXPRESS-CONTROL.US-EAST-1.AMAZONAWS.COM.:9000", b"", b"", b""],
+        &[7, 0, 0],
+    ));
+    assert_eq!(aws_mixed.host_class, Some(HostClass::S3Express));
+    assert_eq!(aws_mixed.express_endpoint, Some(ExpressEndpointKind::RegionalControl));
+
     let mut rng = Rng(0xE100_0001);
     let mut buf = [0u8; 192];
-    for _ in 0..500 {
+    for _ in 0..2000 {
         rng.fill(&mut buf);
         let len = usize::from(buf[0]) % buf.len();
         let _ = express_host::check(&buf[..len]);

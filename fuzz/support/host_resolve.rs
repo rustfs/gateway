@@ -62,7 +62,7 @@ use std::sync::LazyLock;
 use http::{HeaderValue, Method, Request, Uri, header::HOST};
 use rustfs_gateway::{
     Addressing, BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, HostQuery, HostResolver, Limits, MetaView, PathStyleOnly,
-    ResolvedHost, TargetKind, VirtualHostStyle, WireRequest, parse_directory_access_point_az,
+    ResolvedHost, TargetKind, VirtualHostStyle, WireRequest, parse_directory_access_point_az, parse_directory_bucket_az,
 };
 
 /// The base domains every input is resolved under.
@@ -280,7 +280,9 @@ fn expected_served(prefix: &[&str], path_target: TargetKind, vhost_target: Targe
             }
             return ResolvedHost::standard(path_target);
         }
-        if let Ok(bucket) = BucketName::new(*label) {
+        if parse_directory_bucket_az(label) == Some(zone_id)
+            && let Ok(bucket) = BucketName::new(*label)
+        {
             return ResolvedHost::s3_express_zonal(vhost_target, bucket, Some(Box::from(*region)), zone_id.to_owned());
         }
         return ResolvedHost::standard(path_target);

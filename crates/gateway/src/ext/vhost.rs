@@ -75,7 +75,9 @@
 //!   presigned URL on a non-default port would be refused, s3s#438).
 
 use rustfs_gateway_core::TargetKind;
-use rustfs_gateway_types::{BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, parse_directory_access_point_az};
+use rustfs_gateway_types::{
+    BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, parse_directory_access_point_az, parse_directory_bucket_az,
+};
 
 use crate::ext::host::{HostQuery, HostResolver, ResolvedHost, is_ipv4_literal, target_of_path, vhost_hint};
 
@@ -338,16 +340,18 @@ pub(crate) enum ExpressPrefix<'a> {
         zone_id: &'a str,
         region: &'a str,
     },
-    /// A host carrying `s3express-<zone-id>.<region>` with a malformed or zone-mismatched
-    /// `--xa-s3` access point label that must not fall back to `ZonalData` or a dotted bucket.
-    MalformedAccessPoint,
+    /// A host carrying `s3express-<zone-id>.<region>` with a malformed, non-directory, or
+    /// zone-mismatched bucket/access-point label that must not fall back to `ZonalData` or a
+    /// dotted bucket.
+    MalformedExpress,
 }
 
 /// Parses an explicit S3 Express One Zone host prefix in front of a configured base domain.
 ///
 /// Never classifies a plain single-label `<bucket>` host as S3 Express solely from a `--x-s3`
 /// suffix; an explicit `s3express-control.<region>` or `s3express-<zone-id>.<region>` label is
-/// always required.
+/// always required, and zonal data / access-point labels must carry a matching `--<zone-id>--x-s3`
+/// or `--<zone-id>--xa-s3` suffix.
 pub(crate) fn parse_express_prefix(prefix: &str) -> Option<ExpressPrefix<'_>> {
     if prefix.is_empty() {
         return None;
@@ -372,14 +376,16 @@ pub(crate) fn parse_express_prefix(prefix: &str) -> Option<ExpressPrefix<'_>> {
                         region,
                     })
                 } else {
-                    Some(ExpressPrefix::MalformedAccessPoint)
+                    Some(ExpressPrefix::MalformedExpress)
                 }
-            } else {
+            } else if parse_directory_bucket_az(first) == Some(zone_id) {
                 Some(ExpressPrefix::ZonalData {
                     bucket: first,
                     zone_id,
                     region,
                 })
+            } else {
+                Some(ExpressPrefix::MalformedExpress)
             }
         }
         _ => None,
@@ -408,7 +414,7 @@ fn resolve_express_prefix(prefix: &str, path: &str) -> Option<ResolvedHost> {
                 zone_id.to_owned(),
             ))
         }
-        ExpressPrefix::MalformedAccessPoint => None,
+        ExpressPrefix::MalformedExpress => None,
     }
 }
 

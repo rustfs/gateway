@@ -67,7 +67,9 @@ static SPEC: OperationSpec = OperationSpec::standard("GetBucketPolicy")
     .build();
 
 /// Header signatures only, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin("GetBucketPolicy", SigService::S3).allow_s3_express_signing_service();
+static FLOOR: OperationFloor = OperationFloor::builtin("GetBucketPolicy", SigService::S3)
+    .allow_s3_express_signing_service()
+    .refuse_s3_express_session_auth();
 
 impl Operation for GetBucketPolicy {
     const NAME: &'static str = "GetBucketPolicy";

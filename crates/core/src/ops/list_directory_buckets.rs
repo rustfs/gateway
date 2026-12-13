@@ -35,7 +35,8 @@ static SPEC: OperationSpec = OperationSpec::standard("ListDirectoryBuckets")
     .auth(AuthRequirement::new("s3express:ListAllMyDirectoryBuckets", ResourceShape::Service))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("ListDirectoryBuckets", SigService::S3Express);
+static FLOOR: OperationFloor =
+    OperationFloor::builtin("ListDirectoryBuckets", SigService::S3Express).refuse_s3_express_session_auth();
 
 impl Operation for ListDirectoryBuckets {
     const NAME: &'static str = "ListDirectoryBuckets";

@@ -159,11 +159,7 @@ impl<'a> Presented<'a> {
 
         if location == SigLocation::FormField {
             let token = match self {
-                Self::Form(policy) => policy
-                    .session_token()
-                    .and_then(|token| core::str::from_utf8(token.expose()).ok())
-                    .map(|text| Cow::Owned(text.to_owned())),
-                Self::UnroutedForm(_) => sealed
+                Self::Form(_) | Self::UnroutedForm(_) => sealed
                     .view()
                     .form_value(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN_HEADER)
                     .map(Cow::Borrowed),

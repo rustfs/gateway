@@ -206,6 +206,9 @@ pub fn check(input: &[u8]) -> AuthCheckOutcome {
     if op_name == "CreateSession" && (express_token_count > 0 || use_presigned) {
         assert!(admission.is_err(), "CreateSession must reject s3session tokens and presigned requests");
     }
+    if op_name == "ListDirectoryBuckets" && express_token_count > 0 {
+        assert!(admission.is_err(), "ListDirectoryBuckets must reject s3session tokens");
+    }
 
     let Ok(Admission::Sealed(sealed)) = admission else {
         return AuthCheckOutcome {
