@@ -672,13 +672,7 @@ impl S3Service {
             Some(fields) => head_view.with_form_fields(fields),
             None => head_view,
         };
-        let signed_head = crate::builder::view_policy::header_signatures::SignedHead {
-            method: wire.method(),
-            headers: &headers,
-            query: wire.query().as_str(),
-            now,
-            window: self.inner.floor.skew_window(),
-        };
+        let signed_head = self.signed_head(config.config(), claimed, &wire, &headers, now);
         let body_owed = wire.framing().has_body();
         if let Some(response) = self
             .pre_lookup_auth_refusal(

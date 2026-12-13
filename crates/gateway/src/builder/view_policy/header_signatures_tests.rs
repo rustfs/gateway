@@ -79,6 +79,7 @@ fn remove(pairs: &mut Vec<(&'static str, String)>, name: &str) {
 fn refusal_of(head: &Head, mode: HeaderRefusals) -> Refusal {
     let (headers, query, method) = head;
     let head = SignedHead {
+        implicit_payload_services: &[],
         method,
         headers,
         query,
@@ -102,6 +103,7 @@ fn legacy(head: &Head) -> Refusal {
 fn legacy_for_service(head: &Head, expected: rustfs_gateway_sig::SigService) -> Refusal {
     let (headers, query, method) = head;
     let head = SignedHead {
+        implicit_payload_services: &[],
         method,
         headers,
         query,

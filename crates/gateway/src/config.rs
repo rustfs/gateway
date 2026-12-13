@@ -305,6 +305,8 @@ impl std::error::Error for HandlerDeadlineConfigError {}
 /// Replaceable request settings; no `Default` leaves the memory ceiling explicit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceConfig {
+    implicit_payload_prefixes: &'static [&'static str],
+    implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     max_buffered_body_bytes: u64,
     verbose_signature_errors: bool,
     handler_deadlines: HandlerDeadlineConfig,
@@ -318,6 +320,8 @@ impl ServiceConfig {
     pub const fn new(max_buffered_body_bytes: u64) -> Self {
         Self {
             max_buffered_body_bytes,
+            implicit_payload_prefixes: &[],
+            implicit_payload_services: &[],
             verbose_signature_errors: false,
             handler_deadlines: HandlerDeadlineConfig {
                 standard: DEFAULT_STANDARD_HANDLER_DEADLINE,
@@ -327,6 +331,30 @@ impl ServiceConfig {
             },
             request_body_deadlines: RequestBodyDeadlineConfig::S3,
             upload_object_ceiling: None,
+        }
+    }
+
+    /// Verifies header SigV4 signatures over the received body when a dialect claims a path
+    /// under one of these prefixes and the client omits the payload hash header. The body is
+    /// read within the configured deadlines and buffer limit after credential lookup.
+    /// Prefixes match a complete path segment. Only the named signing services qualify, and
+    /// credential scope checks still apply. No claimed paths opt in by default.
+    #[must_use]
+    pub const fn with_implicit_sigv4_payload_under(
+        mut self,
+        prefixes: &'static [&'static str],
+        services: &'static [rustfs_gateway_sig::SigService],
+    ) -> Self {
+        self.implicit_payload_prefixes = prefixes;
+        self.implicit_payload_services = services;
+        self
+    }
+
+    pub(crate) fn implicit_payload_services(&self, claimed: bool, raw_path: &str) -> &'static [rustfs_gateway_sig::SigService] {
+        if claimed && crate::ext::under_any(self.implicit_payload_prefixes, raw_path) {
+            self.implicit_payload_services
+        } else {
+            &[]
         }
     }
 

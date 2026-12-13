@@ -89,6 +89,7 @@ mod vhost;
 pub use self::authenticator::{
     Authentication, AuthenticationOutcome, Authenticator, ChunkSink, ChunkVerification, SigV4Authenticator, Unavailable,
 };
+pub(crate) use self::authenticator_switches::under_any;
 #[cfg(feature = "dangerous-allow-all-authorizer")]
 pub use self::authorizer::{AllowAllAuthorizer, DangerAck};
 pub use self::authorizer::{

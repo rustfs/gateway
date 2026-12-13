@@ -99,6 +99,8 @@ pub(crate) enum HeaderRefusals {
 
 /// The request head the refusals are read from.
 pub(crate) struct SignedHead<'a> {
+    /// Signing services opted into hashing the received body on this claimed path.
+    pub(crate) implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     /// The request method.
     pub(crate) method: &'a Method,
     /// The headers as the caller sent them.
@@ -204,6 +206,14 @@ fn sigv4_refusal(
     match unique_value(head.headers, &X_AMZ_CONTENT_SHA256_NAME) {
         Some(declared) if is_malformed_payload(declared) => {
             refused(ErrorCode::SIGNATURE_DOES_NOT_MATCH, "invalid header: x-amz-content-sha256")
+        }
+        None if !head.headers.contains_key("x-amz-content-sha256")
+            && head
+                .implicit_payload_services
+                .iter()
+                .any(|service| service.as_str() == credential.scope.service) =>
+        {
+            None
         }
         None if !matches!(
             (credential.scope.service, expected_service),

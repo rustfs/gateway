@@ -48,6 +48,7 @@ impl<'a> Authentication<'a> {
         operation: &str,
         config: &crate::ServiceConfig,
     ) -> Self {
+        self.implicit_payload_services = config.implicit_payload_services(self.claimed, self.raw_path());
         self.sts_body = reader.map(|reader| StsBodyReading {
             reader,
             ceilings: BodyCeilings::of(operation, config.max_buffered_body_bytes()),
@@ -114,7 +115,12 @@ impl SigV4Authenticator {
         let tables = request.sealed().expected_service() == rustfs_gateway_sig::SigService::S3Tables;
         let legacy_sts =
             self.scope_policy.legacy_services && presented.scope().service() == Some(rustfs_gateway_sig::SigService::Sts);
-        if (!vectors && !tables && !legacy_sts)
+        let claimed_payload = presented
+            .scope()
+            .service()
+            .is_some_and(|service| request.implicit_payload_services.contains(&service));
+        let bounded_payload = vectors || tables || claimed_payload;
+        if (!bounded_payload && !legacy_sts)
             || request.sealed().marker().location() != SigLocation::Header
             || request.sealed().view().headers().contains_key("x-amz-content-sha256")
         {
@@ -135,7 +141,7 @@ impl SigV4Authenticator {
         let reading = request.sts_body.as_ref().ok_or(AuthError::SignatureDoesNotMatch)?;
         let digest = reading
             .reader
-            .digest(reading.timeouts, (vectors || tables).then_some(reading.ceilings))
+            .digest(reading.timeouts, bounded_payload.then_some(reading.ceilings))
             .await
             .map_err(VerificationFailure::Body)?;
         let _ = reading.digested.set(digest);

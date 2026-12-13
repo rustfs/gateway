@@ -94,6 +94,25 @@ pub(super) struct AuthStageOutput {
 }
 
 impl S3Service {
+    /// Builds the pre-lookup [`SignedHead`] view for legacy header-signature and presigned checks.
+    pub(super) fn signed_head<'a>(
+        &self,
+        config: &ConfigSnapshot,
+        claimed: bool,
+        wire: &'a WireRequest<()>,
+        headers: &'a HeaderMap,
+        now: RequestNow,
+    ) -> SignedHead<'a> {
+        SignedHead {
+            implicit_payload_services: config.implicit_payload_services(claimed, wire.raw_path().as_str()),
+            method: wire.method(),
+            headers,
+            query: wire.query().as_str(),
+            now,
+            window: self.inner.floor.skew_window(),
+        }
+    }
+
     /// Holds the configured security failure floor from `started` before returning an
     /// authentication refusal (row `T6` of `rustfs_gateway_sig::timing::SIDE_CHANNELS`).
     pub(super) async fn hold_auth_failure_floor(&self, started: MonotonicNow) {
