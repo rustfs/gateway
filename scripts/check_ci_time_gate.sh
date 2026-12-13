@@ -214,6 +214,8 @@ end
 hosted_ci_jobs = %w[
   static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3
   external-payload-tests persistence-goldens signing-suite test
+  repository msrv target-consolidation-self-test quirk-ledger-self-test
+  quirk-ledger-self-test-2 quirk-ledger-self-test-3 dto-compiler-self-test error-status-self-test
 ]
 jobs.each do |job_id, job|
   expected_runner = hosted_ci_jobs.include?(job_id) ? "ubuntu-latest" : "sm-standard-4"

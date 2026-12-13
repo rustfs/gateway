@@ -11,7 +11,7 @@ permissions:
 jobs:
   repository:
     name: Repository checks
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -40,7 +40,7 @@ jobs:
 
   msrv:
     name: MSRV
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -256,7 +256,7 @@ jobs:
 
   target-consolidation-self-test:
     name: Target consolidation self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -280,7 +280,7 @@ jobs:
   # enforced 60s or 90s, so an overrun would have been killed at 124 with no diagnosis at all.
   quirk-ledger-self-test:
     name: Quirk ledger self-test 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -292,7 +292,7 @@ jobs:
 
   quirk-ledger-self-test-2:
     name: Quirk ledger self-test 2
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -304,7 +304,7 @@ jobs:
 
   quirk-ledger-self-test-3:
     name: Quirk ledger self-test 3
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -316,7 +316,7 @@ jobs:
 
   dto-compiler-self-test:
     name: DTO compiler self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -432,7 +432,7 @@ jobs:
 
   error-status-self-test:
     name: Error status self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6

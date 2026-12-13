@@ -7418,7 +7418,7 @@ text = path.read_text()
 start = text.index("  msrv:")
 end = text.index("\n  bootstrap:", start)
 block = text[start:end]
-anchor = "    runs-on: sm-standard-4\n"
+anchor = "    runs-on: ubuntu-latest\n"
 if block.count(anchor) != 1:
     raise SystemExit("MSRV job runner is missing or ambiguous")
 block = block.replace(anchor, anchor + "    if: false\n", 1)
@@ -7453,7 +7453,7 @@ text = path.read_text()
 start = text.index("  msrv:")
 end = text.index("\n  bootstrap:", start)
 block = text[start:end]
-anchor = "    runs-on: sm-standard-4\n"
+anchor = "    runs-on: ubuntu-latest\n"
 if block.count(anchor) != 1:
     raise SystemExit("MSRV job runner is missing or ambiguous")
 block = block.replace(anchor, anchor + '    "if": false\n', 1)
@@ -19824,10 +19824,10 @@ expect_fail check_ci_time_gate.sh \
 mut_ci_time_msrv_timeout_removed() {
     replace_ci_text '  msrv:
     name: MSRV
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9' '  msrv:
     name: MSRV
-    runs-on: sm-standard-4'
+    runs-on: ubuntu-latest'
 }
 expect_fail check_ci_time_gate.sh \
     'the MSRV job becoming unbounded' mut_ci_time_msrv_timeout_removed
@@ -20102,6 +20102,32 @@ expect_fail check_no_github_hosted_runners.sh \
     'an allowlisted PR job selecting a different hosted label' mut_hosted_ci_wrong_image \
     'job docs runs on "ubuntu-24.04"'
 
+mut_hosted_maintenance_unlisted_job() {
+    replace_ci_text '    name: Cold bootstrap
+    runs-on: sm-standard-4' '    name: Cold bootstrap
+    runs-on: ubuntu-latest'
+}
+expect_fail check_no_github_hosted_runners.sh \
+    'cold bootstrap using the hosted maintenance pool' mut_hosted_maintenance_unlisted_job \
+    'job bootstrap runs on "ubuntu-latest"'
+
+mut_hosted_maintenance_wrong_workflow() {
+    replace_ci_text '  repository:
+    name: Repository checks' '  review:
+    name: Repository checks'
+}
+expect_fail check_no_github_hosted_runners.sh \
+    'a hosted review job outside known-diffs-review' mut_hosted_maintenance_wrong_workflow \
+    'maintenance.yml job review runs on "ubuntu-latest"'
+
+mut_hosted_review_self_hosted() {
+    sed 's/runs-on: ubuntu-latest/runs-on: sm-standard-2/' .github/workflows/known-diffs-review.yml > review.tmp
+    mv review.tmp .github/workflows/known-diffs-review.yml
+}
+expect_fail check_no_github_hosted_runners.sh \
+    'review returning to the self-hosted queue' mut_hosted_review_self_hosted \
+    'job review runs on "sm-standard-2"'
+
 mut_hosted_runner_macos() {
     python3 - <<'PY'
 from pathlib import Path
@@ -20135,7 +20161,7 @@ mut_hosted_runner_list_smuggles_ubuntu() {
 from pathlib import Path
 path = Path(".github/workflows/model-drift.yml")
 text = path.read_text()
-old = "    runs-on: sm-standard-2\n"
+old = "    runs-on: ubuntu-latest\n"
 if text.count(old) != 1:
     raise SystemExit("model-drift runner is missing or ambiguous")
 path.write_text(text.replace(old, "    runs-on: [sm-standard-2, ubuntu-latest]\n", 1))
@@ -20608,10 +20634,10 @@ expect_fail check_ci_test_split.sh \
 mut_ci_target_budget_widened() {
     replace_ci_text '  target-consolidation-self-test:
     name: Target consolidation self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3' '  target-consolidation-self-test:
     name: Target consolidation self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 4'
 }
 expect_fail check_ci_test_split.sh \
@@ -20666,10 +20692,10 @@ expect_fail check_ci_test_split.sh \
 mut_ci_quirk_ledger_budget_widened() {
     replace_ci_text '  quirk-ledger-self-test:
     name: Quirk ledger self-test 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3' '  quirk-ledger-self-test:
     name: Quirk ledger self-test 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 4'
 }
 expect_fail check_ci_test_split.sh \
@@ -20956,10 +20982,10 @@ expect_fail check_ci_test_split.sh \
 mut_ci_error_status_job_widens_budget() {
     replace_ci_text '  error-status-self-test:
     name: Error status self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 3' '  error-status-self-test:
     name: Error status self-test
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9'
 }
 expect_fail check_ci_test_split.sh \
