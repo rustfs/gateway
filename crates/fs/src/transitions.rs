@@ -22,7 +22,7 @@
 use rustfs_gateway::dto::{LifecycleRule, Status, StorageClass, Transition};
 use rustfs_gateway::{ErrorCode, HandlerError};
 
-use super::lifecycle::{LifecycleRecord, rule_selects};
+use super::lifecycle::{LifecycleRecord, days_deadline, rule_selects};
 use super::versioning::CurrentObjectRecord;
 use super::{FsBackend, storage_error};
 
@@ -54,9 +54,7 @@ impl FsBackend {
                 continue;
             };
             for object in self.current_object_records(&bucket).await? {
-                if let Some(storage_class) = selected_class(&lifecycle, &object, now, self.lifecycle_day_seconds)?
-                    && storage_class.as_str() != object.storage_class.as_str()
-                {
+                if let Some(storage_class) = selected_class(&lifecycle, &object, now, self.lifecycle_day_seconds)? {
                     selected.push(SelectedTransition {
                         bucket: bucket.clone(),
                         key: object.key,
@@ -91,7 +89,7 @@ fn selected_class(
     now: i64,
     day_seconds: i64,
 ) -> Result<Option<StorageClass>, HandlerError> {
-    let mut selected = None;
+    let mut selected: Option<StorageClass> = None;
     for rule in &lifecycle.configuration.rules {
         if rule.status.as_str() != Status::ENABLED.as_str() || !rule_selects(rule, object) {
             continue;
@@ -105,7 +103,12 @@ fn selected_class(
                 .as_ref()
                 .and_then(|value| transition_storage_class(value.as_str()))
                 .ok_or_else(storage_error)?;
-            if transition_size_allows(lifecycle, rule, object.size, &class) {
+            if allows_transition(&object.storage_class, &class)
+                && transition_size_allows(lifecycle, rule, object.size, &class)
+                && selected
+                    .as_ref()
+                    .is_none_or(|prior| archive_priority(&class) >= archive_priority(prior))
+            {
                 selected = Some(class);
             }
         }
@@ -113,14 +116,37 @@ fn selected_class(
     Ok(selected)
 }
 
+/// Archive transitions take precedence over an overlapping IA rule, regardless of XML order.
+/// https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-conflicts.html
+fn archive_priority(class: &StorageClass) -> u8 {
+    match class.as_str() {
+        "DEEP_ARCHIVE" => 2,
+        "GLACIER" => 1,
+        _ => 0,
+    }
+}
+
+/// Check the destination against the current storage class again under the version lock:
+/// another sweep can change the class without changing the sequence. The reference
+/// backend tracks Intelligent-Tiering as one class, without individual access tiers.
+/// https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html
+pub(super) fn allows_transition(from: &StorageClass, to: &StorageClass) -> bool {
+    match from.as_str() {
+        "DEEP_ARCHIVE" => false,
+        "GLACIER" => to.as_str() == "DEEP_ARCHIVE",
+        "ONEZONE_IA" | "GLACIER_IR" => matches!(to.as_str(), "GLACIER" | "DEEP_ARCHIVE"),
+        "INTELLIGENT_TIERING" => matches!(to.as_str(), "ONEZONE_IA" | "GLACIER_IR" | "GLACIER" | "DEEP_ARCHIVE"),
+        current => current != to.as_str(),
+    }
+}
+
 fn is_due(action: &Transition, modified: i64, now: i64, day_seconds: i64) -> bool {
     let date_due = action.date.as_ref().is_some_and(|date| now >= date.secs());
-    let days_due = action.days.is_some_and(|days| {
-        i64::from(days)
-            .checked_mul(day_seconds)
-            .and_then(|age| modified.checked_add(age))
-            .is_some_and(|due| now >= due)
-    });
+    let days_due = match action.days {
+        Some(0) => now >= modified,
+        Some(days) => days_deadline(modified, days, day_seconds).is_some_and(|due| now >= due),
+        None => false,
+    };
     date_due || days_due
 }
 
@@ -185,4 +211,42 @@ fn transition_storage_class(value: &str) -> Option<StorageClass> {
         "STANDARD_IA" | "ONEZONE_IA" | "INTELLIGENT_TIERING" | "GLACIER" | "DEEP_ARCHIVE" | "GLACIER_IR"
     )
     .then(|| StorageClass::custom(value.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colder_tiers_cannot_return_to_ia_or_switch_between_sibling_tiers() {
+        let allowed = |from: &str, to: &str| {
+            allows_transition(&StorageClass::custom(from.to_owned()), &StorageClass::custom(to.to_owned()))
+        };
+        for class in ["ONEZONE_IA", "GLACIER_IR", "INTELLIGENT_TIERING"] {
+            assert!(!allowed(class, "STANDARD_IA"), "{class}");
+            assert!(allowed(class, "GLACIER"), "{class}");
+        }
+        assert!(!allowed("ONEZONE_IA", "GLACIER_IR"));
+        assert!(!allowed("GLACIER_IR", "ONEZONE_IA"));
+        assert!(!allowed("GLACIER_IR", "INTELLIGENT_TIERING"));
+        assert!(allowed("STANDARD_IA", "INTELLIGENT_TIERING"));
+    }
+
+    #[test]
+    fn transition_deadlines_preserve_immediate_and_debug_days() {
+        let due = |days, modified, now, day_seconds| {
+            let action = Transition {
+                date: None,
+                days: Some(days),
+                storage_class: None,
+            };
+            is_due(&action, modified, now, day_seconds)
+        };
+        assert!(!due(-1, 123, 123, 86_400));
+        assert!(due(0, 123, 123, 86_400));
+        assert!(!due(1, 123, 129, 7));
+        assert!(due(1, 123, 130, 7));
+        assert!(due(1, 86_400, 172_800, 86_400));
+        assert!(!due(1, i64::MAX - 86_400, i64::MAX, 86_400));
+    }
 }

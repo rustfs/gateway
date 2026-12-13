@@ -220,12 +220,10 @@ fn rule_expires(rule: &LifecycleRule, object: &CurrentObjectRecord, now: i64, li
         return false;
     };
     let date_elapsed = expiration.date.as_ref().is_some_and(|date| now >= date.secs());
-    let days_elapsed = expiration.days.is_some_and(|days| {
-        let Some(required_age) = i64::from(days).checked_mul(lifecycle_day_seconds) else {
-            return false;
-        };
-        now.checked_sub(object.modified).is_some_and(|age| age >= required_age)
-    });
+    let days_elapsed = expiration
+        .days
+        .and_then(|days| days_deadline(object.modified, days, lifecycle_day_seconds))
+        .is_some_and(|due| now >= due);
     date_elapsed || days_elapsed
 }
 
@@ -305,7 +303,12 @@ impl FsBackend {
             };
             let due = match (expiration.date.as_ref(), expiration.days) {
                 (Some(date), _) => date.secs(),
-                (None, Some(days)) => answered_expiry(object.modified, days),
+                (None, Some(days)) => {
+                    let Some(due) = days_deadline(object.modified, days, ANSWERED_DAY_SECONDS) else {
+                        continue;
+                    };
+                    due
+                }
                 // A rule that expires only delete markers names neither.
                 (None, None) => continue,
             };
@@ -328,13 +331,22 @@ impl FsBackend {
     }
 }
 
-/// `days` real days after `modified`, rounded up to the next UTC midnight.
-fn answered_expiry(modified: i64, days: i32) -> i64 {
-    let due = modified.saturating_add(i64::from(days).saturating_mul(ANSWERED_DAY_SECONDS));
-    match due.rem_euclid(ANSWERED_DAY_SECONDS) {
-        0 => due,
-        remainder => due.saturating_add(ANSWERED_DAY_SECONDS - remainder),
+/// Positive day counts start at creation (or the successor's creation for old versions).
+/// Round real days up to UTC midnight, keeping an exact midnight unchanged.
+/// Evidence: https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html
+/// Debug days keep the existing short elapsed-time contract used by the reference SUT.
+pub(super) fn days_deadline(start: i64, days: i32, day_seconds: i64) -> Option<i64> {
+    if days <= 0 {
+        return None;
     }
+    let due = start.checked_add(i64::from(days).checked_mul(day_seconds)?)?;
+    if day_seconds == ANSWERED_DAY_SECONDS {
+        let remainder = due.rem_euclid(day_seconds);
+        if remainder != 0 {
+            return due.checked_add(day_seconds - remainder);
+        }
+    }
+    Some(due)
 }
 
 fn tag_matches(tags: &[(String, String)], required: &Tag) -> bool {

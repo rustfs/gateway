@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustfs_gateway::dto::{LifecycleRule, Status};
 
 use super::{FsBackend, HandlerError, RecordKind, VersionRecord, storage_error};
-use crate::lifecycle::rule_selects_parts;
+use crate::lifecycle::{days_deadline, rule_selects_parts};
 use crate::tagging::read_persisted_tags;
 
 impl FsBackend {
@@ -130,7 +130,7 @@ impl FsBackend {
                     }
                     expiration
                         .noncurrent_days
-                        .and_then(|days| noncurrent_due(successor.modified, days, self.lifecycle_day_seconds))
+                        .and_then(|days| days_deadline(successor.modified, days, self.lifecycle_day_seconds))
                         .is_some_and(|due| now >= due)
                 });
                 if due {
@@ -140,21 +140,4 @@ impl FsBackend {
         }
         Ok(eligible)
     }
-}
-
-/// Standard S3 uses the successor's creation time, rounded up to UTC midnight after real days.
-/// Evidence: https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html
-/// Debug days keep the existing short elapsed-time contract used by the reference SUT.
-fn noncurrent_due(successor: i64, days: i32, day_seconds: i64) -> Option<i64> {
-    if days <= 0 {
-        return None;
-    }
-    let due = successor.checked_add(i64::from(days).checked_mul(day_seconds)?)?;
-    if day_seconds == 86400 {
-        let remainder = due.rem_euclid(day_seconds);
-        if remainder != 0 {
-            return due.checked_add(day_seconds - remainder);
-        }
-    }
-    Some(due)
 }
