@@ -120,6 +120,7 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
         Binding::Payload => match &field.ty {
             Type::Union(_) if super::super::dto::registry::select_event_stream_field(ir).is_some() => {
                 let _ = writeln!(out, "        if let Some(events) = {source} {{");
+                out.push_str("            response.set_header(\"content-type\", crate::ops::shared::event_stream::EVENT_STREAM_CONTENT_TYPE);\n");
                 out.push_str("            response.body = ResponseBody::Stream(crate::ops::shared::event_stream::select::encode_stream(events)?);\n        }\n");
             }
             Type::Blob { streaming: true } => {

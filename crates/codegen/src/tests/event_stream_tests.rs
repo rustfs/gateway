@@ -37,9 +37,9 @@ fn select_output_keeps_its_live_payload_without_a_document_writer() {
             codec.contains("ResponseBody::Stream("),
             codec.contains("fn write_select_object_content_event_stream("),
             codec.contains("fn write_records_event("),
-            codec.contains("set_header(\"content-type\""),
+            codec.contains("set_header(\"content-type\", crate::ops::shared::event_stream::EVENT_STREAM_CONTENT_TYPE)"),
         ],
-        [true, true, true, false, false, false],
+        [true, true, true, false, false, true],
         "Select must own one lazy payload; its event shapes are not a settled XML document"
     );
 }
