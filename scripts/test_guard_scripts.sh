@@ -75,16 +75,10 @@ fi
 # -----------------------------------------------------------------------------
 # Wall-clock budget
 #
-# CI runs each guard shard under `timeout 300s` and hands it the same number in
-# GATEWAY_GUARD_BUDGET_SECONDS (.github/workflows/ci.yml, pinned by
-# scripts/check_ci_test_split.sh, which also fails if the two ever disagree, and now
-# fails for every mode rather than only the sharded ones: the DTO-compiler and
-# error-status jobs escaped that check for months and ran with no declared budget at
-# all, defending 480s while CI enforced 90s and 60s). The
-# 300s and the jobs' `timeout-minutes: 6` sit inside the ten-minute whole-gate
-# budget in AGENTS.md: a guard runner plus the one-minute Test aggregate is the
-# longest path at seven minutes, and the runner keeps the rest for checkout and
-# toolchain setup. The default below is for running the suite by hand.
+# Maintenance wraps each shard in ci_budget.sh and passes the same budget
+# through GATEWAY_GUARD_BUDGET_SECONDS. scripts/check_ci_test_split.sh pins
+# both values, including unsharded modes. Guard shards are independent of the
+# PR's Test aggregate. The default below is for running the suite by hand.
 #
 # The first time the suite outgrew its slice, the only symptom was
 # `Process completed with exit code 124` after every printed case had said `ok`.
@@ -19801,10 +19795,10 @@ expect_fail check_ci_time_gate.sh \
 mut_ci_time_static_timeout_removed() {
     replace_ci_text '  static:
     name: Static checks
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9' '  static:
     name: Static checks
-    runs-on: sm-standard-4'
+    runs-on: ubuntu-latest'
 }
 expect_fail check_ci_time_gate.sh \
     'the required Static checks job becoming unbounded' mut_ci_time_static_timeout_removed
@@ -20010,14 +20004,25 @@ mut_ci_time_dependency_cycle() {
     replace_ci_text '  docs:
     name: Documentation' '  docs:
     name: Documentation
-    needs: feedback-loop'
-    replace_ci_text '  feedback-loop:
-    name: Operation feedback loop' '  feedback-loop:
-    name: Operation feedback loop
+    needs: workspace-tests'
+    replace_ci_text '  workspace-tests:
+    name: Workspace tests 1' '  workspace-tests:
+    name: Workspace tests 1
     needs: docs'
 }
 expect_fail check_ci_time_gate.sh \
-    'a cycle making the CI dependency budget undefined' mut_ci_time_dependency_cycle
+    'a cycle making the CI dependency budget undefined' mut_ci_time_dependency_cycle \
+    'CI dependency graph contains a cycle'
+
+mut_ci_time_dependency_crosses_workflows() {
+    replace_ci_text '  feedback-loop:
+    name: Operation feedback loop' '  feedback-loop:
+    name: Operation feedback loop
+    needs: test'
+}
+expect_fail check_ci_time_gate.sh \
+    'a maintenance job depending on the PR workflow' mut_ci_time_dependency_crosses_workflows \
+    'feedback-loop depends on missing job test'
 
 mut_ci_time_required_shell_override() {
     replace_ci_text '      - run: cargo clippy --workspace --all-targets -- -D warnings' \
@@ -20028,18 +20033,13 @@ expect_fail check_ci_time_gate.sh \
     'the required Clippy command overriding fail-fast shell behavior' mut_ci_time_required_shell_override
 
 mut_ci_time_required_runner_replaced() {
-    python3 - <<'PYEOF'
-import pathlib
-
-path = pathlib.Path(".github/workflows/ci.yml")
-text = path.read_text()
-start = text.index("  clippy:")
-position = text.index("    runs-on: sm-standard-4", start)
-path.write_text(text[:position] + text[position:].replace("    runs-on: sm-standard-4", "    runs-on: ubuntu-latest", 1))
-PYEOF
+    replace_ci_text '    name: Clippy
+    runs-on: ubuntu-latest' '    name: Clippy
+    runs-on: sm-standard-4'
 }
 expect_fail check_ci_time_gate.sh \
-    'the required Clippy job moving back onto a GitHub-hosted runner' mut_ci_time_required_runner_replaced
+    'the required Clippy job moving off its designated hosted runner' mut_ci_time_required_runner_replaced \
+    'clippy must run on ubuntu-latest'
 
 mut_ci_time_static_host_tools_skipped() {
     replace_ci_text '      - name: Install host tools
@@ -20051,23 +20051,24 @@ mut_ci_time_static_host_tools_skipped() {
 expect_fail check_ci_time_gate.sh \
     'the Static checks job pretending host tools are installed' mut_ci_time_static_host_tools_skipped
 
-mut_ci_time_test_runner_hosted() {
+mut_ci_time_test_runner_self_hosted() {
     replace_ci_text '    if: always()
-    runs-on: sm-standard-2' '    if: always()
-    runs-on: ubuntu-latest'
+    runs-on: ubuntu-latest' '    if: always()
+    runs-on: sm-standard-2'
 }
 expect_fail check_ci_time_gate.sh \
-    'the Test aggregate moving onto a GitHub-hosted runner' mut_ci_time_test_runner_hosted
+    'the Test aggregate returning to the self-hosted queue' mut_ci_time_test_runner_self_hosted \
+    'test must run on ubuntu-latest'
 
 mut_ci_time_docs_runner_undersized() {
     replace_ci_text '  docs:
     name: Documentation
-    runs-on: sm-standard-4' '  docs:
+    runs-on: ubuntu-latest' '  docs:
     name: Documentation
     runs-on: sm-standard-2'
 }
 expect_fail check_ci_time_gate.sh \
-    'the documentation job leaving the 4-vCPU pool its budget was measured on' mut_ci_time_docs_runner_undersized
+    'the documentation job leaving its designated hosted runner' mut_ci_time_docs_runner_undersized
 
 mut_hosted_runner_ubuntu_latest() {
     python3 - <<'PY'
@@ -20082,6 +20083,24 @@ PY
 }
 expect_fail check_no_github_hosted_runners.sh \
     'the client matrix moving back to a GitHub-hosted runner' mut_hosted_runner_ubuntu_latest
+
+mut_hosted_ci_unlisted_job() {
+    replace_ci_text '    name: Production transport parity
+    runs-on: sm-standard-4' '    name: Production transport parity
+    runs-on: ubuntu-latest'
+}
+expect_fail check_no_github_hosted_runners.sh \
+    'a PR job outside the hosted allowlist moving to ubuntu-latest' mut_hosted_ci_unlisted_job \
+    'job transport-parity runs on "ubuntu-latest"'
+
+mut_hosted_ci_wrong_image() {
+    replace_ci_text '    name: Documentation
+    runs-on: ubuntu-latest' '    name: Documentation
+    runs-on: ubuntu-24.04'
+}
+expect_fail check_no_github_hosted_runners.sh \
+    'an allowlisted PR job selecting a different hosted label' mut_hosted_ci_wrong_image \
+    'job docs runs on "ubuntu-24.04"'
 
 mut_hosted_runner_macos() {
     python3 - <<'PY'
@@ -20218,15 +20237,15 @@ expect_fail check_ci_test_split.sh \
     'the external payload job being conditionally skipped' mut_ci_external_payload_job_skipped
 
 mut_ci_external_payload_budget_extended() {
-    replace_ci_text $'    name: External payload tests\n    runs-on: sm-standard-4\n    timeout-minutes: 9' \
-        $'    name: External payload tests\n    runs-on: sm-standard-4\n    timeout-minutes: 20'
+    replace_ci_text $'    name: External payload tests\n    runs-on: ubuntu-latest\n    timeout-minutes: 9' \
+        $'    name: External payload tests\n    runs-on: ubuntu-latest\n    timeout-minutes: 20'
 }
 expect_fail check_ci_test_split.sh \
     'the external payload job exceeding the PR time budget' mut_ci_external_payload_budget_extended
 
 mut_ci_external_payload_checkout_skipped() {
-    replace_ci_text $'    name: External payload tests\n    runs-on: sm-standard-4\n    timeout-minutes: 9\n    steps:\n      - uses: actions/checkout' \
-        $'    name: External payload tests\n    runs-on: sm-standard-4\n    timeout-minutes: 9\n    steps:\n      - if: false\n        uses: actions/checkout'
+    replace_ci_text $'    name: External payload tests\n    runs-on: ubuntu-latest\n    timeout-minutes: 9\n    steps:\n      - uses: actions/checkout' \
+        $'    name: External payload tests\n    runs-on: ubuntu-latest\n    timeout-minutes: 9\n    steps:\n      - if: false\n        uses: actions/checkout'
 }
 expect_fail check_ci_test_split.sh \
     'the external payload checkout being conditionally skipped' mut_ci_external_payload_checkout_skipped
@@ -20420,10 +20439,10 @@ expect_fail check_ci_test_split.sh \
 mut_ci_persistence_job_budget_widened() {
     replace_ci_text '  persistence-goldens:
     name: Persistence goldens
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 4' '  persistence-goldens:
     name: Persistence goldens
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 5'
 }
 expect_fail check_ci_test_split.sh \
@@ -20457,10 +20476,10 @@ expect_fail check_ci_test_split.sh \
 mut_ci_workspace_budget_widened() {
     replace_ci_text '  workspace-tests:
     name: Workspace tests 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9' '  workspace-tests:
     name: Workspace tests 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 10'
 }
 expect_fail check_ci_test_split.sh \
@@ -20781,6 +20800,14 @@ mut_ci_build_guard_fifth_failure_swallowed() {
 expect_fail check_ci_test_split.sh \
     'the fifth build-backed worker swallowing a failure or timeout' \
     mut_ci_build_guard_fifth_failure_swallowed
+
+mut_ci_build_guard_budgets_disagree() {
+    replace_ci_text 'scripts/ci_budget.sh 380 "build-backed guards 1/5" env GATEWAY_GUARD_BUDGET_SECONDS=380' \
+        'scripts/ci_budget.sh 380 "build-backed guards 1/5" env GATEWAY_GUARD_BUDGET_SECONDS=500'
+}
+expect_fail check_ci_test_split.sh \
+    'a build-backed worker reaching the wrapper timeout before its own diagnosis' \
+    mut_ci_build_guard_budgets_disagree
 
 mut_ci_build_guard_macro_control_dropped() {
     python3 - <<'PYEOF'
@@ -21126,16 +21153,19 @@ mut_ci_aggregate_budget_widened() {
     name: Test
     needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 1' '  test:
     name: Test
     needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 2'
 }
 expect_fail check_ci_test_split.sh \
     'the aggregate check widening the total job budget past ten minutes' mut_ci_aggregate_budget_widened
+expect_fail check_ci_time_gate.sh \
+    'a hosted Test aggregate pushing the longest CI dependency path to eleven minutes' \
+    mut_ci_aggregate_budget_widened 'CI path ending at test permits 11 minutes (maximum 10)'
 
 mut_ci_workspace_result_ignored() {
     replace_ci_text 'WORKSPACE_RESULT: ${{ needs.workspace-tests.result }}' 'WORKSPACE_RESULT: success'

@@ -76,20 +76,20 @@ workspaces.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
                 "#{workspace_ids[index]} changed its parallel nine-minute contract")
   require_equal(job.values_at("name", "runs-on", "timeout-minutes"),
-                ["Workspace tests #{index + 1}", "sm-standard-4", 9],
+                ["Workspace tests #{index + 1}", "ubuntu-latest", 9],
                 "#{workspace_ids[index]} identity or budget changed")
 end
 guard_groups.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
                 "#{guard_group_ids[index]} changed its parallel six-minute contract")
 end
-require_equal(signing_suite.keys, worker_keys, "signing-suite changed its parallel six-minute contract")
+require_equal(signing_suite.keys, worker_keys, "signing-suite changed its parallel nine-minute contract")
 require_equal(signing_suite.values_at("name", "runs-on", "timeout-minutes"),
-              ["Official signing suite", "sm-standard-4", 6], "signing-suite identity or budget changed")
+              ["Official signing suite", "ubuntu-latest", 9], "signing-suite identity or budget changed")
 require_equal(persistence_goldens.keys, worker_keys,
               "persistence-goldens changed its parallel four-minute contract")
 require_equal(persistence_goldens.values_at("name", "runs-on", "timeout-minutes"),
-              ["Persistence goldens", "sm-standard-4", 4],
+              ["Persistence goldens", "ubuntu-latest", 4],
               "persistence-goldens identity or budget changed")
 # Each maintenance runner owns one sixth of the case ordinals.
 guard_groups.each_with_index do |job, index|
@@ -117,9 +117,9 @@ require_equal(dto_compiler.values_at("name", "runs-on", "timeout-minutes"),
               "dto-compiler-self-test identity or budget changed")
 build_guards.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
-                "#{build_guard_ids[index]} changed its parallel seven-minute contract")
+                "#{build_guard_ids[index]} changed its parallel eight-minute contract")
   require_equal(job.values_at("name", "runs-on", "timeout-minutes"),
-                ["Build guard self-test #{index + 1}", "sm-standard-4", 7],
+                ["Build guard self-test #{index + 1}", "sm-standard-4", 8],
                 "#{build_guard_ids[index]} identity or budget changed")
 end
 require_equal(error_status.keys, worker_keys,
@@ -131,7 +131,7 @@ require_equal(error_status.values_at("name", "runs-on", "timeout-minutes"),
 require_equal(external_payload.keys, worker_keys,
               "external-payload-tests changed its parallel nine-minute contract")
 require_equal(external_payload.values_at("name", "runs-on", "timeout-minutes"),
-              ["External payload tests", "sm-standard-4", 9],
+              ["External payload tests", "ubuntu-latest", 9],
               "external-payload-tests identity or budget changed")
 rust_toolchain_reader = {
   "name" => "Read the Gateway Rust toolchain",
@@ -396,7 +396,7 @@ end
 aggregate_keys = ["name", "needs", "if", "runs-on", "timeout-minutes", "steps"]
 require_equal(aggregate.keys, aggregate_keys, "the Test job changed its dependency, failure, or budget contract")
 require_equal(aggregate.values_at("name", "needs", "if", "runs-on", "timeout-minutes"),
-              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "sm-standard-2", 1],
+              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "ubuntu-latest", 1],
               "the Test job no longer aggregates all required workers within the budget")
 steps = aggregate.fetch("steps")
 require_equal(steps.length, 1, "the Test job must have exactly one result-checking step")

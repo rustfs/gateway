@@ -143,8 +143,8 @@ Aim for PR feedback within ten minutes. Command budgets report slow steps withou
 interrupting tests. Keep job timeouts to stop hung runners. Investigate recurring
 overruns on main and preserve test coverage when rebalancing jobs.
 
-**No wall-clock measurement may block CI on the shared org runners.** Every label this repository
-runs on is a shared pod whose timing noise is tens of percent. Benches and evidence suites print
+**No wall-clock measurement may block CI on the shared org runners.** Their timing noise is tens
+of percent. Benches and evidence suites print
 elapsed time and throughput as records; what they assert is counts — heap blocks, syscall bytes,
 resident growth, the calculator a checksum selected — or a ratio against a control measured in
 lock-step on the same host. Release-mode evidence and benches run in `perf-evidence.yml` and

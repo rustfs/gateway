@@ -42,7 +42,7 @@ env:
 jobs:
   static:
     name: Static checks
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       # Baseline ratchets resolve origin/main and the pull-request merge base,
@@ -175,7 +175,7 @@ jobs:
 
   clippy:
     name: Clippy
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -192,7 +192,7 @@ jobs:
 
   docs:
     name: Documentation
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -211,7 +211,7 @@ jobs:
   # Doctests need the test profile, so build them in parallel with rustdoc.
   examples:
     name: README and API examples
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -238,7 +238,7 @@ jobs:
   # The facade fixture consumes the cargo check output on the second runner.
   workspace-tests:
     name: Workspace tests 1
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -257,7 +257,7 @@ jobs:
 
   workspace-tests-2:
     name: Workspace tests 2
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -277,7 +277,7 @@ jobs:
 
   workspace-tests-3:
     name: Workspace tests 3
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -298,7 +298,7 @@ jobs:
 
   external-payload-tests:
     name: External payload tests
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -318,7 +318,8 @@ jobs:
 
   # Transport parity runs the whole corpus twice (once per production driver) and compares.
   # Each shard runs half the corpus. Socket-only cases must pass even when
-  # both drivers return the same incorrect answer.
+  # both drivers return the same incorrect answer. Keep these shards on the
+  # measured pool: the build and real-socket runs share an eight-minute command budget.
   transport-parity:
     name: Production transport parity
     runs-on: sm-standard-4
@@ -361,7 +362,7 @@ jobs:
   # corpus-report derives this byte total from the concrete accepted and rejected sample inputs.
   persistence-goldens:
     name: Persistence goldens
-    runs-on: sm-standard-4
+    runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -392,8 +393,8 @@ jobs:
 
   signing-suite:
     name: Official signing suite
-    runs-on: sm-standard-4
-    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - name: Read the Gateway Rust toolchain
@@ -413,6 +414,7 @@ jobs:
 
   gateway-tsan:
     name: Gateway ThreadSanitizer
+    # Keep the rebuilt std and sanitizer runtime on the measured Linux pool.
     runs-on: sm-standard-4
     timeout-minutes: 9
     steps:
@@ -433,7 +435,7 @@ jobs:
     name: Test
     needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - name: Require test jobs
