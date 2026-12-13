@@ -1243,6 +1243,50 @@ when_queries = ["legal-hold", "uploadId", "partNumber"]
 reason = "The matrix's valid legal-hold XML on a part-upload PUT reaches the default UploadPart handler, while the pinned oracle refuses its unimplemented PutObjectLegalHold handler. This exact complete outcome accompanies kd-decode-0118 under all three literal selectors (https://github.com/rustfs/gateway/issues/1686); malformed XML, invalid part numbers and other refusals remain unregistered."
 expires = "2027-03-31"
 
+[[diff]]
+id = "kd-decode-0120"
+kind = "decode"
+operation = "UploadPart"
+item = "route"
+gateway = "UploadPart"
+s3s = "PutObjectRetention"
+when_queries = ["retention", "uploadId", "partNumber"]
+reason = "The default table selects UploadPart for an object PUT carrying all three selectors, while the pinned s3s selects PutObjectRetention. The original nightly input and its 40-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1686). This records existing selector policies, not an AWS precedence claim; all three literal names and both operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0121"
+kind = "decode"
+operation = "UploadPart"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: PutObjectRetention is not implemented yet"
+when_queries = ["retention", "uploadId", "partNumber"]
+reason = "Valid retention XML on the matrix's part-upload PUT reaches UploadPart, while the pinned oracle refuses its unimplemented PutObjectRetention handler. This exact outcome accompanies kd-decode-0120 under the same literal selectors (https://github.com/rustfs/gateway/issues/1686); malformed XML, invalid part numbers and other refusals remain unregistered."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0122"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectLegalHold"
+when_queries = ["uploadId", "legal-hold"]
+reason = "The default table selects ListParts for an object GET carrying uploadId and legal-hold, while the pinned s3s selects GetObjectLegalHold. The 30-byte nightly artifact reproduces this exact pair (https://github.com/rustfs/gateway/issues/1686). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0123"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectLegalHold is not implemented yet"
+when_queries = ["uploadId", "legal-hold"]
+reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectLegalHold handler. This exact outcome accompanies kd-decode-0122 under both literal selectors (https://github.com/rustfs/gateway/issues/1686); other refusals remain unregistered."
+expires = "2027-03-31"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]
