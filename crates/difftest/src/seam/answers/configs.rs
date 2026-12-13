@@ -26,7 +26,7 @@ use super::super::samples::configs::{
     BUCKET_ACL, CORS, ENCRYPTION, LIFECYCLE, LIFECYCLE_MINIO, LOGGING, NOTIFICATION, REPLICATION, REPLICATION_MINIO, WEBSITE,
     WEBSITE_REDIRECT, config,
 };
-use super::{AnswerRow, BARE, XML, answer, legacy_document, named, same};
+use super::{AnswerRow, BARE, XML, answer, legacy_document, named, s3_xml, same};
 
 const POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\
     \"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::bucket/*\"}]}";
@@ -71,7 +71,13 @@ fn reads() -> Vec<AnswerRow> {
             || legacy::GetBucketEncryptionOutput {
                 server_side_encryption_configuration: Some(legacy_document(ENCRYPTION)),
             },
-            same(XML),
+            s3_xml(
+                &["sa-0001"],
+                &[
+                    "ServerSideEncryptionConfiguration/Rule",
+                    "ServerSideEncryptionConfiguration/Rule/ApplyServerSideEncryptionByDefault",
+                ],
+            ),
         ),
         answer(
             "get-bucket-lifecycle-every-aws-member",
@@ -159,7 +165,7 @@ fn reads() -> Vec<AnswerRow> {
             || legacy::GetBucketPolicyStatusOutput {
                 policy_status: Some(legacy::PolicyStatus { is_public: Some(true) }),
             },
-            same(XML),
+            s3_xml(&["sa-0002"], &[]),
         ),
         answer(
             "get-bucket-replication-every-aws-member",
@@ -245,7 +251,7 @@ fn reads() -> Vec<AnswerRow> {
                     }),
                 }),
             },
-            same(XML),
+            s3_xml(&["sa-0003"], &["ObjectLockConfiguration/Rule/DefaultRetention"]),
         ),
         answer(
             "get-object-lock-configuration-years",
@@ -262,7 +268,7 @@ fn reads() -> Vec<AnswerRow> {
                     }),
                 }),
             },
-            same(XML),
+            s3_xml(&["sa-0003"], &[]),
         ),
         answer(
             "get-public-access-block-every-member",
@@ -275,7 +281,7 @@ fn reads() -> Vec<AnswerRow> {
                     restrict_public_buckets: Some(false),
                 }),
             },
-            same(XML),
+            s3_xml(&["sa-0004"], &["PublicAccessBlockConfiguration"]),
         ),
     ]
 }

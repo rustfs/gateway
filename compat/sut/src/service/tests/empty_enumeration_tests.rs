@@ -109,5 +109,9 @@ async fn n_an_empty_encryption_algorithm_is_refused_as_legacy_rustfs_refuses_it_
     let read = exchange(&service, as_main(http::Method::GET, "/configured?encryption", Bytes::new())).await;
     let body = body_of(&read);
     assert_eq!(read.status(), 200, "{body}");
+    assert!(
+        body.contains(r#"<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#),
+        "{body}"
+    );
     assert!(body.contains("<SSEAlgorithm>AES256</SSEAlgorithm>"), "{body}");
 }

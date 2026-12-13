@@ -25,7 +25,7 @@ use crate::s3s::dto as legacy;
 
 use super::super::samples::configs::{BUCKET_ACL, config};
 use super::super::samples_document as document;
-use super::{AnswerRow, BARE, VERSION_ID, XML, answer, legacy_document, named, same};
+use super::{AnswerRow, BARE, VERSION_ID, XML, answer, legacy_document, named, s3_xml, same};
 
 /// An instant with milliseconds, as the legacy DTO holds one.
 fn at(secs: i64, millis: i64) -> legacy::Timestamp {
@@ -113,7 +113,7 @@ fn sub_resources() -> Vec<AnswerRow> {
                     status: Some(named("ON")),
                 }),
             },
-            same(XML),
+            s3_xml(&["sa-0005"], &[]),
         ),
         answer(
             "get-object-retention-every-member",
@@ -124,7 +124,7 @@ fn sub_resources() -> Vec<AnswerRow> {
                     retain_until_date: Some(at(1_893_456_000, 0)),
                 }),
             },
-            same(XML),
+            s3_xml(&["sa-0006"], &[]),
         ),
         answer(
             "get-object-tagging-every-member",
