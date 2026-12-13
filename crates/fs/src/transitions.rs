@@ -89,35 +89,47 @@ fn selected_class(
     now: i64,
     day_seconds: i64,
 ) -> Result<Option<StorageClass>, HandlerError> {
-    let mut selected: Option<StorageClass> = None;
+    let mut by_deadline = std::collections::BTreeMap::<i64, StorageClass>::new();
     for rule in &lifecycle.configuration.rules {
         if rule.status.as_str() != Status::ENABLED.as_str() || !rule_selects(rule, object) {
             continue;
         }
         for action in &rule.transitions {
-            if !is_due(action, object.modified, now, day_seconds) {
+            let Some(due) = transition_deadline(action, object.modified, day_seconds).filter(|due| *due <= now) else {
                 continue;
-            }
+            };
             let class = action
                 .storage_class
                 .as_ref()
                 .and_then(|value| transition_storage_class(value.as_str()))
                 .ok_or_else(storage_error)?;
-            if allows_transition(&object.storage_class, &class)
+            // Keep the current class in the tie. Otherwise the next sweep can apply
+            // yesterday's losing rule as soon as the winner is no longer a move.
+            if (class.as_str() == object.storage_class.as_str() || allows_transition(&object.storage_class, &class))
                 && transition_size_allows(lifecycle, rule, object.size, &class)
-                && selected
-                    .as_ref()
-                    .is_none_or(|prior| transition_priority(&class) > transition_priority(prior))
+                && by_deadline
+                    .get(&due)
+                    .is_none_or(|prior| conflict_priority(&class) > conflict_priority(prior))
             {
-                selected = Some(class);
+                by_deadline.insert(due, class);
             }
         }
     }
-    Ok(selected)
+    Ok(by_deadline
+        .into_values()
+        .filter(|class| allows_transition(&object.storage_class, class))
+        .max_by_key(transition_priority))
 }
 
-/// Deeper storage classes take precedence over overlapping shallower rules, regardless of XML order.
+/// For actions due together, Intelligent-Tiering wins except against Glacier Flexible
+/// Retrieval and Deep Archive. A later rule can still move the object to a colder tier.
 /// https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-conflicts.html
+fn conflict_priority(class: &StorageClass) -> (bool, u8) {
+    let preferred = matches!(class.as_str(), "INTELLIGENT_TIERING" | "GLACIER" | "DEEP_ARCHIVE");
+    (preferred, transition_priority(class))
+}
+
+/// Progress through storage classes across distinct deadlines.
 fn transition_priority(class: &StorageClass) -> u8 {
     match class.as_str() {
         "DEEP_ARCHIVE" => 6,
@@ -152,14 +164,13 @@ pub(super) fn allows_transition(from: &StorageClass, to: &StorageClass) -> bool 
     }
 }
 
-fn is_due(action: &Transition, modified: i64, now: i64, day_seconds: i64) -> bool {
-    let date_due = action.date.as_ref().is_some_and(|date| now >= date.secs());
-    let days_due = match action.days {
-        Some(0) => now >= modified,
-        Some(days) => days_deadline(modified, days, day_seconds).is_some_and(|due| now >= due),
-        None => false,
+fn transition_deadline(action: &Transition, modified: i64, day_seconds: i64) -> Option<i64> {
+    let days = match action.days {
+        Some(0) => Some(modified),
+        Some(days) => days_deadline(modified, days, day_seconds),
+        None => None,
     };
-    date_due || days_due
+    action.date.as_ref().map(|date| date.secs()).into_iter().chain(days).min()
 }
 
 fn transition_size_allows(lifecycle: &LifecycleRecord, rule: &LifecycleRule, size: i64, class: &StorageClass) -> bool {
@@ -300,7 +311,7 @@ mod tests {
                 days: Some(days),
                 storage_class: None,
             };
-            is_due(&action, modified, now, day_seconds)
+            transition_deadline(&action, modified, day_seconds).is_some_and(|deadline| now >= deadline)
         };
         assert!(!due(-1, 123, 123, 86_400));
         assert!(due(0, 123, 123, 86_400));
