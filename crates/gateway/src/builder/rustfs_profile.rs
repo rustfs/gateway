@@ -186,7 +186,10 @@ impl ResponseLayout {
 }
 
 impl ServiceBuilder {
-    fn write_rustfs_profile_responses(mut self) -> Self {
+    /// Selects the response layout of [`Self::rustfs_profile`] without its request policies.
+    /// Use [`Self::write_responses_as_rustfs`] for the legacy layout on every operation.
+    #[must_use]
+    pub fn write_rustfs_profile_responses(mut self) -> Self {
         self.view_policy.response_layout = ResponseLayout::RustFs;
         self
     }
