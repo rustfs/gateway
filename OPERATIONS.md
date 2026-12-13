@@ -1925,7 +1925,7 @@ Unconfigured subresource returns `ServerSideEncryptionConfigurationNotFoundError
 
 **Quirks**
 
-- `q-enc-0001` (not_configured_error on `GetBucketEncryption`) — A bucket that never had an encryption document answers 404 with the operation-specific code ServerSideEncryptionConfigurationNotFoundError, not a generic not-found and not an empty 200.
+- `q-enc-0001` (not_configured_error on `GetBucketEncryption`) — A bucket that never had an encryption document answers 400 with the operation-specific code ServerSideEncryptionConfigurationNotFoundError, not a generic not-found and not an empty 200.
 - `q-enc-0002` (flattened_list on `ServerSideEncryptionConfiguration.Rules`) — The rules repeat as sibling Rule elements directly under the ServerSideEncryptionConfiguration root; a Rules wrapper element would make every SDK read zero rules.
 
 Run `cargo xtask why <quirk-id>` for the evidence behind any of these.

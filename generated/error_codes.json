@@ -226,7 +226,7 @@
                                          },
              "ServerSideEncryptionConfigurationNotFoundError": {
                                                                  "constant": "SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND",
-                                                                 "status": 404,
+                                                                 "status": 400,
                                                                  "server_fault": false
                                                                },
              "ServiceUnavailable": { "constant": "SERVICE_UNAVAILABLE", "status": 503, "server_fault": true },
@@ -451,6 +451,7 @@
                           "ParseUnexpectedToken",
                           "RequestIsNotMultiPartContent",
                           "RequestTimeout",
+                          "ServerSideEncryptionConfigurationNotFoundError",
                           "TokenRefreshRequired",
                           "TooManyBuckets",
                           "TooManyParts",
@@ -492,8 +493,7 @@
                           "NoSuchWebsiteConfiguration",
                           "NotFound",
                           "ObjectLockConfigurationNotFoundError",
-                          "ReplicationConfigurationNotFoundError",
-                          "ServerSideEncryptionConfigurationNotFoundError"
+                          "ReplicationConfigurationNotFoundError"
                         ],
                  "405": ["MethodNotAllowed"],
                  "409": [

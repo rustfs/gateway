@@ -99,7 +99,8 @@ async fn n_an_empty_encryption_algorithm_is_refused_as_legacy_rustfs_refuses_it_
     let refused = put(&service, "/configured?encryption", ENCRYPTION_EMPTY, ENCRYPTION_EMPTY_MD5).await;
     refused_as_malformed(&refused, "no prior configuration");
     let absent = exchange(&service, as_main(http::Method::GET, "/configured?encryption", Bytes::new())).await;
-    assert_eq!(absent.status(), 404, "{}", body_of(&absent));
+    assert_eq!(absent.status(), 400, "{}", body_of(&absent));
+    assert!(body_of(&absent).contains("<Code>ServerSideEncryptionConfigurationNotFoundError</Code>"));
 
     let kept = put(&service, "/configured?encryption", ENCRYPTION_KEPT, ENCRYPTION_KEPT_MD5).await;
     assert_eq!(kept.status(), 200, "{}", body_of(&kept));

@@ -153,7 +153,7 @@ fn n_the_status_side_of_each_code_is_the_one_aws_answers() {
         ErrorCode::SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND
             .default_status()
             .as_u16(),
-        404
+        400
     );
     assert_eq!(ErrorCode::MALFORMED_XML.default_status().as_u16(), 400);
     assert_eq!(ErrorCode::INVALID_ARGUMENT.default_status().as_u16(), 400);

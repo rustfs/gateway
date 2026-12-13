@@ -24,7 +24,7 @@ use rustfs_gateway_types::ErrorCode;
 
 /// The encryption read declares its own unconfigured code, and its two siblings declare none.
 ///
-/// The declaration is what a backend outside this workspace reads to learn which 404 an
+/// The declaration is what a backend outside this workspace reads to learn which error an
 /// unconfigured bucket owes, and since gateway#242 the conformance fixture answers from that
 /// declaration rather than from a constant of its own. This test holds the near end of that chain:
 /// the field is what `OperationSpec::standard` lowered out of `model/overlays/ops/encryption.toml`,
@@ -41,7 +41,7 @@ fn the_encryption_read_declares_its_own_not_configured_code() {
         .clone()
         .expect("the bucket subresource read declares one");
     assert_eq!(code, ErrorCode::SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND);
-    assert_eq!(code.default_status(), StatusCode::NOT_FOUND);
+    assert_eq!(code.default_status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         code.as_str(),
         "ServerSideEncryptionConfigurationNotFoundError",

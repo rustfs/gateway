@@ -32,7 +32,7 @@
 //!
 //! # RustFS's answers, which are the ones given here (`bucket_usecase.rs` upstream)
 //!
-//! - A bucket without a configuration is `404 ServerSideEncryptionConfigurationNotFoundError`;
+//! - A bucket without a configuration is `400 ServerSideEncryptionConfigurationNotFoundError`;
 //!   deletion is `204` whether or not one was there; a later write replaces the stored document.
 //! - After the shared contract, RustFS refuses what its write path could not honour, each
 //!   `MalformedXML`: a document with no rule, a rule with no `ApplyServerSideEncryptionByDefault`,

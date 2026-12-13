@@ -1,7 +1,7 @@
 [case]
 id = "c-encryption-0013"
 schema_version = 1
-title = "Deleting the encryption of a bucket that never had any is 204, not the family's 404"
+title = "Deleting the encryption of a bucket that never had any is idempotent and returns 204"
 rationale = """
 The delete is idempotent on purpose: teardown scripts remove configuration without reading it first, and a 404 here would make already-gone indistinguishable from wrong-bucket, so operators would wrap every delete in a retry-and-ignore that also swallows the real failures. The 204 must carry no body — a success document on a bodiless status is a framing error some clients hang on."""
 polarity = "negative"

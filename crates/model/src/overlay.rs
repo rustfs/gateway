@@ -200,7 +200,7 @@ pub struct OpOverlay {
     pub body_literal: Option<bool>,
     /// Per member empty-value policy for the response root.
     pub empty_value: Vec<(String, EmptyValue)>,
-    /// The unconfigured-subresource 404 code.
+    /// The error code for an unconfigured subresource.
     pub not_configured: Option<String>,
     /// Whether an `Error` body may follow a flushed 200.
     pub allows_error_after_200: Option<bool>,

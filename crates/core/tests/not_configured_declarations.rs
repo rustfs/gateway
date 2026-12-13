@@ -16,7 +16,7 @@
 //!
 //! Responsible for: proving that every spelling `generated/routes.rs` carries in
 //! `RouteRow::not_configured` is a code `model/overlays/error-status.toml` declares, and that the
-//! status the authority gives it is a `404`.
+//! status agrees with the S3 error table.
 //! NOT responsible for: which operation owes which code — that is
 //! `configuration_error_declarations.rs` — or what a backend answers, which the lifecycle, CORS and
 //! encryption conformance cases observe.
@@ -24,23 +24,20 @@
 //!
 //! # Why this is not a restatement of the table
 //!
-//! Nothing here decides a status: `OperationSpec::standard` reads the code back out of the
-//! error-status authority through `ErrorCode::declared`, so a row changed in `error-status.toml`
-//! flows through on its own. What is asserted is the protocol claim the two tables have to agree
-//! on and neither states — that an unconfigured bucket subresource is a **not-found**. A lowered
-//! code that the authority gives some other status to is a rule two overlays disagree about, and
-//! it fails here rather than reaching a client as a `409` nobody chose.
+//! The route and the runtime share the same status table. Check it against the S3 contract
+//! independently. Missing encryption configuration has status 400. The other subresources
+//! with a declared missing-configuration error use 404.
 
 use http::StatusCode;
 use rustfs_gateway_core::route::ROUTES;
 use rustfs_gateway_types::ErrorCode;
 
-/// Every lowered unconfigured code is declared, and declared as a `404`.
+/// Every lowered unconfigured code has the status required by its operation.
 ///
 /// The loop would be satisfied by an empty table, which is exactly the regression a change to the
 /// routes emitter could produce, so the anchor below it asserts a concrete row as well.
 #[test]
-fn every_lowered_unconfigured_code_is_a_declared_404() {
+fn every_lowered_unconfigured_code_has_its_operation_status() {
     let mut seen = 0_usize;
     for row in ROUTES {
         let Some(spelling) = row.not_configured else {
@@ -49,13 +46,11 @@ fn every_lowered_unconfigured_code_is_a_declared_404() {
         seen += 1;
         let declared = ErrorCode::known(spelling)
             .unwrap_or_else(|| panic!("{}: `{spelling}` has no row in the error-status authority", row.operation));
-        assert_eq!(
-            declared.default_status(),
-            StatusCode::NOT_FOUND,
-            "{}: the authority gives `{spelling}` a {} — an unconfigured subresource is a not-found",
-            row.operation,
-            declared.default_status()
-        );
+        let expected = match row.operation {
+            "GetBucketEncryption" => StatusCode::BAD_REQUEST,
+            _ => StatusCode::NOT_FOUND,
+        };
+        assert_eq!(declared.default_status(), expected, "{}: {spelling}", row.operation);
     }
     assert!(
         seen >= 12,

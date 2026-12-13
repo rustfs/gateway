@@ -689,10 +689,10 @@ impl ErrorCode {
         status: StatusCode::NOT_FOUND,
     };
 
-    /// `ServerSideEncryptionConfigurationNotFoundError`, HTTP `404`.
+    /// `ServerSideEncryptionConfigurationNotFoundError`, HTTP `400`.
     pub const SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND: Self = Self {
         name: Cow::Borrowed("ServerSideEncryptionConfigurationNotFoundError"),
-        status: StatusCode::NOT_FOUND,
+        status: StatusCode::BAD_REQUEST,
     };
 
     /// `NotFound`, HTTP `404`.
@@ -938,7 +938,7 @@ pub(super) const CODE_TABLE: &[(&str, StatusCode)] = &[
     ("NoSuchWebsiteConfiguration", StatusCode::NOT_FOUND),
     ("ObjectLockConfigurationNotFoundError", StatusCode::NOT_FOUND),
     ("ReplicationConfigurationNotFoundError", StatusCode::NOT_FOUND),
-    ("ServerSideEncryptionConfigurationNotFoundError", StatusCode::NOT_FOUND),
+    ("ServerSideEncryptionConfigurationNotFoundError", StatusCode::BAD_REQUEST),
     ("NotFound", StatusCode::NOT_FOUND),
     ("MethodNotAllowed", StatusCode::METHOD_NOT_ALLOWED),
     ("BucketAlreadyExists", StatusCode::CONFLICT),
