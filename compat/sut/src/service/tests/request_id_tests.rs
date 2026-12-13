@@ -16,7 +16,7 @@
 //! (rustfs/backlog#1677, ruling R10).
 //!
 //! Responsible for: one server-owned UUID in `x-amz-request-id` and `x-request-id` on a refusal and
-//! on a success, no `x-amz-id-2`, the same request named in an error document's `<RequestId>` and no
+//! on a success, one `x-amz-id-2`, the same identifiers in an error document's `<RequestId>` and
 //! `<HostId>`, a fresh identifier per request, a caller's own identifier never echoed, and a host's
 //! identifier taken over.
 //! NOT responsible for: the side-by-side comparison with the legacy stack (`crates/goldens`'s
@@ -47,10 +47,8 @@ fn is_uuid_v4(text: &str) -> bool {
             .is_some_and(|group| matches!(group.as_bytes().first(), Some(b'8' | b'9' | b'a' | b'b')))
 }
 
-/// The identifier `response` names its request with, after holding it to legacy RustFS's contract:
-/// one UUID, the same in both headers, and no host identifier; an error document names the same
-/// request and no host (ruling R10).
-fn legacy_identifier(response: &WireResponse) -> String {
+/// Both request ID aliases must agree, and the extended ID must match the error document.
+fn profile_identifier(response: &WireResponse) -> String {
     let body = body_of(response);
     let id = response
         .header("x-amz-request-id")
@@ -58,44 +56,50 @@ fn legacy_identifier(response: &WireResponse) -> String {
     assert!(is_uuid_v4(id), "{id}");
     assert_eq!(response.header_values("x-amz-request-id").count(), 1);
     assert_eq!(response.header_values("x-request-id").collect::<Vec<_>>(), [id]);
-    assert_eq!(response.header("x-amz-id-2"), None, "{body}");
-    assert!(!body.contains("HostId"), "{body}");
+    let extended = response.header("x-amz-id-2").expect("extended request id");
+    assert_eq!(response.header_values("x-amz-id-2").count(), 1);
+    assert!(!extended.is_empty());
+    assert_ne!(id, extended);
     if body.contains("<Error>") {
         assert_eq!(body.matches("<RequestId>").count(), 1, "{body}");
-        assert!(body.contains(&format!("<RequestId>{id}</RequestId></Error>")), "{body}");
+        assert_eq!(body.matches("<HostId>").count(), 1, "{body}");
+        assert!(
+            body.contains(&format!("<RequestId>{id}</RequestId><HostId>{extended}</HostId></Error>")),
+            "{body}"
+        );
     } else {
         assert!(!body.contains("RequestId"), "{body}");
+        assert!(!body.contains("HostId"), "{body}");
     }
     id.to_owned()
 }
 
-/// Negative — a refusal names its request as legacy RustFS does: in the head only, twice, with
-/// RustFS's UUID, and the document names none.
+/// Negative — both missing and denied buckets return matching request IDs.
 #[tokio::test]
-async fn n_a_refusal_names_its_request_as_legacy_rustfs() {
+async fn n_a_refusal_names_its_request_in_the_profile() {
     let root = TestRoot::new();
     let (_backend, service) = assembled(&two_identity_options(&root, &[]));
     let missing = exchange(&service, as_main(http::Method::GET, "/no-such-bucket?list-type=2", Bytes::new())).await;
     assert_eq!(missing.status(), 404, "{}", body_of(&missing));
     assert!(body_of(&missing).contains("<Code>NoSuchBucket</Code>"), "{}", body_of(&missing));
-    legacy_identifier(&missing);
+    profile_identifier(&missing);
 
     let exists = exchange(&service, as_main(http::Method::PUT, "/owned", Bytes::new())).await;
     assert_eq!(exists.status(), 200, "{}", body_of(&exists));
     let denied = exchange(&service, as_alt(http::Method::GET, "/owned?list-type=2", Bytes::new())).await;
     assert_eq!(denied.status(), 403, "{}", body_of(&denied));
-    legacy_identifier(&denied);
+    profile_identifier(&denied);
 }
 
 /// Negative — a success is named the same way, and two requests are never named alike.
 #[tokio::test]
-async fn n_a_success_names_its_request_as_legacy_rustfs_and_no_two_alike() {
+async fn n_a_success_names_its_request_in_the_profile_and_no_two_alike() {
     let root = TestRoot::new();
     let (_backend, service) = assembled(&two_identity_options(&root, &[]));
     let first = exchange(&service, as_main(http::Method::GET, "/", Bytes::new())).await;
     let second = exchange(&service, as_main(http::Method::GET, "/", Bytes::new())).await;
     assert_eq!((first.status().as_u16(), second.status().as_u16()), (200, 200));
-    assert_ne!(legacy_identifier(&first), legacy_identifier(&second));
+    assert_ne!(profile_identifier(&first), profile_identifier(&second));
 }
 
 /// Negative — identifiers the caller sends under either name are never the answer's.
@@ -114,7 +118,7 @@ async fn n_a_callers_identifier_is_never_echoed() {
     );
     let response = exchange(&service, request).await;
     assert_eq!(response.status(), 200, "{}", body_of(&response));
-    assert_ne!(legacy_identifier(&response), chosen);
+    assert_ne!(profile_identifier(&response), chosen);
 }
 
 /// Positive — an identifier the host hands over is the one the answer names, as RustFS's own is
@@ -130,5 +134,5 @@ async fn a_hosts_identifier_is_the_answers() {
         .insert(HostRequestId::new(host).expect("RustFS's shape"));
     let response = exchange(&service, request).await;
     assert_eq!(response.status(), 404, "{}", body_of(&response));
-    assert_eq!(legacy_identifier(&response), host);
+    assert_eq!(profile_identifier(&response), host);
 }

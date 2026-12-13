@@ -26,6 +26,11 @@ use super::ServiceBuilder;
 use crate::trace::Identification;
 
 impl ServiceBuilder {
+    pub(super) fn identify_s3_requests_as_rustfs(mut self) -> Self {
+        self.view_policy.identification = Identification::Rustfs;
+        self
+    }
+
     /// Identifies every answer as legacy RustFS does, with the one addition ruling R10 of
     /// rustfs/backlog#1677 makes: an error document names the request its head names.
     ///
@@ -37,9 +42,8 @@ impl ServiceBuilder {
     /// assembly with no host in front of it, with [`crate::MintedTraces::with_uuid_request_ids`], so
     /// it has RustFS's shape.
     ///
-    /// Off by default: every other assembly answers as AWS does, with both identifiers in the head
-    /// and in an error document. The events the service emits carry the same request identifier
-    /// either way.
+    /// Call this after [`Self::rustfs_profile`] for the previous S3 response format. This does
+    /// not change the request identifier reported by service events.
     #[must_use]
     pub fn identify_requests_as_legacy_rustfs(mut self) -> Self {
         self.view_policy.identification = Identification::LegacyRustfs;
