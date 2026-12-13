@@ -22,6 +22,7 @@ kind = "s3s-issue"
 
 [[setup.buckets]]
 name = "conf-lock"
+versioning = "enabled"
 
 [[exchanges]]
 name = "put-governance-days"

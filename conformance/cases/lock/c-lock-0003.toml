@@ -17,6 +17,7 @@ kind = "aws-doc"
 
 [[setup.buckets]]
 name = "conf-lock"
+versioning = "enabled"
 
 [[exchanges]]
 name = "put-compliance-years"
