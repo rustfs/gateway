@@ -127,11 +127,21 @@ mod execution {
                 self.observed.lock().unwrap().push(event.request_id.as_str().to_owned());
             }
         }
-        fn builder(legacy: bool, traces: &Arc<Traces>) -> rustfs_gateway::ServiceBuilder {
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Default,
+            Rustfs,
+            Legacy,
+        }
+        fn builder(mode: Mode, traces: &Arc<Traces>) -> rustfs_gateway::ServiceBuilder {
             let builder = support::wired_at_signed_time()
                 .trace_source(traces.clone())
                 .observer(traces.clone());
-            if legacy { builder.rustfs_profile() } else { builder }
+            match mode {
+                Mode::Default => builder,
+                Mode::Rustfs => builder.rustfs_profile(),
+                Mode::Legacy => builder.rustfs_profile().identify_requests_as_legacy_rustfs(),
+            }
         }
         fn identify(request: &mut http::Request<Full<Bytes>>, host: bool) -> String {
             if host {
@@ -141,30 +151,34 @@ mod execution {
                 RequestId::from_bits(1).as_str().to_owned()
             }
         }
-        fn assert_head(headers: &HeaderMap, legacy: bool, expected: &str) {
+        fn assert_head(headers: &HeaderMap, mode: Mode, expected: &str) {
             let value = |name: &str| headers.get(name).map(|value| value.to_str().unwrap().to_owned());
             assert_eq!(
                 (value("x-amz-request-id"), value("x-request-id"), value("x-amz-id-2")),
                 (
                     Some(expected.to_owned()),
-                    legacy.then(|| expected.to_owned()),
-                    (!legacy).then(|| HostId::from_bits(17).as_str().to_owned()),
+                    (!matches!(mode, Mode::Default)).then(|| expected.to_owned()),
+                    (!matches!(mode, Mode::Legacy)).then(|| HostId::from_bits(17).as_str().to_owned()),
                 ),
             );
         }
-        async fn assert_error(response: http::Response<rustfs_gateway::Body>, legacy: bool, expected: &str) {
+        async fn assert_error(response: http::Response<rustfs_gateway::Body>, mode: Mode, expected: &str) {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            assert_head(response.headers(), legacy, expected);
+            assert_head(response.headers(), mode, expected);
             let response = collect(response).await.unwrap();
             let xml = std::str::from_utf8(response.body()).unwrap();
             assert!(xml.contains(&format!("<RequestId>{expected}</RequestId>")));
-            assert_eq!(xml.contains("<HostId>"), !legacy);
+            if matches!(mode, Mode::Legacy) {
+                assert!(!xml.contains("<HostId>"));
+            } else {
+                assert!(xml.contains(&format!("<HostId>{}</HostId>", HostId::from_bits(17))));
+            }
         }
         async fn invalid_binding(control: bool) {
-            for legacy in [false, true] {
+            for mode in [Mode::Default, Mode::Rustfs, Mode::Legacy] {
                 for host in [false, true] {
                     let traces = Arc::new(Traces::default());
-                    let service = builder(legacy, &traces)
+                    let service = builder(mode, &traces)
                         .register_external_payload::<dto::PutObject, _>(Arc::new(VerifiedBackend(Arc::default())))
                         .build()
                         .unwrap();
@@ -182,7 +196,7 @@ mod execution {
                             .into_parts()
                             .0
                     };
-                    assert_error(response, legacy, &expected).await;
+                    assert_error(response, mode, &expected).await;
                     assert_eq!(traces.observed.lock().unwrap().as_slice(), std::slice::from_ref(&expected));
                     assert_eq!(traces.minted.load(Ordering::SeqCst), 1);
                 }
@@ -234,10 +248,10 @@ mod execution {
             }
         }
         async fn download(fail: bool) {
-            for legacy in [false, true] {
+            for mode in [Mode::Default, Mode::Rustfs, Mode::Legacy] {
                 for host in [false, true] {
                     let traces = Arc::new(Traces::default());
-                    let service = builder(legacy, &traces)
+                    let service = builder(mode, &traces)
                         .register::<dto::GetObject, _>(Arc::new(Get))
                         .build()
                         .unwrap();
@@ -259,12 +273,12 @@ mod execution {
                         let response = collect(response).await.unwrap();
                         panic!("consumer was not called: {}", String::from_utf8_lossy(response.body()));
                     }
-                    assert_head(head.lock().unwrap().as_ref().unwrap(), legacy, &expected);
+                    assert_head(head.lock().unwrap().as_ref().unwrap(), mode, &expected);
                     assert_eq!(traces.observed.lock().unwrap().as_slice(), std::slice::from_ref(&expected));
                     if fail {
-                        assert_error(response, legacy, &expected).await;
+                        assert_error(response, mode, &expected).await;
                     } else {
-                        assert_head(response.headers(), legacy, &expected);
+                        assert_head(response.headers(), mode, &expected);
                         assert_eq!(response.status(), StatusCode::OK);
                     }
                     assert_eq!(traces.minted.load(Ordering::SeqCst), 1);
