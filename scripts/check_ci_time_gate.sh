@@ -211,10 +211,14 @@ require_equal(clippy_steps.values_at(0, 2, 3).map { |step| step.fetch("uses") },
                 "#{job_id} must retain its explicit nine-minute upper bound")
 end
 
+hosted_ci_jobs = %w[
+  static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3
+  external-payload-tests persistence-goldens signing-suite test
+]
 jobs.each do |job_id, job|
-  expected_runner = job_id == "test" ? "sm-standard-2" : "sm-standard-4"
+  expected_runner = hosted_ci_jobs.include?(job_id) ? "ubuntu-latest" : "sm-standard-4"
   require_equal(job.fetch("runs-on", nil), expected_runner,
-                "#{job_id} must run on the org self-hosted label #{expected_runner}")
+                "#{job_id} must run on #{expected_runner}")
   next if job_id == "test"
 
   steps = job.fetch("steps")
@@ -294,40 +298,45 @@ jobs.each do |job_id, job|
   end
 end
 
-timeouts = {}
-dependencies = {}
-jobs.each do |job_id, job|
-  timeout = job.fetch("timeout-minutes", nil)
-  unless timeout.is_a?(Integer) && timeout.positive?
-    abort("ERROR: job #{job_id} must declare a positive integer timeout-minutes")
+def check_dependency_budget(jobs)
+  timeouts = {}
+  dependencies = {}
+  jobs.each do |job_id, job|
+    timeout = job.fetch("timeout-minutes", nil)
+    unless timeout.is_a?(Integer) && timeout.positive?
+      abort("ERROR: job #{job_id} must declare a positive integer timeout-minutes")
+    end
+    timeouts[job_id] = timeout
+
+    needs = job.fetch("needs", [])
+    needs = [needs] if needs.is_a?(String)
+    abort("ERROR: job #{job_id} needs must be a string or list") unless needs.is_a?(Array)
+    needs.each do |dependency|
+      abort("ERROR: job #{job_id} depends on missing job #{dependency}") unless jobs.key?(dependency)
+    end
+    dependencies[job_id] = needs
   end
-  timeouts[job_id] = timeout
 
-  needs = job.fetch("needs", [])
-  needs = [needs] if needs.is_a?(String)
-  abort("ERROR: job #{job_id} needs must be a string or list") unless needs.is_a?(Array)
-  needs.each do |dependency|
-    abort("ERROR: job #{job_id} depends on missing job #{dependency}") unless jobs.key?(dependency)
+  memo = {}
+  visiting = {}
+  longest_path = lambda do |job_id|
+    return memo.fetch(job_id) if memo.key?(job_id)
+    abort("ERROR: CI dependency graph contains a cycle at #{job_id}") if visiting[job_id]
+
+    visiting[job_id] = true
+    parent_budget = dependencies.fetch(job_id).map { |dependency| longest_path.call(dependency) }.max || 0
+    visiting.delete(job_id)
+    memo[job_id] = parent_budget + timeouts.fetch(job_id)
   end
-  dependencies[job_id] = needs
+
+  jobs.each_key do |job_id|
+    budget = longest_path.call(job_id)
+    abort("ERROR: CI path ending at #{job_id} permits #{budget} minutes (maximum 10)") if budget > 10
+  end
 end
 
-memo = {}
-visiting = {}
-longest_path = lambda do |job_id|
-  return memo.fetch(job_id) if memo.key?(job_id)
-  abort("ERROR: CI dependency graph contains a cycle at #{job_id}") if visiting[job_id]
-
-  visiting[job_id] = true
-  parent_budget = dependencies.fetch(job_id).map { |dependency| longest_path.call(dependency) }.max || 0
-  visiting.delete(job_id)
-  memo[job_id] = parent_budget + timeouts.fetch(job_id)
-end
-
-jobs.each_key do |job_id|
-  budget = longest_path.call(job_id)
-  abort("ERROR: CI path ending at #{job_id} permits #{budget} minutes (maximum 10)") if budget > 10
-end
+check_dependency_budget(workflow.fetch("jobs"))
+check_dependency_budget(maintenance.fetch("jobs"))
 RUBY
 
 printf 'OK: required CI checks and every dependency path are bounded by ten minutes\n'

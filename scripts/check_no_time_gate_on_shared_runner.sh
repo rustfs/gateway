@@ -5,8 +5,8 @@ set -euo pipefail
 # check_no_time_gate_on_shared_runner.sh
 #
 # WHAT THIS CHECKS
-#   Every runner this repository uses is a shared org pod, so no wall-clock number
-#   may decide a CI result (rustfs/backlog#1766 a-pf-0019), and the release-mode
+#   No wall-clock number may decide a CI result on shared org pods
+#   (rustfs/backlog#1766 a-pf-0019), and the release-mode
 #   evidence and bench lanes stay out of the pull-request gate (a-pf-0021):
 #
 #     1. AGENTS.md states the rule.
