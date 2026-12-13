@@ -86,6 +86,7 @@ pub(super) struct CurrentObjectRecord {
     pub(super) e_tag: String,
     pub(super) size: i64,
     pub(super) storage_class: StorageClass,
+    pub(super) checksum: Option<super::checksums::ListingChecksum>,
     pub(super) tags: Vec<(String, String)>,
 }
 
@@ -194,6 +195,7 @@ impl FsBackend {
                 e_tag: record.e_tag,
                 size: record.size,
                 storage_class: record.storage_class,
+                checksum: record.checksum.map(super::checksums::StoredChecksum::listing),
                 tags,
             });
         }

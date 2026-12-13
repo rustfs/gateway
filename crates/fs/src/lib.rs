@@ -627,13 +627,7 @@ impl Handler<ListParts> for FsBackend {
         self.require_bucket(input.bucket.as_str()).await?;
         let (upload_id, record) = self.resolve_upload(&input.upload_id, &input.bucket, &input.key)?;
         let upload = self.upload_path(input.bucket.as_str(), &upload_id);
-        let marker = input
-            .part_number_marker
-            .as_deref()
-            .map(str::parse::<i32>)
-            .transpose()
-            .map_err(|_| HandlerError::new(ErrorCode::INVALID_ARGUMENT, "part-number-marker must be an integer"))?
-            .unwrap_or_default();
+        let marker = listing::part_number_marker(input.part_number_marker.as_deref())?;
         // AWS caps a ListParts response at 1000 parts (https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html).
         let max_parts_value = input.max_parts.unwrap_or(1000).min(1000);
         let max_parts = usize::try_from(max_parts_value)

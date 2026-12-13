@@ -34,6 +34,7 @@ use rustfs_gateway::{
 };
 use sha2::{Digest as _, Sha256};
 
+use super::checksums::ListingChecksum;
 use super::uploads::{UploadChecksum, UploadRecord};
 use super::versioning::CurrentObjectRecord;
 use super::{FsBackend, storage_error};
@@ -75,8 +76,13 @@ fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.kind_tag().cmp(right.kind_tag()))
 }
 
+/// Normalize once so grouping, pagination and the echoed XML field use the same delimiter.
+pub(super) fn listing_delimiter(delimiter: Option<String>) -> Option<String> {
+    delimiter.filter(|value| !value.is_empty())
+}
+
 pub(super) fn rolled_up_prefix(name: &str, prefix: &str, delimiter: Option<&str>) -> Option<String> {
-    let delimiter = delimiter.filter(|value| !value.is_empty())?;
+    let delimiter = delimiter?;
     let remainder = name.strip_prefix(prefix)?;
     let index = remainder.find(delimiter)?;
     Some(format!("{prefix}{}", &remainder[..index + delimiter.len()]))
@@ -167,6 +173,15 @@ fn marker_index(candidates: &[Candidate], marker: &str) -> usize {
     candidates.partition_point(|candidate| candidate.name().as_bytes() <= marker.as_bytes())
 }
 
+pub(super) fn part_number_marker(value: Option<&str>) -> Result<i32, HandlerError> {
+    let invalid = || HandlerError::new(ErrorCode::INVALID_ARGUMENT, "part-number-marker must be a non-negative integer");
+    let marker = value.unwrap_or("0").parse::<i32>().map_err(|_| invalid())?;
+    if marker < 0 {
+        return Err(invalid());
+    }
+    Ok(marker)
+}
+
 fn page_entries(page: &[Candidate], owner: Option<&Owner>) -> Result<(Vec<Object>, Vec<CommonPrefix>), HandlerError> {
     let mut contents = Vec::new();
     let mut common_prefixes = Vec::new();
@@ -178,6 +193,8 @@ fn page_entries(page: &[Candidate], owner: Option<&Owner>) -> Result<(Vec<Object
                 e_tag: Some(ETag::new(record.e_tag.clone()).map_err(|_| storage_error())?),
                 size: record.size,
                 storage_class: record.storage_class.clone(),
+                checksum_algorithm: record.checksum.into_iter().map(ListingChecksum::algorithm).collect(),
+                checksum_type: record.checksum.map(ListingChecksum::kind),
                 owner: owner.cloned(),
                 ..Object::default()
             }),
@@ -200,7 +217,7 @@ impl Handler<ListObjects> for FsBackend {
         let input = request.into_input();
         let bucket = input.bucket;
         let prefix = input.prefix.unwrap_or_default();
-        let delimiter = input.delimiter;
+        let delimiter = listing_delimiter(input.delimiter);
         let marker = input.marker.unwrap_or_default();
         let max_keys_value = input.max_keys.unwrap_or(1000);
         let max_keys = page_size(max_keys_value, "max-keys")?;
@@ -237,7 +254,7 @@ impl Handler<ListObjectsV2> for FsBackend {
         let input = request.into_input();
         let bucket = input.bucket;
         let prefix = input.prefix.unwrap_or_default();
-        let delimiter = input.delimiter;
+        let delimiter = listing_delimiter(input.delimiter);
         let max_keys_value = input.max_keys.unwrap_or(1000);
         let max_keys = page_size(max_keys_value, "max-keys")?;
         let records = self.current_object_records(bucket.as_str()).await?;
@@ -378,7 +395,7 @@ impl Handler<ListMultipartUploads> for FsBackend {
         let input = request.into_input();
         let bucket = input.bucket;
         let prefix = input.prefix.unwrap_or_default();
-        let delimiter = input.delimiter;
+        let delimiter = listing_delimiter(input.delimiter);
         let key_marker = input.key_marker.unwrap_or_default();
         let upload_id_marker = input.upload_id_marker.unwrap_or_default();
         let max_uploads_value = input.max_uploads.unwrap_or(1000);

@@ -487,3 +487,76 @@ async fn n_an_upload_record_cannot_claim_a_stored_object_checksum() {
     let response = exchange(&restarted, signed(http::Method::GET, "/stored-checksum?uploads", Bytes::new())).await;
     assert_eq!(response.status(), 500);
 }
+
+#[tokio::test]
+async fn n_object_listings_do_not_reuse_an_overwritten_checksum() {
+    let root = TestRoot::new();
+    let (_, initial) = service(&root);
+    create_bucket(&initial, "stored-checksum").await;
+    assert_eq!(
+        super::versioning::set_versioning(&initial, "stored-checksum", "Enabled")
+            .await
+            .status(),
+        200
+    );
+    for algorithm in [ChecksumAlgorithm::Sha256, ChecksumAlgorithm::Crc32] {
+        assert_eq!(put_checksum(&initial, "object", checksum(algorithm, BODY)).await.status(), 200);
+    }
+    drop(initial);
+    let (_, reopened) = service(&root);
+    for target in ["/stored-checksum", "/stored-checksum?list-type=2&encoding-type=url"] {
+        let page = exchange(&reopened, signed(http::Method::GET, target, Bytes::new())).await;
+        assert_eq!(page.status(), 200);
+        let entry = element(page.body(), "Contents").unwrap();
+        assert_eq!(element(entry.as_bytes(), "ChecksumAlgorithm").as_deref(), Some("CRC32"));
+        assert_eq!(element(entry.as_bytes(), "ChecksumType").as_deref(), Some("FULL_OBJECT"));
+        assert!(!entry.contains("SHA256"));
+    }
+    let overwrite = exchange(&reopened, signed(http::Method::PUT, "/stored-checksum/object", Bytes::from_static(BODY))).await;
+    assert_eq!(overwrite.status(), 200);
+    for target in ["/stored-checksum", "/stored-checksum?list-type=2"] {
+        let page = exchange(&reopened, signed(http::Method::GET, target, Bytes::new())).await;
+        assert_eq!(element(page.body(), "Key").as_deref(), Some("object"));
+        assert!(!String::from_utf8_lossy(page.body()).contains("<Checksum"));
+    }
+}
+
+#[tokio::test]
+async fn n_version_listings_do_not_move_checksums_between_versions_or_onto_delete_markers() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "stored-checksum").await;
+    assert_eq!(
+        super::versioning::set_versioning(&service, "stored-checksum", "Enabled")
+            .await
+            .status(),
+        200
+    );
+    let mut versions = Vec::new();
+    for algorithm in [ChecksumAlgorithm::Sha256, ChecksumAlgorithm::Crc32] {
+        let response = put_checksum(&service, "object", checksum(algorithm, BODY)).await;
+        versions.push((
+            header(&response, "x-amz-version-id").unwrap().to_str().unwrap().to_owned(),
+            algorithm.wire_name(),
+        ));
+    }
+    let deleted = exchange(&service, signed(http::Method::DELETE, "/stored-checksum/object", Bytes::new())).await;
+    assert_eq!(deleted.status(), 204);
+    let mut target = "/stored-checksum?versions&max-keys=1".to_owned();
+    for expected in std::iter::once(None).chain(versions.iter().rev().map(Some)) {
+        let page = exchange(&service, signed(http::Method::GET, &target, Bytes::new())).await;
+        assert_eq!(page.status(), 200);
+        if let Some((id, algorithm)) = expected {
+            let entry = element(page.body(), "Version").unwrap();
+            assert_eq!(element(entry.as_bytes(), "VersionId").as_ref(), Some(id));
+            assert_eq!(element(entry.as_bytes(), "ChecksumAlgorithm").as_deref(), Some(*algorithm));
+            assert_eq!(element(entry.as_bytes(), "ChecksumType").as_deref(), Some("FULL_OBJECT"));
+        } else {
+            assert!(element(page.body(), "DeleteMarker").is_some());
+            assert!(!String::from_utf8_lossy(page.body()).contains("<Checksum"));
+        }
+        if let Some(marker) = element(page.body(), "NextVersionIdMarker") {
+            target = format!("/stored-checksum?versions&max-keys=1&key-marker=object&version-id-marker={marker}");
+        }
+    }
+}

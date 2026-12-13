@@ -33,16 +33,7 @@ impl Handler<GetObjectAttributes> for super::FsBackend {
         let representation = self
             .representation(input.bucket.as_str(), input.key.as_str(), input.version_id.as_deref())
             .await?;
-        let marker = input
-            .part_number_marker
-            .as_deref()
-            .map(str::parse::<i32>)
-            .transpose()
-            .map_err(|_| invalid_page("part-number-marker must be a non-negative integer"))?
-            .unwrap_or_default();
-        if marker < 0 {
-            return Err(invalid_page("part-number-marker must be a non-negative integer"));
-        }
+        let marker = super::listing::part_number_marker(input.part_number_marker.as_deref())?;
         let object_parts = if selected("ObjectParts") {
             part_attributes(&representation, marker, input.max_parts)?
         } else {

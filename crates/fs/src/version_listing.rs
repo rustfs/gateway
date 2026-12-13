@@ -36,7 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustfs_gateway::dto::{DeleteMarkerEntry, ListObjectVersions, ListObjectVersionsOutput, ObjectVersion};
 use rustfs_gateway::{ErrorCode, Handler, HandlerError, HandlerResult, ObjectKey, Req, Resp, Timestamp};
 
-use super::listing::rolled_up_prefix;
+use super::checksums::{ListingChecksum, StoredChecksum};
+use super::listing::{listing_delimiter, rolled_up_prefix};
 use super::records::{RecordKind, VersionRecord};
 use super::{FsBackend, storage_error};
 
@@ -105,7 +106,8 @@ impl Handler<ListObjectVersions> for FsBackend {
         for record in &records {
             latest.entry(record.key.as_str()).or_insert(record.sequence);
         }
-        let entries = entries(&records, prefix, input.delimiter.as_deref());
+        let delimiter = listing_delimiter(input.delimiter.clone());
+        let entries = entries(&records, prefix, delimiter.as_deref());
         let start = match input.key_marker.as_deref() {
             None => 0,
             Some(key) if input.version_id_marker.is_none() => entries.partition_point(|entry| entry.name() <= key),
@@ -150,17 +152,22 @@ impl Handler<ListObjectVersions> for FsBackend {
             };
             let is_latest = latest.get(record.key.as_str()).copied() == Some(record.sequence);
             match record.kind {
-                RecordKind::Object => versions.push(ObjectVersion {
-                    key: ObjectKey::new(record.key.clone()).map_err(|_| storage_error())?,
-                    version_id: record.version_id.clone().into(),
-                    is_latest,
-                    last_modified: Timestamp::from_secs(record.modified),
-                    e_tag: Some(rustfs_gateway::ETag::new(record.e_tag.clone()).map_err(|_| storage_error())?),
-                    size: record.size,
-                    storage_class: record.storage_class.clone(),
-                    owner: self.reported_owner().cloned(),
-                    ..ObjectVersion::default()
-                }),
+                RecordKind::Object => {
+                    let checksum = record.checksum.map(StoredChecksum::listing);
+                    versions.push(ObjectVersion {
+                        checksum_algorithm: checksum.into_iter().map(ListingChecksum::algorithm).collect(),
+                        checksum_type: checksum.map(ListingChecksum::kind),
+                        key: ObjectKey::new(record.key.clone()).map_err(|_| storage_error())?,
+                        version_id: record.version_id.clone().into(),
+                        is_latest,
+                        last_modified: Timestamp::from_secs(record.modified),
+                        e_tag: Some(rustfs_gateway::ETag::new(record.e_tag.clone()).map_err(|_| storage_error())?),
+                        size: record.size,
+                        storage_class: record.storage_class.clone(),
+                        owner: self.reported_owner().cloned(),
+                        ..ObjectVersion::default()
+                    });
+                }
                 RecordKind::DeleteMarker => {
                     positions.push(versions.len() + delete_markers.len());
                     delete_markers.push(DeleteMarkerEntry {
@@ -177,7 +184,7 @@ impl Handler<ListObjectVersions> for FsBackend {
         Ok(Resp::new(ListObjectVersionsOutput {
             name: input.bucket.clone(),
             prefix: prefix.to_owned(),
-            delimiter: input.delimiter.clone(),
+            delimiter,
             encoding_type: input.encoding_type.clone(),
             key_marker: input.key_marker.clone().unwrap_or_default(),
             version_id_marker: input.version_id_marker.clone().unwrap_or_default(),
