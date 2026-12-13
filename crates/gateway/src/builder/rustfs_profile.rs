@@ -85,7 +85,7 @@
 //! | `sign_presigned_payloads_as_unsigned` | every presigned request signed over `UNSIGNED-PAYLOAD` | "presigned payload digest not covered by the signature" |
 //! | `slash_policy(SlashPolicy::RustfsLegacy)` | leading slashes of a key folded | "paths, keys and addressing as legacy" (`slash.rs`) |
 //! | `url_encode_listings_like_rustfs` | `encoding-type=url` echoed as sent, only some members encoded | "listing echoes `encoding-type`, encodes some members" |
-//! | `write_responses_as_rustfs` | members in RustFS's order, no line end after the declaration, no namespace on a payload root, a listing entry's unheld `LastModified` or `StorageClass` written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) |
+//! | `write_rustfs_profile_responses` | S3 XML for the six configuration reads listed below, RustFS layout otherwise, a listing entry's unheld `LastModified` or `StorageClass` written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) |
 //! | `framework_governor_rates` (every layer unlimited) | no pre-authentication limit on any layer | "failed signatures and anonymous requests unlimited" (DoS; `rustfs/gateway#1634`) |
 //! | floor: `delegate_anonymous_to_authorizer_after_listing_in_the_posture_report` | every request decided by policy, anonymous ones included | `rustfs/gateway#1634` (deployment choice; origin: `ADR-0021`) |
 //! | floor: `enable_sigv2_presigned_compatibility` | SigV2 presigned URLs accepted | `rustfs/gateway#1634` (origin: `rustfs/gateway#913`) |
@@ -158,9 +158,45 @@ fn rustfs_governor_rates() -> GovernorRates {
     }
 }
 
+/// The preset can move individual reads to S3 XML while explicit legacy replay stays byte-exact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ResponseLayout {
+    #[default]
+    Model,
+    RustFs,
+    Legacy,
+}
+
+impl ResponseLayout {
+    pub(super) fn uses_legacy(self, operation: &str) -> bool {
+        match self {
+            Self::Model => false,
+            Self::Legacy => true,
+            Self::RustFs => !matches!(
+                operation,
+                "GetBucketEncryption"
+                    | "GetBucketPolicyStatus"
+                    | "GetPublicAccessBlock"
+                    | "GetObjectLockConfiguration"
+                    | "GetObjectLegalHold"
+                    | "GetObjectRetention"
+            ),
+        }
+    }
+}
+
 impl ServiceBuilder {
+    fn write_rustfs_profile_responses(mut self) -> Self {
+        self.view_policy.response_layout = ResponseLayout::RustFs;
+        self
+    }
+
     /// Applies the RustFS profile: every legacy RustFS reading the module table names, onto the
     /// security floor and the governor rates this builder already holds, and nothing the host owns.
+    ///
+    /// The profile uses the model's namespaced XML for bucket encryption, bucket policy status,
+    /// public access block, Object Lock configuration, legal hold and retention reads. Call
+    /// [`Self::write_responses_as_rustfs`] afterwards for exact legacy output on these reads.
     ///
     /// Idempotent. A floor set before it keeps its skew window and custom schemes. The three
     /// readings that carry a value are written by the preset with RustFS's defaults — no fallback
@@ -292,8 +328,7 @@ impl ServiceBuilder {
             // RustFS refuses an `x-amz-checksum-algorithm` sent twice and an `x-amz-trailer` naming
             // two checksums with its own codes (rustfs/gateway#1349).
             .read_checksum_declarations_as_legacy_rustfs()
-            // RustFS writes a response document in its own layout (rustfs/gateway#1078).
-            .write_responses_as_rustfs()
+            .write_rustfs_profile_responses()
             // RustFS reads an HTTP/1 body its answer left unread and closes the connection behind
             // it, bounded by its 300-second body idle timeout (rustfs/rustfs#7019).
             .drain_unread_request_bodies(UnreadBodyDrain::with_idle_timeout(UNREAD_BODY_IDLE_TIMEOUT))
@@ -530,7 +565,7 @@ mod tests {
         ("sign_presigned_payloads_as_unsigned", ServiceBuilder::sign_presigned_payloads_as_unsigned),
         ("slash_policy", |builder| builder.slash_policy(SlashPolicy::RustfsLegacy)),
         ("url_encode_listings_like_rustfs", ServiceBuilder::url_encode_listings_like_rustfs),
-        ("write_responses_as_rustfs", ServiceBuilder::write_responses_as_rustfs),
+        ("write_rustfs_profile_responses", ServiceBuilder::write_rustfs_profile_responses),
     ];
 
     /// Negative — a builder nobody touched runs no legacy reading, and the census says so.
@@ -575,6 +610,46 @@ mod tests {
         assert_eq!(named, vec!["defer_encryption_header_refusals_to_handlers"]);
         let preset = ServiceBuilder::new().rustfs_profile().legacy_switches();
         assert!(!preset.contains("defer_encryption_header_refusals_to_handlers"));
+    }
+
+    #[test]
+    fn configuration_reads_keep_the_s3_namespace_without_changing_legacy_replay() {
+        use bytes::Bytes;
+        use http_body_util::Full;
+        use rustfs_gateway_core::{MetaView, TargetKind};
+        use rustfs_gateway_http::{Limits, WireRequest};
+
+        let request = http::Request::get("/bucket")
+            .header("host", "s3.example")
+            .body(())
+            .expect("valid request");
+        let wire = WireRequest::accept(request, &Limits::default()).expect("wire request");
+        let profile = ServiceBuilder::new().rustfs_profile();
+        let legacy = ServiceBuilder::new().rustfs_profile().write_responses_as_rustfs();
+        assert!(legacy.legacy_switches().contains("write_responses_as_rustfs"));
+        assert!(!legacy.legacy_switches().contains("write_rustfs_profile_responses"));
+        let uses_legacy = |builder: &ServiceBuilder, op: &str| {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).expect("view");
+            builder
+                .view_policy
+                .apply::<Full<Bytes>>(op, meta, None)
+                .rustfs_response_layout()
+        };
+        for op in [
+            "GetBucketEncryption",
+            "GetBucketPolicyStatus",
+            "GetPublicAccessBlock",
+            "GetObjectLockConfiguration",
+            "GetObjectLegalHold",
+            "GetObjectRetention",
+        ] {
+            assert!(!uses_legacy(&profile, op), "{op}");
+            assert!(uses_legacy(&legacy, op), "{op}");
+        }
+        for op in ["ListObjectsV2", "CopyObject", "GetBucketLifecycleConfiguration"] {
+            assert!(uses_legacy(&profile, op), "{op}");
+            assert!(!uses_legacy(&ServiceBuilder::new(), op), "{op}");
+        }
     }
 
     #[test]

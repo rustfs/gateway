@@ -224,7 +224,7 @@ pub(crate) struct ViewPolicy {
     clamp_max_keys: bool,
     integrity_codes: IntegrityCodes,
     document_reading: DocumentReading,
-    rustfs_response_layout: bool,
+    pub(super) response_layout: super::rustfs_profile::ResponseLayout,
     /// Whether and how an unread HTTP/1 request body is read after its answer
     /// (`crate::unread_body`).
     pub(super) unread_body_drain: Option<crate::unread_body::UnreadBodyDrain>,
@@ -361,7 +361,7 @@ impl ViewPolicy {
         // an entity tag's quotes unescaped, where AWS answers in the model's order, under the
         // element it documents and with `&quot;`. Kept so a RustFS client reads the bytes it reads
         // today; the intended future behaviour is the core default, the model's layout.
-        let meta = if self.rustfs_response_layout {
+        let meta = if self.response_layout.uses_legacy(operation) {
             meta.with_rustfs_response_layout()
         } else {
             meta
@@ -554,7 +554,7 @@ impl ServiceBuilder {
     /// keeps the default declaration its prologue already carries.
     #[must_use]
     pub fn write_responses_as_rustfs(mut self) -> Self {
-        self.view_policy.rustfs_response_layout = true;
+        self.view_policy.response_layout = super::rustfs_profile::ResponseLayout::Legacy;
         self
     }
 
@@ -727,7 +727,7 @@ mod tests {
         assert!(!ViewPolicy::default().clamp_max_keys);
         assert_eq!(ViewPolicy::default().integrity_codes, IntegrityCodes::Model);
         assert_eq!(ViewPolicy::default().document_reading, DocumentReading::Tree);
-        assert!(!ViewPolicy::default().rustfs_response_layout);
+        assert_eq!(ViewPolicy::default().response_layout, super::super::rustfs_profile::ResponseLayout::Model);
         assert!(!ViewPolicy::default().presigned_payload_unsigned());
         assert!(!ViewPolicy::default().empty_uploads_without_length);
         assert!(!ViewPolicy::default().rustfs_listings);

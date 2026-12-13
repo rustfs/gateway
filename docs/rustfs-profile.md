@@ -1,7 +1,6 @@
 # The RustFS profile
 
-The RustFS profile is the set of legacy RustFS readings a gateway in front of RustFS applies so
-that the clients RustFS serves today keep seeing what they see today. It is one reviewable entity
+The RustFS profile selects the compatibility behavior of a gateway in front of RustFS. It is one reviewable entity
 (rustfs/backlog#2751): two preset methods apply it, one start-up line names what it applied, and
 one golden pins the whole of it.
 
@@ -123,7 +122,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `sign_presigned_payloads_as_unsigned` | every presigned request signed over `UNSIGNED-PAYLOAD` | "presigned payload digest not covered by the signature" | the declared digest covered by the signature |
 | `slash_policy(SlashPolicy::RustfsLegacy)` | the leading slashes of a key folded | "paths, keys and addressing as legacy" (`slash.rs`) | AWS slash semantics (persistence-affecting: it renames keys) |
 | `url_encode_listings_like_rustfs` | `encoding-type=url` echoed as sent, only some members encoded | "listing echoes `encoding-type`, encodes some members" | the core's encoding |
-| `write_responses_as_rustfs` | members in RustFS's order, no line end after the declaration, no namespace on a payload root, a listing entry's `LastModified` or `StorageClass` the host does not hold written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) | use the core's layout and the model's required entry members |
+| `write_rustfs_profile_responses` | S3 XML for the six configuration reads listed below, RustFS layout otherwise, a listing entry's `LastModified` or `StorageClass` the host does not hold written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) | use the core's layout and the model's required entry members |
 | `framework_governor_rates` (every layer unlimited) | no pre-authentication limit on any layer | "failed signatures and anonymous requests unlimited" (DoS; `rustfs/gateway#1634`) | a bounded `credential_lookup` class from RustFS configuration (high-priority DoS retirement) |
 | floor: `delegate_anonymous_to_authorizer_after_listing_in_the_posture_report` | every request decided by policy, anonymous ones included | `rustfs/gateway#1634` (deployment choice; origin: `ADR-0021`) | stays while RustFS decides every request by policy |
 | floor: `enable_sigv2_presigned_compatibility` | SigV2 presigned URLs accepted | `rustfs/gateway#1634` (origin: `rustfs/gateway#913`) | drop when SigV2 clients are no longer served |
@@ -171,3 +170,9 @@ An assembly running the profile writes six lines at start-up, in this order, and
    pre-authentication layer under `unlimited pre-authentication layers`.
 
 A line that reads otherwise is an assembly that is not running the profile whole.
+
+## Configuration response XML
+
+The profile uses the S3 model's XML namespace and member order for `GetBucketEncryption`, `GetBucketPolicyStatus`, `GetPublicAccessBlock`, `GetObjectLockConfiguration`, `GetObjectLegalHold` and `GetObjectRetention`. Namespace-aware clients can now find these elements by their qualified names. Other operations retain their previous layout.
+
+For byte-for-byte legacy output, call `write_responses_as_rustfs()` after `rustfs_profile()`. The startup report identifies this override as `write_responses_as_rustfs` and the preset as `write_rustfs_profile_responses`.

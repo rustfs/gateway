@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 use rustfs_gateway_core::DocumentReading;
 
+use super::super::rustfs_profile::ResponseLayout;
 use super::ViewPolicy;
 use super::header_signatures::HeaderRefusals;
 use super::presigned_urls::PresignedRefusals;
@@ -49,7 +50,7 @@ use crate::trace::Identification;
 impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
-        let readings: [(bool, &'static str); 44] = [
+        let readings: [(bool, &'static str); 45] = [
             (self.checksum_waiver.waives_every_operation(), "accept_all_checksum_omissions"),
             (
                 self.chunk_reading.empty_line_before_trailers,
@@ -141,7 +142,8 @@ impl ViewPolicy {
             (self.base64_digests_as_hex, "sign_base64_payload_digests_as_hex"),
             (self.presigned_payload_unsigned, "sign_presigned_payloads_as_unsigned"),
             (self.rustfs_listings, "url_encode_listings_like_rustfs"),
-            (self.rustfs_response_layout, "write_responses_as_rustfs"),
+            (self.response_layout == ResponseLayout::Legacy, "write_responses_as_rustfs"),
+            (self.response_layout == ResponseLayout::RustFs, "write_rustfs_profile_responses"),
         ];
         into.extend(readings.into_iter().filter_map(|(on, name)| on.then_some(name)));
     }
