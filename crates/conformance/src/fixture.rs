@@ -1594,7 +1594,7 @@ fn guard_read(
 
 /// The unconfigured answer for a bucket subresource read, taken from the operation's declaration.
 ///
-/// `model/overlays/ops/**` is the one authority for which `404` an unconfigured subresource owes;
+/// `model/overlays/ops/**` is the one authority for which error an unconfigured subresource owes;
 /// `OperationSpec::not_configured_error` is that value lowered into Rust through
 /// `generated/routes.rs`. A backend that writes the code out again here is a second copy that can
 /// disagree with the overlay without anything noticing, which is what gateway#242 recorded: before

@@ -630,7 +630,7 @@ impl Xmlns {
 /// The error surface of one operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Errors {
-    /// The operation-specific 404 for an unconfigured bucket subresource.
+    /// The operation-specific error for an unconfigured bucket subresource.
     pub not_configured: Option<String>,
     /// Whether an `Error` body can follow an already-flushed 200.
     pub allows_error_after_200: bool,
