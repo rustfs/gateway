@@ -196,6 +196,9 @@ impl Timestamp {
             return Ok(render_epoch_seconds(self));
         }
         let civil = CivilTime::from_timestamp(self)?;
+        if format == TimestampFormat::Iso8601 {
+            return civil.render_iso8601(self.subsec_millis());
+        }
         let mut out = String::with_capacity(32);
         let write_failed = |_| ParseError::new("Timestamp", rules::ISO8601, "the instant could not be formatted");
         match format {
@@ -211,25 +214,13 @@ impl Timestamp {
                 civil.second
             )
             .map_err(write_failed)?,
-            TimestampFormat::Iso8601 => write!(
-                out,
-                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-                civil.year,
-                civil.month,
-                civil.day,
-                civil.hour,
-                civil.minute,
-                civil.second,
-                self.subsec_millis()
-            )
-            .map_err(write_failed)?,
             TimestampFormat::Iso8601Basic => write!(
                 out,
                 "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
                 civil.year, civil.month, civil.day, civil.hour, civil.minute, civil.second
             )
             .map_err(write_failed)?,
-            TimestampFormat::EpochSeconds => unreachable!("handled above"),
+            TimestampFormat::EpochSeconds | TimestampFormat::Iso8601 => unreachable!("handled above"),
         }
         Ok(out)
     }
@@ -280,6 +271,28 @@ struct CivilTime {
 }
 
 impl CivilTime {
+    // One LastModified per object in a listing. All fields are range-checked before
+    // formatting, so we can fill the fixed-width XML timestamp in one pass.
+    fn render_iso8601(&self, millis: u32) -> Result<String, ParseError> {
+        fn digits(field: &mut [u8], mut value: u32) {
+            for byte in field.iter_mut().rev() {
+                *byte = b'0' + (value % 10) as u8;
+                value /= 10;
+            }
+            debug_assert_eq!(value, 0);
+        }
+
+        let mut text = *b"0000-00-00T00:00:00.000Z";
+        digits(&mut text[..4], self.year as u32);
+        digits(&mut text[5..7], self.month);
+        digits(&mut text[8..10], self.day);
+        digits(&mut text[11..13], self.hour);
+        digits(&mut text[14..16], self.minute);
+        digits(&mut text[17..19], self.second);
+        digits(&mut text[20..23], millis);
+        String::from_utf8(text.to_vec()).map_err(|_| err("the instant could not be formatted"))
+    }
+
     fn from_timestamp(ts: &Timestamp) -> Result<Self, ParseError> {
         let days = ts.secs.div_euclid(86_400);
         let secs_of_day = ts.secs.rem_euclid(86_400);

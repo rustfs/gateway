@@ -431,6 +431,19 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
+    // Most object keys, timestamps and sizes are plain ASCII. Leave controls,
+    // entity references and Unicode validation to the character-wise writer.
+    if text
+        .bytes()
+        .all(|b| matches!(b, b' '..=0x7f) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    {
+        out.push_str(text);
+    } else {
+        escape_text_chars(text, out);
+    }
+}
+
+fn escape_text_chars(text: &str, out: &mut String) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),
@@ -477,4 +490,16 @@ pub fn escape_attribute(value: &str, out: &mut String) {
 /// percent-encoded before it is escaped (`ObjectKey::needs_url_encoding`, `c-list-0035`).
 fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
+}
+
+#[test]
+fn plain_text_fast_path_never_skips_an_escape_or_replacement() {
+    for ch in (0..=127).map(char::from).chain(['é', '中', '🦀', '\u{fffe}', '\u{ffff}']) {
+        let text = format!("photos/2026/{ch}.jpg");
+        let mut actual = String::from("<Key>");
+        escape_text(&text, &mut actual);
+        let mut expected = String::from("<Key>");
+        escape_text_chars(&text, &mut expected);
+        assert_eq!(actual, expected, "character {ch:?}");
+    }
 }
