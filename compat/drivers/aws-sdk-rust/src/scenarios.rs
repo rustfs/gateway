@@ -30,7 +30,8 @@ use std::time::Duration;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{
-    BucketVersioningStatus, CompletedMultipartUpload, CompletedPart, Delete, ObjectIdentifier, VersioningConfiguration,
+    BucketVersioningStatus, ChecksumAlgorithm, CompletedMultipartUpload, CompletedPart, Delete, ObjectIdentifier,
+    VersioningConfiguration,
 };
 
 use crate::{fail, plain_http, Driver, Step};
@@ -153,6 +154,7 @@ async fn large_multipart_upload(d: &Driver) -> Step {
         d.s3.create_multipart_upload()
             .bucket(&d.bucket)
             .key("multipart.bin")
+            .checksum_algorithm(ChecksumAlgorithm::Crc32)
             .send()
             .await?;
     let Some(upload_id) = created.upload_id else {
@@ -167,6 +169,7 @@ async fn large_multipart_upload(d: &Driver) -> Step {
                 .key("multipart.bin")
                 .upload_id(&upload_id)
                 .part_number(number)
+                .checksum_algorithm(ChecksumAlgorithm::Crc32)
                 .body(ByteStream::from(chunk.to_vec()))
                 .send()
                 .await?;
