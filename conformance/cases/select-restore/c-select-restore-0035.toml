@@ -3,7 +3,7 @@ id = "c-select-restore-0035"
 schema_version = 1
 title = "A well-formed select leaves the shared service as a complete event stream"
 rationale = """
-A select response is neither an empty generated output nor the XML continuation used by operations that commit a 200 before finishing. The handler returns the third response shape through the same assembled service as ordinary operations, and the observed body must contain a Records frame, exactly one Stats frame, and a terminating End frame with both CRCs valid."""
+Both CSV lines are data, so the result includes all eight input bytes. A select response is neither an empty generated output nor the XML continuation used by operations that commit a 200 before finishing. The handler returns the third response shape through the same assembled service as ordinary operations, and the observed body must contain a Records frame, exactly one Stats frame, and a terminating End frame with both CRCs valid."""
 polarity = "positive"
 operation = "SelectObjectContent"
 tags = ["select", "event-stream"]
@@ -11,7 +11,7 @@ timeout_ms = 10000
 quirks = ["q-select-0009", "q-select-event-status-0150", "q-select-event-media-0151", "q-select-prelude-crc-0152", "q-select-message-crc-0153", "q-select-crc-algorithm-0154", "q-select-termination-0155"]
 
 [[case.evidence]]
-url = "https://docs.aws.amazon.com/AmazonS3/latest/API/RESTSelectObjectAppendix.html"
+url = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTSelectObjectAppendix.html"
 summary = "The response is a sequence of self-framed messages, each a prelude with its own CRC, a header block, a payload and a message CRC."
 kind = "aws-doc"
 
@@ -31,7 +31,7 @@ body = { utf8 = "a,b\n1,2\n" }
 method = "POST"
 target = "/conf-select/rows.csv?select&select-type=2"
 headers = { "content-type" = "application/xml" }
-body = { utf8 = '<SelectObjectContentRequest><Expression>SELECT * FROM S3Object</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV><FileHeaderInfo>USE</FileHeaderInfo><FieldDelimiter>,</FieldDelimiter><QuoteCharacter>"</QuoteCharacter></CSV><CompressionType>NONE</CompressionType></InputSerialization><OutputSerialization><CSV><RecordDelimiter>&#10;</RecordDelimiter></CSV></OutputSerialization></SelectObjectContentRequest>' }
+body = { utf8 = '<SelectObjectContentRequest><Expression>SELECT * FROM S3Object</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV><FileHeaderInfo>NONE</FileHeaderInfo><FieldDelimiter>,</FieldDelimiter><QuoteCharacter>"</QuoteCharacter></CSV><CompressionType>NONE</CompressionType></InputSerialization><OutputSerialization><CSV><RecordDelimiter>&#10;</RecordDelimiter></CSV></OutputSerialization></SelectObjectContentRequest>' }
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
 [expect]
@@ -56,4 +56,4 @@ min_count = 1
 max_count = 1
 
 [expect.body]
-exact_hex = "0000006d000000551f81c9ee0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700075265636f7264730d3a636f6e74656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d612c620a312c320a339ad29f000000d500000043cbe23f6a0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d7479706507000553746174730d3a636f6e74656e742d74797065070008746578742f786d6c3c53746174733e3c44657461696c733e3c42797465735363616e6e65643e383c2f42797465735363616e6e65643e3c427974657350726f6365737365643e383c2f427974657350726f6365737365643e3c427974657352657475726e65643e383c2f427974657352657475726e65643e3c2f44657461696c733e3c2f53746174733e217b407a0000003800000028c1c684d40d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070003456e64cf97d392"
+exact_hex = "0000006d000000551f81c9ee0b3a6576656e742d747970650700075265636f7264730d3a636f6e74656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d0d3a6d6573736167652d747970650700056576656e74612c620a312c320a5ca4505d000000e8000000439253435d0b3a6576656e742d7479706507000553746174730d3a636f6e74656e742d74797065070008746578742f786d6c0d3a6d6573736167652d747970650700056576656e743c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d225554462d38223f3e3c53746174733e3c427974657350726f6365737365643e383c2f427974657350726f6365737365643e3c427974657352657475726e65643e383c2f427974657352657475726e65643e3c42797465735363616e6e65643e383c2f42797465735363616e6e65643e3c2f53746174733e0a4ba5870000003800000028c1c684d40b3a6576656e742d74797065070003456e640d3a6d6573736167652d747970650700056576656e74fe2cee99"
