@@ -6255,21 +6255,49 @@ PYEOF
 expect_fail check_checksum_case_coverage.sh \
     'the checksum timing fixture no longer being run by trybuild' mut_checksum_ledger_trybuild_unbound
 
-mut_checksum_ledger_range_backlink_weakened() {
-    python3 - <<'PYEOF'
+mut_checksum_ledger_range_control() {
+    python3 - "$1" <<'PYEOF'
 from pathlib import Path
+import sys
 
 path = Path("conformance/cases/range/c-range-0016.toml")
 text = path.read_text()
-needle = '"x-amz-checksum-crc32" = "*"'
+controls = {
+    "full": ('\n"x-amz-checksum-crc32" = "poTHxg=="\n', '\n"x-amz-request-id" = "poTHxg=="\n'),
+    "upload": ('"content-type" = "text/plain", "x-amz-checksum-crc32" = "poTHxg=="', '"content-type" = "text/plain"'),
+    "range": ('headers_absent = ["x-amz-checksum-crc32", ', 'headers_absent = ['),
+    "full-range": ('headers = { "x-amz-checksum-mode" = "ENABLED" }', 'headers = { "x-amz-checksum-mode" = "ENABLED", "range" = "bytes=0-4" }'),
+}
+needle, replacement = controls[sys.argv[1]]
 if text.count(needle) != 1:
     raise SystemExit("range checksum backlink mutation anchor is not unique")
-path.write_text(text.replace(needle, '"x-amz-request-id" = "*"', 1))
+path.write_text(text.replace(needle, replacement, 1))
 PYEOF
+}
+mut_checksum_ledger_range_backlink_weakened() {
+    mut_checksum_ledger_range_control full
 }
 expect_fail check_checksum_case_coverage.sh \
     'the checksum range backlink losing its full-object positive control' \
     mut_checksum_ledger_range_backlink_weakened
+mut_checksum_ledger_range_upload_missing() {
+    mut_checksum_ledger_range_control upload
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum range backlink no longer uploading its checksum' \
+    mut_checksum_ledger_range_upload_missing
+mut_checksum_ledger_range_absence_missing() {
+    mut_checksum_ledger_range_control range
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum range backlink no longer requiring checksum omission' \
+    mut_checksum_ledger_range_absence_missing
+mut_checksum_ledger_full_read_is_a_range() {
+    mut_checksum_ledger_range_control full-range
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum full-read control becoming another ranged request' \
+    mut_checksum_ledger_full_read_is_a_range
 
 mut_stream_rwlock_trailer_slot() {
     printf '\nstruct SharedTrailers(std::sync::RwLock<Option<crate::TrailingHeaders>>);\n' \
