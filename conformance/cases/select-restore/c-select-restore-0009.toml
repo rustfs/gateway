@@ -19,12 +19,12 @@ name = "conf-select"
 
 [[setup.objects]]
 bucket = "conf-select"
-key = "rows.csv"
-body = { utf8 = "a,b\n1,2\n" }
+key = "rows.json"
+body = { utf8 = "{\"a\":1,\"b\":2}\n" }
 
 [request]
 method = "POST"
-target = "/conf-select/rows.csv?select&select-type=2"
+target = "/conf-select/rows.json?select&select-type=2"
 headers = { "content-type" = "application/xml" }
 body = { utf8 = '<SelectObjectContentRequest xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Expression>SELECT * FROM S3Object</Expression><ExpressionType>SQL</ExpressionType><Unknown>ignored</Unknown><InputSerialization><JSON><Type>LINES</Type></JSON></InputSerialization><OutputSerialization><JSON></JSON></OutputSerialization></SelectObjectContentRequest>' }
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
