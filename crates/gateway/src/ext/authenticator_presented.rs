@@ -20,6 +20,8 @@
 //! remain the parent's `SigV4Authenticator`, split out here at the 800-line limit.
 //! Upstream: `rustfs-gateway-sig`'s parsers. Downstream: `super::SigV4Authenticator`.
 
+use std::borrow::Cow;
+
 use rustfs_gateway_sig::{
     AmzDate, AuthError, CredentialScope, PostPolicy, PostPolicyError, PostPolicyLimits, PresignedParams, RegionRule, SealedAws,
     SessionToken, SigLocation, SigV4Authorization, Signature,
@@ -146,6 +148,33 @@ impl<'a> Presented<'a> {
         }
     }
 
+    /// Extracts the presented session token (if any) and its wire surface for
+    /// [`crate::CredentialProvider::lookup_with_context`].
+    pub(super) fn presented_session(
+        &self,
+        sealed: &SealedAws<'a>,
+        location: SigLocation,
+    ) -> (Option<Cow<'a, str>>, Option<crate::ext::credentials::SessionSurface>) {
+        use crate::ext::credentials::SessionSurface;
+
+        if location == SigLocation::FormField {
+            let token = match self {
+                Self::Form(policy) => policy
+                    .session_token()
+                    .and_then(|token| core::str::from_utf8(token.expose()).ok())
+                    .map(|text| Cow::Owned(text.to_owned())),
+                Self::UnroutedForm(_) => sealed
+                    .view()
+                    .form_value(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN_HEADER)
+                    .map(Cow::Borrowed),
+                Self::Header(_, _) | Self::Query(_, _) => None,
+            };
+            let surface = token.as_ref().map(|_| SessionSurface::Sts);
+            return (token, surface);
+        }
+        presented_session_from_wire(sealed, location)
+    }
+
     /// Records session admission before comparison, as a refusal that only the comparison's proof
     /// can turn into anything but the uniform answer; the caller answers only after HMAC.
     pub(super) fn session_refusal(
@@ -210,6 +239,51 @@ impl<'a> Presented<'a> {
             Self::UnroutedForm(policy) => policy.signed_at(),
         }
     }
+}
+
+/// Extracts the presented session token (if any) and its wire surface from headers or presigned
+/// query parameters for [`crate::CredentialProvider::lookup_with_context`].
+pub(super) fn presented_session_from_wire<'a>(
+    sealed: &SealedAws<'a>,
+    location: SigLocation,
+) -> (Option<Cow<'a, str>>, Option<crate::ext::credentials::SessionSurface>) {
+    use crate::ext::credentials::SessionSurface;
+
+    let view = sealed.view();
+    if location == SigLocation::Query {
+        if view.query_contains(rustfs_gateway_sig::X_AMZ_S3SESSION_TOKEN) {
+            let token = view
+                .query()
+                .decoded_value(rustfs_gateway_sig::X_AMZ_S3SESSION_TOKEN)
+                .ok()
+                .flatten()
+                .map(Cow::Owned);
+            let surface = token.as_ref().map(|_| SessionSurface::S3Express);
+            return (token, surface);
+        }
+        if view.query_contains(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN) {
+            let token = view
+                .query()
+                .decoded_value(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN)
+                .ok()
+                .flatten()
+                .map(Cow::Owned);
+            let surface = token.as_ref().map(|_| SessionSurface::Sts);
+            return (token, surface);
+        }
+        return (None, None);
+    }
+    if let Some(value) = view.headers().get(rustfs_gateway_sig::X_AMZ_S3SESSION_TOKEN_HEADER) {
+        let token = value.to_str().ok().map(Cow::Borrowed);
+        let surface = token.as_ref().map(|_| SessionSurface::S3Express);
+        return (token, surface);
+    }
+    if let Some(value) = view.headers().get(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN_HEADER) {
+        let token = value.to_str().ok().map(Cow::Borrowed);
+        let surface = token.as_ref().map(|_| SessionSurface::Sts);
+        return (token, surface);
+    }
+    (None, None)
 }
 
 /// Extracts the 32-byte `Signature` component from an already-validated `Authorization` header.

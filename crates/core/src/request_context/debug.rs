@@ -49,6 +49,8 @@ impl fmt::Debug for RequestContextView {
             .field("target_scheme", &self.target_scheme)
             .field("target_authority", &self.target_authority.is_some())
             .field("addressed", &self.addressed)
+            .field("host_class", &self.host_class)
+            .field("express_endpoint", &self.express_endpoint)
             .field("header_names", &HeaderNames(&self.headers))
             .field("principal", &self.principal)
             .field("bearer", &self.bearer)

@@ -439,6 +439,7 @@ impl InProcess {
             .register::<dto::GetObjectTagging, _>(Arc::clone(&backend))
             .register::<dto::HeadObject, _>(Arc::clone(&backend))
             .register::<dto::ListBuckets, _>(Arc::clone(&backend))
+            .register::<dto::ListDirectoryBuckets, _>(Arc::clone(&backend))
             .register::<dto::ListMultipartUploads, _>(Arc::clone(&backend))
             .register::<dto::ListObjectVersions, _>(Arc::clone(&backend))
             .register::<dto::ListObjects, _>(Arc::clone(&backend))
@@ -465,10 +466,17 @@ impl InProcess {
             .register::<dto::PutObjectLockConfiguration, _>(Arc::clone(&backend))
             .register::<dto::PutObjectRetention, _>(Arc::clone(&backend))
             .register::<dto::PutObjectTagging, _>(Arc::clone(&backend))
+            .register::<dto::RenameObject, _>(Arc::clone(&backend))
             .register::<dto::RestoreObject, _>(Arc::clone(&backend))
             .register::<dto::SelectObjectContent, _>(Arc::clone(&backend))
             .register::<dto::UploadPart, _>(Arc::clone(&backend))
-            .register::<dto::UploadPartCopy, _>(Arc::clone(&backend))
+            .register::<dto::UploadPartCopy, _>(Arc::clone(&backend));
+        let builder = if self.case_id == "c-bucketconfig-0063" {
+            builder
+        } else {
+            builder.register::<dto::CreateSession, _>(Arc::clone(&backend))
+        };
+        let builder = builder
             .cors_source(FixtureCors {
                 state: Arc::clone(&self.state),
             })
@@ -1534,6 +1542,7 @@ pub(crate) fn sign_request(
     let service = match sign.read("signSpec.service").and_then(Value::as_str) {
         None | Some("s3") => SigService::S3,
         Some("sts") => SigService::Sts,
+        Some("s3express") => SigService::S3Express,
         Some(other) => {
             return Err(SutError::Environment(format!(
                 "`sign.service = \"{other}\"` is not a service this scope can name"

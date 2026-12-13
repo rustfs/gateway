@@ -127,7 +127,7 @@ use crate::close::ConnectionIntent;
 use crate::config::{ConfigSnapshot, ConfigStore};
 use crate::ext::{
     AuthSchemeRef, Authenticator, BucketOwnerSource, CachedCorsSource, ClassKind, ClientAddr, ClientFacts, Governor,
-    GovernorRequest, HostResolver, InputAuthzRequest, RequestContext, RequestEvent, ResponseView, RoutedView,
+    GovernorRequest, HostResolver, InputAuthzRequest, RequestEvent, ResponseView, RoutedView,
 };
 use crate::gate::{MetadataAdmission, SealedBody};
 use crate::logging::{Extension, Refused};
@@ -764,6 +764,8 @@ impl S3Service {
                     bearer_verified_claim,
                     secret_scope,
                     vhost_bucket: vhost_bucket.as_deref(),
+                    addressed_bucket: meta.bucket().map(rustfs_gateway_types::BucketName::as_str),
+                    host_class: resolved.host_class,
                     now,
                     response_kind,
                     headers: &headers,
@@ -877,6 +879,7 @@ impl S3Service {
         let route_post_fields = post_fields.as_deref();
         let route_post_expected_owner = post_expected_owner.as_deref();
         let route_subjects = subjects.as_ref();
+        let route_resolved = &resolved;
         let cors_slot = Mutex::new(None);
         let route_cors = &cors_slot;
         let policy_slot = std::sync::OnceLock::new();
@@ -929,7 +932,7 @@ impl S3Service {
             };
             let policy = route_policy.get_or_init(|| policy);
             let authz_context =
-                RequestContext::from_request(now, policy, auth_scheme, route_verdict.verified_scope(), route_wire, route_query);
+                authz_support::authz_context(now, policy, auth_scheme, route_verdict, route_wire, route_query, route_resolved);
             let route_started = route_service.inner.authz_clock.monotonic();
             // A subject is an account, and an anonymous caller has none: refused without asking,
             // even when a deployment delegates anonymous admission to the authorizer (ADR-0025).
@@ -1169,6 +1172,7 @@ impl S3Service {
         let addressed = resolved.addressed(meta.bucket(), effective_key);
         let input_effective_key = effective_key;
         let input_subjects = subjects.as_ref();
+        let input_resolved = &resolved;
         let input_policy = &policy_slot;
         let authorize_input = move |state: ReadForDecode, resources: Vec<OwnedResource>| async move {
             let config = state.config.decoded();
@@ -1195,7 +1199,7 @@ impl S3Service {
             );
             let input_request = InputAuthzRequest::new(&route_request, &input_resources);
             let authz_context =
-                RequestContext::from_request(now, policy, auth_scheme, input_verdict.verified_scope(), input_wire, input_query);
+                authz_support::authz_context(now, policy, auth_scheme, input_verdict, input_wire, input_query, input_resolved);
             let input_started = input_service.inner.authz_clock.monotonic();
             let input_decisions =
                 match catch_boxed_future(|| input_runtime.authorizer.authorize_input(&authz_context, &input_request)).await {
@@ -1277,7 +1281,8 @@ impl S3Service {
                 input_verdict,
                 caller_secret,
                 (!headers_mutated).then_some(state.headers),
-            );
+            )
+            .map(|ctx| ctx.with_host_context(input_resolved.host_class, input_resolved.express_endpoint.clone()));
             let context = authz_support::finish_handler_context(
                 context,
                 post_success_check,

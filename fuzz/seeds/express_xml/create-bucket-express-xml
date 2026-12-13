@@ -1,0 +1,1 @@
+Ü<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket></CreateBucketConfiguration>max-directory-buckets=10alpha--usw2-az1--x-s3

@@ -90,7 +90,9 @@ impl Handler<dto::GetObject> for ExpressBackend {
         self.get_object_calls.fetch_add(1, Ordering::SeqCst);
         let principal = request.context().principal().expect("authenticated principal");
         assert_eq!(principal.scheme().service(), SigService::S3Express);
-        assert!(principal.scheme().is_temporary());
+        if principal.access_key_id() == EXPRESS_KEY {
+            assert!(principal.scheme().is_temporary());
+        }
         Ok(Resp::new(dto::GetObjectOutput::default()))
     }
 }
@@ -683,11 +685,11 @@ async fn promoted_analytics_put_and_delete_succeed_end_to_end() {
     assert_eq!(backend.delete_analytics_calls.load(Ordering::SeqCst), 1);
 }
 
-/// Positive + Negative — under `ServiceBuilder::rustfs_profile()`, `CreateSession` and
-/// `x-amz-s3session-token` requests succeed on directory bucket names (`--x-s3`), while an
-/// ordinary `GetObject` without a session token signed with `s3express` still answers legacy `501`.
+/// Positive + Negative — under `ServiceBuilder::rustfs_profile()`, `CreateSession`,
+/// `x-amz-s3session-token` requests, and non-session `s3express`-signed shared S3 operations
+/// succeed on directory bucket names (`--x-s3`), while an unsupported service still answers legacy `501`.
 #[tokio::test]
-async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_ordinary_s3() {
+async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_unsupported_service() {
     let backend = Arc::new(ExpressBackend::default());
     let service = ServiceBuilder::new()
         .rustfs_profile()
@@ -732,8 +734,8 @@ async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_
     let (status, _, body) = exchange(&service, get_express).await;
     assert_eq!(status, StatusCode::OK, "GetObject with s3session token under rustfs_profile: {body}");
 
-    // Negative control: ordinary S3 GetObject without x-amz-s3session-token under s3express still gets legacy 501.
-    let get_wrong_scope = sign_header(
+    // Positive: non-session GetObject signed with s3express succeeds under rustfs_profile too.
+    let get_no_session_express = sign_header(
         Method::GET,
         "/dir-bucket--use1-az4--x-s3/obj",
         "",
@@ -742,12 +744,27 @@ async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_
         SigService::S3Express,
         Bytes::new(),
     );
+    let (status, _, body) = exchange(&service, get_no_session_express).await;
+    assert_eq!(status, StatusCode::OK, "non-session s3express GetObject: {body}");
+
+    // Negative control: unsupported scope service still gets legacy 501 naming the 4 services.
+    let get_wrong_scope = sign_header(
+        Method::GET,
+        "/dir-bucket--use1-az4--x-s3/obj",
+        "",
+        &[],
+        SigningCredentials::new(LONG_TERM_KEY, SECRET).expect("creds"),
+        SigService::S3Outposts,
+        Bytes::new(),
+    );
     let (status, _, body) = exchange(&service, get_wrong_scope).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert!(
-        body.contains("unknown service &apos;s3express&apos; in credential scope; expected one of: s3, sts, s3tables"),
+        body.contains(
+            "unknown service &apos;s3-outposts&apos; in credential scope; expected one of: s3, sts, s3tables, s3express"
+        ),
         "{body}"
     );
     assert_eq!(backend.create_session_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 2);
 }

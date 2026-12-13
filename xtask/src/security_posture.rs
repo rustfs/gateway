@@ -170,7 +170,10 @@ fn parse_floor_expression(expression: &syn::Expr, path: &Path) -> Result<(String
             return Err(unsupported_floor(path));
         }
         match call.method.to_string().as_str() {
-            "allow_post_policy" | "require_sigv4_under_every_policy" | "refuse_s3_express_session_auth" => {}
+            "allow_post_policy"
+            | "require_sigv4_under_every_policy"
+            | "refuse_s3_express_session_auth"
+            | "allow_s3_express_signing_service" => {}
             "mark_privileged" if !privileged => privileged = true,
             "allow_anonymous_after_listing_in_the_posture_report" if !anonymous => anonymous = true,
             _ => return Err(unsupported_floor(path)),
@@ -264,6 +267,19 @@ mod tests {
         let (name, floor) = parse_floor_expression(&expression, Path::new("create_session.rs")).expect("audited narrowings");
         assert_eq!(name, "CreateSession");
         assert!(!floor.presigned);
+        assert!(!floor.anonymous);
+    }
+
+    #[test]
+    fn shared_s3_express_signing_service_widening_parses_cleanly() {
+        let expression: syn::Expr = syn::parse_str(
+            r#"OperationFloor::builtin_presigned("GetObject", SigService::S3).allow_s3_express_signing_service()"#,
+        )
+        .expect("fixture must parse");
+
+        let (name, floor) = parse_floor_expression(&expression, Path::new("get_object.rs")).expect("shared express op");
+        assert_eq!(name, "GetObject");
+        assert!(floor.presigned);
         assert!(!floor.anonymous);
     }
 

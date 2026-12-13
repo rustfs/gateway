@@ -43,7 +43,7 @@
 //! [`Authorizer::authorize_route_result`]; its code and message are then part of the host
 //! contract, while the authorization audit records only an indeterminate decision.
 
-use rustfs_gateway_core::{BoxFuture, HandlerError, ResourceIdentity, ResourceShape, Subject};
+use rustfs_gateway_core::{BoxFuture, ExpressEndpointKind, HandlerError, HostClass, ResourceIdentity, ResourceShape, Subject};
 use rustfs_gateway_http::{TransportExtensions, WireRequest};
 use rustfs_gateway_sig::{AuthScheme, Identity, RequestNow, SigFamily, SigLocation, Verdict, VerifiedScope};
 use rustfs_gateway_types::{BucketName, ObjectKey};
@@ -146,6 +146,8 @@ pub struct RequestContext<'a> {
     server_extensions: ServerExtensions<'a>,
     headers: Option<rustfs_gateway_http::HeaderView<'a>>,
     raw_query: Option<&'a str>,
+    host_class: HostClass,
+    express_endpoint: Option<&'a ExpressEndpointKind>,
 }
 
 impl std::fmt::Debug for RequestContext<'_> {
@@ -160,6 +162,8 @@ impl std::fmt::Debug for RequestContext<'_> {
             .field("server_extensions", &self.server_extensions)
             .field("headers_available", &self.headers.is_some())
             .field("raw_query_bytes", &self.raw_query.map(str::len))
+            .field("host_class", &self.host_class)
+            .field("express_endpoint", &self.express_endpoint)
             .field("client", &self.client())
             .finish()
     }
@@ -180,12 +184,15 @@ impl<'a> RequestContext<'a> {
             server_extensions: ServerExtensions::none(),
             headers: None,
             raw_query: None,
+            host_class: HostClass::Standard,
+            express_endpoint: None,
         }
     }
 
     /// The context both stages share, read off the accepted request: its transport bag, its
     /// headers after the wire seam, and its query as it arrived — less a verified bearer token,
     /// which the facade strips before either stage sees it (ADR-0042).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_request<B>(
         now: RequestNow,
         policy: &'a PolicySnapshot,
@@ -193,6 +200,8 @@ impl<'a> RequestContext<'a> {
         verified_scope: Option<&'a VerifiedScope>,
         wire: &'a WireRequest<B>,
         raw_query: &'a str,
+        host_class: HostClass,
+        express_endpoint: Option<&'a ExpressEndpointKind>,
     ) -> Self {
         Self {
             now,
@@ -202,6 +211,8 @@ impl<'a> RequestContext<'a> {
             server_extensions: ServerExtensions::of(wire.transport_extensions()),
             headers: Some(wire.headers()),
             raw_query: Some(raw_query),
+            host_class,
+            express_endpoint,
         }
     }
 
@@ -273,6 +284,19 @@ impl<'a> RequestContext<'a> {
     #[must_use]
     pub const fn server_extensions(&self) -> ServerExtensions<'a> {
         self.server_extensions
+    }
+
+    /// Endpoint family classified by the [`crate::HostResolver`].
+    #[must_use]
+    pub const fn host_class(&self) -> HostClass {
+        self.host_class
+    }
+
+    /// S3 Express One Zone endpoint kind classified by the [`crate::HostResolver`], when the
+    /// request arrived on an explicit S3 Express host.
+    #[must_use]
+    pub const fn express_endpoint(&self) -> Option<&'a ExpressEndpointKind> {
+        self.express_endpoint
     }
 }
 

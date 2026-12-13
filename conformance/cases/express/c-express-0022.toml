@@ -1,0 +1,74 @@
+[case]
+id = "c-express-0022"
+schema_version = 3
+title = "DeleteObjects evaluates per-object Size and LastModifiedTime conditions into Deleted and Error results"
+rationale = """
+S3 Express DeleteObjects evaluates per-entry Size and LastModifiedTime conditions independently:
+matching entries are deleted and reported under <Deleted>, while mismatched entries stay intact
+and are reported as per-key <Error><Code>PreconditionFailed</Code> entries in the 200 XML response."""
+polarity = "positive"
+operation = "DeleteObjects"
+tags = ["delete", "batch", "conditional", "xml"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html"
+summary = "DeleteObjects supports per-object Size and LastModifiedTime conditions for directory buckets."
+kind = "aws-doc"
+
+[clock]
+fixed = "2026-01-01T00:00:00Z"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "match.txt"
+body = { utf8 = "abcd" }
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "keep.txt"
+body = { utf8 = "12345" }
+
+[[exchanges]]
+name = "observe-match-last-modified"
+
+[exchanges.request]
+method = "HEAD"
+target = "/match.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.headers_present]
+"content-length" = "4"
+
+[exchanges.expect.capture]
+mtime = { header = "last-modified" }
+
+[[exchanges]]
+name = "conditional-batch-delete"
+
+[exchanges.request]
+method = "POST"
+target = "/?delete"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<Delete><Object><Key>match.txt</Key><Size>4</Size><LastModifiedTime>${capture.mtime}</LastModifiedTime></Object><Object><Key>keep.txt</Key><Size>99</Size></Object></Delete>' }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+contains_utf8 = ["<Deleted><Key>match.txt</Key></Deleted>", "<Error><Key>keep.txt</Key><Code>PreconditionFailed</Code>"]

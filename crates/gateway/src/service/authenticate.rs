@@ -24,7 +24,7 @@
 //! Upstream: `super::S3Service::run` after `.governed()`. Downstream: `super::S3Service::run` before `.meta_auth()`.
 
 use http::{HeaderMap, Response};
-use rustfs_gateway_core::{HandlerError, RequestBodyMode, ResponseKind};
+use rustfs_gateway_core::{HandlerError, HostClass, RequestBodyMode, ResponseKind};
 use rustfs_gateway_http::WireRequest;
 use rustfs_gateway_sig::{
     Admission, AuthError, CredentialPresence, OperationFloor, PayloadMode, PostPolicyLimits, QueryBearerClaim, RequestNow,
@@ -65,6 +65,8 @@ pub(super) struct AuthStageInput<'a> {
     pub(super) bearer_verified_claim: Option<QueryBearerClaim>,
     pub(super) secret_scope: crate::routed_facts::CallerKeyOptIn,
     pub(super) vhost_bucket: Option<&'a str>,
+    pub(super) addressed_bucket: Option<&'a str>,
+    pub(super) host_class: HostClass,
     pub(super) now: RequestNow,
     pub(super) response_kind: ResponseKind,
     pub(super) headers: &'a HeaderMap,
@@ -187,6 +189,8 @@ impl S3Service {
             bearer_verified_claim,
             secret_scope,
             vhost_bucket,
+            addressed_bucket,
+            host_class,
             now,
             response_kind,
             headers,
@@ -243,6 +247,8 @@ impl S3Service {
                     .with_post_form(post_policy_limits, post_filename)
                     .with_claimed_route(claimed)
                     .with_verbose_signature_errors(config.verbose_signature_errors())
+                    .with_bucket(addressed_bucket)
+                    .with_host_class(host_class)
                     // Offered before the verdict and read long after it. An `aws-chunked` body's chunk
                     // chain is verified with the same key and seed the request signature was, and
                     // neither survives `Verdict` — see `crate::ext::ChunkVerification`.

@@ -69,15 +69,15 @@
 use std::sync::Arc;
 
 use http::Method;
-use rustfs_gateway_core::BoxFuture;
+use rustfs_gateway_core::{BoxFuture, HostClass};
 use rustfs_gateway_sig::{
     AuthError, AuthScheme, CanonicalRequestSpec, ExpectedScope, PayloadMode, RawHost, RawPathFallback, RegionSet, ScopeRejection,
-    SealedAws, SigFamily, SigIdentity, SigLocation, Unimplemented, Verdict, calculate_signature, enforce_scope, signing_key,
-    timing,
+    SealedAws, SigFamily, SigIdentity, SigLocation, SigService, Unimplemented, Verdict, calculate_signature, enforce_scope,
+    signing_key, timing,
 };
 
 use super::credential_guard::{CredentialGuardConfig, GuardedCredentialProvider};
-use super::credentials::{CredentialLookup, CredentialProvider};
+use super::credentials::{CredentialLookup, CredentialLookupContext, CredentialProvider};
 use super::legacy_refusal::LegacyRefusal;
 use super::sigv2::SigV2Authentication;
 
@@ -212,6 +212,10 @@ pub struct Authentication<'a> {
     pub(super) claimed: bool,
     /// Only allocate and retain `SignatureMismatchDetail` when verbose errors are enabled.
     pub(super) verbose_signature_errors: bool,
+    /// Normalized bucket name (or access point alias) addressed by this request, when known.
+    bucket: Option<&'a str>,
+    /// Endpoint family classified by the `HostResolver`.
+    host_class: HostClass,
 }
 
 impl core::fmt::Debug for Authentication<'_> {
@@ -258,7 +262,35 @@ impl<'a> Authentication<'a> {
             body_refusal: std::sync::OnceLock::new(),
             claimed: false,
             verbose_signature_errors: false,
+            bucket: None,
+            host_class: HostClass::Standard,
         }
+    }
+
+    /// Attaches the normalized bucket name (or access point alias) addressed by the request.
+    #[must_use]
+    pub const fn with_bucket(mut self, bucket: Option<&'a str>) -> Self {
+        self.bucket = bucket;
+        self
+    }
+
+    /// Attaches the endpoint family classified by the [`crate::HostResolver`].
+    #[must_use]
+    pub const fn with_host_class(mut self, host_class: HostClass) -> Self {
+        self.host_class = host_class;
+        self
+    }
+
+    /// The normalized bucket name (or access point alias) addressed by the request, when known.
+    #[must_use]
+    pub const fn bucket(&self) -> Option<&'a str> {
+        self.bucket
+    }
+
+    /// The endpoint family classified by the [`crate::HostResolver`].
+    #[must_use]
+    pub const fn host_class(&self) -> HostClass {
+        self.host_class
     }
 
     /// Attaches the sink an authenticator may publish chunk-verification material into.
@@ -517,13 +549,25 @@ impl SigV4Authenticator {
 
         // H5, and the only public producer of the `VerifiedScope` the derivation takes. A scope
         // the client chose therefore cannot seed a signing key.
-        let expected = self.scope_policy.apply(ExpectedScope::new(service, &self.regions));
+        let base_expected = if sealed.also_accepts_s3_express() {
+            ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
+        } else {
+            ExpectedScope::new(service, &self.regions)
+        };
+        let expected = self.scope_policy.apply(base_expected);
         let verified = enforce_scope(presented.scope(), sealed.clock(), &expected).map_err(VerificationFailure::Scope)?;
+        let verified_service = SigService::parse(verified.service()).unwrap_or(service);
+        let (session_token, session_surface) = presented.presented_session(sealed, location);
+        let lookup_ctx = CredentialLookupContext {
+            access_key_id: presented.scope().access_key_id().access_key_id(),
+            session_token: session_token.as_deref(),
+            session_surface,
+            sig_service: verified_service,
+            bucket: request.bucket(),
+            host_class: request.host_class(),
+        };
 
-        let resolved = self
-            .credentials
-            .lookup(presented.scope().access_key_id().access_key_id())
-            .await;
+        let resolved = self.credentials.lookup_with_context(&lookup_ctx).await;
         // An unknown key derives from a static placeholder rather than returning early or
         // allocating per request, preserving T1 work parity with the borrowed found-key path.
         static PLACEHOLDER_SECRET: std::sync::LazyLock<rustfs_gateway_sig::SecretBytes> =
@@ -582,7 +626,7 @@ impl SigV4Authenticator {
                 let signed = self
                     .read_signed_headers(signed_headers, view.headers(), request.declared_content_length(), location)
                     .map_err(legacy_answer)?;
-                let paths = self.path_candidates(request.raw_path(), request.claimed, service)?;
+                let paths = self.path_candidates(request.raw_path(), request.claimed, verified_service)?;
                 let query = view.query();
                 let mut spec = CanonicalRequestSpec::new(
                     request.method(),
@@ -593,7 +637,7 @@ impl SigV4Authenticator {
                     request.host(),
                     payload.canonical_payload_token(),
                 )
-                .for_service(service);
+                .for_service(verified_service);
                 if location.is_presigned() {
                     spec = spec.presigned();
                 }
@@ -666,9 +710,9 @@ impl SigV4Authenticator {
             None => SigIdentity::LongTerm,
         };
         let scheme = match location {
-            SigLocation::Query => AuthScheme::sigv4_presigned(identity_axis, sealed.expected_service()),
-            SigLocation::FormField => AuthScheme::post_policy(SigFamily::V4, identity_axis, sealed.expected_service()),
-            SigLocation::Header => AuthScheme::sigv4_header(identity_axis, sealed.expected_service()),
+            SigLocation::Query => AuthScheme::sigv4_presigned(identity_axis, verified_service),
+            SigLocation::FormField => AuthScheme::post_policy(SigFamily::V4, identity_axis, verified_service),
+            SigLocation::Header => AuthScheme::sigv4_header(identity_axis, verified_service),
             _ => return Err(AuthError::AuthorizationHeaderMalformed.into()),
         };
 

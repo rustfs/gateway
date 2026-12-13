@@ -76,7 +76,6 @@ type Nested = (&'static str, &'static [(&'static str, &'static str)], &'static [
 
 /// Every nested legacy struct an override names.
 const NESTED: &[Nested] = &[
-    ("CreateBucketConfiguration", &[("CreateBucket", "create_bucket_configuration.")], &[]),
     (
         "DefaultRetention",
         &[("PutObjectLockConfiguration", "")],
@@ -103,18 +102,6 @@ const NESTED: &[Nested] = &[
 /// Output-side overrides no row can exercise, and the test that proves each: (rule, owner, file,
 /// test function).
 const OUTPUT_PROOFS: &[(&str, &str, &str, &str)] = &[
-    (
-        "S3sOnly",
-        "HeadBucketOutput",
-        include_str!("../../../types/src/compat/seam/generated_tests.rs"),
-        "n_every_legacy_only_output_member_set_is_refused_by_name",
-    ),
-    (
-        "S3sOnly",
-        "CreateBucketOutput",
-        include_str!("../../../types/src/compat/seam/generated_tests.rs"),
-        "n_every_legacy_only_output_member_set_is_refused_by_name",
-    ),
     (
         "AbsentAsEmpty",
         "HeadBucketOutput",
@@ -344,7 +331,6 @@ fn n_an_unknown_owner_or_rule_is_unproven() {
 fn n_an_output_rule_without_a_named_test_or_naming_another_member_is_unproven() {
     assert!(output_proof("S3sOnly", "ListBucketsOutput", "owner").is_err());
     assert!(output_proof("S3sOnly", "HeadBucketOutput", "bucket_region").is_err());
-    assert!(output_proof("S3sOnly", "HeadBucketOutput", "bucket_arn").is_ok());
     assert!(output_proof("AbsentAsEmpty", "HeadBucketOutput", "bucket_region").is_ok());
     assert!(output_proof("AbsentAsEmpty", "HeadBucketOutput", "bucket_arn").is_err());
     assert!(output_proof("AbsentAsEmpty", "CreateBucketOutput", "bucket_region").is_err());

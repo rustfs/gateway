@@ -27,6 +27,10 @@ pub const INPUT_HELD: &[&str] = &[
 
 /// Every member path the output fixture holds.
 pub const OUTPUT_HELD: &[&str] = &[
+    "access_point_alias",
+    "bucket_arn",
+    "bucket_location_name",
+    "bucket_location_type",
     "bucket_region",
 ];
 
@@ -43,10 +47,10 @@ pub fn input() -> s3s::dto::HeadBucketInput {
 #[must_use]
 pub fn output() -> s3s::dto::HeadBucketOutput {
     s3s::dto::HeadBucketOutput {
-        access_point_alias: Default::default(),
-        bucket_arn: Default::default(),
-        bucket_location_name: Default::default(),
-        bucket_location_type: Default::default(),
+        access_point_alias: Some(true),
+        bucket_arn: Some("bucket_arn".to_owned()),
+        bucket_location_name: Some("bucket_location_name".to_owned()),
+        bucket_location_type: Some(s3s::dto::LocationType::from("bucket_location_type".to_owned())),
         bucket_region: Some("bucket_region".to_owned()),
     }
 }
@@ -98,37 +102,5 @@ mod tests {
         value.bucket_region = Some(String::new());
         let error = ops::head_bucket::output_from_s3s(value).expect_err("an empty legacy value the gateway would write as unset");
         assert_eq!(error.field, "bucket_region", "an empty legacy value the gateway would write as unset");
-    }
-
-    #[test]
-    fn n_output_refuses_access_point_alias_set() {
-        let mut value = super::output();
-        value.access_point_alias = Some(true);
-        let error = ops::head_bucket::output_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
-        assert_eq!(error.field, "access_point_alias", "a member the gateway shape cannot hold, refused rather than dropped");
-    }
-
-    #[test]
-    fn n_output_refuses_bucket_arn_set() {
-        let mut value = super::output();
-        value.bucket_arn = Some(String::new());
-        let error = ops::head_bucket::output_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
-        assert_eq!(error.field, "bucket_arn", "a member the gateway shape cannot hold, refused rather than dropped");
-    }
-
-    #[test]
-    fn n_output_refuses_bucket_location_name_set() {
-        let mut value = super::output();
-        value.bucket_location_name = Some(String::new());
-        let error = ops::head_bucket::output_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
-        assert_eq!(error.field, "bucket_location_name", "a member the gateway shape cannot hold, refused rather than dropped");
-    }
-
-    #[test]
-    fn n_output_refuses_bucket_location_type_set() {
-        let mut value = super::output();
-        value.bucket_location_type = Some(s3s::dto::LocationType::from(String::new()));
-        let error = ops::head_bucket::output_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
-        assert_eq!(error.field, "bucket_location_type", "a member the gateway shape cannot hold, refused rather than dropped");
     }
 }

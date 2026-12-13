@@ -103,6 +103,8 @@ mod empty_upload_without_length;
 mod error_context_filters;
 #[path = "error_surface.rs"]
 mod error_surface;
+#[path = "express_fuzz_replay.rs"]
+mod express_fuzz_replay;
 #[path = "external_payload_marker.rs"]
 mod external_payload_marker;
 #[path = "extra_permissions_runtime.rs"]
@@ -247,6 +249,8 @@ mod rustfs_profile;
 mod rustfs_selection;
 #[path = "rustfs_vhost.rs"]
 mod rustfs_vhost;
+#[path = "s3_express_protocol.rs"]
+mod s3_express_protocol;
 #[path = "s3_express_runtime.rs"]
 mod s3_express_runtime;
 #[path = "scope_refusals.rs"]

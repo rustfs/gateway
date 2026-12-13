@@ -338,3 +338,9 @@ fn n_operations_json_note_does_not_claim_host_classes_always_empty() {
     );
     assert!(rendered.contains("S3Express"), "OPERATIONS.json carries non-empty host_classes entries");
 }
+
+#[test]
+fn delete_objects_object_identifier_size_is_non_negative() {
+    let resolved = bounds::of(&field("Size", Type::Long, &[]), &BTreeMap::new(), "DeleteObjects").expect("resolves");
+    assert_eq!(resolved, Some(Bound::Long { min: 0, max: i64::MAX }));
+}

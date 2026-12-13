@@ -75,7 +75,7 @@ use crate::presigned_expiry::PresignedExpiryRule;
 #[cfg(test)]
 pub(crate) use crate::presigned_expiry::enforce_presign_expiry;
 use crate::query::{RawQuery, X_AMZ_SIGNATURE, percent_decode};
-use crate::scheme::{SigFamily, SigLocation};
+use crate::scheme::{SigFamily, SigLocation, SigService};
 use crate::sig_v2::{SIGV2_EXPIRES_PARAM, SealedSigV2, SigV2Mode, SigV2Policy};
 use crate::sigv4a::{X_AMZ_REGION_SET, X_AMZ_REGION_SET_HEADER};
 use crate::timing::FailureFloor;
@@ -574,6 +574,9 @@ impl SecurityFloor {
         };
         self.enforce_scheme_allowed(operation, slot, marker.family())?;
         let expected_service = self.admit_s3_express_session(&view, operation, marker, presence)?;
+        let also_accept_s3_express = !presence.has_s3_express_session_token()
+            && operation.allows_s3_express_signing_service()
+            && !matches!(expected_service, SigService::S3Express);
         if matches!(marker.family(), SigFamily::V2) {
             // Answered on its own branch rather than routed into the SigV4 verifier below: P2-06
             // owns the SigV2 string-to-sign, and a SigV2 request verified as SigV4 is a downgrade.
@@ -603,7 +606,15 @@ impl SecurityFloor {
         view.query = view
             .query
             .with_signed_event_list(operation.signed_event_list && matches!(marker.location(), SigLocation::Header));
-        Ok(Admission::Sealed(SealedAws::new(view, marker, clock, presence, expiry, expected_service)))
+        Ok(Admission::Sealed(SealedAws::new(
+            view,
+            marker,
+            clock,
+            presence,
+            expiry,
+            expected_service,
+            also_accept_s3_express,
+        )))
     }
 
     /// Reads the signed timestamp from whichever surface this signing path uses.

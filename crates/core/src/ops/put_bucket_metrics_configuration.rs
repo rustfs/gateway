@@ -41,7 +41,8 @@ static SPEC: OperationSpec = OperationSpec::standard("PutBucketMetricsConfigurat
     .auth(AuthRequirement::new("s3:PutMetricsConfiguration", ResourceShape::Bucket))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("PutBucketMetricsConfiguration", SigService::S3);
+static FLOOR: OperationFloor =
+    OperationFloor::builtin("PutBucketMetricsConfiguration", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for PutBucketMetricsConfiguration {
     const NAME: &'static str = "PutBucketMetricsConfiguration";

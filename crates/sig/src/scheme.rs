@@ -145,6 +145,8 @@ pub enum SigService {
     Sts,
     /// `s3express`
     S3Express,
+    /// `s3control`
+    S3Control,
     /// `s3-object-lambda`
     S3ObjectLambda,
     /// `s3-outposts`
@@ -169,6 +171,7 @@ impl SigService {
             "s3" => Ok(Self::S3),
             "sts" => Ok(Self::Sts),
             "s3express" => Ok(Self::S3Express),
+            "s3control" => Ok(Self::S3Control),
             "s3-object-lambda" => Ok(Self::S3ObjectLambda),
             "s3-outposts" => Ok(Self::S3Outposts),
             "s3vectors" => Ok(Self::S3Vectors),
@@ -187,6 +190,7 @@ impl SigService {
             Self::S3 => "s3",
             Self::Sts => "sts",
             Self::S3Express => "s3express",
+            Self::S3Control => "s3control",
             Self::S3ObjectLambda => "s3-object-lambda",
             Self::S3Outposts => "s3-outposts",
             Self::S3Vectors => "s3vectors",
@@ -363,5 +367,13 @@ mod tests {
         let rendered = format!("{scheme:?}");
         assert!(!rendered.contains("super-secret-token"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn s3control_service_parses_and_formats_exact_wire_name() {
+        assert_eq!(SigService::parse("s3control"), Ok(SigService::S3Control));
+        assert_eq!(SigService::S3Control.as_str(), "s3control");
+        assert_eq!(SigService::S3Control.to_string(), "s3control");
+        assert_eq!(SigService::parse("S3Control"), Err(SigParseError::UnknownService));
     }
 }

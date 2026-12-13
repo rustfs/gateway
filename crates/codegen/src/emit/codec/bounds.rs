@@ -153,7 +153,8 @@ fn protocol_bound(operation: &str, field: &Field) -> Option<Bound> {
         ("ListDirectoryBuckets", "MaxDirectoryBuckets", Type::Integer) => Some(Bound::int(1, 1_000)),
         ("PutObject", "WriteOffsetBytes", Type::Long)
         | ("CompleteMultipartUpload", "MpuObjectSize", Type::Long)
-        | ("DeleteObject", "IfMatchSize", Type::Long) => Some(Bound::Long { min: 0, max: i64::MAX }),
+        | ("DeleteObject", "IfMatchSize", Type::Long)
+        | ("DeleteObjects", "Size", Type::Long) => Some(Bound::Long { min: 0, max: i64::MAX }),
         _ => None,
     }
 }

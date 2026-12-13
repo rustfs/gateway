@@ -58,7 +58,8 @@ static SPEC: OperationSpec = OperationSpec::standard("DeleteBucketLifecycle")
     .build();
 
 /// Header signatures only, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin("DeleteBucketLifecycle", SigService::S3);
+static FLOOR: OperationFloor =
+    OperationFloor::builtin("DeleteBucketLifecycle", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for DeleteBucketLifecycle {
     const NAME: &'static str = "DeleteBucketLifecycle";

@@ -41,7 +41,8 @@ static SPEC: OperationSpec = OperationSpec::standard("DeleteBucketInventoryConfi
     .auth(AuthRequirement::new("s3:PutInventoryConfiguration", ResourceShape::Bucket))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("DeleteBucketInventoryConfiguration", SigService::S3);
+static FLOOR: OperationFloor =
+    OperationFloor::builtin("DeleteBucketInventoryConfiguration", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for DeleteBucketInventoryConfiguration {
     const NAME: &'static str = "DeleteBucketInventoryConfiguration";

@@ -1,0 +1,33 @@
+[case]
+id = "c-express-0018"
+schema_version = 3
+title = "Standard host GET / routes to ListBuckets and rejects s3express signing scope"
+rationale = """
+GET / on a standard S3 host must dispatch ListBuckets (not ListDirectoryBuckets), which only
+accepts SigService::S3. Signing GET / on s3.example.com with s3express must therefore fail 403,
+proving host-class separation between general-purpose and Express control endpoints."""
+polarity = "negative"
+operation = "ListBuckets"
+tags = ["routing", "signature", "sigv4", "security"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-overview.html"
+summary = "General-purpose S3 endpoints dispatch ListBuckets under service s3, separate from S3 Express ListDirectoryBuckets."
+kind = "aws-doc"
+
+[request]
+method = "GET"
+target = "/"
+host = "s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "AuthorizationHeaderMalformed"
+request_id_present = true

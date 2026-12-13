@@ -536,15 +536,6 @@ reason = "The pinned s3s reads x-amz-bucket-namespace (account-regional namespac
 expires = "2027-06-30"
 
 [[diff]]
-id = "kd-decode-0049"
-kind = "decode"
-operation = "CreateBucket"
-item = "CreateBucketInput.create_bucket_configuration.*"
-gateway = "<no member>"
-reason = "The gateway's CreateBucketConfiguration carries LocationConstraint only; Location and Bucket (directory buckets) and Tags are skipped as unknown elements, where s3s reads them. RustFS creates no directory buckets and applies no creation-time tags today; tags at creation are a gateway follow-up."
-expires = "2027-06-30"
-
-[[diff]]
 id = "kd-decode-0050"
 kind = "decode"
 operation = "DeleteBucket"
@@ -1689,51 +1680,6 @@ operation = "CompleteMultipartUpload"
 item = 'unconvertible future'
 gateway = '<cannot hold>'
 reason = "s3s lets a handler defer a completion behind a future; the gateway output is written once. RustFS does not set it."
-expires = "2027-06-30"
-
-[[diff]]
-id = "kd-encode-0045"
-kind = "encode"
-operation = "CreateBucket"
-item = 'unconvertible bucket_arn'
-gateway = '<cannot hold>'
-reason = "The gateway CreateBucketOutput has no BucketArn (directory and table buckets); RustFS does not set it."
-expires = "2027-06-30"
-
-[[diff]]
-id = "kd-encode-0046"
-kind = "encode"
-operation = "HeadBucket"
-item = 'unconvertible access_point_alias'
-gateway = '<cannot hold>'
-reason = "The gateway HeadBucketOutput carries the region only; the s3s access-point-alias member is refused while set. RustFS does not set it."
-expires = "2027-06-30"
-
-[[diff]]
-id = "kd-encode-0048"
-kind = "encode"
-operation = "HeadBucket"
-item = 'unconvertible bucket_arn'
-gateway = '<cannot hold>'
-reason = "As kd-encode-0046: the gateway HeadBucketOutput has no BucketArn; RustFS does not set it."
-expires = "2027-06-30"
-
-[[diff]]
-id = "kd-encode-0049"
-kind = "encode"
-operation = "HeadBucket"
-item = 'unconvertible bucket_location_name'
-gateway = '<cannot hold>'
-reason = "As kd-encode-0046: the gateway HeadBucketOutput has no directory-bucket location name; RustFS does not set it."
-expires = "2027-06-30"
-
-[[diff]]
-id = "kd-encode-0050"
-kind = "encode"
-operation = "HeadBucket"
-item = 'unconvertible bucket_location_type'
-gateway = '<cannot hold>'
-reason = "As kd-encode-0046: the gateway HeadBucketOutput has no directory-bucket location type; RustFS does not set it."
 expires = "2027-06-30"
 
 # ── Encode: a listing member with a control character, found by the encode_diff fuzz target ──

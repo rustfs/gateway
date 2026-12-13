@@ -1,0 +1,38 @@
+[case]
+id = "c-express-0007"
+schema_version = 3
+title = "HeadBucket on a zonal virtual host returns ARN, location name, location type, and access-point-alias headers"
+rationale = """
+HeadBucket against a zonal S3 Express virtual host must return 200 with x-amz-bucket-arn,
+x-amz-bucket-location-name, x-amz-bucket-location-type, and x-amz-access-point-alias=false."""
+polarity = "positive"
+operation = "HeadBucket"
+tags = ["head", "buckets", "vhost", "routing"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html"
+summary = "HeadBucket returns BucketArn, BucketLocationName, BucketLocationType, and AccessPointAlias headers for directory buckets."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "HEAD"
+target = "/"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[expect.headers_present]
+"x-amz-bucket-region" = "us-east-1"
+"x-amz-bucket-arn" = "arn:aws:s3express:us-east-1:123456789012:bucket/alpha--use1-az1--x-s3"
+"x-amz-bucket-location-name" = "use1-az1"
+"x-amz-bucket-location-type" = "AvailabilityZone"
+"x-amz-access-point-alias" = "false"

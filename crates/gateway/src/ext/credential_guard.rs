@@ -35,7 +35,7 @@ use rustfs_gateway_sig::timing::LookupBudget;
 
 use crate::clock::{MonotonicClock, MonotonicNow, SystemMonotonic};
 
-use super::credentials::{CredentialLookup, CredentialProvider, ProviderError};
+use super::credentials::{CredentialLookup, CredentialLookupContext, CredentialProvider, ProviderError, SessionSurface};
 
 /// Framework defaults for the hard timeout and bounded negative cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +265,41 @@ impl CredentialProvider for GuardedCredentialProvider {
             match result {
                 Ok(CredentialLookup::NotFound) => {
                     self.store_negative(access_key_id);
+                    Ok(CredentialLookup::NotFound)
+                }
+                Ok(found @ CredentialLookup::Found(_)) => Ok(found),
+                Err(error) => {
+                    self.record_error(error);
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    fn lookup_with_context<'a>(
+        &'a self,
+        ctx: &'a CredentialLookupContext<'a>,
+    ) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+        // Stateless S3 Express session tokens carry per-request token and bucket bindings, so a
+        // wrong-bucket or tampered-token miss must not negatively cache the access key id for
+        // legitimate requests on the same ephemeral key.
+        let use_negative_cache = ctx.session_surface != Some(SessionSurface::S3Express);
+        if use_negative_cache && self.is_fresh_negative(ctx.access_key_id) {
+            self.metrics.negative_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Box::pin(async { Ok(CredentialLookup::NotFound) });
+        }
+
+        let started = catch_unwind(AssertUnwindSafe(|| self.inner.lookup_with_context(ctx)));
+        Box::pin(async move {
+            let result = match started {
+                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout()).await,
+                Err(_) => Err(ProviderError::Panicked),
+            };
+            match result {
+                Ok(CredentialLookup::NotFound) => {
+                    if use_negative_cache {
+                        self.store_negative(ctx.access_key_id);
+                    }
                     Ok(CredentialLookup::NotFound)
                 }
                 Ok(found @ CredentialLookup::Found(_)) => Ok(found),

@@ -71,7 +71,7 @@ use rustfs_gateway_types::{BucketName, ObjectKey};
 
 use crate::authz::{Subject, Subjects};
 use crate::codec::view::LifecycleRequestDates;
-use crate::route::PathParams;
+use crate::route::{ExpressEndpointKind, HostClass, PathParams};
 
 #[path = "request_context_post.rs"]
 mod post;
@@ -345,6 +345,8 @@ pub struct RequestContextView {
     target_scheme: Option<Box<str>>,
     target_authority: Option<Box<str>>,
     addressed: Addressed,
+    host_class: HostClass,
+    express_endpoint: Option<ExpressEndpointKind>,
     headers: HeaderMap,
     transport_extensions: TransportExtensions,
     principal: Option<RequestPrincipal>,
@@ -377,6 +379,8 @@ impl RequestContextView {
             target_scheme: self.target_scheme.clone(),
             target_authority: self.target_authority.clone(),
             addressed: self.addressed.clone(),
+            host_class: self.host_class,
+            express_endpoint: self.express_endpoint.clone(),
             headers: self.headers.clone(),
             transport_extensions: self.transport_extensions.clone(),
             principal: self.principal.as_ref().map(|principal| RequestPrincipal {
@@ -477,6 +481,8 @@ impl RequestContextView {
             target_scheme: wire.target_scheme().map(Box::from),
             target_authority: wire.target_authority().map(Box::from),
             addressed,
+            host_class: HostClass::Standard,
+            express_endpoint: None,
             headers,
             transport_extensions: wire.transport_extensions().clone(),
             principal,
@@ -549,6 +555,8 @@ impl RequestContextView {
                 bucket: None,
                 key: None,
             },
+            host_class: HostClass::Standard,
+            express_endpoint: None,
             headers: HeaderMap::new(),
             transport_extensions: TransportExtensions::default(),
             principal: None,
@@ -772,6 +780,7 @@ impl RequestContextView {
 }
 
 mod debug;
+mod host_context;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]

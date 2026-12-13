@@ -46,7 +46,7 @@ use std::sync::Arc;
 use rustfs_gateway_types::{BucketName, LegacyRustfsNameValidator, NamePolicy};
 
 use crate::ext::host::{HostQuery, HostRefusal, HostResolver, ResolvedHost, target_of_path, vhost_hint};
-use crate::ext::vhost::target_of_vhost_path;
+use crate::ext::vhost::{ExpressPrefix, parse_express_prefix, target_of_vhost_path};
 
 /// Why a domain list cannot be what legacy RustFS reads hosts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +95,20 @@ enum Reading<'a> {
     Path,
     /// The host names this bucket, not yet judged.
     Bucket(Cow<'a, str>),
+    /// S3 Express regional control endpoint: `s3express-control.<region>.<domain>`.
+    ExpressControl,
+    /// S3 Express zonal data endpoint: `<bucket>.s3express-<zone-id>.<region>.<domain>`.
+    ExpressZonal {
+        bucket: &'a str,
+        zone_id: &'a str,
+        region: &'a str,
+    },
+    /// S3 Express directory access point endpoint: `<alias>.s3express-<zone-id>.<region>.<domain>`.
+    ExpressAccessPoint {
+        alias: &'a str,
+        zone_id: &'a str,
+        region: &'a str,
+    },
     /// The host is no domain: `400 InvalidRequest`.
     Unusable,
 }
@@ -146,8 +160,14 @@ impl LegacyRustfsVirtualHosts {
     /// when the prefix of a configured domain is an invalid bucket name.
     pub fn bucket_for_host_header(&self, host: &str) -> Result<Option<BucketName>, HostRefusal> {
         match self.read(host) {
-            Reading::Path => Ok(None),
+            Reading::Path | Reading::ExpressControl => Ok(None),
             Reading::Bucket(label) => BucketName::materialize(&label, &self.names)
+                .map(Some)
+                .map_err(|_| HostRefusal::RefusedBucket),
+            Reading::ExpressZonal { bucket, .. } => BucketName::materialize(bucket, &self.names)
+                .map(Some)
+                .map_err(|_| HostRefusal::RefusedBucket),
+            Reading::ExpressAccessPoint { alias, .. } => BucketName::materialize(alias, &self.names)
                 .map(Some)
                 .map_err(|_| HostRefusal::RefusedBucket),
             Reading::Unusable => Err(HostRefusal::UnusableHost),
@@ -164,8 +184,18 @@ impl LegacyRustfsVirtualHosts {
             if bare == base {
                 return Reading::Path;
             }
-            if let Some(bucket) = bare.strip_suffix(base).and_then(|prefix| prefix.strip_suffix('.')) {
-                return Reading::Bucket(Cow::Borrowed(bucket));
+            if let Some(prefix) = bare.strip_suffix(base).and_then(|prefix| prefix.strip_suffix('.')) {
+                if let Some(express) = parse_express_prefix(prefix) {
+                    return match express {
+                        ExpressPrefix::RegionalControl => Reading::ExpressControl,
+                        ExpressPrefix::ZonalData { bucket, zone_id, region } => Reading::ExpressZonal { bucket, zone_id, region },
+                        ExpressPrefix::AccessPoint { alias, zone_id, region } => {
+                            Reading::ExpressAccessPoint { alias, zone_id, region }
+                        }
+                        ExpressPrefix::MalformedAccessPoint => Reading::Path,
+                    };
+                }
+                return Reading::Bucket(Cow::Borrowed(prefix));
             }
         }
         if !is_domain(host) {
@@ -182,15 +212,38 @@ impl LegacyRustfsVirtualHosts {
 
 impl HostResolver for LegacyRustfsVirtualHosts {
     fn resolve(&self, query: &HostQuery<'_>) -> ResolvedHost {
-        match self.bucket_for_host_header(query.host.raw_for_signing().as_str()) {
-            Ok(Some(bucket)) => ResolvedHost::virtual_hosted(target_of_vhost_path(query.path), bucket, None),
+        match self.read(query.host.raw_for_signing().as_str()) {
+            Reading::ExpressControl => ResolvedHost::s3_express_control(target_of_path(query.path)),
+            Reading::ExpressZonal { bucket, zone_id, region } => match BucketName::materialize(bucket, &self.names) {
+                Ok(bucket) => ResolvedHost::s3_express_zonal(
+                    target_of_vhost_path(query.path),
+                    bucket,
+                    Some(region.to_owned().into_boxed_str()),
+                    zone_id.to_owned(),
+                ),
+                Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            },
+            Reading::ExpressAccessPoint { alias, zone_id, region } => match BucketName::materialize(alias, &self.names) {
+                Ok(bucket) => ResolvedHost::s3_express_access_point(
+                    target_of_vhost_path(query.path),
+                    bucket,
+                    Some(region.to_owned().into_boxed_str()),
+                    alias.to_owned(),
+                    zone_id.to_owned(),
+                ),
+                Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            },
+            Reading::Bucket(label) => match BucketName::materialize(&label, &self.names) {
+                Ok(bucket) => ResolvedHost::virtual_hosted(target_of_vhost_path(query.path), bucket, None),
+                Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            },
             // With no domain configured legacy RustFS's hint for a misaddressed request applies,
             // as it does to `PathStyleOnly`; with one, it does not.
-            Ok(None) if self.domains.is_empty() => {
+            Reading::Path if self.domains.is_empty() => {
                 ResolvedHost::standard(target_of_path(query.path)).with_diagnostic(vhost_hint(query))
             }
             // A refusal is answered before this reading is routed.
-            Ok(None) | Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            Reading::Path | Reading::Unusable => ResolvedHost::standard(target_of_path(query.path)),
         }
     }
 
@@ -203,7 +256,9 @@ impl HostResolver for LegacyRustfsVirtualHosts {
     fn signing_bucket(&self, query: &HostQuery<'_>, _resolved: &ResolvedHost) -> Option<String> {
         match self.read(query.host.raw_for_signing().as_str()) {
             Reading::Bucket(label) => Some(label.into_owned()),
-            Reading::Unusable | Reading::Path => None,
+            Reading::ExpressZonal { bucket, .. } => Some(bucket.to_owned()),
+            Reading::ExpressAccessPoint { alias, .. } => Some(alias.to_owned()),
+            Reading::Unusable | Reading::Path | Reading::ExpressControl => None,
         }
     }
 }

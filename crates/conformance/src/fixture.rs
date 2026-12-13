@@ -138,6 +138,7 @@ mod copy_test_support;
 #[cfg(test)]
 mod crc32c_tests;
 mod handlers_bucket;
+mod handlers_express;
 mod handlers_object;
 #[cfg(test)]
 mod pagination_properties;
@@ -3063,6 +3064,7 @@ impl Stub {
     fn delete_object(&self, input: &dto::DeleteObjectInput) -> HandlerResult<dto::DeleteObject> {
         let mut fixture = self.borrow()?;
         require_bucket(&fixture, &input.bucket)?;
+        handlers_express::check_delete_conditions(fixture.object(input.bucket.as_str(), input.key.as_str()), input)?;
         // A versioned delete records a marker and reports it; an unversioned one removes the object
         // and reports nothing, because there is no version for a client to come back for. Without
         // the two headers a case cannot name the marker it just created, and a delete marker that
@@ -3326,57 +3328,6 @@ impl Stub {
         Ok(Resp::new(dto::DeleteBucketTaggingOutput::default()))
     }
 
-    fn delete_objects<'a>(
-        &self,
-        bucket: &BucketName,
-        quiet: bool,
-        objects: impl IntoIterator<Item = (&'a ObjectKey, Option<&'a str>)>,
-    ) -> HandlerResult<dto::DeleteObjects> {
-        let mut fixture = self.borrow()?;
-        require_bucket(&fixture, bucket)?;
-        let mut deleted = Vec::new();
-        let mut errors = Vec::new();
-        let locked = fixture.has_object_lock(bucket.as_str());
-        for (key, version_id) in objects {
-            // Deleting a *version* is where `setup.buckets[].object_lock` becomes observable. On a
-            // lock-enabled bucket removing a version needs `s3:BypassGovernanceRetention`, and the
-            // refusal is an authorisation decision taken before the version is looked up — so the
-            // answer is `AccessDenied` and it does not disclose whether the version exists. Without
-            // object lock the fixture keeps no version history, so the same request is a per-key
-            // `NoSuchVersion`. Reporting either per key rather than failing the whole request is
-            // the shape this operation is being measured for.
-            if let Some(version) = version_id {
-                let (code, message) = if locked {
-                    ("AccessDenied", "Access Denied")
-                } else {
-                    ("NoSuchVersion", "The specified version does not exist.")
-                };
-                errors.push(dto::Error {
-                    key: Some(
-                        dto::DeleteKeyEcho::new(key.as_str())
-                            .map_err(|_| HandlerError::internal_error("invalid XML key echo"))?,
-                    ),
-                    version_id: Some(version.to_owned()),
-                    code: Some(code.to_owned()),
-                    message: Some(message.to_owned()),
-                });
-                continue;
-            }
-            fixture.remove_object(bucket.as_str(), key.as_str());
-            if !quiet {
-                deleted.push(dto::DeletedObject {
-                    key: Some(key.clone()),
-                    ..dto::DeletedObject::default()
-                });
-            }
-        }
-        Ok(Resp::new(dto::DeleteObjectsOutput {
-            deleted,
-            errors,
-            ..dto::DeleteObjectsOutput::default()
-        }))
-    }
-
     /// The bucket's region, with the us-east-1 answer being no constraint at all.
     ///
     /// Answered from the bucket's own `[[setup.buckets]] region`, not from a constant: an output
@@ -3477,6 +3428,7 @@ impl Stub {
         // operation's declaration, and a backend that picked its own would be the second copy that
         // stops matching the first.
         resolve_location_constraint(constraint, &regions, REGION_MATCH_POLICY)?;
+        let bucket_arn = handlers_express::express_bucket_arn(&name, &home);
         if fixture.has_bucket(&name) {
             if fixture.is_owned_by_other(&name) {
                 return Err(HandlerError::new(
@@ -3489,6 +3441,7 @@ impl Stub {
             if owned_region.is_none_or(|region| region == home) && home == "us-east-1" {
                 return Ok(Resp::new(dto::CreateBucketOutput {
                     location: Some(format!("/{name}")),
+                    bucket_arn,
                 }));
             }
             return Err(HandlerErrorContext::owned_bucket_recreation().into());
@@ -3497,6 +3450,7 @@ impl Stub {
         }
         Ok(Resp::new(dto::CreateBucketOutput {
             location: Some(format!("/{name}")),
+            bucket_arn,
         }))
     }
 
@@ -3522,14 +3476,21 @@ impl Stub {
     /// is a required member, so a 200 without `x-amz-bucket-region` is unconstructible. Every
     /// error path is status-and-headers only — the zero-body half is the response layer's HEAD
     /// invariant, which the corpus pins.
-    fn head_bucket(&self, input: &dto::HeadBucketInput) -> HandlerResult<dto::HeadBucket> {
+    fn head_bucket(
+        &self,
+        input: &dto::HeadBucketInput,
+        context: &rustfs_gateway::RequestContextView,
+    ) -> HandlerResult<dto::HeadBucket> {
         let fixture = self.borrow()?;
         require_bucket(&fixture, &input.bucket)?;
         let name = input.bucket.as_str();
         redirect_if_elsewhere(&fixture, name)?;
-        Ok(Resp::new(dto::HeadBucketOutput {
+        let mut output = dto::HeadBucketOutput {
             bucket_region: fixture.home_region.clone(),
-        }))
+            ..Default::default()
+        };
+        handlers_express::populate_express_head_bucket(&mut output, name, &fixture.home_region, context);
+        Ok(Resp::new(output))
     }
 
     /// The stored lifecycle document, or the family's defining 404.

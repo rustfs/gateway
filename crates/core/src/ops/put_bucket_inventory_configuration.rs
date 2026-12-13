@@ -41,7 +41,8 @@ static SPEC: OperationSpec = OperationSpec::standard("PutBucketInventoryConfigur
     .auth(AuthRequirement::new("s3:PutInventoryConfiguration", ResourceShape::Bucket))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("PutBucketInventoryConfiguration", SigService::S3);
+static FLOOR: OperationFloor =
+    OperationFloor::builtin("PutBucketInventoryConfiguration", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for PutBucketInventoryConfiguration {
     const NAME: &'static str = "PutBucketInventoryConfiguration";

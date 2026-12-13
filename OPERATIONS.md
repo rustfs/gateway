@@ -117,8 +117,12 @@ such a row as though the key selected the operation is the opposite of what the 
 | `range` | [GetObject](#getobject), [HeadObject](#headobject) |
 | `x-amz-abort-date` | [CreateMultipartUpload](#createmultipartupload), [ListParts](#listparts) |
 | `x-amz-abort-rule-id` | [CreateMultipartUpload](#createmultipartupload), [ListParts](#listparts) |
+| `x-amz-access-point-alias` | [HeadBucket](#headbucket) |
 | `x-amz-acl` | [CopyObject](#copyobject), [CreateBucket](#createbucket), [CreateMultipartUpload](#createmultipartupload), [PutBucketAcl](#putbucketacl), [PutObject](#putobject), [PutObjectAcl](#putobjectacl) |
 | `x-amz-archive-status` | [HeadObject](#headobject) |
+| `x-amz-bucket-arn` | [CreateBucket](#createbucket), [HeadBucket](#headbucket) |
+| `x-amz-bucket-location-name` | [HeadBucket](#headbucket) |
+| `x-amz-bucket-location-type` | [HeadBucket](#headbucket) |
 | `x-amz-bucket-object-lock-enabled` | [CreateBucket](#createbucket) |
 | `x-amz-bucket-object-lock-token` | [PutBucketReplication](#putbucketreplication), [PutObjectLockConfiguration](#putobjectlockconfiguration) |
 | `x-amz-bucket-region` | [HeadBucket](#headbucket) |
@@ -727,7 +731,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 **Headers**
 
 - request: `x-amz-acl`, `x-amz-bucket-object-lock-enabled`, `x-amz-grant-full-control`, `x-amz-grant-read`, `x-amz-grant-read-acp`, `x-amz-grant-write`, `x-amz-grant-write-acp`, `x-amz-object-ownership`
-- response: `location`
+- response: `location`, `x-amz-bucket-arn`
 - required: —
 
 **Body**
@@ -753,7 +757,10 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 
 **Body shapes**
 
-- `CreateBucketConfiguration` (Structure) — `LocationConstraint: StringEnum`
+- `BucketInfo` (Structure) — `DataRedundancy: StringEnum`, `Type: StringEnum`
+- `CreateBucketConfiguration` (Structure) — `LocationConstraint: StringEnum`, `Location: Structure(LocationInfo)`, `Bucket: Structure(BucketInfo)`, `Tags: List<Structure(Tag)>(Tag)`
+- `LocationInfo` (Structure) — `Type: StringEnum`, `Name: String`
+- `Tag` (Structure) — `Key: String`, `Value: String`
 
 ### CreateBucketMetadataConfiguration
 
@@ -3191,7 +3198,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 **Headers**
 
 - request: `x-amz-expected-bucket-owner`
-- response: `x-amz-bucket-region`
+- response: `x-amz-access-point-alias`, `x-amz-bucket-arn`, `x-amz-bucket-location-name`, `x-amz-bucket-location-type`, `x-amz-bucket-region`
 - required: —
 
 **Body**

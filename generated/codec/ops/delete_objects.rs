@@ -190,7 +190,7 @@ fn read_object_identifier(
         shape.last_modified_time = Some(value::timestamp(raw, TimestampFormat::HttpDate, "LastModifiedTime")?);
     }
     if let Some(raw) = node.child_text("Size") {
-        shape.size = Some(value::long(raw, "Size")?);
+        shape.size = Some(value::long_in_range(raw, "Size", 0, 9223372036854775807)?);
     }
     value::exit(shape.check_required())?;
     Ok(shape)

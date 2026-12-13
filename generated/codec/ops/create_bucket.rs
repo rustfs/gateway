@@ -55,7 +55,7 @@ impl OperationCodec for dto::CreateBucket {
                     CodecError::malformed_xml("the request body has the wrong root element").about("CreateBucketConfiguration")
                 );
             }
-            input.create_bucket_configuration = Some(read_create_bucket_configuration(&root)?);
+            input.create_bucket_configuration = Some(read_create_bucket_configuration(&root, request.document_reading())?);
         }
         // GrantFullControl — header `x-amz-grant-full-control`, repeated field lines joined.
         if let Some(raw) = request.header("x-amz-grant-full-control") {
@@ -104,6 +104,11 @@ impl OperationCodec for dto::CreateBucket {
             let rendered = v.as_str();
             response.set_header("location", rendered);
         }
+        // BucketArn — header `x-amz-bucket-arn`.
+        if let Some(v) = output.bucket_arn.as_ref() {
+            let rendered = v.as_str();
+            response.set_header("x-amz-bucket-arn", rendered);
+        }
         // The `response-*` overrides are applied once, after every header this operation
         // declares — so "the override wins" is true by construction and not by ordering.
         response.apply_response_overrides(request, Self::RESPONSE_OVERRIDES);
@@ -112,12 +117,72 @@ impl OperationCodec for dto::CreateBucket {
     }
 }
 
+/// Reads one `BucketInfo` element. Members are matched by local name, so a namespace-prefixed
+/// body and a bare one decode identically.
+fn read_bucket_info(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::BucketInfo, CodecError> {
+    let mut shape = dto::BucketInfo { ..Default::default() };
+    if let Some(raw) = node.child_text("DataRedundancy") {
+        shape.data_redundancy = Some(dto::DataRedundancy::custom(raw.to_owned()));
+    }
+    if let Some(raw) = node.child_text("Type") {
+        shape.r#type = Some(dto::Type::custom(raw.to_owned()));
+    }
+    value::exit(shape.check_required())?;
+    Ok(shape)
+}
+
 /// Reads one `CreateBucketConfiguration` element. Members are matched by local name, so a namespace-prefixed
 /// body and a bare one decode identically.
-fn read_create_bucket_configuration(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::CreateBucketConfiguration, CodecError> {
+fn read_create_bucket_configuration(
+    node: &rustfs_gateway_xml::XmlNode,
+    reading: crate::codec::DocumentReading,
+) -> Result<dto::CreateBucketConfiguration, CodecError> {
     let mut shape = dto::CreateBucketConfiguration { ..Default::default() };
     if let Some(raw) = node.child_text("LocationConstraint") {
         shape.location_constraint = Some(dto::LocationConstraint::custom(raw.to_owned()));
+    }
+    if let Some(child) = node.child("Location") {
+        shape.location = Some(read_location_info(child)?);
+    }
+    if let Some(child) = node.child("Bucket") {
+        shape.bucket = Some(read_bucket_info(child)?);
+    }
+    let mut tags = Vec::new();
+    for item in node.child("Tags").into_iter().flat_map(|w| w.children_named("Tag")) {
+        tags.push(read_tag(item, reading)?);
+    }
+    shape.tags = node.child("Tags").map(|_| tags);
+    value::exit(shape.check_required())?;
+    Ok(shape)
+}
+
+/// Reads one `LocationInfo` element. Members are matched by local name, so a namespace-prefixed
+/// body and a bare one decode identically.
+fn read_location_info(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::LocationInfo, CodecError> {
+    let mut shape = dto::LocationInfo { ..Default::default() };
+    if let Some(raw) = node.child_text("Type") {
+        shape.r#type = Some(dto::Type::custom(raw.to_owned()));
+    }
+    if let Some(raw) = node.child_text("Name") {
+        shape.name = Some(raw.to_owned());
+    }
+    value::exit(shape.check_required())?;
+    Ok(shape)
+}
+
+/// Reads one `Tag` element. Members are matched by local name, so a namespace-prefixed
+/// body and a bare one decode identically.
+fn read_tag(node: &rustfs_gateway_xml::XmlNode, reading: crate::codec::DocumentReading) -> Result<dto::Tag, CodecError> {
+    let mut shape = dto::Tag { ..Default::default() };
+    if let Some(raw) = node.child_text("Key") {
+        shape.key = Some(raw.to_owned());
+    } else if reading == crate::codec::DocumentReading::Tree {
+        return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Key"));
+    }
+    if let Some(raw) = node.child_text("Value") {
+        shape.value = Some(raw.to_owned());
+    } else if reading == crate::codec::DocumentReading::Tree {
+        return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Value"));
     }
     value::exit(shape.check_required())?;
     Ok(shape)
@@ -133,13 +198,13 @@ mod document {
     pub(super) static DOCUMENT: Document = Document { roots: &["CreateBucketConfiguration"], empty: EmptyBody::Missing, shapes: &[
         Shape { name: "CreateBucketConfiguration", attribute: None, content: Content::Members { unknown: Unknown::Skip, members: &[
             Member { element: "LocationConstraint", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
-            Member { element: "Location", arity: Arity::One, value: Value::Shape(1), required: false, kept: false },
-            Member { element: "Bucket", arity: Arity::One, value: Value::Shape(2), required: false, kept: false },
-            Member { element: "Tags", arity: Arity::Wrapped("Tag"), value: Value::Shape(3), required: false, kept: false },
+            Member { element: "Location", arity: Arity::One, value: Value::Shape(1), required: false, kept: true },
+            Member { element: "Bucket", arity: Arity::One, value: Value::Shape(2), required: false, kept: true },
+            Member { element: "Tags", arity: Arity::Wrapped("Tag"), value: Value::Shape(3), required: false, kept: true },
         ] } },
         Shape { name: "LocationInfo", attribute: None, content: Content::Members { unknown: Unknown::Refuse, members: &[
-            Member { element: "Name", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
             Member { element: "Type", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
+            Member { element: "Name", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
         ] } },
         Shape { name: "BucketInfo", attribute: None, content: Content::Members { unknown: Unknown::Refuse, members: &[
             Member { element: "DataRedundancy", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
