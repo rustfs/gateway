@@ -175,6 +175,11 @@ fn operation(
     out.push_str(
         "    fn encode(output: Self::Output, request: &MetaView<'_>, status: u16) -> Result<EncodedResponse, CodecError> {\n",
     );
+    if encode::order::interleaves_versions(ir) {
+        out.push_str(
+            "        Self::encode_with_order(output, request, status, None)\n    }\n\n    fn encode_with_order(\n        output: Self::Output,\n        request: &MetaView<'_>,\n        status: u16,\n        positions: Option<&[usize]>,\n    ) -> Result<EncodedResponse, CodecError> {\n",
+        );
+    }
     out.push_str(&encoded);
     out.push_str("    }\n}\n");
 

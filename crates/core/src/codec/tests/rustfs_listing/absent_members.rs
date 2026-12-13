@@ -103,8 +103,7 @@ fn encode_v1(absent: Absent, rustfs: bool) -> Result<String, crate::codec::Codec
 }
 
 /// Three versions and three delete markers; `absent` empties the middle one of each.
-fn encode_versions(absent: Absent, rustfs: bool) -> Result<String, crate::codec::CodecError> {
-    let request = accepted("GET", "/conf-list?versions", &[]);
+fn version_page(absent: Absent) -> dto::ListObjectVersionsOutput {
     let versions = (0..3)
         .map(|index| {
             let mut entry = dto::ObjectVersion {
@@ -139,15 +138,53 @@ fn encode_versions(absent: Absent, rustfs: bool) -> Result<String, crate::codec:
             ..Default::default()
         })
         .collect();
-    let output = dto::ListObjectVersionsOutput {
+    dto::ListObjectVersionsOutput {
         name: BucketName::new("conf-list").expect("bucket"),
         version_id_marker: "".into(),
         max_keys: 1000,
         versions,
         delete_markers,
         ..Default::default()
-    };
-    dto::ListObjectVersions::encode(output, &view_of(&request, rustfs), 200).map(|response| body_text(&response.body))
+    }
+}
+
+fn encode_versions(absent: Absent, rustfs: bool) -> Result<String, crate::codec::CodecError> {
+    let request = accepted("GET", "/conf-list?versions", &[]);
+    dto::ListObjectVersions::encode(version_page(absent), &view_of(&request, rustfs), 200)
+        .map(|response| body_text(&response.body))
+}
+
+#[test]
+fn the_legacy_layout_cannot_regroup_an_ordered_version_page() {
+    let request = accepted("GET", "/conf-list?versions", &[]);
+    for legacy in [false, true] {
+        let response = dto::ListObjectVersions::encode_with_order(
+            version_page(Absent::None),
+            &view_of(&request, legacy),
+            200,
+            Some(&[0, 2, 5]),
+        )
+        .expect("a mixed page");
+        let body = body_text(&response.body);
+        let ids: Vec<_> = body
+            .split("<VersionId>")
+            .skip(1)
+            .map(|part| part.split_once('<').expect("closed version id").0)
+            .collect();
+        assert_eq!(ids, ["marker-0", "version-0", "marker-1", "version-1", "version-2", "marker-2"]);
+    }
+}
+
+#[test]
+fn n_inconsistent_marker_positions_cannot_lose_or_repeat_entries() {
+    let request = accepted("GET", "/conf-list?versions", &[]);
+    let view = view_of(&request, false);
+    for indices in [&[1, 3][..], &[0, 1, 2, 3], &[1, 1, 2], &[0, 3, 2], &[0, 2, 6], &[0, 2, 4, 7]] {
+        assert!(
+            dto::ListObjectVersions::encode_with_order(version_page(Absent::None), &view, 200, Some(indices)).is_err(),
+            "{indices:?}"
+        );
+    }
 }
 
 /// The present document with the one element removed, `count` times: what an absent member must
