@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><Expiration><Date>2030-01-01T00:00:00.000Z</Date></Expiration><Filter><Prefix>data/</Prefix></Filter><ID>on-date</ID><Status>Enabled</Status></Rule></LifecycleConfiguration>

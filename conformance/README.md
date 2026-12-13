@@ -113,6 +113,12 @@ connection error depends on when its reader sees the offending frame. Each liste
 grant must therefore have been received with exactly that increment, wherever it arrived, and an
 unlisted one is not a mismatch. Stream-level WINDOW_UPDATE frames stay in the exact ordered list.
 
+Some `c-h2-*` cases pin the initial grant of the Gateway Hyper fixture. Its 2 MiB connection
+window gives a grant of 2,031,617 bytes after the initial 65,535 bytes. To reproduce that fixture
+on a disposable RustFS 1.1.0 server, start the server with `RUSTFS_H2_INITIAL_CONN_WINDOW_SIZE=2097152`
+and run the external suite with `--filter c-h2-`. RustFS defaults to 8 MiB. Record the window size
+with the results and keep the default-server run separate. The runner checks the exact grant in both runs.
+
 The list covers RST_STREAM, GOAWAY and WINDOW_UPDATE until the selected exchange ends. It does not claim to
 capture every HTTP/2 frame: DATA and headers keep their existing response representation. Other-stream resets are recorded without terminating
 the selected stream. GOAWAY uses `{ type = "goaway", last_stream_id = 1, error_code = 0 }`;
