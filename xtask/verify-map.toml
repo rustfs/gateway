@@ -394,7 +394,7 @@ cases = "c-lock-0006,c-lock-0007,c-lock-0022,c-lock-0026,c-lock-0034,c-lock-0041
 
 [[operation]]
 name = "PutObjectLockConfiguration"
-cases = "c-lock-0001,c-lock-0004,c-lock-0010,c-lock-0014,c-lock-0018,c-lock-0019,c-lock-0020,c-lock-0021,c-lock-0033"
+cases = "c-lock-0001,c-lock-0004,c-lock-0010,c-lock-0014,c-lock-0018,c-lock-0019,c-lock-0020,c-lock-0021,c-lock-0033,c-lock-0043,c-lock-0044"
 
 [[operation]]
 name = "PutObjectRetention"
