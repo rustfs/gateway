@@ -22,6 +22,7 @@ kind = "other"
 
 [[setup.buckets]]
 name = "conf-lock"
+versioning = "enabled"
 
 [[exchanges]]
 name = "establish-known-configuration"
