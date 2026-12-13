@@ -213,7 +213,8 @@ A healthy client beside 102 slow clients that keep progressing (a third tricklin
 body, a third reading one byte a second) kept its p99 at 0.977x and 1.020x of an idle control
 listener probed in lock-step (median of five rounds of 2,000 probes each).
 
-The per-request allocation ceilings are 148 blocks for a warm signed `GetObject` and 195 for a
-`PutObject` (`crates/gateway/tests/steady_state_allocations.rs`); rustfs/gateway#1012 tracks
-reducing them.
+The [warm-request test](../crates/gateway/tests/steady_state_allocations.rs) measures signed
+64-byte requests through the in-memory service, including response collection. The Linux
+allocation ceilings are 35 blocks for `GetObject` and 41 for `PutObject`. On macOS they are
+38 and 55 respectively. The test allows half a block per request for runtime variation.
 
