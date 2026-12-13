@@ -52,3 +52,19 @@
 "goldens/c-copy-0011.xml" = "goldens/rustfs/c-copy-0011.xml"
 "goldens/c-copy-0015.xml" = "goldens/rustfs/c-copy-0015.xml"
 "goldens/c-copy-0016.xml" = "goldens/rustfs/c-copy-0016.xml"
+
+# RustFS 1.1.0 (a56a2a042) uses the declaration and member order
+# documented for write_responses_as_rustfs in docs/rustfs-profile.md.
+"goldens/c-bucketconfig-0005.xml" = "goldens/rustfs/c-bucketconfig-0005.xml"
+"goldens/c-bucketconfig-0007.xml" = "goldens/rustfs/c-bucketconfig-0007.xml"
+"goldens/c-bucketconfig-0013.xml" = "goldens/rustfs/c-bucketconfig-0013.xml"
+"goldens/c-bucketconfig-0058.xml" = "goldens/rustfs/c-bucketconfig-0058.xml"
+"goldens/c-bucketconfig-0059.xml" = "goldens/rustfs/c-bucketconfig-0059.xml"
+"goldens/c-lifecycle-0002.xml" = "goldens/rustfs/c-lifecycle-0002.xml"
+"goldens/c-lifecycle-0003.xml" = "goldens/rustfs/c-lifecycle-0003.xml"
+"goldens/c-lifecycle-0004.xml" = "goldens/rustfs/c-lifecycle-0004.xml"
+"goldens/c-lifecycle-0005.xml" = "goldens/rustfs/c-lifecycle-0005.xml"
+"goldens/c-lifecycle-0007.xml" = "goldens/rustfs/c-lifecycle-0007.xml"
+"goldens/c-lifecycle-0009.xml" = "goldens/rustfs/c-lifecycle-0009.xml"
+"goldens/c-lifecycle-0010.xml" = "goldens/rustfs/c-lifecycle-0010.xml"
+"goldens/c-lifecycle-0039.xml" = "goldens/rustfs/c-lifecycle-0039.xml"
