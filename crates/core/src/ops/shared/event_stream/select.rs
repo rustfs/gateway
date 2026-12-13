@@ -18,7 +18,6 @@
 //! NOT responsible for: query execution, HTTP headers, or imposing an event-sequence policy.
 //! Upstream: the generated Select codec. Downstream: the shared frame encoder and transport.
 
-use core::fmt::Write as _;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
@@ -28,7 +27,7 @@ use rustfs_gateway_stream::{ByteStream, Payload, PayloadCaps, PayloadRead, Paylo
 use rustfs_gateway_types::dto::SelectObjectContentEventStream as Event;
 use rustfs_gateway_types::{SelectEventError, SelectEventStream};
 
-use super::{EventKind, EventStreamError, encode_message, push_string_header};
+use super::{EventKind, EventStreamError, accounting_document, encode_event, encode_message, push_string_header};
 use crate::codec::CodecError;
 
 pub(crate) fn encode_stream(events: SelectEventStream) -> Result<ByteStream, CodecError> {
@@ -71,26 +70,20 @@ fn framing_error(error: EventStreamError) -> StreamError {
 }
 
 fn frame(event: Result<Event, SelectEventError>) -> Result<Vec<u8>, StreamError> {
-    let mut headers = Vec::new();
-    let payload = match event {
+    let mut out = Vec::new();
+    match event {
         Ok(event) => {
             let (kind, payload) = event_parts(event)?;
-            push_string_header(&mut headers, ":event-type", kind.event_type()).map_err(framing_error)?;
-            if let Some(content_type) = kind.content_type() {
-                push_string_header(&mut headers, ":content-type", content_type).map_err(framing_error)?;
-            }
-            push_string_header(&mut headers, ":message-type", "event").map_err(framing_error)?;
-            payload
+            encode_event(kind, &payload, &mut out).map_err(framing_error)?;
         }
         Err(error) => {
+            let mut headers = Vec::new();
             push_string_header(&mut headers, ":error-code", error.code()).map_err(framing_error)?;
             push_string_header(&mut headers, ":error-message", error.message()).map_err(framing_error)?;
             push_string_header(&mut headers, ":message-type", "error").map_err(framing_error)?;
-            Bytes::new()
+            encode_message(&headers, &[], &mut out).map_err(framing_error)?;
         }
-    };
-    let mut out = Vec::new();
-    encode_message(&headers, &payload, &mut out).map_err(framing_error)?;
+    }
     Ok(out)
 }
 
@@ -112,18 +105,7 @@ fn event_parts(event: Event) -> Result<(EventKind, Bytes), StreamError> {
 }
 
 fn accounting(root: &str, details: Option<[Option<i64>; 3]>) -> Bytes {
-    let Some(values) = details else {
-        return Bytes::new();
-    };
-    let mut document = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-    let _ = write!(document, "<{root}>");
-    for (name, value) in ["BytesProcessed", "BytesReturned", "BytesScanned"].into_iter().zip(values) {
-        if let Some(value) = value {
-            let _ = write!(document, "<{name}>{value}</{name}>");
-        }
-    }
-    let _ = write!(document, "</{root}>");
-    document.into()
+    details.map_or_else(Bytes::new, |values| accounting_document(root, values).into())
 }
 
 #[cfg(test)]

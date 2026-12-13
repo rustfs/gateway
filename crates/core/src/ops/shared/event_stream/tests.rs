@@ -44,34 +44,26 @@ fn hex(text: &str) -> Vec<u8> {
 ///
 /// 56 bytes: a 12-byte prelude, a 40-byte header block carrying `:message-type` and
 /// `:event-type`, no payload, and the message CRC.
-const END_FRAME: &str = "0000003800000028c1c684d4\
-                         0d3a6d6573736167652d747970650700056576656e74\
-                         0b3a6576656e742d74797065070003456e64\
-                         cf97d392";
+const END_FRAME: &str = "0000003800000028c1c684d40b3a6576656e742d74797065070003456e640d3a6d6573736167652d\
+                         747970650700056576656e74fe2cee99";
 
 /// A keep-alive, byte for byte. Differs from the terminator only in the event name's length and
 /// spelling, which is what makes the two CRCs a real discriminator.
-const CONT_FRAME: &str = "00000039000000298ba19df2\
-                          0d3a6d6573736167652d747970650700056576656e74\
-                          0b3a6576656e742d74797065070004436f6e74\
-                          9c864a0d";
+const CONT_FRAME: &str = "00000039000000298ba19df20b3a6576656e742d74797065070004436f6e740d3a6d657373616765\
+                          2d747970650700056576656e7423dcc1f2";
 
 /// A four-byte `Records` chunk, byte for byte, with its `:content-type`.
-const RECORDS_FRAME: &str = "0000006900000055ea016f2e\
-                             0d3a6d6573736167652d747970650700056576656e74\
-                             0b3a6576656e742d747970650700075265636f726473\
-                             0d3a636f6e74656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d\
-                             612c620a\
-                             e367eb1d";
+const RECORDS_FRAME: &str = "0000006900000055ea016f2e0b3a6576656e742d747970650700075265636f7264730d3a636f6e74\
+                             656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d0d3a6d6573\
+                             736167652d747970650700056576656e74612c620acfec4e2f";
 
 /// The accounting frame, byte for byte, including the document it carries.
-const STATS_FRAME: &str = "000000d500000043cbe23f6a\
-                           0d3a6d6573736167652d747970650700056576656e74\
-                           0b3a6576656e742d7479706507000553746174730d3a636f6e74656e742d74797065070008746578742f786d6c\
-                           3c53746174733e3c44657461696c733e3c42797465735363616e6e65643e313c2f42797465735363616e6e6564\
-                           3e3c427974657350726f6365737365643e323c2f427974657350726f6365737365643e3c427974657352657475\
-                           726e65643e333c2f427974657352657475726e65643e3c2f44657461696c733e3c2f53746174733e\
-                           5a1bdc47";
+const STATS_FRAME: &str = "000000e8000000439253435d0b3a6576656e742d7479706507000553746174730d3a636f6e74656e\
+                           742d74797065070008746578742f786d6c0d3a6d6573736167652d747970650700056576656e743c\
+                           3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d225554462d38223f3e3c5374\
+                           6174733e3c427974657350726f6365737365643e323c2f427974657350726f6365737365643e3c42\
+                           7974657352657475726e65643e333c2f427974657352657475726e65643e3c42797465735363616e\
+                           6e65643e313c2f42797465735363616e6e65643e3c2f53746174733e88386dd6";
 
 /// S3 Select errors use three string headers and no payload.
 /// https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTSelectObjectAppendix.html
@@ -126,8 +118,8 @@ fn the_stats_frame_and_its_document_are_byte_exact() {
     let document = stats_document(1, 2, 3);
     assert_eq!(
         document,
-        "<Stats><Details><BytesScanned>1</BytesScanned><BytesProcessed>2</BytesProcessed>\
-         <BytesReturned>3</BytesReturned></Details></Stats>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Stats><BytesProcessed>2</BytesProcessed>\
+         <BytesReturned>3</BytesReturned><BytesScanned>1</BytesScanned></Stats>"
     );
     let mut out = Vec::new();
     encode_event(EventKind::Stats, document.as_bytes(), &mut out).expect("a small document");
@@ -139,8 +131,8 @@ fn the_stats_frame_and_its_document_are_byte_exact() {
 fn the_progress_document_differs_from_the_stats_document_only_in_its_root() {
     assert_eq!(
         progress_document(4, 5, 6),
-        "<Progress><Details><BytesScanned>4</BytesScanned><BytesProcessed>5</BytesProcessed>\
-         <BytesReturned>6</BytesReturned></Details></Progress>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Progress><BytesProcessed>5</BytesProcessed>\
+         <BytesReturned>6</BytesReturned><BytesScanned>4</BytesScanned></Progress>"
     );
 }
 

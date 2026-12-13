@@ -33,6 +33,7 @@ use super::*;
 use crate::codec::response::{EncodedResponse, ResponseBody};
 use crate::codec::{MetaView, OperationCodec};
 use crate::route::TargetKind;
+use core::fmt::Write as _;
 
 pub(super) type Item = Result<Event, SelectEventError>;
 
