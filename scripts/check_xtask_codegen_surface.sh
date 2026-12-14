@@ -583,7 +583,6 @@ for relative, test_name in (
     ("crates/sig/tests/compile_fail.rs", "p2_04_compile_time_boundaries_are_not_openable"),
     ("crates/sig/tests/compile_fail.rs", "p2_06_compile_time_boundaries_are_not_openable"),
     ("crates/gateway/tests/cors_runtime.rs", "a_million_unique_keys_keep_rss_within_the_entry_budget"),
-    ("crates/gateway/src/ext/governor/allocation_tests.rs", "c_gov_0013_a_million_addresses_do_not_grow_memory"),
     ("crates/server/tests/server_load.rs", "c_lim_0006_a_srv_0008_one_thousand_connections_stay_inside_the_rss_budget"),
     (
         "crates/server/tests/server_load.rs",
@@ -601,6 +600,15 @@ for relative, test_name in (
     )
     if len(pattern.findall(test_syntax)) != 1:
         fail(f"workspace-only fast-scope contract is missing or inactive: {test_name}")
+
+governor_test = "c_gov_0013_a_million_addresses_do_not_grow_memory"
+_, governor_syntax = rust_views((root / "crates/gateway/tests/governor_allocations.rs").read_text())
+_, allocation_main = rust_views((root / "crates/gateway/tests/signature_text_allocations.rs").read_text())
+if len(re.findall(rf"\bpub\s*\(\s*super\s*\)\s+fn\s+{governor_test}\s*\(", governor_syntax)) != 1 or not re.search(
+    rf"\bgovernor_allocations\s*::\s*{governor_test}\s*\(\s*\)\s*;", allocation_main
+):
+    fail("the standalone governor address-table contract is missing or inactive")
+
 comments_removed, syntax = verify_comments, verify_syntax
 for name in ("verify", "verify_crate", "conformance_test_step"):
     items = functions_named(name, syntax, comments_removed)
@@ -756,6 +764,11 @@ if package == "rustfs-gateway-core" {
     ];
 }
 let mut test_step = vec!["test".to_owned(), "-p".to_owned(), package.to_owned()];
+if package == "rustfs-gateway-goldens" {
+    test_step.push("--tests".to_owned());
+    let docs = ["test", "-p", package, "--doc"].map(str::to_owned).to_vec();
+    return vec![test_step, clippy_step, docs];
+}
 if package == "rustfs-gateway" {
     test_step.extend(["--lib".to_owned(), "--test".to_owned(), "integration".to_owned()]);
     test_step.extend([
@@ -837,8 +850,6 @@ let mut test = steps.remove(0);
 test.extend([
     "--skip".to_owned(),
     GATEWAY_RSS_TEST.to_owned(),
-    "--skip".to_owned(),
-    GATEWAY_ADDRESS_TABLE_TEST.to_owned(),
     "--test-threads=4".to_owned(),
 ]);
 let clippy = steps.remove(0);

@@ -2345,22 +2345,22 @@ expect_fail check_xtask_codegen_surface.sh \
     'the gateway fast scope rerunning its million-key workspace stress contract' \
     mut_xtask_gateway_fast_scope_runs_rss_stress
 
-mut_xtask_gateway_fast_scope_runs_address_table_stress() {
+mut_xtask_gateway_allocation_scope_drops_address_table_probe() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path("xtask/src/verify.rs")
+path = Path("crates/gateway/tests/signature_text_allocations.rs")
 text = path.read_text()
-old = '            "--skip".to_owned(),\n            GATEWAY_ADDRESS_TABLE_TEST.to_owned(),\n'
+old = '    governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory();\n'
 new = ""
 if text.count(old) != 1:
-    raise SystemExit("governor address-table fast-scope exclusion is missing")
+    raise SystemExit("standalone governor address-table call is missing")
 path.write_text(text.replace(old, new, 1))
 PYEOF
 }
 expect_fail check_xtask_codegen_surface.sh \
-    'the gateway fast scope rerunning its million-address governor contract' \
-    mut_xtask_gateway_fast_scope_runs_address_table_stress
+    'the standalone allocation suite dropping its million-address governor call' \
+    mut_xtask_gateway_allocation_scope_drops_address_table_probe
 
 # rustfs/gateway#1496: keep the facade's worker count bounded without changing its checks.
 mut_xtask_gateway_fast_scope_loses_worker_limit() {
@@ -2502,7 +2502,7 @@ mut_xtask_governor_address_table_contract_disappears() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path("crates/gateway/src/ext/governor/allocation_tests.rs")
+path = Path("crates/gateway/tests/governor_allocations.rs")
 text = path.read_text()
 old = "fn c_gov_0013_a_million_addresses_do_not_grow_memory() {"
 new = "fn c_gov_0013_a_million_addresses_do_not_grow_memory_removed() {"
@@ -2514,6 +2514,20 @@ PYEOF
 expect_fail check_xtask_codegen_surface.sh \
     'the workspace gate dropping the governor million-address contract' \
     mut_xtask_governor_address_table_contract_disappears
+
+mut_xtask_goldens_serial_doc_selection() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("xtask/src/verify/selection.rs")
+source = path.read_text()
+start = source.index('    if package == "rustfs-gateway-goldens" {')
+end = source.index('    if package == "rustfs-gateway" {', start)
+path.write_text(source[:start] + source[end:])
+PYEOF
+}
+expect_fail check_xtask_codegen_surface.sh \
+    'the goldens loop returning to serial rustdoc selection' \
+    mut_xtask_goldens_serial_doc_selection
 
 mut_xtask_sig_fast_scope_loses_exact_matching() {
     python3 - <<'PYEOF'

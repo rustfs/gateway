@@ -49,7 +49,6 @@ use crate::nested_cargo::without_package_environment;
 use crate::{catalog, codegen};
 
 const GATEWAY_RSS_TEST: &str = "cors_runtime::a_million_unique_keys_keep_rss_within_the_entry_budget";
-const GATEWAY_ADDRESS_TABLE_TEST: &str = "ext::governor::allocation_tests::c_gov_0013_a_million_addresses_do_not_grow_memory";
 /// The facade's second test target: the suites that wait on real sockets and timers.
 const GATEWAY_SOCKET_TIMING_TARGET: &str = "socket_timing";
 
@@ -145,8 +144,6 @@ fn crate_step_batches(package: &str) -> Vec<Vec<Vec<String>>> {
         test.extend([
             "--skip".to_owned(),
             GATEWAY_RSS_TEST.to_owned(),
-            "--skip".to_owned(),
-            GATEWAY_ADDRESS_TABLE_TEST.to_owned(),
             // Bound libtest workers for the facade's fixture-heavy fast loop (#1496).
             "--test-threads=4".to_owned(),
         ]);

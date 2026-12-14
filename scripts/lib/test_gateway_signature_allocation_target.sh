@@ -100,6 +100,39 @@ RUSTEOF
 expect_fail 'the standalone dynamic header module cannot omit a libtest test' mut_gateway_dynamic_header_unexecuted_test \
     'standalone signature allocation target may not declare unexecuted libtest tests'
 
+for check in c_gov_0001_the_synchronous_decision_path_allocates_nothing c_gov_0030_contended_decisions_allocate_nothing \
+    c_gov_0013_a_million_addresses_do_not_grow_memory; do
+    mut_gateway_governor_missing_check() { mut_gateway_signature_source "    governor_allocations::$check();" ''; }
+    expect_fail "the allocation main cannot drop $check" mut_gateway_governor_missing_check \
+        'signature allocation main must execute the complete allocation suite'
+done
+
+mut_gateway_governor_unexecuted_test() {
+    cat >>crates/gateway/tests/governor_allocations.rs <<'RUSTEOF'
+
+#[test]
+fn silently_unexecuted_governor_test() {
+    panic!("this assertion must not be silently omitted");
+}
+RUSTEOF
+}
+expect_fail 'the standalone governor module cannot omit a libtest test' mut_gateway_governor_unexecuted_test \
+    'standalone signature allocation target may not declare unexecuted libtest tests'
+
+mut_gateway_governor_warmed_pages() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/gateway/tests/signature_text_allocations.rs")
+source = path.read_text()
+old = '    governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory();\n    string_to_sign_owns_only_its_final_text();'
+new = '    string_to_sign_owns_only_its_final_text();\n    governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory();'
+assert source.count(old) == 1, "cold governor probe order drifted"
+path.write_text(source.replace(old, new, 1))
+PYEOF
+}
+expect_fail 'the governor RSS probe must precede allocator warmup fixtures' mut_gateway_governor_warmed_pages \
+    'signature allocation main must execute the complete allocation suite'
+
 mut_gateway_signature_unexecuted_test() {
     cat >>crates/gateway/tests/signature_text_allocations.rs <<'RUSTEOF'
 
