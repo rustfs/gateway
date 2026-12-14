@@ -1,5 +1,19 @@
 # Changelog
 
+## Pin AWS models to 68103743b (2026-12-10) (types 0.49.0+aws.2026-12-10, codegen 0.28.0, core 0.74.0, gateway 0.76.0, difftest 0.6.0)
+
+BREAKING: re-pins `model/s3.json`, `model/sts.json`, their `.sha256` sidecars, and
+`model/PROVENANCE.md` to upstream `aws/api-models-aws` commit
+`68103743b5414b42acddfd52fc0ea0fc250d2883` (2026-12-10). The semantic diff is 1
+wire-affecting change, 0 breaking: sts makes `AssumeRoleWithWebIdentityRequest.RoleSessionName`
+optional (`required -> optional`), impacting `AssumeRoleWithWebIdentity`. The s3 model is
+byte-identical to the previous pin; STS is not consumed by codegen, so no generated artifact,
+DTO, route or field count changes.
+
+Additive / migration: bump the git revision and `Cargo.lock` together. No DTO struct gained or
+lost a member, no generated output changed, and no stored data changes. No ADR is required: the
+diff reports 0 breaking changes.
+
 ## Refuse deferred subresources (core 0.72.0, codegen 0.27.0)
 
 BREAKING: the standard route table refuses bucket `default-storage-class` reads/writes and object
