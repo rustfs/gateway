@@ -465,17 +465,12 @@ const OPERATION_DIVERGENCES: [RequestDivergence; 26] = [
         s3s: "built with its minio feature, as RustFS builds it, reads a body whose ASCII-trimmed bytes are exactly Enabled as \
               Status Enabled (http::take_body_literal) and hands it to the handler; every other body, a bare Suspended \
               included, is read as XML and refused",
-        gateway: "400 MalformedXML before the handler by default: the body must be the document (c-bucketconfig-0060, \
-                  decided in rustfs/gateway#715). Under ServiceBuilder::accept_minio_body_literals (the RustFS profile, \
-                  rustfs/backlog#1677 R6) the decoder the IR marks body_literal reads the ASCII-trimmed literal as the \
-                  document with Status Enabled, after the digest check, and hands the handler the input legacy RustFS \
-                  hands it; every other spelling is still MalformedXML",
-        client_impact: "a client sending the bare literal gets 400 where RustFS answered 200 and turned versioning on. None has \
-                        been found: minio-go and mc marshal the XML document, MinIO's own server reads the body only as XML, \
-                        and s3s-project/s3s#612 names no client. If one appears, the literal is added through overlay, IR \
-                        and codec, never as a handler branch. The RustFS profile now reads it so, through overlay, IR and \
-                        codec; only a non-RustFS assembly answers 400",
-        ruling: DivergenceRuling::RustfsProfile,
+        gateway: "the default and the RustFS profile require a VersioningConfiguration document and refuse a bare word \
+                  with 400 MalformedXML before the handler (c-bucketconfig-0060). The explicit accept_minio_body_literals \
+                  switch accepts Enabled with optional ASCII whitespace after digest verification",
+        client_impact: "clients sending the bare word must send the XML document or use a deployment with the legacy switch. \
+                        minio-go and mc already marshal XML",
+        ruling: DivergenceRuling::AlignAws,
         follow_up: DivergenceFollowUp::Landed("c-bucketconfig-0060"),
         test_file: CONFIG_DECODE,
         test: "a_bare_enabled_versioning_body_is_refused_by_the_gateway_and_accepted_by_s3s",

@@ -165,6 +165,17 @@ fn judge(name: &str, diff: &SeamDiff, expect: &Expect) -> Vec<String> {
                 if finding.class == SeamClass::FailClosed && finding.path == *member && finding.operation == operation => {}
             other => problem(format!("expected the seam to refuse the member of {id}, got {other:?}")),
         },
+        Expect::RequiresXml(expected) => match (&diff.verdict.gateway, &diff.verdict.s3s) {
+            (SeamVerdict::Refused(error), SeamVerdict::Handed)
+                if diff.routed.same()
+                    && operation == *expected
+                    && error.status == 400
+                    && error.code.as_deref() == Some("MalformedXML") => {}
+            other => problem(format!(
+                "expected MalformedXML only on the gateway for {expected}, got {:?} {other:?}",
+                diff.routed
+            )),
+        },
         Expect::NeitherHandsOver => {
             if !matches!(
                 (&diff.verdict.gateway, &diff.verdict.s3s),
@@ -201,6 +212,22 @@ fn every_seam_row_shows_exactly_what_it_declares() {
         .flatten()
         .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn explicit_body_literals_still_match_the_legacy_inputs() {
+    let differ = SeamDiffer::with_builder(rustfs_gateway::ServiceBuilder::new().accept_minio_body_literals())
+        .expect("legacy replay assembles");
+    let mut checked = 0;
+    for row in seam_rows()
+        .into_iter()
+        .filter(|row| matches!(row.expect, Expect::RequiresXml(_)))
+    {
+        let diff = differ.diff(&row.request).expect("the fixture runs");
+        assert!(diff.identical(), "{}", row.name);
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
 }
 
 #[test]

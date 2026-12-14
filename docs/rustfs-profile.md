@@ -80,7 +80,6 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the trailer section, in both trailer modes | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | enforce the core's trailer section, which that CRLF ends |
 | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" | `411 MissingContentLength` (`q-length-0007`) |
 | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes without a NUL reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) | the AWS key floor; only behind a backend that validates keys itself |
-| `accept_minio_body_literals` | a bare `Enabled` body on a versioning or object-lock write | "bare `Enabled` body" (R6) | complete XML documents only |
 | `accept_mismatched_payload_digests_without_a_body` | a bodyless request's signed digest is not compared | "bodyless signed digest unchecked" | compare the signed digest on every request |
 | `address_paths_as_legacy_rustfs` | the path decoded whole before the bucket split, judged before routing, `GET //` as `GET /` | "paths, keys and addressing as legacy" (`addressing.rs`, `legacy_addressing.rs`) | split the path as it arrived; refuse an escaped bucket label |
 | `answer_aws_chunk_refusals_as_legacy_rustfs` | a malformed aws-chunked body `400 IncompleteBody`, a chunk or a size line past its ceiling `400 EntityTooLarge`, a size line read up to 1 KiB, a body too short for its decoded length refused by the decoder | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | return the core's refusal codes and head-time length check |
@@ -181,6 +180,10 @@ To replay the old shape checks on all documents, call `read_request_documents_as
 ## Bucket policy response headers
 
 Successful `GetBucketPolicy` responses keep `Content-Type: application/json` and the original document bytes. Policy writes still return an empty `204` and errors still use XML. To omit the JSON header for older clients, call `answer_heads_as_legacy_rustfs()` after `rustfs_profile()`. The startup report names the last selection.
+
+## Versioning and Object Lock request bodies
+
+The RustFS preset requires XML for [PutBucketVersioning](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketVersioning.html) and [PutObjectLockConfiguration](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLockConfiguration.html). A bare `Enabled` now returns `400 MalformedXML` before the handler runs. Send a `VersioningConfiguration` or `ObjectLockConfiguration` document. For clients that still send the bare word, call `accept_minio_body_literals()` after `rustfs_profile()`.
 
 ## Configuration response XML
 

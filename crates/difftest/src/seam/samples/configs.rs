@@ -130,22 +130,33 @@ const VERSIONING_MINIO: &str = "<VersioningConfiguration><Status>Enabled</Status
 
 pub(super) fn rows() -> Vec<SeamRow> {
     vec![
-        // MinIO's bare body literal, which the RustFS profile reads as the document it stands for
-        // (rustfs/backlog#1677, R6): RustFS must be handed the input the legacy stack hands it.
+        // Keep a digest-only document for the empty-header probes. The full configurations
+        // below also send a CRC32 checksum, which would supply a second algorithm signal.
+        row(
+            "put-bucket-versioning-enabled-xml",
+            document(Method::PUT, "/bucket?versioning", "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
+            Expect::Identical,
+        ),
+        row(
+            "put-object-lock-configuration-enabled-xml",
+            document(Method::PUT, "/bucket?object-lock", "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>"),
+            Expect::Identical,
+        ),
+        // Legacy RustFS accepted the bare word. The preset now requires the XML document.
         row(
             "put-bucket-versioning-bare-enabled",
             document(Method::PUT, "/bucket?versioning", "Enabled"),
-            Expect::Identical,
+            Expect::RequiresXml("PutBucketVersioning"),
         ),
         row(
             "put-bucket-versioning-bare-enabled-padded",
             document(Method::PUT, "/bucket?versioning", " Enabled\r\n"),
-            Expect::Identical,
+            Expect::RequiresXml("PutBucketVersioning"),
         ),
         row(
             "put-object-lock-configuration-bare-enabled",
             document(Method::PUT, "/bucket?object-lock", "\tEnabled "),
-            Expect::Identical,
+            Expect::RequiresXml("PutObjectLockConfiguration"),
         ),
         row("put-bucket-lifecycle-minio-members", config("/bucket?lifecycle", LIFECYCLE_MINIO), Expect::Identical),
         row("put-bucket-replication-minio-members", config("/bucket?replication", REPLICATION_MINIO), Expect::Identical),

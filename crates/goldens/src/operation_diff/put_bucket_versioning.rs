@@ -63,8 +63,8 @@ fn gateway(sample: (&[u8], &str)) -> Result<Option<String>, String> {
     decoded(sample, false)
 }
 
-/// The same, on a view the RustFS profile marks to read MinIO's body literal.
-fn rustfs_profile(sample: (&[u8], &str)) -> Result<Option<String>, String> {
+/// The same, with the explicit MinIO body literal switch.
+fn legacy_literals(sample: (&[u8], &str)) -> Result<Option<String>, String> {
     decoded(sample, true)
 }
 
@@ -146,8 +146,8 @@ fn s3s_exchange((body, md5): (&[u8], &str)) -> OracleAnswer {
 // ── named divergence ──────────────────────────────────────────────────────────────────────────
 
 /// The bare text `Enabled` as the whole body: s3s, built with `minio`, hands its handler Status
-/// Enabled; the gateway refuses it as `MalformedXML` by default, because only a view the RustFS
-/// profile marks reads the literal and the body is otherwise the document (`c-bucketconfig-0060`,
+/// Enabled; the gateway refuses it as `MalformedXML` by default, including in the RustFS
+/// preset. Only the explicit compatibility switch accepts the literal (`c-bucketconfig-0060`,
 /// decided in rustfs/gateway#715).
 /// Both stacks agree on the XML document — the control that makes the refusal about the literal —
 /// and on a bare `Suspended`, which s3s reads as XML and refuses too: the literal it accepts is
@@ -183,22 +183,18 @@ fn a_bare_enabled_versioning_body_is_refused_by_the_gateway_and_accepted_by_s3s(
     );
 }
 
-// ── the RustFS profile ────────────────────────────────────────────────────────────────────────
+// ── explicit legacy opt-in ───────────────────────────────────────────────────────────────────
 
-/// On a view the RustFS profile marks (`ServiceBuilder::accept_minio_body_literals`), the gateway
-/// reads the literal as the legacy stack does: `Enabled`, trimmed of ASCII whitespace, is Status
-/// Enabled on both, the document is unchanged, and a bare `Suspended` is refused by both. The
-/// whole input RustFS is handed is compared through the production seam by the seam diff
-/// (`put-bucket-versioning-bare-enabled*`).
+/// The explicit body literal switch keeps the legacy behavior for padded and unpadded inputs.
 #[test]
-fn under_the_rustfs_profile_the_bare_literal_reads_as_the_legacy_stack_reads_it() {
+fn with_legacy_literals_the_bare_word_reads_as_the_legacy_stack_reads_it() {
     let enabled = Some(Some("Enabled".to_owned()));
     for sample in [BARE_ENABLED, BARE_ENABLED_PADDED, DOCUMENT] {
-        assert_eq!(rustfs_profile(sample), Ok(Some("Enabled".to_owned())), "{:?}", sample.0);
+        assert_eq!(legacy_literals(sample), Ok(Some("Enabled".to_owned())), "{:?}", sample.0);
         let legacy = s3s_exchange(sample);
         assert_eq!((legacy.status, &legacy.handed), (200, &enabled), "{legacy:?}");
     }
-    assert_eq!(rustfs_profile(BARE_SUSPENDED), Err("MalformedXML".to_owned()));
+    assert_eq!(legacy_literals(BARE_SUSPENDED), Err("MalformedXML".to_owned()));
     assert_eq!(s3s_exchange(BARE_SUSPENDED).status, 400);
     // The default is untouched: an unmarked view still refuses the padded literal.
     assert_eq!(gateway(BARE_ENABLED_PADDED), Err("MalformedXML".to_owned()));

@@ -135,7 +135,7 @@ pub(crate) struct GatewaySeam {
 }
 
 impl GatewaySeam {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new(builder: ServiceBuilder) -> Result<Self, String> {
         let credentials =
             Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).map_err(|error| format!("credential: {error:?}"))?;
         let regions = RegionSet::new([REGION]).map_err(|error| format!("regions: {error:?}"))?;
@@ -160,7 +160,7 @@ impl GatewaySeam {
             answer: Arc::clone(&answer),
         });
         let unbounded = Rate::new(u32::MAX, u32::MAX);
-        let builder = ServiceBuilder::new()
+        let builder = builder
             .framework_governor_rates(GovernorRates {
                 aggregate: unbounded,
                 per_ip: unbounded,
@@ -187,7 +187,6 @@ impl GatewaySeam {
             // answers this diff replaces by design; `tests/seam.rs` holds this chain to the preset
             // (rustfs/backlog#2751).
             .accept_all_checksum_omissions()
-            .accept_minio_body_literals()
             .refuse_unsigned_amz_headers_before_routing()
             .leave_anonymous_streaming_payloads_undecoded()
             .sign_presigned_payloads_as_unsigned()
