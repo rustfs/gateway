@@ -14966,7 +14966,7 @@ import pathlib
 
 path = pathlib.Path("ci/s3tests/run.sh")
 text = path.read_text()
-needle = '"$SUITE_PYTHON" -m pytest -m "$FILTER" --junitxml="$JUNIT"'
+needle = '"${PYTEST[@]}" -m "$FILTER" --junitxml="$JUNIT"'
 if needle not in text:
     raise SystemExit("tox mutation subject is missing")
 path.write_text(text.replace(needle, 'tox -- -m "$FILTER" --junitxml="$JUNIT"', 1))
@@ -26203,7 +26203,7 @@ shard_case 'compatibility verdicts bind cell identities and successful driver ex
 shard_case "an external endpoint's Server header is read as one bounded printable line" \
     python3 "${SCRIPT_DIR}/test_sut_server_header.py"
 
-shard_case 'S3Tests workflow preserves failed suite receipts under inherited errexit' \
+shard_case 'S3Tests preserve failure receipts and isolate case cleanup namespaces' \
     python3 "${SCRIPT_DIR}/test_s3tests_workflow_receipts.py"
 
 shard_case 'DTO path scans preserve mount checks with bounded process growth' \
