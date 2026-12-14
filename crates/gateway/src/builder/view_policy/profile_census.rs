@@ -49,7 +49,7 @@ use crate::trace::Identification;
 impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
-        let readings: [(bool, &'static str); 47] = [
+        let readings: [(bool, &'static str); 48] = [
             (self.checksum_waiver.waives_every_operation(), "accept_all_checksum_omissions"),
             (
                 self.chunk_reading.empty_line_before_trailers,
@@ -83,6 +83,7 @@ impl ViewPolicy {
                 "answer_header_signatures_as_legacy_rustfs",
             ),
             (self.answer_heads == AnswerHeads::LegacyRustfs, "answer_heads_as_legacy_rustfs"),
+            (self.answer_heads == AnswerHeads::RustFsProfile, "answer_heads_as_rustfs"),
             (
                 self.not_modified_headers == NotModifiedHeaders::LegacyRustfs,
                 "answer_not_modified_with_legacy_rustfs_headers",

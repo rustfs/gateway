@@ -160,7 +160,7 @@ const fn s3_xml(answer: &'static [&'static str], orders: &'static [&'static str]
     }
 }
 
-/// Exact root tags on the two sides. The register checks the operation and both spellings.
+/// Exact response differences. The register checks the operation, item and both spellings.
 pub(crate) const ANSWER_FINDINGS: &[AnswerFinding] = &[
     AnswerFinding {
         id: "sa-0001",
@@ -209,6 +209,14 @@ pub(crate) const ANSWER_FINDINGS: &[AnswerFinding] = &[
         gateway: r#"<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
         legacy: "<Retention>",
         reason: "The S3 model qualifies the Retention root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0007",
+        operation: "GetBucketPolicy",
+        item: "header content-type",
+        gateway: "application/json",
+        legacy: "<absent>",
+        reason: "The RustFS preset preserves the encoder's JSON media type for the policy document. The legacy writer omits it.",
     },
 ];
 

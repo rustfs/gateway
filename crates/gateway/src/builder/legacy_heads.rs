@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The RustFS-profile switch that writes a successful answer's status and headers as legacy RustFS
-//! writes them (rustfs/gateway#1148).
+//! Successful response heads for the RustFS preset and explicit legacy replay (rustfs/gateway#1148).
 //!
-//! Responsible for: [`ServiceBuilder::answer_heads_as_legacy_rustfs`] and [`AnswerHeads::settle`],
-//! which the pipeline applies to a settled answer after its encoder and before the framework
-//! stamps it: `HeadBucket` without a region the backend left unnamed, `PutBucketPolicy` as `204`,
-//! `RestoreObject` as `200`, and `GetBucketPolicy` without a `Content-Type`.
+//! Responsible for: keeping the encoder's JSON media type on policy reads in the preset and
+//! removing it for legacy replay. Both modes omit empty bucket regions and adjust policy write
+//! and restore statuses before the framework stamps the answer.
 //! NOT responsible for: the document an answer carries (its layout is rustfs/gateway#1078's), an
 //! error answer (`crate::render`), or a committed answer, whose head left before its outcome was
 //! known.
@@ -39,9 +37,8 @@
 //!
 //! Legacy-compat (rustfs/backlog#2684): the region a client uses to follow a bucket to its endpoint,
 //! the `202` that tells a restore poller "come back later" from the `200` that says "it is here",
-//! and the type of the policy document are all missing or flattened. Kept so RustFS clients see what
-//! they see today; the intended future behaviour is the model's heads, which the core writes by
-//! default.
+//! and the type of the policy document are all missing or flattened in legacy replay.
+//! The preset now preserves the policy type. The default uses the model's heads throughout.
 
 use http::StatusCode;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -58,6 +55,8 @@ pub(crate) enum AnswerHeads {
     /// The model's: the status and headers the operation declares.
     #[default]
     Model,
+    /// The RustFS preset keeps the policy document's media type.
+    RustFsProfile,
     /// Legacy RustFS's, for the four operations whose heads its writer spells otherwise.
     LegacyRustfs,
 }
@@ -84,7 +83,7 @@ impl AnswerHeads {
                 encoded.headers.remove(CONTENT_TYPE);
             }
             "RestoreObject" if encoded.status == StatusCode::ACCEPTED => encoded.status = StatusCode::OK,
-            "GetBucketPolicy" => {
+            "GetBucketPolicy" if self == Self::LegacyRustfs => {
                 encoded.headers.remove(CONTENT_TYPE);
             }
             _ => {}
@@ -93,8 +92,18 @@ impl AnswerHeads {
 }
 
 impl ServiceBuilder {
-    /// Writes a successful answer's status and headers as legacy RustFS writes them, as RustFS
-    /// does today (rustfs/gateway#1148): `HeadBucket` without an `x-amz-bucket-region` the backend
+    /// Use RustFS response heads while preserving the JSON content type on policy reads.
+    ///
+    /// This is the choice made by [`Self::rustfs_profile`]. Call
+    /// [`Self::answer_heads_as_legacy_rustfs`] afterwards to omit that header.
+    #[must_use]
+    pub fn answer_heads_as_rustfs(mut self) -> Self {
+        self.view_policy.answer_heads = AnswerHeads::RustFsProfile;
+        self
+    }
+
+    /// Writes a successful answer's status and headers as legacy RustFS did (rustfs/gateway#1148):
+    /// `HeadBucket` without an `x-amz-bucket-region` the backend
     /// left empty, `PutBucketPolicy` as `204 No Content`, `RestoreObject` as `200` whatever the
     /// retrieval's state, and `GetBucketPolicy` without a `Content-Type`.
     ///
@@ -132,6 +141,33 @@ mod tests {
 
     fn header<'a>(encoded: &'a EncodedResponse, name: &str) -> Option<&'a str> {
         encoded.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    #[test]
+    fn the_profile_preserves_the_policy_type_and_the_legacy_override_removes_it() {
+        let profile = ServiceBuilder::new().rustfs_profile();
+        let legacy = ServiceBuilder::new().rustfs_profile().answer_heads_as_legacy_rustfs();
+        let read = |builder: &ServiceBuilder| {
+            let mut policy = answer(StatusCode::OK, &[("content-type", "application/json")], b"{}");
+            builder.view_policy.settle("GetBucketPolicy", &mut policy);
+            policy
+        };
+        assert_eq!(header(&read(&profile), "content-type"), Some("application/json"));
+        assert_eq!(header(&read(&legacy), "content-type"), None);
+        let switches = legacy.legacy_switches();
+        assert!(switches.contains("answer_heads_as_legacy_rustfs"));
+        assert!(!switches.contains("answer_heads_as_rustfs"));
+    }
+
+    #[test]
+    fn the_profile_still_drops_an_empty_region_and_lowers_restore_status() {
+        let profile = ServiceBuilder::new().rustfs_profile().view_policy;
+        let mut bucket = answer(StatusCode::OK, &[(BUCKET_REGION, "")], b"");
+        profile.settle("HeadBucket", &mut bucket);
+        assert_eq!(header(&bucket, BUCKET_REGION), None);
+        let mut restore = answer(StatusCode::ACCEPTED, &[], b"");
+        profile.settle("RestoreObject", &mut restore);
+        assert_eq!(restore.status, StatusCode::OK);
     }
 
     #[test]

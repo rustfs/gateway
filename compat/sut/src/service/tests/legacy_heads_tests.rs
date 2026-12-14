@@ -12,13 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The heads the assembly writes successful answers with, as legacy RustFS writes them
-//! (`ServiceBuilder::answer_heads_as_legacy_rustfs`, rustfs/gateway#1148).
+//! The successful response heads written by the RustFS preset (rustfs/gateway#1148).
 //!
-//! Responsible for: a policy write answered `204` with no body framing, a policy read with no
-//! `Content-Type` and the policy as its body, and a `HeadBucket` still naming the region this
-//! backend knows — the switch drops only a region left unnamed, which only the RustFS adapter hands
-//! over.
+//! Responsible for: a bodyless policy write, a JSON policy read with unchanged bytes,
+//! and a HeadBucket that keeps the region the backend supplied.
 //! NOT responsible for: the switch's own rules (`rustfs-gateway`'s `builder/legacy_heads.rs`), or
 //! the RustFS answers through the migration seam (the difftest seam answer diff).
 //! Upstream: `super::build_service`. Downstream: nothing.
@@ -50,10 +47,9 @@ async fn a_policy_write_answers_no_content() {
     assert_eq!((header(&written, "content-length"), header(&written, "content-type")), (None, None));
 }
 
-/// A policy read carries the policy as its body and no `Content-Type`, as legacy RustFS's writer
-/// sets none.
+/// The preset keeps the JSON media type and the original policy bytes.
 #[tokio::test]
-async fn a_policy_read_is_the_policy_with_no_content_type() {
+async fn a_policy_read_returns_the_original_document_as_json() {
     let root = TestRoot::new();
     let (_backend, service) = assembled(&two_identity_options(&root, &[]));
     policed(&service).await;
@@ -61,7 +57,7 @@ async fn a_policy_read_is_the_policy_with_no_content_type() {
     let read = exchange(&service, as_main(http::Method::GET, "/policed?policy", Bytes::new())).await;
     assert_eq!(read.status(), 200, "{}", body_of(&read));
     assert_eq!(body_of(&read), POLICY);
-    assert_eq!(header(&read, "content-type"), None);
+    assert_eq!(header(&read, "content-type"), Some("application/json"));
 }
 
 /// Negative — a region the backend names is still written: only an unnamed one is dropped, and
