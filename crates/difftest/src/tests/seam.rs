@@ -533,6 +533,33 @@ fn n_a_refused_conversion_is_never_identical() {
     );
 }
 
+/// These XML writes also have digest-only fixtures. Exercise the legacy algorithm
+/// independently of which fixture the general empty-header probe picks first.
+#[test]
+fn n_an_empty_sdk_algorithm_does_not_select_the_legacy_header() {
+    let differ = SeamDiffer::new().expect("both stacks assemble");
+    let rows = seam_rows();
+    for name in [
+        "put-bucket-versioning-algorithm-in-the-legacy-header",
+        "put-object-lock-configuration-algorithm-in-the-legacy-header",
+    ] {
+        let row = rows.iter().find(|row| row.name == name).expect("a checked XML write");
+        let blank = row.request.clone().header("x-amz-sdk-checksum-algorithm", "");
+        let diff = differ.diff(&blank).expect("both stacks answer");
+        let problems = judge(name, &diff, &row.expect);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(matches!(diff.stored.gateway, Some(Ok(_))) && diff.stored.same(), "{name}: {diff:?}");
+
+        // Only the legacy decoder reads this declaration. Removing it on that side
+        // must restore identical inputs and serialized bytes while retaining the CRC32.
+        let digest_only = row.request.clone().without("x-amz-checksum-algorithm");
+        for request in [&row.request, &blank] {
+            let control = differ.diff_pair(request, &digest_only).expect("both stacks answer");
+            assert!(control.identical(), "{name}: {control:?}");
+        }
+    }
+}
+
 /// Every optional header member of `operation`'s input, by wire name, read from the generated
 /// operation spec so a header added to the model is probed without editing this test.
 fn optional_headers(operation: &str) -> Vec<String> {
