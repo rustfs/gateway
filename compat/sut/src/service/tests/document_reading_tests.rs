@@ -20,9 +20,9 @@
 //! value its grammar does not read each refused with `400 MalformedXML` and nothing stored,
 //! replaced or deleted; an element the document's root does not know, and one inside a wrapped
 //! list, skipped as legacy RustFS skips them; a leading-digits integer read as legacy RustFS
-//! reads it; and an empty body answered as legacy RustFS answers it — `MissingRequestBodyError`
-//! where the document is required, `MalformedXML` for a multipart completion, and the lifecycle
-//! handler's `InvalidArgument` — with nothing stored.
+//! reads it; and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
+//! `InvalidArgument` for lifecycle and `MissingRequestBodyError` for the other required documents
+//! tested here. No empty write changes storage.
 //! NOT responsible for: proving each answer is legacy RustFS's (the `request_documents` parity
 //! battery in `crates/goldens` does, over every perturbation of every request document) or the
 //! tree reading other deployments keep (the conformance corpus).
@@ -349,13 +349,10 @@ async fn read_backs(service: &S3Service) -> Vec<(u16, String)> {
     out
 }
 
-/// Negative — an empty body where legacy RustFS requires the document is `400
-/// MissingRequestBodyError`, the legacy stack's answer before any handler runs, on every such
-/// write this launcher serves (a batch delete, the CORS, encryption, public-access-block, tagging
-/// and versioning configurations, and an object's tag set), and none of them stores, replaces or
-/// deletes anything.
+/// An empty CORS document is malformed under the S3 model. Other required documents
+/// keep the legacy missing-body error. No refusal may change the stored configuration.
 #[tokio::test]
-async fn n_an_empty_required_document_is_a_missing_body_and_changes_nothing() {
+async fn n_an_empty_required_document_is_refused_and_changes_nothing() {
     let root = TestRoot::new();
     let service = bucket(&root).await;
     accepted(
@@ -382,9 +379,10 @@ async fn n_an_empty_required_document_is_a_missing_body_and_changes_nothing() {
         "versioning",
     );
     let before = read_backs(&service).await;
+    let cors = send(&service, http::Method::PUT, "/documents?cors", "", EMPTY_MD5).await;
+    refused_as_malformed(&cors, "empty CORS document");
     for (method, target) in [
         (http::Method::POST, "/documents?delete"),
-        (http::Method::PUT, "/documents?cors"),
         (http::Method::PUT, "/documents?encryption"),
         (http::Method::PUT, "/documents?publicAccessBlock"),
         (http::Method::PUT, "/documents?tagging"),

@@ -1,0 +1,99 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Selects the XML request reader for a routed operation.
+//!
+//! Responsible for: the RustFS preset and explicit legacy replay.
+//! NOT responsible for: rule validation or persistence, which belong to the handler.
+//! Upstream: ServiceBuilder. Downstream: ViewPolicy and the core document decoder.
+
+use rustfs_gateway_core::DocumentReading;
+
+use super::ServiceBuilder;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum RequestDocuments {
+    #[default]
+    Model,
+    RustFsProfile,
+    Legacy,
+}
+
+impl RequestDocuments {
+    pub(super) fn reading(self, operation: &str) -> DocumentReading {
+        match self {
+            Self::Model => DocumentReading::Tree,
+            Self::RustFsProfile if operation == "PutBucketCors" => DocumentReading::Tree,
+            Self::RustFsProfile | Self::Legacy => DocumentReading::RustFs,
+        }
+    }
+}
+
+impl ServiceBuilder {
+    /// Read PutBucketCors with the S3 model and other request documents with the RustFS reader.
+    ///
+    /// The model skips unknown XML members. The handler must still call [`crate::validate_cors`]
+    /// before storing rules. This does not change CORS preflight handling.
+    /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
+    #[must_use]
+    pub fn read_rustfs_profile_documents(mut self) -> Self {
+        self.view_policy.document_reading = RequestDocuments::RustFsProfile;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use rustfs_gateway_core::{MetaView, TargetKind};
+    use rustfs_gateway_http::{Limits, WireRequest};
+
+    use super::*;
+
+    #[test]
+    fn the_explicit_reader_replaces_the_preset_in_the_report() {
+        let switches = ServiceBuilder::new()
+            .rustfs_profile()
+            .read_request_documents_as_rustfs()
+            .legacy_switches();
+        assert!(switches.contains("read_request_documents_as_rustfs"));
+        assert!(!switches.contains("read_rustfs_profile_documents"));
+    }
+
+    #[test]
+    fn only_the_preset_cors_write_moves_from_legacy_to_model_xml() -> Result<(), String> {
+        let request = http::Request::put("/bucket?cors")
+            .header("host", "s3.example")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let reading = |builder: &ServiceBuilder, operation| -> Result<_, String> {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+            Ok(builder
+                .view_policy
+                .apply::<Full<Bytes>>(operation, meta, None)
+                .document_reading())
+        };
+        let preset = ServiceBuilder::new().rustfs_profile();
+        let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        assert_eq!(reading(&preset, "PutBucketCors")?, DocumentReading::Tree);
+        assert_eq!(reading(&replay, "PutBucketCors")?, DocumentReading::RustFs);
+        for operation in ["PutBucketVersioning", "PutBucketLifecycleConfiguration"] {
+            assert_eq!(reading(&preset, operation)?, DocumentReading::RustFs);
+            assert_eq!(reading(&ServiceBuilder::new(), operation)?, DocumentReading::Tree);
+        }
+        Ok(())
+    }
+}

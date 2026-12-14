@@ -92,14 +92,16 @@ use super::sigv4_header_guard::SigV4HeaderGuard;
 use crate::integrity::IntegrityCodes;
 use crate::render::{S3Error, from_wire_reject};
 use crate::trace::Identification;
+use documents::RequestDocuments;
 use rustfs_gateway_core::codec::value::RustFsListing;
-use rustfs_gateway_core::{DocumentReading, EncodedResponse, HandlerError, MetaView, PageSizeCeiling};
+use rustfs_gateway_core::{EncodedResponse, HandlerError, MetaView, PageSizeCeiling};
 use rustfs_gateway_http::{HeaderView, WireReject};
 use rustfs_gateway_sig::PayloadMode;
 
 mod checksum_declarations;
 mod copy_source_arns;
 mod date_conditions;
+mod documents;
 pub(crate) mod header_signatures;
 mod legacy_checksums;
 pub(crate) mod presigned_urls;
@@ -223,7 +225,7 @@ pub(crate) struct ViewPolicy {
     pub(super) identification: Identification,
     clamp_max_keys: bool,
     integrity_codes: IntegrityCodes,
-    document_reading: DocumentReading,
+    document_reading: RequestDocuments,
     pub(super) response_layout: super::rustfs_profile::ResponseLayout,
     /// Whether and how an unread HTTP/1 request body is read after its answer
     /// (`crate::unread_body`).
@@ -314,7 +316,7 @@ impl ViewPolicy {
         let meta = self
             .checksum_waiver
             .apply(operation, meta)
-            .with_document_reading(self.document_reading);
+            .with_document_reading(self.document_reading.reading(operation));
         let meta = self.buffered_ceiling.apply(meta);
         // The core classifies the source of the Copy operations only, so the mark is inert elsewhere.
         let meta = if self.copy_source_arns_unsupported {
@@ -534,7 +536,7 @@ impl ServiceBuilder {
     /// with `400 InvalidArgument` rather than handed over differently.
     #[must_use]
     pub fn read_request_documents_as_rustfs(mut self) -> Self {
-        self.view_policy.document_reading = DocumentReading::RustFs;
+        self.view_policy.document_reading = RequestDocuments::Legacy;
         self
     }
 
@@ -726,7 +728,7 @@ mod tests {
         assert_eq!(ViewPolicy::default().bodyless_digest, BodylessDigest::Compared);
         assert!(!ViewPolicy::default().clamp_max_keys);
         assert_eq!(ViewPolicy::default().integrity_codes, IntegrityCodes::Model);
-        assert_eq!(ViewPolicy::default().document_reading, DocumentReading::Tree);
+        assert_eq!(ViewPolicy::default().document_reading, RequestDocuments::Model);
         assert_eq!(ViewPolicy::default().response_layout, super::super::rustfs_profile::ResponseLayout::Model);
         assert!(!ViewPolicy::default().presigned_payload_unsigned());
         assert!(!ViewPolicy::default().empty_uploads_without_length);

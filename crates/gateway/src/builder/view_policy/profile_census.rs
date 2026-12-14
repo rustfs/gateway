@@ -25,10 +25,9 @@
 
 use std::collections::BTreeSet;
 
-use rustfs_gateway_core::DocumentReading;
-
 use super::super::rustfs_profile::ResponseLayout;
 use super::ViewPolicy;
+use super::documents::RequestDocuments;
 use super::header_signatures::HeaderRefusals;
 use super::presigned_urls::PresignedRefusals;
 use crate::builder::bodyless_bodies::BodylessBodies;
@@ -50,7 +49,7 @@ use crate::trace::Identification;
 impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
-        let readings: [(bool, &'static str); 46] = [
+        let readings: [(bool, &'static str); 47] = [
             (self.checksum_waiver.waives_every_operation(), "accept_all_checksum_omissions"),
             (
                 self.chunk_reading.empty_line_before_trailers,
@@ -125,7 +124,8 @@ impl ViewPolicy {
             (self.legacy_checksum_declarations, "read_checksum_declarations_as_legacy_rustfs"),
             (self.legacy_checksums, "read_checksums_as_legacy_rustfs"),
             (self.empty_headers_absent, "read_empty_headers_as_absent"),
-            (self.document_reading == DocumentReading::RustFs, "read_request_documents_as_rustfs"),
+            (self.document_reading == RequestDocuments::RustFsProfile, "read_rustfs_profile_documents"),
+            (self.document_reading == RequestDocuments::Legacy, "read_request_documents_as_rustfs"),
             (
                 self.plaintext_customer_keys == PlaintextCustomerKeys::BeforeRouting,
                 "refuse_plaintext_customer_keys_before_routing",
