@@ -69,6 +69,9 @@ pub(crate) const MAX_KEYS_RANGE: &str = "Argument maxKeys must be an integer bet
 /// The live-S3 wording for a negative `max-keys` on `ListObjectVersions`.
 pub(crate) const MAX_KEYS_NEGATIVE: &str = "max-keys cannot be negative";
 
+/// The live-S3 wording for a negative `max-uploads` on `ListMultipartUploads`.
+pub(crate) const MAX_UPLOADS: &str = "Argument max-uploads must be an integer between 0 and 2147483647";
+
 /// Parses a 32-bit integer and refuses one below `min` with the operation's live-S3 wording.
 ///
 /// Only the below-floor side carries `message`. A non-integer or an overflowing value has its own

@@ -1,0 +1,65 @@
+# c-mpu-0056 — zero and oversized max-uploads follow live S3.
+#
+# Schema dimensions exercised: the page-size member at its lower bound and above its ceiling.
+
+[case]
+id = "c-mpu-0056"
+schema_version = 1
+title = "An upload listing accepts a zero page size and clamps a larger one to 1000"
+rationale = """
+Live S3 answers max-uploads=0 with a complete empty page, not a refusal and not a truncated page, \
+because a client that saw IsTruncated true would ask for the next page of nothing forever. A value \
+above 1000 is accepted but the service clamps the page size and echoes 1000, unlike max-keys, \
+which echoes the raw request. An implementation that refuses either value breaks clients that use \
+zero to probe an empty listing or page above the documented maximum."""
+polarity = "positive"
+operation = "ListMultipartUploads"
+tags = ["multipart", "pagination"]
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html"
+summary = "Documents max-uploads as the page-size request member for an upload listing."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "conf-mpu-upload-limits"
+
+[[setup.multipart_uploads]]
+bucket = "conf-mpu-upload-limits"
+key = "key"
+
+[[exchanges]]
+name = "zero"
+
+[exchanges.request]
+method = "GET"
+target = "/conf-mpu-upload-limits?uploads&max-uploads=0"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+redact = ["UploadId", "Initiated"]
+contains_utf8 = ["<MaxUploads>0</MaxUploads>", "<IsTruncated>false</IsTruncated>"]
+not_contains_utf8 = ["<Upload>"]
+
+[[exchanges]]
+name = "clamped"
+
+[exchanges.request]
+method = "GET"
+target = "/conf-mpu-upload-limits?uploads&max-uploads=1001"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+redact = ["UploadId", "Initiated"]
+contains_utf8 = ["<MaxUploads>1000</MaxUploads>", "<IsTruncated>false</IsTruncated>", "<Upload>"]
