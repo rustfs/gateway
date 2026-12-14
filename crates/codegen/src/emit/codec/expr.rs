@@ -110,9 +110,30 @@ pub fn from_wire(
             Some(Bound::Int {
                 min,
                 max,
+                code,
+                below_min_refusal: Some(refusal),
+            }) => {
+                if code.is_some() {
+                    return Err(unsupported(
+                        operation,
+                        member,
+                        "an integer bound cannot carry both an error code and a below-floor refusal",
+                    ));
+                }
+                format!("value::integer_floor(raw, \"{member}\", {min}, {max}, value::{refusal})?")
+            }
+            Some(Bound::Int {
+                min,
+                max,
                 code: Some(code),
+                below_min_refusal: None,
             }) => format!("value::integer_in_range_as(raw, \"{member}\", {min}, {max}, ErrorCode::{code})?"),
-            Some(Bound::Int { min, max, code: None }) => format!("value::integer_in_range(raw, \"{member}\", {min}, {max})?"),
+            Some(Bound::Int {
+                min,
+                max,
+                code: None,
+                below_min_refusal: None,
+            }) => format!("value::integer_in_range(raw, \"{member}\", {min}, {max})?"),
             Some(Bound::TreeInt { min, max }) => {
                 format!("value::tree_integer_in_range(raw, \"{member}\", {min}, {max}, {reading})?")
             }
