@@ -21,14 +21,14 @@ place; the only legal change is a reviewed bump (see [Bumping](#bumping)).
 | Upstream branch | main |
 | License | Apache-2.0 |
 | Upstream copyright line | `Copyright Amazon.com, Inc. or its affiliates.` |
-| Pinned commit | `81e275e7532ce51dbbd1af7b0c15491dc4d39b16` |
-| Pinned commit date | 2026-12-04 |
-| Pin date | 2026-12-09 |
+| Pinned commit | `68103743b5414b42acddfd52fc0ea0fc250d2883` |
+| Pinned commit date | 2026-12-10 |
+| Pin date | 2026-12-14 |
 | Upstream has tags or releases | No — `git ls-remote --tags` is empty and the repository has zero releases, so a commit SHA is the only stable identifier |
 | Upstream release cadence | Roughly every 2–4 weeks; every commit message is `Release Model Changes:` |
 | Last upstream commit touching `models/s3` | `a1da0bc9d6861a87acff780146319b8a05e48b59` (2026-11-29) |
-| Last upstream commit touching `models/sts` | `5462a37df8b904d46e4eaf734b813fb194dba656` (2026-12-01) |
-| Semantic diff for this bump | 14 wire-affecting changes, 0 breaking: s3 has 7 additive changes, 0 breaking — `GetPart`, `GetBucketDefaultStorageClass` and `PutBucketDefaultStorageClass` operations added, and the `Event` enum gains `s3:MultipartUpload:*`, `s3:MultipartUpload:Aborted`, `s3:MultipartUpload:PartCopied` and `s3:MultipartUpload:PartUploaded`, impacting 5 S3 operations (`GetPart`, both bucket default-storage-class operations, and the two bucket-notification operations whose `Event` member is generated); sts has 7 additive changes, 0 breaking — `GetCertificate`, `GetTrustBundles` and `IssueWorkloadIdentityContext` added, optional `GetWebIdentityTokenRequest.TokenType`, the `webIdentityTokenTypeType` enum, and `RegionalSignerUnavailableException`/`SignerNotConfiguredException` on `GetWebIdentityToken`, impacting 4 operations. The gateway's existing operation scope is unchanged. |
+| Last upstream commit touching `models/sts` | `b3f775ee1eb3a2bd743abefbea401cb2135962dc` (2026-12-07) |
+| Semantic diff for this bump | 1 wire-affecting change, 0 breaking: s3 has no wire-affecting change; sts makes `AssumeRoleWithWebIdentityRequest.RoleSessionName` optional (required -> optional), impacting `AssumeRoleWithWebIdentity`. The gateway's existing operation scope is unchanged. |
 
 ## Vendored files
 
@@ -44,8 +44,8 @@ place; the only legal change is a reviewed bump (see [Bumping](#bumping)).
 | s3 operation count | 115 |
 | sts model path | `models/sts/service/2011-06-15/sts-2011-06-15.json` |
 | sts model file | `model/sts.json` |
-| sts model sha256 | `5ecc085f5993257c25930a658dda39f5364e2c66d16ebacf14c21f06d344880e` |
-| sts model bytes | 334945 |
+| sts model sha256 | `314eff1c27c0d7286a972e297842fd4f1a50631e2f863dc978bb89b298a9bfb5` |
+| sts model bytes | 337777 |
 | sts smithy version | 2.0 |
 | sts service shape | `com.amazonaws.sts#AWSSecurityTokenServiceV20110615` |
 | sts shape count | 177 |
