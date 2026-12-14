@@ -561,6 +561,8 @@ pub(crate) const UNREACHED_PATHS: &[(&str, &str, &str)] = &[];
 pub(crate) enum Expect {
     /// Both stacks hand the app layer the same input and body.
     Identical,
+    /// Only the legacy stack hands this bare body to the named operation.
+    RequiresXml(&'static str),
     /// Both handlers are reached and the inputs differ at exactly the paths these findings name.
     Differs(&'static [&'static str]),
     /// The gateway handler is reached and the seam refuses the member this finding names; the

@@ -43,7 +43,6 @@
 //! | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the section | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
 //! | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" |
 //! | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) |
-//! | `accept_minio_body_literals` | a bare `Enabled` body on a versioning or object-lock write | "bare `Enabled` body" (R6) |
 //! | `accept_mismatched_payload_digests_without_a_body` | a bodyless request's signed digest is not compared | "bodyless signed digest unchecked" |
 //! | `address_paths_as_legacy_rustfs` | the path decoded whole before the bucket split, `GET //` as `GET /` | "paths, keys and addressing as legacy" (`addressing.rs`, `legacy_addressing.rs`) |
 //! | `answer_aws_chunk_refusals_as_legacy_rustfs` | a malformed aws-chunked body `IncompleteBody` or `EntityTooLarge`, a 1 KiB size line, a short body refused by the decoder | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
@@ -313,8 +312,6 @@ impl ServiceBuilder {
             .answer_aws_chunk_refusals_as_legacy_rustfs()
             .bound_claimed_route_bodies_as_legacy_rustfs()
             .bound_buffered_bodies_as_legacy_rustfs()
-            // RustFS, built with MinIO support, reads a bare `Enabled` body (rustfs/backlog#1677, R6).
-            .accept_minio_body_literals()
             // RustFS refuses a swapped SigV4 algorithm token, an unreadable SigV4 header and an
             // unsigned `x-amz-*` header before it routes (GHSA-xm99, GHSA-g8w9; rustfs/gateway#1120).
             .refuse_unsigned_amz_headers_before_routing()
@@ -455,7 +452,6 @@ mod tests {
             "accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report",
             ServiceBuilder::accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report,
         ),
-        ("accept_minio_body_literals", ServiceBuilder::accept_minio_body_literals),
         (
             "accept_mismatched_payload_digests_without_a_body",
             ServiceBuilder::accept_mismatched_payload_digests_without_a_body,

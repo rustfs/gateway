@@ -111,8 +111,12 @@ pub(crate) struct SeamDiffer {
 impl SeamDiffer {
     /// Assembles both stacks, or says why the gateway assembly refused its own configuration.
     pub(crate) fn new() -> Result<Self, String> {
+        Self::with_builder(rustfs_gateway::ServiceBuilder::new())
+    }
+
+    pub(crate) fn with_builder(builder: rustfs_gateway::ServiceBuilder) -> Result<Self, String> {
         Ok(Self {
-            gateway: GatewaySeam::new()?,
+            gateway: GatewaySeam::new(builder)?,
             legacy: LegacySeam::new(),
         })
     }

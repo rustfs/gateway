@@ -124,8 +124,8 @@ const MAX_KEYS: PageSizeCeiling = PageSizeCeiling::new("max-keys", RUSTFS_MAX_KE
 /// The uploads whose absent `Content-Length` the RustFS profile reads as `0` when the transport
 /// already ended the body empty, and no others: the two that require the header.
 pub const EMPTY_UPLOAD_OPERATIONS: [&str; 2] = ["PutObject", "UploadPart"];
-/// The operations whose MinIO body literal the RustFS profile reads, and no others: the two whose
-/// IR says `xml.body_literal`, as legacy RustFS reads them (rustfs/backlog#1677, R6).
+/// The operations covered by the optional MinIO body literal switch. Both have an
+/// `xml.body_literal` entry in the IR (rustfs/backlog#1677, R6).
 pub const BODY_LITERAL_OPERATIONS: [&str; 2] = ["PutBucketVersioning", "PutObjectLockConfiguration"];
 
 /// Legacy RustFS's `encoding-type=url` rule, per listing: the members it percent-encodes (a root
@@ -646,11 +646,9 @@ impl ServiceBuilder {
     /// does: a PutBucketVersioning or PutObjectLockConfiguration body whose ASCII-trimmed bytes are
     /// `Enabled` is the document with that one member set to `Enabled` (rustfs/backlog#1677, R6).
     ///
-    /// Off by default: the core answers the S3 model, `400 MalformedXML` for a body that is not the
-    /// document (`c-bucketconfig-0060`). The RustFS profile turns it on so a client of RustFS's
-    /// MinIO dialect keeps working. Only the literal itself is read so: `enabled`, a bare
-    /// `Suspended` and every other body are still the document or `MalformedXML`, and a
-    /// `Content-MD5` or checksum is still verified over the bytes that arrived.
+    /// The default and [`Self::rustfs_profile`] require XML. Opt in for clients sending the
+    /// bare word `Enabled` with optional ASCII whitespace. Other spellings remain malformed,
+    /// and checksums are still verified against the original body.
     #[must_use]
     pub fn accept_minio_body_literals(mut self) -> Self {
         self.view_policy.body_literals = true;
