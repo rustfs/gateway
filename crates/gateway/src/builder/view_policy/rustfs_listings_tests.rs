@@ -45,7 +45,7 @@ fn per_segment(tag: &str) -> String {
 
 /// `raw(tag)` encoded as one value, `/` included, as the AWS model encodes it.
 fn whole(tag: &str) -> String {
-    format!("{tag}%2Fa%20b%2B%C3%A9%2Fc")
+    format!("{tag}%2Fa+b%2B%C3%A9%2Fc")
 }
 
 /// The six members RustFS encodes, as the element and the tag of the value it carries.

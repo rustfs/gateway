@@ -62,7 +62,7 @@ async fn list_multipart_uploads_pages_with_delimiter_after_restart() {
     )
     .await;
     assert_eq!(first.status(), 200, "{}", String::from_utf8_lossy(first.body()));
-    assert_eq!(elements(first.body(), "Key"), ["photos%2Fa%20b.txt", "photos%2Fa%20b.txt"]);
+    assert_eq!(elements(first.body(), "Key"), ["photos%2Fa+b.txt", "photos%2Fa+b.txt"]);
     let mut expected_ids = [first_same_key, second_same_key];
     expected_ids.sort();
     assert_eq!(elements(first.body(), "UploadId"), expected_ids);
@@ -75,7 +75,7 @@ async fn list_multipart_uploads_pages_with_delimiter_after_restart() {
     assert_eq!(element(first.body(), "EncodingType").as_deref(), Some("url"));
     assert_eq!(element(first.body(), "MaxUploads").as_deref(), Some("2"));
     assert_eq!(element(first.body(), "IsTruncated").as_deref(), Some("true"));
-    assert_eq!(element(first.body(), "NextKeyMarker").as_deref(), Some("photos%2Fa%20b.txt"));
+    assert_eq!(element(first.body(), "NextKeyMarker").as_deref(), Some("photos%2Fa+b.txt"));
     let upload_marker = element(first.body(), "NextUploadIdMarker").expect("a truncated upload page carries both markers");
     assert_eq!(upload_marker, expected_ids[1]);
 
@@ -100,7 +100,7 @@ async fn list_multipart_uploads_pages_with_delimiter_after_restart() {
     assert!(!elements(second.body(), "UploadId").contains(&nested));
     assert!(!elements(second.body(), "UploadId").contains(&second_nested));
     assert!(!elements(second.body(), "UploadId").contains(&outside_prefix));
-    assert_eq!(element(second.body(), "KeyMarker").as_deref(), Some("photos%2Fa%20b.txt"));
+    assert_eq!(element(second.body(), "KeyMarker").as_deref(), Some("photos%2Fa+b.txt"));
     assert_eq!(element(second.body(), "UploadIdMarker").as_deref(), Some(upload_marker.as_str()));
     assert_eq!(element(second.body(), "MaxUploads").as_deref(), Some("2"));
     assert_eq!(element(second.body(), "IsTruncated").as_deref(), Some("false"));

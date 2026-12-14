@@ -50,8 +50,8 @@ kind = "response"
 status = 200
 
 [expect.body]
-contains_utf8 = ["<EncodingType>url</EncodingType>", "<Key>a%26b.txt</Key>", "<Key>with%20space.txt</Key>", "<Delimiter>%2F</Delimiter>"]
-not_contains_utf8 = ["<Key>a&amp;b.txt</Key>"]
+contains_utf8 = ["<EncodingType>url</EncodingType>", "<Key>a%26b.txt</Key>", "<Key>with+space.txt</Key>", "<Delimiter>%2F</Delimiter>"]
+not_contains_utf8 = ["<Key>a&amp;b.txt</Key>", "<Key>with%20space.txt</Key>"]
 
 [expect.body.xml]
 root = "ListBucketResult"
