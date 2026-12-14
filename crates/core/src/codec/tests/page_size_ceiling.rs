@@ -188,13 +188,18 @@ fn n_bounded_s3_params_reject_out_of_range_values_at_decode() {
         );
     }
 
-    // ListMultipartUploads.MaxUploads: 1..=1000
-    for bad in ["0", "-1", "1001"] {
-        let req = accepted("GET", &format!("/dst?uploads&max-uploads={bad}"), &[]);
+    // ListMultipartUploads.MaxUploads: 0..=2147483647; the handler clamps above 1000.
+    for (raw, expected) in [("0", 0), ("1001", 1_001), ("2147483647", i32::MAX)] {
+        let req = accepted("GET", &format!("/dst?uploads&max-uploads={raw}"), &[]);
         let view = MetaView::of(&req, TargetKind::Bucket).expect("view");
-        let err = dto::ListMultipartUploads::decode(&view, RequestBody::None).expect_err("bad max-uploads");
-        assert_eq!((err.code().as_str(), err.member()), ("InvalidArgument", Some("MaxUploads")), "{bad}");
+        let input = dto::ListMultipartUploads::decode(&view, RequestBody::None).expect("the request is inside the range");
+        assert_eq!(input.max_uploads, Some(expected), "max-uploads={raw}");
     }
+    let req = accepted("GET", "/dst?uploads&max-uploads=-1", &[]);
+    let view = MetaView::of(&req, TargetKind::Bucket).expect("view");
+    let err = dto::ListMultipartUploads::decode(&view, RequestBody::None).expect_err("negative max-uploads");
+    assert_eq!((err.code().as_str(), err.member()), ("InvalidArgument", Some("MaxUploads")));
+    assert_eq!(err.message(), "Argument max-uploads must be an integer between 0 and 2147483647");
 
     // ListParts.MaxParts: negative rejected, >= 0 accepted (c-mpu-0048 caps > 1000 in handler)
     let neg_parts = accepted("GET", "/dst/k?uploadId=u&max-parts=-1", &[]);

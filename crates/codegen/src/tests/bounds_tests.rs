@@ -243,7 +243,9 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         decoder("ListObjectVersions")
             .contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_NEGATIVE)?")
     );
-    assert!(decoder("ListMultipartUploads").contains("value::integer_in_range(raw, \"MaxUploads\", 1, 1000)?"));
+    assert!(
+        decoder("ListMultipartUploads").contains("value::integer_floor(raw, \"MaxUploads\", 0, 2147483647, value::MAX_UPLOADS)?")
+    );
     assert!(decoder("ListParts").contains("value::integer_in_range(raw, \"MaxParts\", 0, 2147483647)?"));
     assert!(decoder("ListBuckets").contains("value::integer_in_range(raw, \"MaxBuckets\", 1, 10000)?"));
     assert!(decoder("ListDirectoryBuckets").contains("value::integer_in_range(raw, \"MaxDirectoryBuckets\", 1, 1000)?"));

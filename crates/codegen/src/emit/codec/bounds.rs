@@ -156,6 +156,7 @@ fn below_min_refusal(operation: &str, member: &str) -> Option<&'static str> {
     match (operation, member) {
         ("ListObjects" | "ListObjectsV2", "MaxKeys") => Some("MAX_KEYS_RANGE"),
         ("ListObjectVersions", "MaxKeys") => Some("MAX_KEYS_NEGATIVE"),
+        ("ListMultipartUploads", "MaxUploads") => Some("MAX_UPLOADS"),
         _ => None,
     }
 }
@@ -185,7 +186,7 @@ fn protocol_bound(operation: &str, field: &Field) -> Option<Bound> {
             below_min_refusal: None,
         }),
         ("ListObjects" | "ListObjectVersions", "MaxKeys", Type::Integer) => Some(Bound::int(0, i32::MAX)),
-        ("ListMultipartUploads", "MaxUploads", Type::Integer) => Some(Bound::int(1, 1_000)),
+        ("ListMultipartUploads", "MaxUploads", Type::Integer) => Some(Bound::int(0, i32::MAX)),
         // `c-mpu-0048` / `q-mpu-marker-0040`: `max-parts > 1000` is capped to 1000 by the handler,
         // while negative values are refused at decode.
         ("ListParts", "MaxParts", Type::Integer) => Some(Bound::int(0, i32::MAX)),

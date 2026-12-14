@@ -110,12 +110,12 @@ fn reference_run(filter: &str) -> rustfs_gateway_conformance::report::Report {
 
 /// The size of the family. A number, not a range: the point of the guard is that growing or
 /// shrinking the family is a decision somebody writes down, and this is where they write it.
-const FAMILY_SIZE: usize = 55;
+const FAMILY_SIZE: usize = 56;
 
 /// The polarity split, in the order `AGENTS.md` states the rule: negatives must outnumber
 /// positives, and here they do by seventeen.
 const NEGATIVE: usize = 36;
-const POSITIVE: usize = 19;
+const POSITIVE: usize = 20;
 
 /// The cases this family was blocked on. Three are about the entity tag a multipart upload
 /// publishes; `c-mpu-0038` is the one whose own expectation was the defect — it demanded that the
@@ -188,13 +188,13 @@ fn baseline() -> Baseline {
     Baseline::from_json(&source).expect("the baseline parses")
 }
 
-/// The multipart family is a closed ledger: fifty-five identifiers, contiguous, each in its own
+/// The multipart family is a closed ledger: fifty-six identifiers, contiguous, each in its own
 /// file.
 ///
 /// A gap means a case was deleted — which `AGENTS.md` lists as a silently dropped guarantee — and a
 /// duplicate means two files claim one identifier, after which only one of them is ever reported.
 #[test]
-fn the_multipart_family_is_a_closed_ledger_of_fifty_five_identifiers() {
+fn the_multipart_family_is_a_closed_ledger_of_fifty_six_identifiers() {
     let corpus = corpus();
     let cases = family(&corpus);
 
@@ -224,7 +224,7 @@ fn the_multipart_family_is_a_closed_ledger_of_fifty_five_identifiers() {
 /// The corpus-wide check in `tests/corpus.rs` compares two totals over six hundred cases, so a
 /// family that flipped every one of its own cases to positive would still leave it green.
 #[test]
-fn the_multipart_family_keeps_thirty_six_negative_against_nineteen_positive() {
+fn the_multipart_family_keeps_thirty_six_negative_against_twenty_positive() {
     let corpus = corpus();
     let cases = family(&corpus);
 
