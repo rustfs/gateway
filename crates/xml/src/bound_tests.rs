@@ -206,6 +206,19 @@ fn an_unknown_element_at_the_root_is_skipped_and_a_dropped_member_is_left_out() 
     assert_eq!(names(&tree), ["Status"]);
 }
 
+#[test]
+fn n_a_strict_root_rejects_unknown_members_but_still_reads_registered_members() {
+    let strict = |body: &str| super::read_strict_root(body.as_bytes(), &DOCUMENT, XmlLimits::S3, &scalar);
+    for body in [
+        "<Config><Future/><Status>s</Status></Config>",
+        "<Config><Status>s</Status><Future>text</Future></Config>",
+    ] {
+        assert_eq!(strict(body), Err(BoundRefusal::Document(Reason::UnknownElement)));
+    }
+    let known = "<Config><Status>s</Status></Config>";
+    assert_eq!(strict(known).expect("registered members"), bound(known).expect("legacy read"));
+}
+
 /// Positive — scalar text is the character data exactly as written: references resolved, CDATA
 /// sections and comments left out, a carriage return kept.
 #[test]

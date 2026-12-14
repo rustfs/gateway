@@ -98,6 +98,7 @@ pub struct MetaView<'a> {
     empty_headers_absent: bool,
     /// How this deployment reads an XML request document.
     document_reading: DocumentReading,
+    pub(super) strict_document_root: bool,
     lifecycle_date_capture: lifecycle_dates::LifecycleDateCapture,
     retention_date_capture: Option<std::sync::Mutex<Option<i32>>>,
     /// Whether response documents are written in legacy RustFS's layout.
@@ -209,6 +210,7 @@ impl<'a> MetaView<'a> {
             body_literals: false,
             empty_headers_absent: false,
             document_reading: DocumentReading::Tree,
+            strict_document_root: false,
             lifecycle_date_capture: None,
             retention_date_capture: None,
             rustfs_response_layout: false,
@@ -390,13 +392,11 @@ impl<'a> MetaView<'a> {
         self.rustfs_listing
     }
 
-    /// This view, with its XML request document read the way `reading` says.
-    ///
-    /// The assembly calls this for a deployment that answers request documents as legacy RustFS
-    /// does ([`DocumentReading::RustFs`]); every other view reads a document as a tree.
+    /// Selects the XML reader and restores its default root member policy.
     #[must_use]
     pub const fn with_document_reading(mut self, reading: DocumentReading) -> Self {
         self.document_reading = reading;
+        self.strict_document_root = false;
         self
     }
 

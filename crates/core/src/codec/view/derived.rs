@@ -88,6 +88,7 @@ impl MetaView<'_> {
             body_literals: self.body_literals,
             empty_headers_absent: self.empty_headers_absent,
             document_reading: self.document_reading,
+            strict_document_root: self.strict_document_root,
             lifecycle_date_capture: None,
             retention_date_capture: None,
             rustfs_response_layout: self.rustfs_response_layout,

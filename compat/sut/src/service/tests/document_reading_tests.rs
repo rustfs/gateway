@@ -115,6 +115,29 @@ fn accepted(response: &WireResponse, what: &str) {
     assert_eq!(response.status(), 200, "{what}: {}", body_of(response));
 }
 
+/// An unregistered setting must leave the last valid configuration intact (c-bucketconfig-0061).
+#[tokio::test]
+async fn n_an_unregistered_setting_preserves_the_public_access_block() {
+    let root = TestRoot::new();
+    let service = bucket(&root).await;
+    let target = "/documents?publicAccessBlock";
+    let valid = "<PublicAccessBlockConfiguration><BlockPublicPolicy>true</BlockPublicPolicy></PublicAccessBlockConfiguration>";
+    let unknown = "<PublicAccessBlockConfiguration><FutureSetting>true</FutureSetting></PublicAccessBlockConfiguration>";
+    accepted(
+        &send(&service, http::Method::PUT, target, valid, "yxnb++Lt7UGHbQ3ig0g7SA==").await,
+        "the original public access block",
+    );
+    let before = get(&service, target).await;
+    accepted(&before, "read back the original public access block");
+    assert!(body_of(&before).contains("<BlockPublicPolicy>true</BlockPublicPolicy>"));
+
+    let refused = send(&service, http::Method::PUT, target, unknown, "c+20IcjRULEBsojgTR51FA==").await;
+    refused_as_malformed(&refused, "an unregistered setting");
+    let after = get(&service, target).await;
+    accepted(&after, "read back the preserved public access block");
+    assert_eq!(body_of(&after), body_of(&before));
+}
+
 /// Negative — inside a lifecycle rule, an unknown element, a repeated `Status`, a prefixed `Status`
 /// (legacy RustFS compares the name as spelled), an unreadable integer and an unreadable boolean
 /// are each `400 MalformedXML`, and the stored configuration is still the one written before them.

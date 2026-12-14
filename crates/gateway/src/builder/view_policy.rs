@@ -313,10 +313,8 @@ impl ViewPolicy {
     /// `body` is the request body before anything reads it, consulted only for the length the
     /// transport already knows it has.
     pub(crate) fn apply<'a, B: http_body::Body>(self, operation: &str, meta: MetaView<'a>, body: Option<&B>) -> MetaView<'a> {
-        let meta = self
-            .checksum_waiver
-            .apply(operation, meta)
-            .with_document_reading(self.document_reading.reading(operation));
+        let meta = self.checksum_waiver.apply(operation, meta);
+        let meta = self.document_reading.apply(operation, meta);
         let meta = self.buffered_ceiling.apply(meta);
         // The core classifies the source of the Copy operations only, so the mark is inert elsewhere.
         let meta = if self.copy_source_arns_unsupported {
