@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Pins the ListParts/GetObjectRetention selector overlap and its exact registration scope.
-//! Does not decide AWS selector precedence or alter either decoder. Upstream: captured nightly
-//! inputs and the differential register. Downstream: the decode fuzz property and matrix tests.
+//! Responsible for: pinning the ListParts/GetObjectRetention overlap and its registration scope.
+//! NOT responsible for: deciding AWS selector precedence or altering either decoder.
+//! Upstream: captured nightly inputs and the differential register.
+//! Downstream: the decode fuzz property and matrix tests.
 
 use crate::known::Kind;
 use crate::{Finding, Item, KnownDiffs, Priority, RawRequest};
