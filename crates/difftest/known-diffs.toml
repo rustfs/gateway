@@ -254,9 +254,9 @@ id = "kd-decode-0114"
 kind = "decode"
 operation = "ListObjects"
 item = "outcome"
-gateway = "400 InvalidArgument: the request carries a value this member cannot hold"
+gateway = "400 InvalidArgument: Argument maxKeys must be an integer between 0 and 2147483647"
 s3s = "handled"
-reason = "A ListObjects max-keys outside 0..=1000 is refused at decode with 400 InvalidArgument; s3s 0.17.0 does not range-check max-keys and forwards negative values to the handler."
+reason = "A ListObjects max-keys below zero is refused at decode with 400 InvalidArgument and the live-S3 wording; s3s 0.17.0 does not range-check max-keys and forwards negative values to the handler."
 expires = "2027-06-30"
 
 [[diff]]
