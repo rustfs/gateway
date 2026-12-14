@@ -28,6 +28,7 @@ mod census;
 mod controls;
 mod encode_controls;
 mod encoding;
+mod encryption_overlap;
 mod endpoint_replay;
 mod endpoint_replay_xml;
 mod fuzz;
