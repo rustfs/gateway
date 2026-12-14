@@ -494,7 +494,10 @@ fn representable(character: char) -> char {
 
 #[test]
 fn plain_text_fast_path_never_skips_an_escape_or_replacement() {
-    for ch in (0..=127).map(char::from).chain(['é', '中', '🦀', '\u{fffe}', '\u{ffff}']) {
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
         let text = format!("photos/2026/{ch}.jpg");
         let mut actual = String::from("<Key>");
         escape_text(&text, &mut actual);
