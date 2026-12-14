@@ -39,6 +39,37 @@ fn request(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
     headers
 }
 
+#[test]
+fn response_cors_does_not_retain_unrelated_header_values() {
+    use std::sync::Arc;
+
+    let extra: Arc<[u8]> = Arc::from(&b"unrelated"[..]);
+    let value = HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(Arc::clone(&extra))).expect("header value");
+    let mut headers = request(&[("origin", "https://app.example.com")]);
+    headers.insert("x-extra", value);
+    assert_eq!(Arc::strong_count(&extra), 2);
+    let captured = CapturedHeaders::capture(&headers);
+    drop(headers);
+    assert_eq!(Arc::strong_count(&extra), 1);
+    drop(captured);
+}
+
+#[test]
+fn captured_headers_preserve_the_first_value_and_report_duplicates() {
+    let headers = request(&[
+        ("origin", "https://first.example"),
+        ("origin", "https://second.example"),
+        ("access-control-request-method", "HEAD"),
+        ("access-control-request-headers", "x-first"),
+        ("access-control-request-headers", "x-second"),
+    ]);
+    let saved = CapturedHeaders::capture(&headers);
+    drop(headers);
+    assert_eq!(saved.origin(), (Some(&HeaderValue::from_static("https://first.example")), true));
+    assert_eq!(saved.requested_method(), Some(&HeaderValue::from_static("HEAD")));
+    assert_eq!(saved.requested_headers(), (Some(&HeaderValue::from_static("x-first")), true));
+}
+
 /// The names of an answer's headers, in the order it writes them. Asserting the whole list is how
 /// these cases say which headers an answer does *not* carry — credentials above all — without
 /// spelling one here.
