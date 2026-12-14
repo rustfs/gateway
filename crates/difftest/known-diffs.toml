@@ -1309,6 +1309,30 @@ when_queries = ["uploadId", "retention"]
 reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectRetention handler. This exact outcome accompanies kd-decode-0124 under both literal selectors (https://github.com/rustfs/gateway/issues/1776); malformed max-parts values and other refusals remain unregistered."
 expires = "2027-03-31"
 
+# Decode: encryption and multipart-part selector overlap (nightly issue #1791).
+
+[[diff]]
+id = "kd-decode-0126"
+kind = "decode"
+operation = "UploadPart"
+item = "route"
+gateway = "UploadPart"
+s3s = "UpdateObjectEncryption"
+when_queries = ["encryption", "uploadId", "partNumber"]
+reason = "The default table selects UploadPart at precedence 410 before UpdateObjectEncryption at 596, while the pinned legacy selector checks encryption before multipart. The original nightly input and its 41-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1791). This records existing selector policies, not an AWS precedence claim; all three literal names and both operation pins are required. Non-route findings need their own exact records."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0127"
+kind = "decode"
+operation = "UploadPart"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: UpdateObjectEncryption is not implemented yet"
+when_queries = ["encryption", "uploadId", "partNumber"]
+reason = "Valid object-encryption XML on the matrix's part-upload PUT reaches UploadPart, while the pinned oracle refuses its unimplemented UpdateObjectEncryption handler. This exact outcome accompanies kd-decode-0126 under the same three literal selectors (https://github.com/rustfs/gateway/issues/1791); invalid part numbers, malformed XML and other refusals remain unregistered."
+expires = "2027-03-31"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]

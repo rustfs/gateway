@@ -42,6 +42,7 @@ compare and why this is not an in-process dual stack.
 | `src/tests/matrix.rs` | Judges the matrix: exact ids per row, no stale entry, every member (shared, one-sided, list element) exercised. | A matrix check fails, or the census rule changes. |
 | `src/tests/rustfs_profile.rs` | Judges the RustFS-profile matrix: exact ids per row, the key each handler was handed, and the mismatched-profile controls. | A RustFS-profile row or control fails. |
 | `src/tests/controls.rs` | The injected faults (misroute, one byte eaten, one member skewed) and the finding rules. | Auditing that a difference cannot go unreported. |
+| `src/tests/encryption_overlap.rs` | Captured encryption/multipart overlap and strict registration controls. | The encryption overlap replay or scope changes. |
 | `src/tests/encoding.rs` | Judges the output samples: exact ids per sample, no stale encode entry, every s3s output member set. | An encode matrix check fails. |
 | `src/tests/encode_controls.rs` | The encoder faults (order, xmlns, empty spelling, upload id, extra header, request id), Content-Length, and every format both ways. | Auditing that an encode difference cannot go unreported. |
 | `src/tests/calendar.rs` | Calendar, weekday and clock bounds for independently checked output dates. | Auditing a date hidden by normalization. |
