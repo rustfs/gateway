@@ -194,3 +194,32 @@ fn n_reordering_and_growth_cannot_change_the_open_names() {
         )
     );
 }
+
+/// Ordering a later sibling must not move a previous sibling's bytes, or
+/// disturb the outer order when an inner order is replaced or empty.
+#[test]
+fn nested_orders_do_not_leak_across_siblings() {
+    let mut writer = XmlWriter::fragment();
+    writer.legacy_layout(true);
+    writer.open("List", None);
+    writer.order_children(&["First", "Row"]);
+    for value in ["one", "二"] {
+        writer.open("Row", None);
+        writer.order_children(&["C", "B"]);
+        writer.element("B", value);
+        writer.order_children(&["A", "B"]);
+        writer.element("B", "old");
+        writer.element("A", value);
+        writer.element("B", "new");
+        writer.close();
+    }
+    writer.open("Row", None);
+    writer.order_children(&["B"]);
+    writer.close();
+    writer.element("First", "0");
+    assert_eq!(
+        writer.finish(),
+        "<List><First>0</First><Row><B>one</B><A>one</A><B>old</B><B>new</B></Row>\
+         <Row><B>二</B><A>二</A><B>old</B><B>new</B></Row><Row></Row></List>"
+    );
+}

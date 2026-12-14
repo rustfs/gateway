@@ -73,8 +73,18 @@ pub struct XmlWriter {
     open: Vec<Range<usize>>,
     /// Whether this document is written in legacy RustFS's layout ([`XmlWriter::legacy_layout`]).
     legacy: bool,
+    // Only a legacy document that requests child ordering needs scratch space.
+    ordering: Option<Box<ChildOrdering>>,
+}
+
+#[derive(Debug, Default)]
+struct ChildOrdering {
     /// The open elements whose children are written in a declared order, innermost last.
     orders: Vec<ChildOrder>,
+    // Each open order owns a suffix while it is innermost. Closing it releases
+    // that suffix and keeps both buffers for the next sibling.
+    children: Vec<(usize, Range<usize>)>,
+    arranged: String,
 }
 
 /// One open element whose children are rearranged into a declared order when it closes.
@@ -84,8 +94,8 @@ struct ChildOrder {
     depth: usize,
     /// The child element names, in the order they are written.
     names: &'static [&'static str],
-    /// Where each child written so far starts, and its rank in `names`.
-    children: Vec<(usize, usize)>,
+    /// First entry in the writer's child buffer belonging to this order.
+    first_child: usize,
 }
 
 impl XmlWriter {
@@ -125,22 +135,30 @@ impl XmlWriter {
         if !self.legacy || self.open.is_empty() {
             return;
         }
+        let ordering = self.ordering.get_or_insert_default();
         let depth = self.open.len();
-        if self.orders.last().is_some_and(|order| order.depth == depth) {
-            self.orders.pop();
+        if let Some(order) = ordering.orders.last_mut()
+            && order.depth == depth
+        {
+            ordering.children.truncate(order.first_child);
+            order.names = names;
+            return;
         }
-        self.orders.push(ChildOrder {
+        ordering.orders.push(ChildOrder {
             depth,
             names,
-            children: Vec::new(),
+            first_child: ordering.children.len(),
         });
     }
 
     /// Records that a child named `name` starts here, when the element open now orders its children.
     fn child_starts(&mut self, name: &str) {
         let depth = self.open.len();
+        let Some(ordering) = self.ordering.as_mut() else {
+            return;
+        };
         let start = self.out.len();
-        if let Some(order) = self.orders.last_mut()
+        if let Some(order) = ordering.orders.last()
             && order.depth == depth
         {
             let rank = order
@@ -148,39 +166,39 @@ impl XmlWriter {
                 .iter()
                 .position(|listed| *listed == name)
                 .unwrap_or(order.names.len());
-            order.children.push((start, rank));
+            ordering.children.push((rank, start..start));
         }
     }
 
     /// Rearranges the children of the element about to close, when it orders them.
     fn arrange_children(&mut self) {
         let depth = self.open.len();
-        if !self.orders.last().is_some_and(|order| order.depth == depth) {
-            return;
-        }
-        let Some(order) = self.orders.pop() else {
+        let Some(ordering) = self.ordering.as_mut() else {
             return;
         };
-        let Some(&(first, _)) = order.children.first() else {
+        let Some(order) = ordering.orders.pop_if(|order| order.depth == depth) else {
             return;
         };
-        let end = self.out.len();
-        let mut segments: Vec<(usize, usize, usize)> = order
-            .children
-            .iter()
-            .enumerate()
-            .map(|(index, &(start, rank))| {
-                let stop = order.children.get(index + 1).map_or(end, |&(next, _)| next);
-                (rank, start, stop)
-            })
-            .collect();
-        segments.sort_by_key(|&(rank, _, _)| rank);
-        let mut arranged = String::with_capacity(end - first);
-        for (_, start, stop) in segments {
-            arranged.push_str(self.out.get(start..stop).unwrap_or_default());
+        let children = &mut ordering.children[order.first_child..];
+        if !children.is_sorted_by_key(|(rank, _)| *rank) {
+            // Every start was recorded at the end of the UTF-8 output. Nested
+            // reordering preserves the length, so these are still byte boundaries.
+            let mut first = self.out.len();
+            for (_, range) in children.iter_mut().rev() {
+                range.end = first;
+                first = range.start;
+            }
+            // The original offset breaks ties so repeated children stay in wire order.
+            children.sort_unstable_by_key(|(rank, range)| (*rank, range.start));
+            ordering.arranged.clear();
+            ordering.arranged.reserve(self.out.len() - first);
+            for (_, range) in children {
+                ordering.arranged.push_str(&self.out[range.clone()]);
+            }
+            self.out.truncate(first);
+            self.out.push_str(&ordering.arranged);
         }
-        self.out.truncate(first);
-        self.out.push_str(&arranged);
+        ordering.children.truncate(order.first_child);
     }
 
     /// Whether this document is written in legacy RustFS's layout ([`Self::legacy_layout`]): an
