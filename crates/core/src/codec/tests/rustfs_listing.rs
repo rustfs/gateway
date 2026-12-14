@@ -89,8 +89,8 @@ fn only_the_members_legacy_encodes_are_encoded_and_slashes_stay_literal() {
 fn n_without_the_rustfs_rule_keys_are_encoded_but_cursors_stay_opaque() {
     let body = encode_v2("&encoding-type=url", None);
     for expected in [
-        "<Key>dir%2Fwith%20space.txt</Key>",
-        "<Prefix>dir%2Fa%20b%2F</Prefix>",
+        "<Key>dir%2Fwith+space.txt</Key>",
+        "<Prefix>dir%2Fa+b%2F</Prefix>",
         "<Delimiter>%2F</Delimiter>",
         "<ContinuationToken>ab+c/d=</ContinuationToken>",
         "<NextContinuationToken>xy+z/w=</NextContinuationToken>",
@@ -113,7 +113,7 @@ fn n_opaque_cursors_never_acquire_url_escapes() {
         for tag in ["ContinuationToken", "NextContinuationToken"] {
             assert!(body.contains(&format!("<{tag}>{token}</{tag}>")), "{body}");
         }
-        assert!(body.contains("<Key>dir%2Fwith%20space.txt</Key>"), "{body}");
+        assert!(body.contains("<Key>dir%2Fwith+space.txt</Key>"), "{body}");
     }
 }
 

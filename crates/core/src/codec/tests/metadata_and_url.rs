@@ -34,9 +34,21 @@ fn n_encodes_a_key_xml_cannot_carry_even_though_nothing_asked() {
     let body = body_text(&response.body);
     assert!(!body.contains('\u{1}'), "{body}");
     assert!(body.contains("<Key>ctrl%01key.txt</Key>"), "{body}");
-    assert!(body.contains("<Key>with%20space.txt</Key>"), "{body}");
+    assert!(body.contains("<Key>with+space.txt</Key>"), "{body}");
     assert!(body.contains("<EncodingType>url</EncodingType>"), "{body}");
     assert!(body.contains("<Name>conf-list</Name>"), "unrelated members must remain present: {body}");
+}
+
+#[test]
+fn n_form_encoding_spells_a_space_as_plus_only_when_the_request_asked() {
+    use crate::codec::value::{UrlEncoding, url_encoded};
+
+    assert_eq!(url_encoded("a b+c", UrlEncoding::Requested).as_ref(), "a+b%2Bc");
+    assert_eq!(
+        url_encoded("a b\u{1}", UrlEncoding::Absent).as_ref(),
+        "a%20b%01",
+        "the forced fallback is not the requested encoding"
+    );
 }
 
 #[test]

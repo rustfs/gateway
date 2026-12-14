@@ -27,13 +27,12 @@
 //! function; what codegen contributes is that every operation accepting checksum headers *calls*
 //! it, which is the half a human forgets.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rustfs_gateway_http::decode_metadata_value;
 use rustfs_gateway_types::{
     BucketName, ChecksumAlgorithm, ChecksumError, ChecksumSpec, ContentMd5, ETag, ErrorCode, EtagRender, NamePolicy, ObjectKey,
-    OpaqueString, RangeSpec, Timestamp, TimestampFormat, is_xml_representable,
+    OpaqueString, RangeSpec, Timestamp, TimestampFormat,
 };
 
 use crate::codec::error::CodecError;
@@ -330,148 +329,13 @@ pub fn bucket_name(value: &str, member: &'static str) -> Result<BucketName, Code
     BucketName::new(value.to_owned()).map_err(|_| unusable(member))
 }
 
-/// The query parameter a listing uses to ask for percent-encoded key-shaped members.
-pub(crate) const ENCODING_TYPE: &str = "encoding-type";
-
-/// The one value AWS defines for it.
-pub(crate) const ENCODING_TYPE_URL: &str = "url";
-
 pub(crate) use super::delete_objects::{delete_object_etag, delete_object_key, render_delete_key_echo};
 pub use crate::codec::body_literal::{BODY_LITERALS, body_literal};
 pub use crate::codec::rustfs_listing::{RustFsListing, query, rustfs_listing_echo, xml_cursor_text};
 pub(crate) use crate::codec::rustfs_listing::{any_requires_url_encoding, requires_url_encoding};
 
-/// Whether this response percent-encodes the members its operation declares as key-shaped.
-///
-/// One decision per response rather than one per member: a listing that encoded some of its keys
-/// and not others would be undecodable, because the echo a client reads —
-/// `<EncodingType>url</EncodingType>` — is a single flag covering the whole document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UrlEncoding {
-    /// The request asked for it: every declared member is encoded.
-    Requested,
-    /// It did not. A member is still encoded when its value has no XML spelling at all, because
-    /// the alternative is a body the client's parser rejects in full.
-    Absent,
-    /// The RustFS profile's decision for a listing (legacy RustFS's rule,
-    /// `crate::codec::rustfs_listing`), before a member is named: whether `encoding-type` was
-    /// exactly `url`, and the listing's table. [`UrlEncoding::member`] turns it into a per-member
-    /// decision; written directly, it encodes nothing.
-    RustFs {
-        /// `encoding-type` was exactly `url`.
-        requested: bool,
-        /// The listing's legacy rule.
-        listing: RustFsListing,
-    },
-    /// One member legacy RustFS percent-encodes, with `/` kept literal.
-    RustFsMember,
-}
-
-/// Reads the encoding the request asked for.
-///
-/// Generated into the `encode` of every operation whose IR declares `xml.url_encoded_fields`, and
-/// nowhere else. Any value other than `url` is `Absent`: AWS defines exactly one, and treating an
-/// unknown spelling as "encode anyway" would percent-encode a listing whose echo says it did not.
-#[must_use]
-pub fn url_encoding(request: &MetaView<'_>) -> UrlEncoding {
-    match request.query(ENCODING_TYPE).ok().flatten() {
-        Some(value) if value.eq_ignore_ascii_case(ENCODING_TYPE_URL) => UrlEncoding::Requested,
-        _ => UrlEncoding::Absent,
-    }
-}
-
-pub(crate) fn url_encoding_for_response(request: &MetaView<'_>, forced: bool) -> UrlEncoding {
-    if forced {
-        UrlEncoding::Requested
-    } else if let Some(decision) = crate::codec::rustfs_listing::rustfs_decision(request) {
-        decision
-    } else {
-        url_encoding(request)
-    }
-}
-
-/// Whether one listing member forces `encoding-type=url`, including C0 controls and DEL.
-#[must_use]
-pub fn needs_url_encoding(value: &str) -> bool {
-    !is_xml_representable(value) || value.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
-}
-
-pub(crate) trait UrlEncodingValue {
-    fn encoding_value(&self) -> Option<&str>;
-}
-
-impl UrlEncodingValue for String {
-    fn encoding_value(&self) -> Option<&str> {
-        Some(self)
-    }
-}
-
-impl UrlEncodingValue for OpaqueString {
-    fn encoding_value(&self) -> Option<&str> {
-        Some(self.as_str())
-    }
-}
-
-impl UrlEncodingValue for ObjectKey {
-    fn encoding_value(&self) -> Option<&str> {
-        Some(self.as_str())
-    }
-}
-
-impl<T: UrlEncodingValue> UrlEncodingValue for Option<T> {
-    fn encoding_value(&self) -> Option<&str> {
-        self.as_ref().and_then(UrlEncodingValue::encoding_value)
-    }
-}
-
-/// The single encoding pass, shared by both renderers below.
-///
-/// `rustfs_gateway_sig::percent_encode` rather than a second implementation: it is already the
-/// "every byte outside RFC 3986's unreserved set, uppercase hex" pass, which is the same one AWS
-/// documents for `encoding-type=url`. Two copies of a percent codec in one workspace is how the
-/// two come to disagree about `/`.
-fn percent_encoded(value: &str) -> Cow<'_, str> {
-    Cow::Owned(rustfs_gateway_sig::percent_encode(value.as_bytes()))
-}
-
-/// Renders a string member the operation declares as url-encodable.
-///
-/// Encoded when the request asked, and otherwise only when the value carries a character XML
-/// cannot represent. The second half is not an optimisation: `<Prefix>` echoes a value the caller
-/// chose, so a caller can put a byte in it that has no XML spelling.
-#[must_use]
-pub fn url_encoded(value: &str, encoding: UrlEncoding) -> Cow<'_, str> {
-    if encoding == UrlEncoding::RustFsMember {
-        return crate::codec::rustfs_listing::slash_preserving(value);
-    }
-    if matches!(encoding, UrlEncoding::RustFs { .. }) && is_xml_representable(value) {
-        return Cow::Borrowed(value);
-    }
-    if encoding == UrlEncoding::Requested || needs_url_encoding(value) {
-        return percent_encoded(value);
-    }
-    Cow::Borrowed(value)
-}
-
-/// The [`ObjectKey`] twin of [`url_encoded`].
-///
-/// The forced half asks the key itself — [`ObjectKey::needs_url_encoding`] — so that "which keys
-/// cannot be written into a body" is answered by the key type rather than by whichever encoder
-/// happens to be running.
-#[must_use]
-pub fn url_encoded_key(value: &ObjectKey, encoding: UrlEncoding) -> Cow<'_, str> {
-    if encoding == UrlEncoding::RustFsMember {
-        return crate::codec::rustfs_listing::slash_preserving(value.as_str());
-    }
-    if matches!(encoding, UrlEncoding::RustFs { .. }) && is_xml_representable(value.as_str()) {
-        return Cow::Borrowed(value.as_str());
-    }
-    if encoding == UrlEncoding::Requested || value.needs_url_encoding() {
-        return percent_encoded(value.as_str());
-    }
-    Cow::Borrowed(value.as_str())
-}
-
+pub(crate) use crate::codec::url_encoding::{ENCODING_TYPE, ENCODING_TYPE_URL, UrlEncodingValue, url_encoding_for_response};
+pub use crate::codec::url_encoding::{UrlEncoding, needs_url_encoding, url_encoded, url_encoded_key, url_encoding};
 /// Reads a payload that is a text document rather than XML, refusing bytes that are not text.
 ///
 /// The one member with this shape today is a bucket policy, whose body is JSON. What this does is

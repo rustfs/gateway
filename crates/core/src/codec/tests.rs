@@ -592,7 +592,7 @@ fn percent_encodes_every_declared_member_when_the_request_asks_for_it() {
 
     let body = body_text(&response.body);
     for expected in [
-        "<Key>with%20space.txt</Key>",
+        "<Key>with+space.txt</Key>",
         "<Delimiter>%2F</Delimiter>",
         "<Prefix>a%26b%2F</Prefix>",
         "<Prefix>caf%C3%A9%2F</Prefix>",

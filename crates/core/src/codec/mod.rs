@@ -55,6 +55,7 @@ mod legacy_path;
 pub mod response;
 mod rustfs_listing;
 pub mod strict_date;
+mod url_encoding;
 pub mod value;
 mod value_ext;
 pub mod view;

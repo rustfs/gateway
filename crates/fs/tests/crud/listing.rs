@@ -97,7 +97,7 @@ async fn list_objects_v1_pages_with_a_delimiter_marker_after_restart() {
     )
     .await;
     assert_eq!(first.status(), 200, "{}", String::from_utf8_lossy(first.body()));
-    assert_eq!(elements(first.body(), "Key"), ["photos%2Fa%20b.txt"]);
+    assert_eq!(elements(first.body(), "Key"), ["photos%2Fa+b.txt"]);
     assert_eq!(elements(first.body(), "Prefix").last().map(String::as_str), Some("photos%2Fsub%2F"));
     assert_eq!(element(first.body(), "MaxKeys").as_deref(), Some("2"));
     assert_eq!(element(first.body(), "IsTruncated").as_deref(), Some("true"));
@@ -265,7 +265,7 @@ async fn list_objects_v2_rolls_up_delimiters_and_url_encodes_the_page() {
     )
     .await;
     assert_eq!(response.status(), 200, "{}", String::from_utf8_lossy(response.body()));
-    assert_eq!(elements(response.body(), "Key"), ["photos%2F2026%2Fa%20b.txt"]);
+    assert_eq!(elements(response.body(), "Key"), ["photos%2F2026%2Fa+b.txt"]);
     assert_eq!(
         elements(response.body(), "Prefix").last().map(String::as_str),
         Some("photos%2F2026%2Fsub%2F")
