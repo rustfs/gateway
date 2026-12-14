@@ -1287,6 +1287,28 @@ when_queries = ["uploadId", "legal-hold"]
 reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectLegalHold handler. This exact outcome accompanies kd-decode-0122 under both literal selectors (https://github.com/rustfs/gateway/issues/1686); other refusals remain unregistered."
 expires = "2027-03-31"
 
+[[diff]]
+id = "kd-decode-0124"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectRetention"
+when_queries = ["uploadId", "retention"]
+reason = "The default table selects ListParts for an object GET carrying uploadId and retention, while the pinned s3s selects GetObjectRetention. The original nightly input and its 29-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1776). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0125"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectRetention is not implemented yet"
+when_queries = ["uploadId", "retention"]
+reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectRetention handler. This exact outcome accompanies kd-decode-0124 under both literal selectors (https://github.com/rustfs/gateway/issues/1776); malformed max-parts values and other refusals remain unregistered."
+expires = "2027-03-31"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]
