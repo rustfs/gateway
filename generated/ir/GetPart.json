@@ -1,0 +1,415 @@
+{
+  "ir_version": "3",
+  "operation": "GetPart",
+  "http": {
+            "method": "GET",
+            "target": "Object",
+            "precedence": 435,
+            "predicates": [
+                            { "kind": "Method", "method": "GET" },
+                            { "kind": "Target", "target": "Object" },
+                            { "kind": "QueryPresent", "key": "part" },
+                            { "kind": "QueryPresent", "key": "partNumber" },
+                            { "kind": "QueryPresent", "key": "uploadId" },
+                            { "kind": "QueryAbsent", "key": "acl" },
+                            { "kind": "QueryAbsent", "key": "annotation" },
+                            { "kind": "QueryAbsent", "key": "attributes" },
+                            { "kind": "QueryAbsent", "key": "legal-hold" },
+                            { "kind": "QueryAbsent", "key": "retention" },
+                            { "kind": "QueryAbsent", "key": "tagging" },
+                            { "kind": "QueryAbsent", "key": "torrent" }
+                          ],
+            "success_status": 200,
+            "alt_success_statuses": [],
+            "path_shape": "/{Bucket}/{Key+}"
+          },
+  "auth": { "requirement": "Required", "action": "s3:GetObject", "presigned_allowed": true, "service": "s3" },
+  "payload": {
+               "request": { "kind": "None", "buffering": "None", "max_bytes": null },
+               "response": { "kind": "StreamingBlob", "buffering": "Streaming", "max_bytes": null }
+             },
+  "checksum": { "http_checksum_required": false, "request_algorithms": [], "response_algorithms": [] },
+  "input": {
+             "fields": [
+                         {
+                           "name": "Bucket",
+                           "wire_name": "Bucket",
+                           "required": true,
+                           "binding": { "kind": "UriLabel", "greedy": false },
+                           "type": { "kind": "BucketName" },
+                           "hot": true,
+                           "quirk_refs": []
+                         },
+                         {
+                           "name": "Key",
+                           "wire_name": "Key",
+                           "required": true,
+                           "binding": { "kind": "UriLabel", "greedy": true },
+                           "type": { "kind": "ObjectKey" },
+                           "hot": true,
+                           "quirk_refs": []
+                         },
+                         {
+                           "name": "Range",
+                           "wire_name": "range",
+                           "required": false,
+                           "binding": { "kind": "Header" },
+                           "type": { "kind": "Range" },
+                           "hot": true,
+                           "quirk_refs": []
+                         },
+                         {
+                           "name": "RequestPayer",
+                           "wire_name": "x-amz-request-payer",
+                           "required": false,
+                           "binding": { "kind": "Header" },
+                           "type": { "kind": "StringEnum", "values": ["requester"] },
+                           "hot": false,
+                           "quirk_refs": []
+                         },
+                         {
+                           "name": "UploadId",
+                           "wire_name": "uploadId",
+                           "required": true,
+                           "binding": { "kind": "Query" },
+                           "type": { "kind": "Capability", "exchange": "upload_id" },
+                           "hot": true,
+                           "quirk_refs": ["q-mpu-upload-id-0037"]
+                         },
+                         {
+                           "name": "PartNumber",
+                           "wire_name": "partNumber",
+                           "required": true,
+                           "binding": { "kind": "Query" },
+                           "type": { "kind": "Integer" },
+                           "hot": true,
+                           "quirk_refs": ["q-part-number-0072"]
+                         },
+                         {
+                           "name": "ExpectedBucketOwner",
+                           "wire_name": "x-amz-expected-bucket-owner",
+                           "required": false,
+                           "binding": { "kind": "Header" },
+                           "type": { "kind": "String" },
+                           "hot": false,
+                           "quirk_refs": []
+                         },
+                         {
+                           "name": "ChecksumMode",
+                           "wire_name": "x-amz-checksum-mode",
+                           "required": false,
+                           "binding": { "kind": "Header" },
+                           "type": { "kind": "StringEnum", "values": ["ENABLED"] },
+                           "hot": false,
+                           "quirk_refs": []
+                         }
+                       ]
+           },
+  "output": {
+              "fields": [
+                          {
+                            "name": "Body",
+                            "wire_name": null,
+                            "required": false,
+                            "binding": { "kind": "Payload" },
+                            "type": { "kind": "Blob", "streaming": true },
+                            "hot": true,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "AcceptRanges",
+                            "wire_name": "accept-ranges",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ContentLength",
+                            "wire_name": "content-length",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "Long" },
+                            "hot": true,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ETag",
+                            "wire_name": "etag",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "ETag", "render": "HeaderQuoted" },
+                            "hot": true,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "MultipartUploadStatus",
+                            "wire_name": "x-amz-multipart-upload-status",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "StringEnum", "values": ["IN_PROGRESS", "COMPLETED"] },
+                            "hot": true,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumCRC32",
+                            "wire_name": "x-amz-checksum-crc32",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumCRC32C",
+                            "wire_name": "x-amz-checksum-crc32c",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumCRC64NVME",
+                            "wire_name": "x-amz-checksum-crc64nvme",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumSHA1",
+                            "wire_name": "x-amz-checksum-sha1",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumSHA256",
+                            "wire_name": "x-amz-checksum-sha256",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumSHA512",
+                            "wire_name": "x-amz-checksum-sha512",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumMD5",
+                            "wire_name": "x-amz-checksum-md5",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumXXHASH64",
+                            "wire_name": "x-amz-checksum-xxhash64",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumXXHASH3",
+                            "wire_name": "x-amz-checksum-xxhash3",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ChecksumXXHASH128",
+                            "wire_name": "x-amz-checksum-xxhash128",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "VersionId",
+                            "wire_name": "x-amz-version-id",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ContentRange",
+                            "wire_name": "content-range",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "ServerSideEncryption",
+                            "wire_name": "x-amz-server-side-encryption",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": {
+                                      "kind": "StringEnum",
+                                      "values": ["AES256", "aws:fsx", "aws:backup", "aws:kms", "aws:kms:dsse"]
+                                    },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "SSEKMSKeyId",
+                            "wire_name": "x-amz-server-side-encryption-aws-kms-key-id",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "BucketKeyEnabled",
+                            "wire_name": "x-amz-server-side-encryption-bucket-key-enabled",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "Boolean" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "StorageClass",
+                            "wire_name": "x-amz-storage-class",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": {
+                                      "kind": "StringEnum",
+                                      "values": [
+                                                  "STANDARD",
+                                                  "REDUCED_REDUNDANCY",
+                                                  "STANDARD_IA",
+                                                  "ONEZONE_IA",
+                                                  "INTELLIGENT_TIERING",
+                                                  "GLACIER",
+                                                  "DEEP_ARCHIVE",
+                                                  "OUTPOSTS",
+                                                  "GLACIER_IR",
+                                                  "SNOW",
+                                                  "EXPRESS_ONEZONE",
+                                                  "FSX_OPENZFS",
+                                                  "FSX_ONTAP",
+                                                  "AWS_BACKUP_WARM",
+                                                  "AWS_BACKUP_LOW_COST_WARM"
+                                                ]
+                                    },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "RequestCharged",
+                            "wire_name": "x-amz-request-charged",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "StringEnum", "values": ["requester"] },
+                            "hot": false,
+                            "quirk_refs": []
+                          }
+                        ]
+            },
+  "shapes": {},
+  "xml": {
+           "request_root": null,
+           "request_root_aliases": [],
+           "response_root": null,
+           "xmlns": "emit",
+           "unwrapped_output": false,
+           "element_order": [],
+           "empty_value_policy": {},
+           "url_encoded_fields": [],
+           "attributes": [],
+           "body_literal": false
+         },
+  "errors": {
+              "not_configured": null,
+              "allows_error_after_200": false,
+              "codes": [
+                         "NoSuchBucket",
+                         "NoSuchPart",
+                         "NoSuchUpload",
+                         "AccessDenied",
+                         "InvalidArgument",
+                         "InvalidObjectState",
+                         "InvalidRange",
+                         "InvalidRequest"
+                       ]
+            },
+  "derived_resources": [],
+  "head_mirrors": null,
+  "quirk_refs": ["q-mpu-upload-id-0037"],
+  "quirks": [
+              {
+                "id": "q-mpu-upload-id-0037",
+                "kind": "capability_token",
+                "target": "UploadPart.UploadId",
+                "summary": "An upload id is a server-minted capability, not a name the caller chose: it is resolved against the bucket and key of the request before anything is written, an unknown id answers the not-found code, and one belonging to another resource is refused rather than honoured.",
+                "evidence": [
+                              {
+                                "kind": "s3s-issue",
+                                "ref": "https://github.com/s3s-project/s3s/issues/51",
+                                "summary": "Upstream accepted any upload id without checking what it belonged to, so knowing an id was enough to act on somebody else's upload."
+                              },
+                              {
+                                "kind": "aws-doc",
+                                "ref": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html",
+                                "summary": "The request is documented as naming a bucket, a key and an upload id together, and the id is only meaningful for that pair."
+                              }
+                            ],
+                "cases": [
+                           "c-mpu-0028",
+                           "c-mpu-0029",
+                           "c-mpu-0030",
+                           "c-mpu-0031",
+                           "c-mpu-0032",
+                           "c-mpu-0043",
+                           "c-mpu-0047",
+                           "c-mpu-0049",
+                           "c-mpu-0050",
+                           "c-mpu-0051",
+                           "c-mpu-0052"
+                         ]
+              },
+              {
+                "id": "q-part-number-0072",
+                "kind": "bounded_range",
+                "target": "UploadPart.PartNumber",
+                "summary": "A part number runs from one to ten thousand inclusive, and one outside that range is refused before any byte is stored, because a part above the ceiling can never be completed and no abort enumerates it.",
+                "evidence": [
+                              {
+                                "kind": "aws-doc",
+                                "ref": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html",
+                                "summary": "States the part-number range as one through ten thousand inclusive."
+                              },
+                              {
+                                "kind": "s3s-pr",
+                                "ref": "https://github.com/s3s-project/s3s/pull/281",
+                                "summary": "Upstream did not enforce the multipart limits, so an upload could exceed the part ceiling and fail only at assembly."
+                              }
+                            ],
+                "cases": ["c-mpu-0024"]
+              }
+            ],
+  "ext_points": []
+}

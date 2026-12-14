@@ -81,6 +81,7 @@ pub(crate) static OPERATION_NAMES: &[&str] = &[
     "GetObjectRetention",
     "GetObjectTagging",
     "GetObjectTorrent",
+    "GetPart",
     "GetPublicAccessBlock",
     "HeadBucket",
     "HeadObject",
