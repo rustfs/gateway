@@ -457,6 +457,14 @@ pub(crate) const SEAM_FINDINGS: &[SeamFinding] = &[
         "the legacy decoder skips the replication Filter.Not / Filter.And.Not element and hands RustFS the rule without the \
          negation, so the seam refuses rather than widening what gets replicated (2026-11-21 model, rustfs/gateway#1623)",
     ),
+    finding(
+        "sd-0061",
+        "PutObjectLockConfiguration",
+        "checksum_algorithm",
+        SeamClass::Ruled("rd-put-0002"),
+        "the RustFS handler passes only the bucket and lock configuration to the use case \
+         (rustfs/rustfs 891c8b22c8, rustfs/src/server/gateway_handlers/bucket_replication_lifecycle.rs:170-183)",
+    ),
 ];
 
 /// Why a `checksum_algorithm` the two stacks hand over differently matters to no RustFS body on
@@ -471,7 +479,7 @@ const ALGORITHM_UNREAD: &str = "no RustFS read: only PutObject (app/object/put.r
 /// the legacy decoder reads the algorithm from `x-amz-checksum-algorithm` and the gateway, which
 /// reads the header the model binds, reads none (rustfs/gateway#1087 reaches these requests with an
 /// empty SDK header).
-static ALGORITHM_UNREAD_ROWS: [(&str, &str, &str); 16] = [
+static ALGORITHM_UNREAD_ROWS: [(&str, &str, &str); 18] = [
     (
         "sd-0043",
         "put-bucket-accelerate-every-member",
@@ -519,6 +527,11 @@ static ALGORITHM_UNREAD_ROWS: [(&str, &str, &str); 16] = [
         "put-bucket-tagging-algorithm-in-the-legacy-header",
     ),
     (
+        "sd-0036",
+        "put-bucket-versioning-every-member",
+        "put-bucket-versioning-algorithm-in-the-legacy-header",
+    ),
+    (
         "sd-0053",
         "put-bucket-website-every-member",
         "put-bucket-website-algorithm-in-the-legacy-header",
@@ -527,6 +540,11 @@ static ALGORITHM_UNREAD_ROWS: [(&str, &str, &str); 16] = [
         "sd-0054",
         "put-object-legal-hold-every-member",
         "put-object-legal-hold-algorithm-in-the-legacy-header",
+    ),
+    (
+        "sd-0061",
+        "put-object-lock-configuration-days",
+        "put-object-lock-configuration-algorithm-in-the-legacy-header",
     ),
     (
         "sd-0055",
