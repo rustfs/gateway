@@ -610,16 +610,17 @@ impl Handler<GetBucketVersioning> for FsBackend {
 }
 
 impl FsBackend {
-    /// Deletes a batch entry under its own ETag condition, with no governance bypass.
+    /// Deletes a batch entry under its ETag condition and authorized governance-bypass intent.
     pub(super) async fn delete_batch_entry(
         &self,
         bucket: &str,
         key: &str,
         version_id: Option<&str>,
         tag: Option<&ETag>,
+        bypass_governance: bool,
     ) -> Result<DeleteObjectOutput, HandlerError> {
         let condition = tag.map(DeleteIfMatch::Batch);
-        self.delete_object_version_if(bucket, key, version_id, condition.as_ref(), false)
+        self.delete_object_version_if(bucket, key, version_id, condition.as_ref(), bypass_governance)
             .await
     }
 

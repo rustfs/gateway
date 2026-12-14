@@ -243,8 +243,10 @@ and inherit bucket `DefaultRetention` (`Days` or UTC calendar `Years`) at public
 version deletion and `PutObjectRetention` enforce `COMPLIANCE` immutability, `GOVERNANCE` bypass
 (requiring both the DTO flag and the immutable accepted `x-amz-bypass-governance-retention: true`
 header), and legal-hold precedence; lifecycle noncurrent expiration preserves protected versions.
+`DeleteObjects` checks the bypass permission for each key/version and applies the same deletion
+protection, reporting retained COMPLIANCE and legal-hold versions as per-entry errors.
 Unsupported modeled extensions remain explicitly refused with `501 NotImplemented` (event-hold
-headers/XML members, `PostObject` form lock fields, and `DeleteObjects` governance bypass), and
+headers/XML members and `PostObject` form lock fields), and
 `GetObject`/`HeadObject` omit `x-amz-object-lock-*` response headers until independent non-gating
 retention/legal-hold visibility verdicts exist in `rustfs-gateway`.
 
