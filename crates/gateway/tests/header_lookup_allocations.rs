@@ -17,15 +17,11 @@
 //! Responsible for: comparing metadata lookup with parsing the same name, checking measured
 //! values, heap sentinels and a deliberately allocating control. NOT responsible for: full request
 //! costs or time.
-//! Upstream: core MetaView and the isolated allocator harness. Downstream: the lookup resource gate.
-
-use crate::support;
+//! Upstream: core MetaView. Downstream: the harness-free allocation target; no libtest monitor
+//! may allocate inside these process-wide measurement windows.
 
 use rustfs_gateway::{Limits, MetaView, TargetKind, WireRequest};
 
-const ENV: &str = "RUSTFS_GATEWAY_HEADER_LOOKUP_ALLOCATION_PROBE";
-const SENTINEL: &str = "rustfs-gateway header lookup allocations: ";
-const TEST: &str = "header_lookup_allocations::metadata_lookup_does_not_copy_its_parsed_name";
 const CALLS: u64 = 1024;
 const FIRST: &str = "x-gateway-first-allocation-probe";
 const SECOND: &str = "x-gateway-second-allocation-probe";
@@ -75,16 +71,13 @@ fn cost(kind: usize) -> (u64, u64, u64) {
 
 /// Negative resource ceiling: reading or missing a nonstandard name adds no copy beyond the
 /// same parser control. Observed values and a mandatory heap sentinel guard the measurement.
-#[test]
-fn metadata_lookup_does_not_copy_its_parsed_name() {
-    if let Some(kinds) = support::allocations::requested_sizes(ENV) {
-        for kind in kinds {
+pub(super) fn metadata_lookup_does_not_copy_its_parsed_name() {
+    let rows: Vec<_> = (0..4)
+        .map(|kind| {
             let (blocks, bytes, matched) = cost(kind);
-            support::allocations::report(SENTINEL, &[blocks, bytes, matched]);
-        }
-        return;
-    }
-    let rows = support::allocations::measure(TEST, ENV, SENTINEL, &[0, 1, 2, 3], 3);
+            vec![blocks, bytes, matched]
+        })
+        .collect();
     for row in &rows {
         assert_eq!(row.get(2), Some(&CALLS), "every requested lookup must evaluate its actual value");
         assert!(
@@ -117,8 +110,7 @@ fn metadata_lookup_does_not_copy_its_parsed_name() {
 }
 
 /// Negative lookup inputs remain absent; borrowing must not reinterpret an invalid name.
-#[test]
-fn invalid_lookup_names_remain_absent() {
+pub(super) fn invalid_lookup_names_remain_absent() {
     let request = accepted();
     let view = MetaView::of(&request, TargetKind::Object).expect("an object view");
     for name in ["", "bad name", "bad:name", "bad\r\nname", "badé"] {
@@ -127,8 +119,7 @@ fn invalid_lookup_names_remain_absent() {
 }
 
 /// Healthy duplicate values keep their wire order and ignore an unrelated field.
-#[test]
-fn repeated_header_values_keep_their_order() {
+pub(super) fn repeated_header_values_keep_their_order() {
     let request = http::Request::builder()
         .uri("/bucket/key")
         .header("host", "localhost")

@@ -125,8 +125,6 @@ mod handler_panic;
 mod hardening_auth_and_owner;
 #[path = "hardening_post_object.rs"]
 mod hardening_post_object;
-#[path = "header_lookup_allocations.rs"]
-mod header_lookup_allocations;
 #[path = "header_token.rs"]
 mod header_token;
 #[path = "header_token_host.rs"]

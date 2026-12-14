@@ -781,7 +781,6 @@ gateway_modules = (
     "handler_panic",
     "hardening_auth_and_owner",
     "hardening_post_object",
-    "header_lookup_allocations",
     "header_token",
     "header_token_host",
     "header_token_secrecy",
@@ -871,7 +870,7 @@ gateway_modules = (
     "vhost_resolution",
 )
 gateway_tests = gateway_root / "tests"
-gateway_allocation_modules = ("signature_text_allocations", "static_header_allocations")
+gateway_allocation_modules = ("signature_text_allocations", "static_header_allocations", "header_lookup_allocations")
 actual_gateway_sources = tuple(
     sorted(path.stem for path in gateway_tests.glob("*.rs") if path.name not in {"integration.rs", "socket_timing.rs"})
 )
@@ -915,7 +914,10 @@ for module in gateway_modules + gateway_socket_timing_modules + gateway_allocati
             r"static_header_allocations::fixed_names_cost_only_borrowed_lookup\s*\(\s*\)\s*;\s*"
             r"static_header_allocations::other_spellings_and_invalid_inputs_keep_their_meaning\s*\(\s*\)\s*;\s*"
             r"static_header_allocations::an_empty_fixed_name_obeys_the_selected_policy\s*\(\s*\)\s*;\s*"
-            r"static_header_allocations::repeated_fixed_names_keep_both_lines\s*\(\s*\)\s*;\s*",
+            r"static_header_allocations::repeated_fixed_names_keep_both_lines\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::metadata_lookup_does_not_copy_its_parsed_name\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::invalid_lookup_names_remain_absent\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::repeated_header_values_keep_their_order\s*\(\s*\)\s*;\s*",
             body,
         ) is None:
             fail("the signature allocation main must execute the complete allocation suite")

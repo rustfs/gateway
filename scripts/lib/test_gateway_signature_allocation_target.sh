@@ -81,6 +81,25 @@ RUSTEOF
 expect_fail 'the standalone header module cannot silently omit a libtest test' mut_gateway_header_unexecuted_test \
     'standalone signature allocation target may not declare unexecuted libtest tests'
 
+for check in metadata_lookup_does_not_copy_its_parsed_name invalid_lookup_names_remain_absent \
+    repeated_header_values_keep_their_order; do
+    mut_gateway_dynamic_header_missing_check() { mut_gateway_signature_source "    header_lookup_allocations::$check();" ''; }
+    expect_fail "the allocation main cannot drop $check" mut_gateway_dynamic_header_missing_check \
+        'signature allocation main must execute the complete allocation suite'
+done
+
+mut_gateway_dynamic_header_unexecuted_test() {
+    cat >>crates/gateway/tests/header_lookup_allocations.rs <<'RUSTEOF'
+
+#[test]
+fn silently_unexecuted_dynamic_header_test() {
+    panic!("this assertion must not be silently omitted");
+}
+RUSTEOF
+}
+expect_fail 'the standalone dynamic header module cannot omit a libtest test' mut_gateway_dynamic_header_unexecuted_test \
+    'standalone signature allocation target may not declare unexecuted libtest tests'
+
 mut_gateway_signature_unexecuted_test() {
     cat >>crates/gateway/tests/signature_text_allocations.rs <<'RUSTEOF'
 
