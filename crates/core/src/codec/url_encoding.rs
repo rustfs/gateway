@@ -23,7 +23,7 @@ use std::borrow::Cow;
 
 use rustfs_gateway_types::{ObjectKey, OpaqueString, is_xml_representable};
 
-use crate::codec::rustfs_listing::{RustFsListing, slash_preserving};
+use crate::codec::rustfs_listing::RustFsListing;
 use crate::codec::view::MetaView;
 
 /// The query parameter a listing uses to ask for percent-encoded key-shaped members.
@@ -121,16 +121,42 @@ fn percent_encoded(value: &str) -> Cow<'_, str> {
     Cow::Owned(rustfs_gateway_sig::percent_encode(value.as_bytes()))
 }
 
-/// The requested `encoding-type=url` pass: form-encode a space as `+` and keep every other byte
-/// on the shared RFC 3986 pass, so a literal `+` remains `%2B`. This is the spelling live S3
-/// returns for a requested listing encoding.
-fn form_encoded(value: &str) -> Cow<'_, str> {
-    let encoded = rustfs_gateway_sig::percent_encode(value.as_bytes());
-    if encoded.contains("%20") {
-        Cow::Owned(encoded.replace("%20", "+"))
-    } else {
-        Cow::Owned(encoded)
+/// Bytes outside the RFC 3986 unreserved set need a %XX escape, with one exception
+/// per layout: RustFS keeps a slash, while the model writes a space as a plus.
+const fn listing_escapes(exception: u8) -> [bool; 256] {
+    let mut table = [true; 256];
+    let (mut ascii, _) = table.split_at_mut(128);
+    let mut byte = 0u8;
+    while let Some((slot, rest)) = ascii.split_first_mut() {
+        *slot = !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') || byte == exception);
+        ascii = rest;
+        byte += 1;
     }
+    table
+}
+
+/// Specialize the loop for the requested form spelling or the RustFS slash-preserving spelling.
+/// Each percent escape adds two bytes. A space becoming `+` changes the text but not its size.
+fn encoded_member<const FORM: bool>(value: &str) -> Cow<'_, str> {
+    const MODEL: [bool; 256] = listing_escapes(b' ');
+    const RUSTFS: [bool; 256] = listing_escapes(b'/');
+    let table = if FORM { &MODEL } else { &RUSTFS };
+    let escape = |byte: u8| table.get(usize::from(byte)).copied().unwrap_or(true);
+    let count = value.bytes().filter(|&byte| escape(byte)).count();
+    if count == 0 && !(FORM && value.as_bytes().contains(&b' ')) {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 2 * count);
+    for byte in value.bytes() {
+        if escape(byte) {
+            out.push_str(percent_encoding::percent_encode_byte(byte));
+        } else if FORM && byte == b' ' {
+            out.push('+');
+        } else {
+            out.push(char::from(byte));
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Renders a string member the operation declares as url-encodable.
@@ -141,13 +167,13 @@ fn form_encoded(value: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn url_encoded(value: &str, encoding: UrlEncoding) -> Cow<'_, str> {
     if encoding == UrlEncoding::RustFsMember {
-        return slash_preserving(value);
+        return encoded_member::<false>(value);
     }
     if matches!(encoding, UrlEncoding::RustFs { .. }) && is_xml_representable(value) {
         return Cow::Borrowed(value);
     }
     if encoding == UrlEncoding::Requested {
-        return form_encoded(value);
+        return encoded_member::<true>(value);
     }
     if needs_url_encoding(value) {
         return percent_encoded(value);
@@ -163,13 +189,13 @@ pub fn url_encoded(value: &str, encoding: UrlEncoding) -> Cow<'_, str> {
 #[must_use]
 pub fn url_encoded_key(value: &ObjectKey, encoding: UrlEncoding) -> Cow<'_, str> {
     if encoding == UrlEncoding::RustFsMember {
-        return slash_preserving(value.as_str());
+        return encoded_member::<false>(value.as_str());
     }
     if matches!(encoding, UrlEncoding::RustFs { .. }) && is_xml_representable(value.as_str()) {
         return Cow::Borrowed(value.as_str());
     }
     if encoding == UrlEncoding::Requested {
-        return form_encoded(value.as_str());
+        return encoded_member::<true>(value.as_str());
     }
     if value.needs_url_encoding() {
         return percent_encoded(value.as_str());
