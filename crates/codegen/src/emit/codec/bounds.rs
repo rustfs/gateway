@@ -55,6 +55,9 @@ pub enum Bound {
         max: i32,
         /// Error code constant when out-of-range uses a code other than `InvalidArgument`.
         code: Option<&'static str>,
+        /// Name of the runtime constant carrying the live-S3 wording for a value below `min`.
+        /// `None` keeps the generic refusal.
+        below_min_refusal: Option<&'static str>,
     },
     /// Inclusive 32-bit range enforced under `DocumentReading::Tree` (deferred to legacy RustFS
     /// handlers under `DocumentReading::RustFs`).
@@ -77,7 +80,26 @@ impl Bound {
     /// Inclusive 32-bit range using the default `InvalidArgument` refusal.
     #[must_use]
     pub const fn int(min: i32, max: i32) -> Self {
-        Self::Int { min, max, code: None }
+        Self::Int {
+            min,
+            max,
+            code: None,
+            below_min_refusal: None,
+        }
+    }
+
+    /// Attaches the operation's wording for a below-floor refusal to an integer bound.
+    #[must_use]
+    pub const fn with_below_min_refusal(self, refusal: Option<&'static str>) -> Self {
+        match self {
+            Self::Int { min, max, code, .. } => Self::Int {
+                min,
+                max,
+                code,
+                below_min_refusal: refusal,
+            },
+            other => other,
+        }
     }
 }
 
@@ -116,9 +138,27 @@ pub fn of(field: &Field, rules: &BTreeMap<String, CodecRule>, operation: &str) -
         found = Some(bound);
     }
     if found.is_some() {
-        return Ok(found);
+        return Ok(found.map(|bound| bound.with_below_min_refusal(below_min_refusal(operation, &field.name))));
     }
-    Ok(protocol_bound(operation, field))
+    Ok(protocol_bound(operation, field).map(|bound| bound.with_below_min_refusal(below_min_refusal(operation, &field.name))))
+}
+
+/// The name of the runtime constant carrying the live-S3 wording for a value below a member's
+/// floor, where the service words it itself.
+///
+/// Only the listing families word this refusal; every other bounded member keeps the generic
+/// message. The constant applies to the below-floor side alone: a non-integer or an overflowing
+/// value has its own live-S3 wording, tracked separately as the L24 contract, so it keeps the
+/// generic refusal until that contract lands.
+///
+/// Evidence: a 2026-12-14 probe of V1, V2 and Versions with `max-keys=-1`.
+fn below_min_refusal(operation: &str, member: &str) -> Option<&'static str> {
+    match (operation, member) {
+        ("ListObjects" | "ListObjectsV2", "MaxKeys") => Some("MAX_KEYS_RANGE"),
+        ("ListObjectVersions", "MaxKeys") => Some("MAX_KEYS_NEGATIVE"),
+        ("ListMultipartUploads", "MaxUploads") => Some("MAX_UPLOADS"),
+        _ => None,
+    }
 }
 
 /// Whether `field` carries a `TreeInt` range check that needs `DocumentReading` threaded into its
@@ -143,9 +183,10 @@ fn protocol_bound(operation: &str, field: &Field) -> Option<Bound> {
             min: 1,
             max: 10_000,
             code: Some("INVALID_PART_NUMBER"),
+            below_min_refusal: None,
         }),
         ("ListObjects" | "ListObjectVersions", "MaxKeys", Type::Integer) => Some(Bound::int(0, i32::MAX)),
-        ("ListMultipartUploads", "MaxUploads", Type::Integer) => Some(Bound::int(1, 1_000)),
+        ("ListMultipartUploads", "MaxUploads", Type::Integer) => Some(Bound::int(0, i32::MAX)),
         // `c-mpu-0048` / `q-mpu-marker-0040`: `max-parts > 1000` is capped to 1000 by the handler,
         // while negative values are refused at decode.
         ("ListParts", "MaxParts", Type::Integer) => Some(Bound::int(0, i32::MAX)),

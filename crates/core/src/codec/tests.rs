@@ -43,6 +43,7 @@ mod copy_object;
 mod empty_headers_absent;
 mod header_lists;
 mod metadata_and_url;
+mod negative_max_keys;
 mod page_size_ceiling;
 mod rustfs_listing;
 mod transport_ended_empty;
