@@ -22,8 +22,10 @@
 //! NOT responsible for: which listing uses which table (`rustfs-gateway`'s RustFS profile).
 //! Upstream: `crate::codec::rustfs_listing`. Downstream: nothing.
 
+use std::borrow::Cow;
+
 use super::*;
-use crate::codec::value::RustFsListing;
+use crate::codec::value::{RustFsListing, UrlEncoding, url_encoded, url_encoded_key};
 
 mod absent_members;
 
@@ -33,6 +35,32 @@ const V2: RustFsListing = RustFsListing::new(&["Object.Key", "CommonPrefix.Prefi
 const V1: RustFsListing = RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix", "NextMarker"], true);
 /// A table that encodes and echoes nothing, as ListParts' does.
 const NOTHING: RustFsListing = RustFsListing::new(&[], false);
+
+#[test]
+fn n_unchanged_listing_members_do_not_allocate_a_copy() {
+    let mode = UrlEncoding::RustFsMember;
+    for text in ["photos-2026_09.01~", "/photos//2026/09/file.jpg/"] {
+        let key = ObjectKey::new(text.to_owned()).expect("a key");
+        assert!(matches!(url_encoded(text, mode), Cow::Borrowed(v) if v == text), "{text}");
+        assert!(matches!(url_encoded_key(&key, mode), Cow::Borrowed(v) if v == text), "{text}");
+    }
+}
+
+#[test]
+fn n_escaping_never_rewrites_or_collapses_path_separators_in_the_rustfs_profile() {
+    let text = "/a +%2F//\u{6d4b}/";
+    let key = ObjectKey::new(text.to_owned()).expect("a key");
+    let expected = "/a%20%2B%252F//%E6%B5%8B/";
+    assert_eq!(url_encoded(text, UrlEncoding::RustFsMember), expected);
+    assert_eq!(url_encoded_key(&key, UrlEncoding::RustFsMember), expected);
+}
+
+#[test]
+fn listing_escapes_match_the_reference_encoder_for_every_ascii_byte() {
+    let text: String = (0..=127).map(char::from).collect();
+    let encoded = rustfs_gateway_sig::percent_encode(text.as_bytes());
+    assert_eq!(url_encoded(&text, UrlEncoding::RustFsMember), encoded.replace("%2F", "/"));
+}
 
 fn v2_listing() -> dto::ListObjectsV2Output {
     let mut output = one_entry_listing("dir/with space.txt", "b28354b543375bfa94dabaeda722927f");

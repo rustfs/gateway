@@ -131,15 +131,32 @@ pub(crate) fn any_requires_url_encoding<T, V: UrlEncodingValue>(
     values.iter().any(|value| requires_url_encoding(request, field(value)))
 }
 
-/// `value` percent-encoded the way legacy RustFS encodes a listing value: segment by segment, so
-/// `/` stays literal.
+/// Legacy RustFS keeps slashes and RFC 3986 unreserved bytes literal in listings.
+/// Borrow unchanged paths. Each escaped byte needs two extra bytes, even within UTF-8.
 pub(crate) fn slash_preserving(value: &str) -> Cow<'_, str> {
-    let mut out = String::with_capacity(value.len());
-    for (index, segment) in value.split('/').enumerate() {
-        if index > 0 {
-            out.push('/');
+    const ESCAPE: [bool; 256] = {
+        let mut table = [true; 256];
+        let (mut ascii, _) = table.split_at_mut(128);
+        let mut byte = 0u8;
+        while let Some((slot, rest)) = ascii.split_first_mut() {
+            *slot = !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/'));
+            ascii = rest;
+            byte += 1;
         }
-        out.push_str(&rustfs_gateway_sig::percent_encode(segment.as_bytes()));
+        table
+    };
+    let escape = |byte: u8| ESCAPE.get(usize::from(byte)).copied().unwrap_or(true);
+    let count = value.bytes().filter(|&byte| escape(byte)).count();
+    if count == 0 {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 2 * count);
+    for byte in value.bytes() {
+        if escape(byte) {
+            out.push_str(percent_encoding::percent_encode_byte(byte));
+        } else {
+            out.push(char::from(byte));
+        }
     }
     Cow::Owned(out)
 }
