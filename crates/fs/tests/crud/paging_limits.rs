@@ -110,22 +110,46 @@ async fn invalid_upload_limits(values: &[&str]) {
     );
 }
 
-/// Negative: zero is outside ListMultipartUploads' documented 1..=1000 request range.
+/// Positive: zero max-uploads is an empty, complete page (live AWS, 2026-12-14).
 #[tokio::test]
-async fn n_zero_upload_limit_is_refused() {
-    invalid_upload_limits(&["0"]).await;
+async fn zero_upload_limit_is_an_empty_complete_page() {
+    let root = TestRoot::new();
+    let (_, running) = service(&root);
+    create_bucket(&running, "zero-upload-limit").await;
+    initiate(&running, "zero-upload-limit", "key").await;
+
+    let response = get(&running, "/zero-upload-limit?uploads&max-uploads=0").await;
+    page(&response, "Upload", 0, ("MaxUploads", "0"), false);
 }
 
-/// Negative: a larger request cannot lift the reference backend's upload response ceiling.
+/// Positive: a larger request is clamped to 1000 and echoes the clamped value (live AWS, 2026-12-14).
 #[tokio::test]
-async fn n_oversized_upload_limits_are_refused() {
-    invalid_upload_limits(&["1001", "5000", "2147483647"]).await;
+async fn oversized_upload_limits_are_clamped_and_echo_the_ceiling() {
+    let root = TestRoot::new();
+    let (_, running) = service(&root);
+    create_bucket(&running, "clamped-upload-limits").await;
+    initiate(&running, "clamped-upload-limits", "key").await;
+
+    for value in ["1001", "5000", "2147483647"] {
+        let response = get(&running, &format!("/clamped-upload-limits?uploads&max-uploads={value}")).await;
+        page(&response, "Upload", 1, ("MaxUploads", "1000"), false);
+    }
 }
 
 /// Negative: signs, overflow and malformed numbers cannot become an empty upload page.
 #[tokio::test]
 async fn n_invalid_upload_limit_numbers_are_refused() {
-    invalid_upload_limits(&["-1", "-2147483648", "2147483648", "oops"]).await;
+    invalid_upload_limits(&["-2147483648", "2147483648", "oops"]).await;
+
+    let root = TestRoot::new();
+    let (_, running) = service(&root);
+    create_bucket(&running, "negative-upload-limit").await;
+    let response = get(&running, "/negative-upload-limit?uploads&max-uploads=-1").await;
+    refused(&response);
+    assert_eq!(
+        element(response.body(), "Message").as_deref(),
+        Some("Argument max-uploads must be an integer between 0 and 2147483647")
+    );
 }
 
 async fn parts(service: &S3Service, bucket: &str, size: i32) -> String {

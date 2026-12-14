@@ -63,6 +63,35 @@ pub fn integer_in_range_as(value: &str, member: &'static str, min: i32, max: i32
     Ok(parsed)
 }
 
+/// The live-S3 wording for a negative `max-keys` on `ListObjects` and `ListObjectsV2`.
+pub(crate) const MAX_KEYS_RANGE: &str = "Argument maxKeys must be an integer between 0 and 2147483647";
+
+/// The live-S3 wording for a negative `max-keys` on `ListObjectVersions`.
+pub(crate) const MAX_KEYS_NEGATIVE: &str = "max-keys cannot be negative";
+
+/// The live-S3 wording for a negative `max-uploads` on `ListMultipartUploads`.
+pub(crate) const MAX_UPLOADS: &str = "Argument max-uploads must be an integer between 0 and 2147483647";
+
+/// Parses a 32-bit integer and refuses one below `min` with the operation's live-S3 wording.
+///
+/// Only the below-floor side carries `message`. A non-integer or an overflowing value has its own
+/// live-S3 wording, tracked separately as the L24 contract, and keeps the generic refusal until
+/// that contract lands.
+///
+/// # Errors
+///
+/// [`CodecError`] naming the member.
+pub fn integer_floor(value: &str, member: &'static str, min: i32, max: i32, message: &'static str) -> Result<i32, CodecError> {
+    let parsed = integer(value, member)?;
+    if parsed < min {
+        return Err(CodecError::invalid_argument(message).about(member));
+    }
+    if parsed > max {
+        return Err(unusable(member));
+    }
+    Ok(parsed)
+}
+
 /// Parses a 64-bit integer and refuses one outside `[min, max]`.
 ///
 /// # Errors

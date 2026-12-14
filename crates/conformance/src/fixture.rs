@@ -4512,7 +4512,8 @@ impl Stub {
             }
         }
 
-        let max_uploads = input.max_uploads.unwrap_or(1000);
+        // Live S3 accepts zero and clamps a larger request to 1000, echoing the clamped value.
+        let max_uploads = input.max_uploads.unwrap_or(1000).min(1000);
         let truncated = truncate_to(&mut entries, max_uploads);
         let (mut next_key, mut next_upload) = (None, None);
         if truncated {

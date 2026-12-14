@@ -74,7 +74,7 @@ fn the_declared_ranges_reach_the_two_members_that_carry_them() {
     let part = bounds::of(&field("PartNumber", Type::Integer, &["q-part-number-0072"]), &values, "UploadPart").expect("resolves");
     assert_eq!(part, Some(Bound::int(1, 10_000)));
     let keys = bounds::of(&field("MaxKeys", Type::Integer, &["q-max-keys-0073"]), &values, "ListObjectsV2").expect("resolves");
-    assert_eq!(keys, Some(Bound::int(0, 2_147_483_647)));
+    assert_eq!(keys, Some(Bound::int(0, 2_147_483_647).with_below_min_refusal(Some("MAX_KEYS_RANGE"))));
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders")
     };
     assert!(decoder("UploadPart").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
-    assert!(decoder("ListObjectsV2").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
+    assert!(decoder("ListObjectsV2").contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_RANGE)?"));
     assert!(decoder("UploadPartCopy").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
     assert!(whole("CompleteMultipartUpload").contains("value::tree_integer_in_range(raw, \"PartNumber\", 1, 10000, reading)?"));
     assert!(
@@ -238,9 +238,14 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         decoder("HeadObject")
             .contains("value::integer_in_range_as(raw, \"PartNumber\", 1, 10000, ErrorCode::INVALID_PART_NUMBER)?")
     );
-    assert!(decoder("ListObjects").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
-    assert!(decoder("ListObjectVersions").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
-    assert!(decoder("ListMultipartUploads").contains("value::integer_in_range(raw, \"MaxUploads\", 1, 1000)?"));
+    assert!(decoder("ListObjects").contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_RANGE)?"));
+    assert!(
+        decoder("ListObjectVersions")
+            .contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_NEGATIVE)?")
+    );
+    assert!(
+        decoder("ListMultipartUploads").contains("value::integer_floor(raw, \"MaxUploads\", 0, 2147483647, value::MAX_UPLOADS)?")
+    );
     assert!(decoder("ListParts").contains("value::integer_in_range(raw, \"MaxParts\", 0, 2147483647)?"));
     assert!(decoder("ListBuckets").contains("value::integer_in_range(raw, \"MaxBuckets\", 1, 10000)?"));
     assert!(decoder("ListDirectoryBuckets").contains("value::integer_in_range(raw, \"MaxDirectoryBuckets\", 1, 1000)?"));

@@ -17,7 +17,7 @@
 //! Responsible for: an oversized `max-keys` on the three listings reaching the backend as RustFS's
 //! ceiling — a page and a `<MaxKeys>` echo of a thousand, where the core default refuses
 //! ListObjectsV2 with `400` — while a negative or unparseable value is still refused and
-//! an oversized `max-uploads` is refused instead of silently clamped. The core's
+//! an oversized `max-uploads` is clamped and echoed as a thousand. The core's
 //! `codec::tests::page_size_ceiling` pins the exact value passed to the backend.
 //! NOT responsible for: the default refusal, which the conformance corpus pins (`c-list-0028`), or
 //! how the backend pages (`rustfs_gateway_fs::listing`).
@@ -97,20 +97,38 @@ async fn n_a_negative_or_unparseable_max_keys_is_still_refused() {
     }
 }
 
-/// Negative — the ceiling is `max-keys`'s alone: the backend refuses an oversized `max-uploads`
-/// instead of serving a clamped page, while its valid upper boundary still succeeds.
+/// Positive — an oversized `max-uploads` is clamped to 1000 and echoes the clamped value, zero is
+/// a complete empty page, and a negative value is still refused with the live-S3 wording.
 #[tokio::test]
-async fn n_oversized_max_uploads_is_refused_instead_of_clamped() {
+async fn oversized_max_uploads_is_clamped_and_zero_is_complete() {
     let root = TestRoot::new();
     let service = listing_bucket(&root).await;
 
-    let listed = exchange(&service, as_main(http::Method::GET, "/pages?uploads&max-uploads=5000", Bytes::new())).await;
-    let body = body_of(&listed);
-    assert_eq!(listed.status(), 400, "{body}");
-    assert!(body.contains("<Code>InvalidArgument</Code>"), "{body}");
+    for value in ["1001", "5000", "2147483647"] {
+        let listed = exchange(
+            &service,
+            as_main(http::Method::GET, &format!("/pages?uploads&max-uploads={value}"), Bytes::new()),
+        )
+        .await;
+        let body = body_of(&listed);
+        assert_eq!(listed.status(), 200, "{value}: {body}");
+        assert!(body.contains("<MaxUploads>1000</MaxUploads>"), "{value}: {body}");
+        assert!(body.contains("<IsTruncated>false</IsTruncated>"), "{value}: {body}");
+    }
 
-    let listed = exchange(&service, as_main(http::Method::GET, "/pages?uploads&max-uploads=1000", Bytes::new())).await;
-    let body = body_of(&listed);
-    assert_eq!(listed.status(), 200, "{body}");
-    assert!(body.contains("<MaxUploads>1000</MaxUploads>"), "{body}");
+    let zero = exchange(&service, as_main(http::Method::GET, "/pages?uploads&max-uploads=0", Bytes::new())).await;
+    let body = body_of(&zero);
+    assert_eq!(zero.status(), 200, "{body}");
+    assert!(body.contains("<MaxUploads>0</MaxUploads>"), "{body}");
+    assert!(body.contains("<IsTruncated>false</IsTruncated>"), "{body}");
+    assert!(!body.contains("<Upload>"), "{body}");
+
+    let negative = exchange(&service, as_main(http::Method::GET, "/pages?uploads&max-uploads=-1", Bytes::new())).await;
+    let body = body_of(&negative);
+    assert_eq!(negative.status(), 400, "{body}");
+    assert!(body.contains("<Code>InvalidArgument</Code>"), "{body}");
+    assert!(
+        body.contains("<Message>Argument max-uploads must be an integer between 0 and 2147483647</Message>"),
+        "{body}"
+    );
 }
