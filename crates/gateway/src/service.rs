@@ -104,7 +104,6 @@
 //! what to fix.
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
@@ -877,8 +876,10 @@ impl S3Service {
         let route_post_fields = post_fields.as_deref();
         let route_post_expected_owner = post_expected_owner.as_deref();
         let route_subjects = subjects.as_ref();
-        let cors_slot = Mutex::new(None);
-        let route_cors = &cors_slot;
+        // Only the one-shot route callback writes this value. Dispatch drops
+        // its borrow before the response (including an error) is rendered.
+        let mut cors_slot = None;
+        let route_cors = &mut cors_slot;
         let policy_slot = std::sync::OnceLock::new();
         let route_policy = &policy_slot;
         let authorize_route = move || async move {
@@ -1052,21 +1053,13 @@ impl S3Service {
                 return Err(refusal);
             }
             let cors_bucket = if claimed { None } else { route_meta.bucket() };
-            let cors = if non_s3 {
+            *route_cors = if non_s3 {
                 None
             } else {
                 route_service
                     .actual_cors(&headers, cors_bucket, route_wire.method(), now)
                     .await
             };
-            let mut stored = route_cors.lock().map_err(|_| {
-                from_handler(
-                    HandlerError::internal_error("the request configuration state failed"),
-                    response_kind,
-                    ConnectionIntent::MayKeepAlive,
-                )
-            })?;
-            *stored = cors;
             Ok(AuthorizedRoute {
                 config: config.route_authorized(),
                 headers,
@@ -1312,12 +1305,7 @@ impl S3Service {
                 return outcome.refuse_handler(HandlerError::internal_error("the handler failed"));
             }
         };
-        outcome.cors = match cors_slot.lock() {
-            Ok(mut stored) => stored.take(),
-            Err(_) => {
-                return outcome.refuse_handler(HandlerError::internal_error("the request configuration state failed"));
-            }
-        };
+        outcome.cors = cors_slot;
         let dispatched = match dispatched {
             Ok(dispatched) => dispatched,
             Err(error) => return self.render_dispatch_error(error, outcome, auth_started, authz_started).await,
