@@ -50,6 +50,11 @@ assert source.count(old) == 1, "signature allocation entry drifted"
 path.write_text(source.replace(old, new, 1))
 PYEOF
 }
+mut_gateway_signature_missing_authorizer() {
+    mut_gateway_signature_source '    n_fallible_closure_routes_add_no_allocation();' ''
+}
+expect_fail 'the allocation main must run the authorizer comparison' mut_gateway_signature_missing_authorizer \
+    'signature allocation main must execute the complete allocation suite'
 mut_gateway_signature_no_entry() { mut_gateway_signature_source 'fn main()' 'fn unused_main()'; }
 mut_gateway_signature_empty_entry() { mut_gateway_signature_source '    string_to_sign_owns_only_its_final_text();' ''; }
 mut_gateway_signature_missing_candidates() {

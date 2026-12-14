@@ -919,6 +919,7 @@ for module in gateway_modules + gateway_socket_timing_modules + gateway_allocati
             r"header_lookup_allocations::metadata_lookup_does_not_copy_its_parsed_name\s*\(\s*\)\s*;\s*"
             r"header_lookup_allocations::invalid_lookup_names_remain_absent\s*\(\s*\)\s*;\s*"
             r"header_lookup_allocations::repeated_header_values_keep_their_order\s*\(\s*\)\s*;\s*"
+            r"n_fallible_closure_routes_add_no_allocation\s*\(\s*\)\s*;\s*"
             r"governor_allocations::c_gov_0001_the_synchronous_decision_path_allocates_nothing\s*\(\s*\)\s*;\s*"
             r"governor_allocations::c_gov_0030_contended_decisions_allocate_nothing\s*\(\s*\)\s*;\s*",
             body,
