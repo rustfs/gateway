@@ -263,6 +263,31 @@ pub type ScalarReading<'a> = &'a dyn Fn(Scalar, &str) -> Result<String, ScalarRe
 /// [`BoundRefusal`]: the reading refused the document, a limit was crossed, or the scalar reading
 /// found a value it cannot carry.
 pub fn read(body: &[u8], document: &Document, limits: XmlLimits, scalar: ScalarReading<'_>) -> Result<XmlNode, BoundRefusal> {
+    read_document(body, document, limits, scalar, false)
+}
+
+/// Reads a bound document like [`read`], refusing unrecognized members at its root.
+/// Nested structures retain their declared policy.
+///
+/// # Errors
+///
+/// Returns [`BoundRefusal`] for the same failures as [`read`] and for unknown root members.
+pub fn read_strict_root(
+    body: &[u8],
+    document: &Document,
+    limits: XmlLimits,
+    scalar: ScalarReading<'_>,
+) -> Result<XmlNode, BoundRefusal> {
+    read_document(body, document, limits, scalar, true)
+}
+
+fn read_document(
+    body: &[u8],
+    document: &Document,
+    limits: XmlLimits,
+    scalar: ScalarReading<'_>,
+    strict_root: bool,
+) -> Result<XmlNode, BoundRefusal> {
     if body.len() > limits.max_body_bytes() {
         return Err(XmlError::BodyTooLarge.into());
     }
@@ -287,7 +312,7 @@ pub fn read(body: &[u8], document: &Document, limits: XmlLimits, scalar: ScalarR
     };
     walker.reader.config_mut().trim_text(false);
     walker.reader.config_mut().check_end_names = true;
-    let tree = walker.document_root()?;
+    let tree = walker.document_root(strict_root)?;
     if walker.uncarriable {
         return Err(BoundRefusal::Uncarriable);
     }
@@ -425,7 +450,7 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
-    fn document_root(&mut self) -> Result<XmlNode, BoundRefusal> {
+    fn document_root(&mut self, strict_root: bool) -> Result<XmlNode, BoundRefusal> {
         let start = loop {
             match self.next()? {
                 Token::Text(_) => {}
@@ -439,7 +464,7 @@ impl<'a> Walker<'a, '_> {
             return refuse(Reason::Root);
         };
         self.enter(&start)?;
-        let node = self.structure(root, 0, &start)?;
+        let node = self.structure(root, 0, &start, strict_root)?;
         self.close()?;
         loop {
             match self.next()? {
@@ -451,7 +476,7 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// One structure's element, already opened: its attribute and its content, not its end.
-    fn structure(&mut self, name: &str, index: u16, start: &BytesStart<'_>) -> Result<XmlNode, BoundRefusal> {
+    fn structure(&mut self, name: &str, index: u16, start: &BytesStart<'_>, strict: bool) -> Result<XmlNode, BoundRefusal> {
         let shape = self
             .document
             .shapes
@@ -466,7 +491,9 @@ impl<'a> Walker<'a, '_> {
             attribute_value = self.typed_attribute(start, attribute)?;
         }
         match &shape.content {
-            Content::Members { members, unknown } => self.members(members, *unknown, &mut node)?,
+            Content::Members { members, unknown } => {
+                self.members(members, if strict { Unknown::Refuse } else { *unknown }, &mut node)?;
+            }
             Content::Choice(members) => self.choice(members, &mut node)?,
         }
         if let Some(attribute) = &shape.attribute {
@@ -568,7 +595,7 @@ impl<'a> Walker<'a, '_> {
     /// One element of a member, already opened, up to (not including) its end.
     fn value(&mut self, element: &str, value: Value, start: &BytesStart<'_>) -> Result<XmlNode, BoundRefusal> {
         match value {
-            Value::Shape(index) => self.structure(element, index, start),
+            Value::Shape(index) => self.structure(element, index, start, false),
             Value::Text(kind) => {
                 let raw = self.text()?;
                 let text = match (self.scalar)(kind, &raw) {

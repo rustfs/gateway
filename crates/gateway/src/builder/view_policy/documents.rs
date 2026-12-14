@@ -18,7 +18,7 @@
 //! NOT responsible for: rule validation or persistence, which belong to the handler.
 //! Upstream: ServiceBuilder. Downstream: ViewPolicy and the core document decoder.
 
-use rustfs_gateway_core::DocumentReading;
+use rustfs_gateway_core::{DocumentReading, MetaView};
 
 use super::ServiceBuilder;
 
@@ -31,11 +31,11 @@ pub(super) enum RequestDocuments {
 }
 
 impl RequestDocuments {
-    pub(super) fn reading(self, operation: &str) -> DocumentReading {
-        match self {
-            Self::Model => DocumentReading::Tree,
-            Self::RustFsProfile if operation == "PutBucketCors" => DocumentReading::Tree,
-            Self::RustFsProfile | Self::Legacy => DocumentReading::RustFs,
+    pub(super) fn apply<'a>(self, operation: &str, meta: MetaView<'a>) -> MetaView<'a> {
+        match (self, operation) {
+            (Self::Model, _) | (Self::RustFsProfile, "PutBucketCors") => meta.with_document_reading(DocumentReading::Tree),
+            (Self::RustFsProfile, "PutPublicAccessBlock") => meta.with_strict_rustfs_document(),
+            (Self::RustFsProfile | Self::Legacy, _) => meta.with_document_reading(DocumentReading::RustFs),
         }
     }
 }
@@ -43,7 +43,8 @@ impl RequestDocuments {
 impl ServiceBuilder {
     /// Read PutBucketCors with the S3 model and other request documents with the RustFS reader.
     ///
-    /// The model skips unknown XML members. The handler must still call [`crate::validate_cors`]
+    /// Public access block writes reject unknown settings while retaining RustFS scalar and duplicate checks.
+    /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
     /// before storing rules. This does not change CORS preflight handling.
     /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
     #[must_use]
@@ -57,7 +58,9 @@ impl ServiceBuilder {
 mod tests {
     use bytes::Bytes;
     use http_body_util::Full;
-    use rustfs_gateway_core::{MetaView, TargetKind};
+    use rustfs_gateway_core::TargetKind;
+
+    use crate::{ErrorCode, OperationCodec, RequestBody, dto};
     use rustfs_gateway_http::{Limits, WireRequest};
 
     use super::*;
@@ -73,7 +76,33 @@ mod tests {
     }
 
     #[test]
-    fn only_the_preset_cors_write_moves_from_legacy_to_model_xml() -> Result<(), String> {
+    fn n_public_access_block_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(
+            b"<PublicAccessBlockConfiguration><FutureSetting>true</FutureSetting></PublicAccessBlockConfiguration>",
+        );
+        let request = http::Request::put("/bucket?publicAccessBlock")
+            .header("host", "s3.example")
+            .header("content-md5", "c+20IcjRULEBsojgTR51FA==")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let decode = |builder: ServiceBuilder| -> Result<_, String> {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+            let meta = builder.view_policy.apply::<Full<Bytes>>("PutPublicAccessBlock", meta, None);
+            let framed = meta.with_framed_content_length(body.len() as u64);
+            Ok(dto::PutPublicAccessBlock::decode(&framed, RequestBody::Buffered(body.clone()))
+                .err()
+                .map(|error| error.code().clone()))
+        };
+        let preset = ServiceBuilder::new().rustfs_profile();
+        let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        assert_eq!(decode(preset)?, Some(ErrorCode::MALFORMED_XML));
+        assert_eq!(decode(replay)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn only_cors_switches_to_the_tree_reader() -> Result<(), String> {
         let request = http::Request::put("/bucket?cors")
             .header("host", "s3.example")
             .body(())

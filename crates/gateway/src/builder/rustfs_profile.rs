@@ -74,7 +74,7 @@
 //! | `read_checksum_declarations_as_legacy_rustfs` | a doubled `x-amz-checksum-algorithm` and a two-checksum trailer refused with RustFS's codes | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) |
 //! | `read_checksums_as_legacy_rustfs` | claims read as the storage reader reads them; the SDK algorithm header not read | "trailer algorithm ignores `x-amz-sdk-checksum-algorithm`" |
 //! | `read_empty_headers_as_absent` | an empty optional header claims nothing | "empty request headers read as absent" |
-//! | `read_rustfs_profile_documents` | S3 model for PutBucketCors, RustFS shape checks for other request documents | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) |
+//! | `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) |
 //! | `refuse_copy_source_arns_as_not_implemented` | an access-point or Outposts ARN copy source `501` before input authorization | `rustfs/gateway#1634` (origin: `ADR-0045`, `rustfs/gateway#1609`) |
 //! | `refuse_plaintext_customer_keys_before_routing` | a customer key over cleartext refused before routing, copy source included | "SSE-C TLS gate" (R11) |
 //! | `refuse_unreadable_date_conditions` | a conditional date in one spelling, the rest refused | "conditional dates read strictly" (R14) |
@@ -290,7 +290,7 @@ impl ServiceBuilder {
             // checksum declarations as its storage reader does (rustfs/gateway#1349).
             .ignore_unknown_checksum_algorithms()
             .read_checksums_as_legacy_rustfs()
-            // Use the model for CORS writes and retain shape checks on other documents.
+            // Use the model for CORS and reject unknown public access block settings.
             .read_rustfs_profile_documents()
             // RustFS never compares the signed digest of a bodyless request, nor reads the body it
             // carries (rustfs/gateway#1099, #1173); and refuses a buffered write it cannot size.
