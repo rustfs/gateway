@@ -69,6 +69,7 @@ pub use self::page_size::PageSizeCeiling;
 pub struct MetaView<'a> {
     method: &'a Method,
     headers: HeaderView<'a>,
+    header_lengths: header_name::Lengths,
     query: QueryView<'a>,
     bucket: Option<BucketName>,
     key: Option<ObjectKey>,
@@ -194,6 +195,7 @@ impl<'a> MetaView<'a> {
         Ok(Self {
             method: request.method(),
             headers: request.headers(),
+            header_lengths: header_name::Lengths::of(request.headers()),
             query: request.query(),
             bucket,
             key,
@@ -303,11 +305,10 @@ impl<'a> MetaView<'a> {
         self.empty_headers_absent
     }
 
-    /// Whether `name` is present as [`MetaView::header`] reads presence: on the wire, and not one
-    /// empty line this view reads as absent.
+    /// Whether `name` is on the wire, excluding a single empty line when this view treats it as absent.
     #[must_use]
     pub fn has_header(&self, name: &str) -> bool {
-        header_name::parse(name).is_ok_and(|n| {
+        self.header_lengths.lookup(name).is_some_and(|n| {
             self.headers
                 .get_bytes(&n)
                 .is_some_and(|v| !self.empty_headers_absent || !v.is_empty() || self.headers.is_multi(&n))
@@ -479,7 +480,7 @@ impl<'a> MetaView<'a> {
     /// and under [`MetaView::with_empty_headers_absent`] one empty line reads as absent.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<Cow<'a, str>> {
-        let name = header_name::parse(name).ok()?;
+        let name = self.header_lengths.lookup(name)?;
         if let Some(length) = self.framed_content_length
             && name == http::header::CONTENT_LENGTH
         {
