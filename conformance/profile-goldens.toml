@@ -29,6 +29,9 @@
 "goldens/c-cors-0005.xml" = "goldens/rustfs/c-cors-0005.xml"
 "goldens/c-cors-0009.xml" = "goldens/rustfs/c-cors-0009.xml"
 
+# After unknown CORS members are skipped, the profile still uses the compact declaration.
+"goldens/c-cors-0022.xml" = "goldens/rustfs/c-cors-0022.xml"
+
 # Tagging reads use the RustFS XML declaration layout.
 "goldens/c-tagging-0011.xml" = "goldens/rustfs/c-tagging-0011.xml"
 "goldens/c-tagging-0023.xml" = "goldens/rustfs/c-tagging-0023.xml"
