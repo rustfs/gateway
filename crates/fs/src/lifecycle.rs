@@ -387,13 +387,20 @@ impl Handler<PutBucketLifecycleConfiguration> for FsBackend {
         };
         validate_lifecycle(&configuration).map_err(|rejection| HandlerError::new(rejection.code(), rejection.reason()))?;
         rustfs_write_rules(&mut configuration)?;
+        let minimum_object_size = input.transition_default_minimum_object_size;
+        if minimum_object_size.as_ref().is_some_and(|value| !value.is_known()) {
+            return Err(HandlerError::new(
+                ErrorCode::INVALID_ARGUMENT,
+                "Invalid x-amz-transition-default-minimum-object-size",
+            ));
+        }
         let record = LifecycleRecord {
             configuration,
-            minimum_object_size: input.transition_default_minimum_object_size.clone(),
+            minimum_object_size,
         };
         self.write_lifecycle(input.bucket.as_str(), &record).await?;
         Ok(Resp::new(PutBucketLifecycleConfigurationOutput {
-            transition_default_minimum_object_size: input.transition_default_minimum_object_size,
+            transition_default_minimum_object_size: record.minimum_object_size,
         }))
     }
 }
