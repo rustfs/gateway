@@ -74,7 +74,7 @@ use crate::parse::{AmzDate, X_AMZ_ALGORITHM, X_AMZ_CREDENTIAL, X_AMZ_DATE, X_AMZ
 use crate::presigned_expiry::PresignedExpiryRule;
 #[cfg(test)]
 pub(crate) use crate::presigned_expiry::enforce_presign_expiry;
-use crate::query::{RawQuery, X_AMZ_SIGNATURE, percent_decode};
+use crate::query::{RawQuery, X_AMZ_SIGNATURE, query_name_matches};
 use crate::scheme::{SigFamily, SigLocation};
 use crate::sig_v2::{SIGV2_EXPIRES_PARAM, SealedSigV2, SigV2Mode, SigV2Policy};
 use crate::sigv4a::{X_AMZ_REGION_SET, X_AMZ_REGION_SET_HEADER};
@@ -213,9 +213,7 @@ impl<'a> WireView<'a> {
             .filter(|component| !component.is_empty())
             .filter(|component| {
                 let raw_key = component.split_once('=').map_or(*component, |(key, _)| key);
-                // A malformed escape cannot decode; compare the wire bytes instead of skipping the
-                // component, so a broken spelling cannot hide a second occurrence.
-                percent_decode(raw_key).map_or_else(|_| raw_key.as_bytes() == name.as_bytes(), |key| key == name.as_bytes())
+                query_name_matches(raw_key, name)
             })
             .count()
     }

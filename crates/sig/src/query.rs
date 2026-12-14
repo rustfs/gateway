@@ -37,6 +37,7 @@
 //! because it lets an attacker append meaning to a request somebody else signed.
 
 use core::fmt;
+use std::borrow::Cow;
 
 use http::Method;
 use zeroize::Zeroizing;
@@ -46,9 +47,19 @@ use crate::secret::SessionToken;
 use crate::signature::ct_bytes_equal;
 use crate::verdict::AuthError;
 
+/// Read-only query operations can borrow the wire bytes until an escape needs decoding.
+/// A literal plus is already in its decoded form.
+fn decoded_bytes(raw: &str) -> Result<Cow<'_, [u8]>, AuthError> {
+    if raw.as_bytes().contains(&b'%') {
+        percent_decode(raw).map(Cow::Owned)
+    } else {
+        Ok(Cow::Borrowed(raw.as_bytes()))
+    }
+}
+
 /// Matches a query name using the strict query decoder, retaining raw comparison on invalid input.
 pub(crate) fn query_name_matches(raw: &str, name: &str) -> bool {
-    percent_decode(raw).map_or_else(|_| raw.as_bytes() == name.as_bytes(), |key| key == name.as_bytes())
+    decoded_bytes(raw).map_or_else(|_| raw == name, |key| key.as_ref() == name.as_bytes())
 }
 
 /// Bytes that pass through single-pass S3 path canonicalisation unchanged: RFC 3986 unreserved
@@ -195,7 +206,7 @@ impl<'q> RawQuery<'q> {
     pub(crate) fn any_name(&self, is: impl Fn(&[u8]) -> bool) -> bool {
         self.as_str().split('&').any(|component| {
             let raw_key = component.split_once('=').map_or(component, |(key, _)| key);
-            percent_decode(raw_key).is_ok_and(|name| is(&name))
+            decoded_bytes(raw_key).is_ok_and(|name| is(&name))
         })
     }
 
@@ -299,17 +310,17 @@ impl<'q> RawQuery<'q> {
             if raw_key.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let decoded_key = percent_decode(raw_key)?;
+            let decoded_key = decoded_bytes(raw_key)?;
             if exclusion.excludes(&decoded_key) {
                 continue;
             }
             let key = percent_encode(&decoded_key);
             let value = match raw_value {
-                Some(value) => percent_encode(&percent_decode(value)?),
+                Some(value) => percent_encode(&decoded_bytes(value)?),
                 None => String::new(),
             };
-            let list_value =
-                (self.signed_event_list && decoded_key == b"events") || (allow_repeated_tag_keys && decoded_key == b"tagKeys");
+            let list_value = (self.signed_event_list && decoded_key.as_ref() == b"events")
+                || (allow_repeated_tag_keys && decoded_key.as_ref() == b"tagKeys");
             if !list_value && pairs.iter().any(|(existing, _)| *existing == key) {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
@@ -360,7 +371,7 @@ impl<'q> RawQuery<'q> {
                 Some((key, value)) => (key, Some(value)),
                 None => (component, None),
             };
-            if percent_decode(raw_key)? != name.as_bytes() {
+            if decoded_bytes(raw_key)?.as_ref() != name.as_bytes() {
                 continue;
             }
             if found.is_some() {
@@ -405,7 +416,7 @@ impl<'q> RawQuery<'q> {
                 continue;
             }
             let (raw_key, raw_value) = component.split_once('=').map_or((component, ""), |pair| pair);
-            if percent_decode(raw_key)? != name.as_bytes() {
+            if decoded_bytes(raw_key)?.as_ref() != name.as_bytes() {
                 continue;
             }
             if found.is_some() {
@@ -463,6 +474,29 @@ fn percent_decode_secret(input: &str) -> Result<Zeroizing<Box<[u8]>>, AuthError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unescaped_query_names_reuse_the_wire_bytes() {
+        let raw = "prefix+name=photos%2F";
+        let name = &raw.as_bytes()[..11];
+        assert!(RawQuery::new(raw).any_name(|key| core::ptr::eq(key, name)));
+    }
+
+    #[test]
+    fn n_escaped_names_are_decoded_once_and_do_not_match_a_second_decoding() {
+        let query = RawQuery::new("part%254Eumber=2");
+        assert!(query.any_name(|name| name == b"part%4Eumber"));
+        assert!(!query.any_name(|name| name == b"partNumber"));
+    }
+
+    #[test]
+    fn n_invalid_names_keep_the_lookup_fallback_but_fail_strict_decoding() {
+        for name in ["prefix%", "prefix%2", "prefix%2z"] {
+            assert!(query_name_matches(name, name));
+            assert!(!RawQuery::new(name).any_name(|_| true));
+            assert!(RawQuery::new(name).decoded_value("prefix").is_err());
+        }
+    }
 
     #[test]
     fn raw_query_debug_omits_every_parameter_name_and_value() {
