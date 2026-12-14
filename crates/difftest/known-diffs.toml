@@ -1333,6 +1333,30 @@ when_queries = ["encryption", "uploadId", "partNumber"]
 reason = "Valid object-encryption XML on the matrix's part-upload PUT reaches UploadPart, while the pinned oracle refuses its unimplemented UpdateObjectEncryption handler. This exact outcome accompanies kd-decode-0126 under the same three literal selectors (https://github.com/rustfs/gateway/issues/1791); invalid part numbers, malformed XML and other refusals remain unregistered."
 expires = "2027-03-31"
 
+# Decode: object ACL and multipart listing selector overlap (nightly issue #1805).
+
+[[diff]]
+id = "kd-decode-0128"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectAcl"
+when_queries = ["acl", "uploadId"]
+reason = "The default table selects ListParts at precedence 440 before GetObjectAcl at 550, while the pinned legacy selector checks acl before uploadId. The original nightly input and its 23-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1805). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0129"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectAcl is not implemented yet"
+when_queries = ["acl", "uploadId"]
+reason = "The valid matrix listing reaches ListParts while the pinned oracle refuses its unimplemented GetObjectAcl handler. This exact outcome accompanies kd-decode-0128 under both literal selectors (https://github.com/rustfs/gateway/issues/1805); malformed listing refusals remain unregistered."
+expires = "2027-03-31"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]
