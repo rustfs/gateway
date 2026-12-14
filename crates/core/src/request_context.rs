@@ -300,6 +300,33 @@ impl fmt::Debug for BearerContext {
     }
 }
 
+/// Own the immutable target strings in one allocation. Each offset is a UTF-8 boundary
+/// between complete input strings. The query stays separate because it can be replaced.
+#[derive(Clone)]
+struct TargetText {
+    text: Box<str>,
+    path_end: usize,
+    host_end: usize,
+    scheme_end: Option<usize>,
+    authority_start: Option<usize>,
+}
+
+impl TargetText {
+    fn new(path: &str, host: &str, scheme: Option<&str>, authority: Option<&str>) -> Self {
+        let host_end = path.len() + host.len();
+        let scheme_end = scheme.map(|value| host_end + value.len());
+        Self {
+            text: [path, host, scheme.unwrap_or_default(), authority.unwrap_or_default()]
+                .concat()
+                .into_boxed_str(),
+            path_end: path.len(),
+            host_end,
+            scheme_end,
+            authority_start: authority.map(|_| scheme_end.unwrap_or(host_end)),
+        }
+    }
+}
+
 /// The parsed pre-storage success-control verdict for one PostObject form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostObjectSuccessCheck {
@@ -339,11 +366,8 @@ pub struct RequestContextView {
     operation: &'static str,
     method: Method,
     version: Version,
-    raw_path: Box<str>,
+    target: TargetText,
     raw_query: Box<str>,
-    host: Box<str>,
-    target_scheme: Option<Box<str>>,
-    target_authority: Option<Box<str>>,
     addressed: Addressed,
     headers: HeaderMap,
     transport_extensions: TransportExtensions,
@@ -371,11 +395,8 @@ impl RequestContextView {
             operation: self.operation,
             method: self.method.clone(),
             version: self.version,
-            raw_path: self.raw_path.clone(),
+            target: self.target.clone(),
             raw_query: self.raw_query.clone(),
-            host: self.host.clone(),
-            target_scheme: self.target_scheme.clone(),
-            target_authority: self.target_authority.clone(),
             addressed: self.addressed.clone(),
             headers: self.headers.clone(),
             transport_extensions: self.transport_extensions.clone(),
@@ -471,11 +492,13 @@ impl RequestContextView {
             operation: op,
             method: wire.method().clone(),
             version: wire.version(),
-            raw_path: Box::from(wire.raw_path().as_str()),
+            target: TargetText::new(
+                wire.raw_path().as_str(),
+                wire.host().as_str(),
+                wire.target_scheme(),
+                wire.target_authority(),
+            ),
             raw_query,
-            host: Box::from(wire.host().as_str()),
-            target_scheme: wire.target_scheme().map(Box::from),
-            target_authority: wire.target_authority().map(Box::from),
             addressed,
             headers,
             transport_extensions: wire.transport_extensions().clone(),
@@ -539,11 +562,8 @@ impl RequestContextView {
             operation,
             method: Method::GET,
             version: Version::HTTP_11,
-            raw_path: Box::from("/"),
+            target: TargetText::new("/", "", None, None),
             raw_query: Box::from(""),
-            host: Box::from(""),
-            target_scheme: None,
-            target_authority: None,
             addressed: Addressed {
                 style: AddressingStyle::Path,
                 bucket: None,
@@ -632,7 +652,7 @@ impl RequestContextView {
     /// The request path exactly as it arrived, still percent-encoded.
     #[must_use]
     pub fn raw_path(&self) -> &str {
-        &self.raw_path
+        &self.target.text[..self.target.path_end]
     }
 
     /// The query exactly as it arrived, without its `?`; empty when there is none.
@@ -644,7 +664,7 @@ impl RequestContextView {
     /// The effective host `rustfs-gateway-http` decided once at acceptance.
     #[must_use]
     pub fn host(&self) -> &str {
-        &self.host
+        &self.target.text[self.target.path_end..self.target.host_end]
     }
 
     /// The HTTP version the request arrived on; `HTTP/1.1` for a detached context.
@@ -662,7 +682,7 @@ impl RequestContextView {
     /// is [`Self::host`].
     #[must_use]
     pub fn target_scheme(&self) -> Option<&str> {
-        self.target_scheme.as_deref()
+        self.target.scheme_end.map(|end| &self.target.text[self.target.host_end..end])
     }
 
     /// The request target's authority as the transport handed it over, for the reason
@@ -670,7 +690,7 @@ impl RequestContextView {
     /// request with `:authority`, which carries no `Host` line.
     #[must_use]
     pub fn target_authority(&self) -> Option<&str> {
-        self.target_authority.as_deref()
+        self.target.authority_start.map(|start| &self.target.text[start..])
     }
 
     /// How the request named its bucket.
