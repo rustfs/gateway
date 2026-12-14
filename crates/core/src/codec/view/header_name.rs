@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Allocation-free spellings for measured fixed metadata names.
+//! Fast rejection of absent header lengths and allocation-free spellings for fixed metadata names.
 //!
 //! Responsible for: static HeaderName storage for measured binding and copy-source SSE names.
 //! NOT responsible for: accepting a request, restricting other names or interpreting values.
@@ -21,7 +21,34 @@
 use http::HeaderName;
 use http::header::InvalidHeaderName;
 
-pub(super) fn parse(name: &str) -> Result<HeaderName, InvalidHeaderName> {
+/// A missing bit rules out a field. Collisions only send a lookup to the header map.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lengths(u64);
+
+impl Lengths {
+    fn bit(name: &str) -> u64 {
+        1_u64 << (name.len() % 64)
+    }
+
+    pub(super) fn of(headers: super::HeaderView<'_>) -> Self {
+        // Derived views can supply a content length even when the wire didn't.
+        let initial = Self::bit(http::header::CONTENT_LENGTH.as_str());
+        Self(
+            headers
+                .iter_raw()
+                .fold(initial, |bits, (name, _)| bits | Self::bit(name.as_str())),
+        )
+    }
+
+    pub(super) fn lookup(self, name: &str) -> Option<HeaderName> {
+        if self.0 & Self::bit(name) == 0 {
+            return None;
+        }
+        parse(name).ok()
+    }
+}
+
+fn parse(name: &str) -> Result<HeaderName, InvalidHeaderName> {
     use http::header;
     let standard = match name {
         "authorization" => header::AUTHORIZATION,

@@ -72,6 +72,7 @@ impl MetaView<'_> {
         Self {
             method: self.method,
             headers: self.headers,
+            header_lengths: self.header_lengths,
             query: self.query,
             bucket: self.bucket.clone(),
             key: self.key.clone(),

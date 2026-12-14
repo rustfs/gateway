@@ -70,7 +70,7 @@ fn accepted(present: bool, values: &[String]) -> WireRequest<()> {
 
 fn cost(kind: usize) -> (u64, u64, u64) {
     let values: Vec<_> = (0..NAMES.len()).map(|index| format!("field-{index}")).collect();
-    let present = !matches!(kind, 2 | 4 | 6);
+    let present = !matches!(kind, 2 | 4 | 6 | 8 | 9);
     let wire = accepted(present, &values);
     let view = MetaView::of(&wire, TargetKind::Object).expect("an object view");
     let profiler = dhat::Profiler::builder().testing().build();
@@ -78,7 +78,11 @@ fn cost(kind: usize) -> (u64, u64, u64) {
     for index in 0..CALLS {
         std::hint::black_box(Box::new([0_u8; 1]));
         let field = index as usize % NAMES.len();
-        let name = std::hint::black_box(NAMES[field]);
+        let name = std::hint::black_box(if matches!(kind, 8 | 9) {
+            "x-client-extra-field"
+        } else {
+            NAMES[field]
+        });
         let expected = values[field].as_str();
         let correct = match kind {
             0 => wire.headers().get_str(&http::HeaderName::from_static(name)) == Some(expected),
@@ -90,6 +94,8 @@ fn cost(kind: usize) -> (u64, u64, u64) {
                 .is_ok_and(|parsed| wire.headers().get_str(&parsed) == Some(expected)),
             6 => wire.headers().get_str(&http::HeaderName::from_static(name)).is_none(),
             7 => wire.headers().get_str(&http::HeaderName::from_static(name)) == Some("deliberately-wrong"),
+            8 => view.header(name).is_none(),
+            9 => !view.has_header(name),
             _ => panic!("an unknown probe kind"),
         };
         matched = matched.saturating_add(u64::from(correct));
@@ -99,9 +105,9 @@ fn cost(kind: usize) -> (u64, u64, u64) {
     (stats.total_blocks, stats.total_bytes, matched)
 }
 
-/// Negative resource cases: every fixed name's read, miss and presence check owes no owned parse.
+/// Reads and presence checks for fixed names and impossible lengths need no owned parse.
 pub(super) fn fixed_names_cost_only_borrowed_lookup() {
-    let rows: Vec<_> = (0..8)
+    let rows: Vec<_> = (0..10)
         .map(|kind| {
             let (blocks, bytes, matched) = cost(kind);
             vec![blocks, bytes, matched]
@@ -120,10 +126,12 @@ pub(super) fn fixed_names_cost_only_borrowed_lookup() {
         ("absent", 2, 6),
         ("has present", 3, 0),
         ("has absent", 4, 6),
+        ("unlisted name with no matching length", 8, 6),
+        ("has unlisted name with no matching length", 9, 6),
     ] {
         println!("{label}: {:?}; static control {:?}", rows[kind], rows[control]);
-        assert!(rows[kind][0] <= rows[control][0], "{label} lookup owned its fixed name: {rows:?}");
-        assert!(rows[kind][1] <= rows[control][1], "{label} lookup copied its fixed name bytes: {rows:?}");
+        assert!(rows[kind][0] <= rows[control][0], "{label} lookup allocated a name: {rows:?}");
+        assert!(rows[kind][1] <= rows[control][1], "{label} lookup copied name bytes: {rows:?}");
     }
 }
 
@@ -141,9 +149,12 @@ pub(super) fn other_spellings_and_invalid_inputs_keep_their_meaning() {
         assert_eq!(view.header(name), None, "an invalid lookup became present");
         assert!(!view.has_header(name), "an invalid lookup became present");
     }
+    // This name and "via" are 64 bytes apart. A length hit cannot prove presence.
+    let long = format!("x-{}", "a".repeat(65));
     let request = http::Request::builder()
         .uri("/bucket/key")
         .header("host", "localhost")
+        .header(&long, "long")
         .header("x-gateway-unknown-fixed-name", "unknown")
         .body(())
         .expect("a static head");
@@ -151,6 +162,11 @@ pub(super) fn other_spellings_and_invalid_inputs_keep_their_meaning() {
     let view = MetaView::of(&wire, TargetKind::Object).expect("an object view");
     assert_eq!(view.header("x-gateway-unknown-fixed-name").as_deref(), Some("unknown"));
     assert!(view.has_header("x-gateway-unknown-fixed-name"));
+    assert_eq!(view.header(&long).as_deref(), Some("long"));
+    assert!(!view.has_header("via"));
+    let derived = view.with_framed_content_length(13);
+    assert_eq!(derived.header("Content-Length").as_deref(), Some("13"));
+    assert_eq!(derived.header(&long).as_deref(), Some("long"));
 }
 
 /// Static names retain the one-empty-line rule in both lookup methods.
