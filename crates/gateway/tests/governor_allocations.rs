@@ -19,18 +19,17 @@
 //! million distinct source addresses leave behind (c-gov-0013).
 //! NOT responsible for: whether a decision admits or refuses, which `default.rs` owns, or wall-clock
 //! speed, which a shared runner cannot measure.
-//! Upstream: `DefaultGovernor`, the lib-test binary's `dhat` allocator. Downstream: nothing.
+//! Upstream: the public governor API and the harness-free target's `dhat` allocator.
+//! Downstream: the allocation target's mandatory entry point and resource ceilings.
 //!
-//! Every probe re-executes this binary on its own. `dhat` counts every thread of the process, so a
-//! window opened while the rest of the suite runs would count the suite.
+//! The target runs these process-wide windows without a libtest monitor. The contention probe's
+//! own workers remain inside the observation; their setup and warmup stay outside it.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::process::Command;
 use std::sync::{Arc, Barrier};
 
-use super::{ClassKind, ClientAddr, DefaultGovernor, GovernorRates, GovernorRequest, Rate};
+use crate::governor::{ClassKind, ClientAddr, DefaultGovernor, GovernorRates, GovernorRequest, Rate};
 
-const PROBE_ENV: &str = "RUSTFS_GATEWAY_GOVERNOR_ALLOCATION_PROBE";
 const SENTINEL: &str = "governor allocation probe: ";
 
 /// Enough pre-authentication budget that every decision in a window reaches the address table.
@@ -99,24 +98,6 @@ impl Observation {
             self.resident_delta
                 .map_or_else(|| "unavailable".to_owned(), |delta| delta.to_string()),
         )
-    }
-
-    fn parse(line: &str) -> Self {
-        let mut observation = Self::default();
-        for field in line.split_whitespace() {
-            let Some((key, value)) = field.split_once('=') else { continue };
-            match key {
-                "blocks" => observation.blocks = value.parse().expect("blocks is a number"),
-                "bytes" => observation.bytes = value.parse().expect("bytes is a number"),
-                "live_delta" => observation.live_delta = value.parse().expect("live_delta is a number"),
-                "admitted" => observation.admitted = value.parse().expect("admitted is a number"),
-                "refused" => observation.refused = value.parse().expect("refused is a number"),
-                "tracked" => observation.tracked = value.parse().expect("tracked is a number"),
-                "resident_delta" => observation.resident_delta = value.parse().ok(),
-                _ => {}
-            }
-        }
-        observation
     }
 }
 
@@ -304,41 +285,7 @@ fn one_million_addresses() -> (Observation, Observation) {
     (construction, observation)
 }
 
-fn run_isolated(test: &str) -> Vec<(String, Observation)> {
-    let output = Command::new(std::env::current_exe().expect("test binary path"))
-        .args(["--exact", test, "--nocapture", "--test-threads", "1"])
-        .env(PROBE_ENV, "1")
-        .output()
-        .expect("isolated governor probe starts");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "isolated governor probe failed:\n{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let observations: Vec<_> = stdout
-        .lines()
-        .filter_map(|line| line.find(SENTINEL).and_then(|start| line.get(start + SENTINEL.len()..)))
-        .map(|line| {
-            let (probe, rest) = line.split_once(' ').expect("probe line has a name");
-            eprintln!("{SENTINEL}{line}");
-            (probe.to_owned(), Observation::parse(rest))
-        })
-        .collect();
-    assert!(!observations.is_empty(), "isolated governor probe emitted no observation:\n{stdout}");
-    observations
-}
-
-fn find<'a>(observations: &'a [(String, Observation)], probe: &str) -> &'a Observation {
-    &observations
-        .iter()
-        .find(|(name, _)| name == probe)
-        .unwrap_or_else(|| panic!("probe {probe} reported nothing"))
-        .1
-}
-
-fn assert_instrument_counts(observations: &[(String, Observation)]) {
-    let control = find(observations, "control");
+fn assert_instrument_counts(control: &Observation) {
     assert!(
         control.blocks >= 1 && control.bytes >= 64,
         "the allocator did not observe a kept 64-byte box ({control:?}); a zero below would mean nothing"
@@ -346,17 +293,12 @@ fn assert_instrument_counts(observations: &[(String, Observation)]) {
 }
 
 /// c-gov-0001: the synchronous decision path allocates zero heap blocks on one thread.
-#[test]
-fn c_gov_0001_the_synchronous_decision_path_allocates_nothing() {
-    if std::env::var_os(PROBE_ENV).is_some() {
-        println!("{}", control().line("control"));
-        println!("{}", single_thread().line("single"));
-        return;
-    }
-    let observations =
-        run_isolated("ext::governor::allocation_tests::c_gov_0001_the_synchronous_decision_path_allocates_nothing");
-    assert_instrument_counts(&observations);
-    let single = find(&observations, "single");
+pub(super) fn c_gov_0001_the_synchronous_decision_path_allocates_nothing() {
+    let control = control();
+    eprintln!("{}", control.line("control"));
+    assert_instrument_counts(&control);
+    let single = single_thread();
+    eprintln!("{}", single.line("single"));
     assert!(
         single.admitted > 0 && single.refused > 0,
         "the window must exercise both verdicts: {single:?}"
@@ -371,16 +313,12 @@ fn c_gov_0001_the_synchronous_decision_path_allocates_nothing() {
 }
 
 /// c-gov-0030: four contending threads still allocate zero heap blocks deciding.
-#[test]
-fn c_gov_0030_contended_decisions_allocate_nothing() {
-    if std::env::var_os(PROBE_ENV).is_some() {
-        println!("{}", control().line("control"));
-        println!("{}", contended().line("contended"));
-        return;
-    }
-    let observations = run_isolated("ext::governor::allocation_tests::c_gov_0030_contended_decisions_allocate_nothing");
-    assert_instrument_counts(&observations);
-    let contended = find(&observations, "contended");
+pub(super) fn c_gov_0030_contended_decisions_allocate_nothing() {
+    let control = control();
+    eprintln!("{}", control.line("control"));
+    assert_instrument_counts(&control);
+    let contended = contended();
+    eprintln!("{}", contended.line("contended"));
     assert_eq!(contended.admitted + contended.refused, 4 * 4_096, "every decision ran inside the window");
     assert!(
         contended.admitted > 0 && contended.refused > 0,
@@ -398,19 +336,13 @@ fn c_gov_0030_contended_decisions_allocate_nothing() {
 /// Anonymous resident memory is asserted where `/proc/self/status` reports it. Nothing in the window allocates, so
 /// the only pages it may make resident are the table's own, allocated at construction: the budget is
 /// that allocation plus 64 KiB of stack and page-rounding slack, whatever the address count.
-#[test]
-fn c_gov_0013_a_million_addresses_do_not_grow_memory() {
-    if std::env::var_os(PROBE_ENV).is_some() {
-        println!("{}", control().line("control"));
-        let (construction, million) = one_million_addresses();
-        println!("{}", construction.line("construction"));
-        println!("{}", million.line("million"));
-        return;
-    }
-    let observations = run_isolated("ext::governor::allocation_tests::c_gov_0013_a_million_addresses_do_not_grow_memory");
-    assert_instrument_counts(&observations);
-    let construction = find(&observations, "construction");
-    let million = find(&observations, "million");
+pub(super) fn c_gov_0013_a_million_addresses_do_not_grow_memory() {
+    let control = control();
+    eprintln!("{}", control.line("control"));
+    assert_instrument_counts(&control);
+    let (construction, million) = one_million_addresses();
+    eprintln!("{}", construction.line("construction"));
+    eprintln!("{}", million.line("million"));
     assert!(
         construction.bytes > 0,
         "building the governor allocates its bounded table: {construction:?}"
