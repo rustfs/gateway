@@ -106,6 +106,11 @@ impl EncodedResponse {
         let Some(value) = static_header_value(value).or_else(|| HeaderValue::from_str(value).ok()) else {
             return;
         };
+        // A normal GET or HEAD starts with Accept-Ranges. Leave room for five object
+        // headers plus Date, Server and up to three request identifiers.
+        if self.headers.capacity() == 0 && name == http::header::ACCEPT_RANGES {
+            self.headers.reserve(10);
+        }
         self.headers.insert(name, value);
     }
 
@@ -488,6 +493,38 @@ mod tests {
             assert_eq!(static_header_value(value), Some(expected), "drift on {value}");
         }
         assert_eq!(static_header_value("custom-value"), None);
+    }
+
+    #[test]
+    fn object_read_headers_fit_the_first_allocation() {
+        let mut response = EncodedResponse::of(200);
+        response.set_header("accept-ranges", "bytes");
+        let first = response.headers.capacity();
+        for (name, value) in [
+            ("content-length", "4096"),
+            ("content-type", "application/octet-stream"),
+            ("last-modified", "Wed, 01 Jan 2025 00:00:00 GMT"),
+            ("etag", "\"example\""),
+            ("server", "RustFS"),
+            ("date", "Wed, 01 Jan 2025 00:00:00 GMT"),
+            ("x-amz-request-id", "id"),
+            ("x-amz-id-2", "extended"),
+            ("x-request-id", "id"),
+        ] {
+            response.set_header(name, value);
+        }
+        assert_eq!(response.headers.len(), 10);
+        assert_eq!(response.headers.capacity(), first);
+    }
+
+    #[test]
+    fn empty_and_small_responses_keep_the_default_capacity() {
+        let mut response = EncodedResponse::of(200);
+        let mut ordinary = http::HeaderMap::new();
+        assert_eq!(response.headers.capacity(), ordinary.capacity());
+        response.set_header("content-type", "application/xml");
+        ordinary.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/xml"));
+        assert_eq!(response.headers.capacity(), ordinary.capacity());
     }
 
     #[test]
