@@ -92,7 +92,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `answer_denials_with_legacy_rustfs_sentence` | every authorization denial is `Access Denied` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) | use the core's per-stage sentence |
 | `answer_head_refusals_without_content_length` | a refused `HEAD` carries no `Content-Length` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1120`) | use the core's framed refusal |
 | `answer_header_signatures_as_legacy_rustfs` | header-signature refusals before the credential lookup, naming the field | "signature verification as legacy" (GW-SIG, item 4) | strict SigV4 semantics |
-| `answer_heads_as_legacy_rustfs` | `HeadBucket` without a region, a policy write `204`, every restore `200`, a policy read untyped | "response heads and statuses as legacy" | the model's heads, which the core writes by default |
+| `answer_heads_as_rustfs` | `HeadBucket` without a region, a policy write `204`, every restore `200`, a policy read as JSON | "response heads and statuses as legacy" | the model's heads, which the core writes by default |
 | `answer_not_modified_with_legacy_rustfs_headers` | a `304` retaining stored validators, caching fields and evaluated version id on `GET` and `HEAD` | "RustFS errors answered as legacy" | the model's `304` headers |
 | `answer_presigned_urls_as_legacy_rustfs` | presigned refusals before the credential lookup, naming the parameter | "signature verification as legacy" (GW-SIG, item 5) | strict SigV4 semantics |
 | `authorize_header_permissions_as_legacy_rustfs` | a tagging or ACL header asks the base permission only | `rustfs/gateway#1634` (security; origin: `GHSA-3ppv`-adjacent) | ask `s3:PutObjectTagging` / `s3:PutObjectAcl` as AWS does (high-priority security retirement) |
@@ -177,6 +177,10 @@ A line that reads otherwise is an assembly that is not running the profile whole
 `rustfs_profile()` now reads `PutBucketCors` with the S3 model. Unknown XML members are skipped and unreadable max ages return `InvalidArgument`. Handlers must call `rustfs_gateway::validate_cors` before persisting the decoded rules. CORS preflight and other request documents are unchanged.
 
 To replay the old shape checks on all documents, call `read_request_documents_as_rustfs()` after the preset. The startup report shows the selected reader.
+
+## Bucket policy response headers
+
+Successful `GetBucketPolicy` responses keep `Content-Type: application/json` and the original document bytes. Policy writes still return an empty `204` and errors still use XML. To omit the JSON header for older clients, call `answer_heads_as_legacy_rustfs()` after `rustfs_profile()`. The startup report names the last selection.
 
 ## Configuration response XML
 

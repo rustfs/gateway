@@ -26,7 +26,7 @@ use super::super::samples::configs::{
     BUCKET_ACL, CORS, ENCRYPTION, LIFECYCLE, LIFECYCLE_MINIO, LOGGING, NOTIFICATION, REPLICATION, REPLICATION_MINIO, WEBSITE,
     WEBSITE_REDIRECT, config,
 };
-use super::{AnswerRow, BARE, XML, answer, legacy_document, named, s3_xml, same};
+use super::{AnswerRow, BARE, Written, XML, answer, legacy_document, named, s3_xml, same};
 
 const POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\
     \"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::bucket/*\"}]}";
@@ -157,7 +157,11 @@ fn reads() -> Vec<AnswerRow> {
             || legacy::GetBucketPolicyOutput {
                 policy: Some(POLICY.to_owned()),
             },
-            same(BARE),
+            Written::As {
+                known: BARE,
+                answer: &["sa-0007"],
+                orders: &[],
+            },
         ),
         answer(
             "get-bucket-policy-status-every-member",

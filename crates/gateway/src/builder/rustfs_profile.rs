@@ -55,7 +55,7 @@
 //! | `answer_denials_with_legacy_rustfs_sentence` | every denial is `Access Denied` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) |
 //! | `answer_head_refusals_without_content_length` | a refused `HEAD` carries no `Content-Length` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1120`) |
 //! | `answer_header_signatures_as_legacy_rustfs` | header-signature refusals before the credential lookup, naming the field | "signature verification as legacy" (GW-SIG, item 4) |
-//! | `answer_heads_as_legacy_rustfs` | `HeadBucket` without a region, policy write `204`, restore `200`, policy read untyped | "response heads and statuses as legacy" |
+//! | `answer_heads_as_rustfs` | `HeadBucket` without a region, policy write `204`, restore `200`, policy read as JSON | "response heads and statuses as legacy" |
 //! | `answer_not_modified_with_legacy_rustfs_headers` | a `304` retaining stored validators, caching fields and evaluated version id on `GET` and `HEAD` | "RustFS errors answered as legacy" |
 //! | `answer_presigned_urls_as_legacy_rustfs` | presigned refusals before the credential lookup, naming the parameter | "signature verification as legacy" (GW-SIG, item 5) |
 //! | `authorize_header_permissions_as_legacy_rustfs` | tagging and ACL headers ask the base permission only | `rustfs/gateway#1634` (security; origin: `GHSA-3ppv`-adjacent) |
@@ -352,9 +352,8 @@ impl ServiceBuilder {
             // RustFS parses and enforces a form's policy whether or not a signature covers it
             // (rustfs/backlog#2734).
             .enforce_unsigned_post_policies_as_legacy_rustfs()
-            // RustFS answers a policy write `204`, every restore `200`, a policy read untyped, and a
-            // HeadBucket without a region its handler left unnamed (rustfs/gateway#1148).
-            .answer_heads_as_legacy_rustfs()
+            // Keep the policy's JSON media type alongside the RustFS write and restore statuses.
+            .answer_heads_as_rustfs()
             // RustFS reads an optional header whose one line is empty as absent (rustfs/gateway#1087).
             .read_empty_headers_as_absent()
             // Keep the host's ID under both names and include S3's extended request ID.
@@ -497,7 +496,7 @@ mod tests {
             "answer_header_signatures_as_legacy_rustfs",
             ServiceBuilder::answer_header_signatures_as_legacy_rustfs,
         ),
-        ("answer_heads_as_legacy_rustfs", ServiceBuilder::answer_heads_as_legacy_rustfs),
+        ("answer_heads_as_rustfs", ServiceBuilder::answer_heads_as_rustfs),
         (
             "answer_not_modified_with_legacy_rustfs_headers",
             ServiceBuilder::answer_not_modified_with_legacy_rustfs_headers,
