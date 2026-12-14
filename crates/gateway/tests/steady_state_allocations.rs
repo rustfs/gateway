@@ -66,15 +66,16 @@ const BODY: &[u8] = b"a small object body, sixty-four bytes long, for both direc
 /// 39/46) while reclaiming five blocks of ceiling headroom.
 /// Sharing the response IDs and consuming the header map save four more blocks on both paths.
 /// Pinning the upload progress wait in place saves a further block on the warm PUT.
+/// Storing the path and host together saves one block on each origin-form request.
 /// The plan's 3 / 4 figures are no longer a binding acceptance criterion (decided on #1012): this
 /// ceiling is a ratchet that only moves down, and every further reduction carries its own issue.
 #[cfg(target_os = "linux")]
-const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((35, 41));
+const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((34, 40));
 /// macOS's standard library and runtime allocate a few more blocks per request, and not the same
 /// number every window. Borrowing the CORS slot saves one mutex allocation per request.
 /// Keep one block for runtime drift. Two extra allocations reliably trip the macOS ceiling.
 #[cfg(target_os = "macos")]
-const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((37, 54));
+const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((36, 53));
 /// No platform other than the two above has been measured, so there is no ceiling to hold it to.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const BLOCKS_PER_REQUEST: Option<(u64, u64)> = None;
