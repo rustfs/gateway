@@ -16,10 +16,10 @@
 //! (rustfs/gateway#1059).
 //!
 //! Responsible for: [`RustFsListing`] — which members one listing percent-encodes and whether it
-//! echoes `encoding-type` — the per-member decision [`UrlEncoding::member`], the `/`-preserving
-//! escape, and the echo [`rustfs_listing_echo`].
+//! echoes `encoding-type` — the per-member decision [`UrlEncoding::member`], and the echo
+//! [`rustfs_listing_echo`].
 //! NOT responsible for: which operations use which table (the assembly's RustFS profile), the
-//! AWS-model default (`super::value`), or the member list the IR declares encodable.
+//! encoding pass (`super::url_encoding`), or the member list the IR declares encodable.
 //! Upstream: the view (`super::view::MetaView::with_rustfs_listing_encoding`). Downstream: the
 //! generated listing encoders, through `super::value`.
 //!
@@ -129,36 +129,6 @@ pub(crate) fn any_requires_url_encoding<T, V: UrlEncodingValue>(
     field: impl Fn(&T) -> &V,
 ) -> bool {
     values.iter().any(|value| requires_url_encoding(request, field(value)))
-}
-
-/// Legacy RustFS keeps slashes and RFC 3986 unreserved bytes literal in listings.
-/// Borrow unchanged paths. Each escaped byte needs two extra bytes, even within UTF-8.
-pub(crate) fn slash_preserving(value: &str) -> Cow<'_, str> {
-    const ESCAPE: [bool; 256] = {
-        let mut table = [true; 256];
-        let (mut ascii, _) = table.split_at_mut(128);
-        let mut byte = 0u8;
-        while let Some((slot, rest)) = ascii.split_first_mut() {
-            *slot = !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/'));
-            ascii = rest;
-            byte += 1;
-        }
-        table
-    };
-    let escape = |byte: u8| ESCAPE.get(usize::from(byte)).copied().unwrap_or(true);
-    let count = value.bytes().filter(|&byte| escape(byte)).count();
-    if count == 0 {
-        return Cow::Borrowed(value);
-    }
-    let mut out = String::with_capacity(value.len() + 2 * count);
-    for byte in value.bytes() {
-        if escape(byte) {
-            out.push_str(percent_encoding::percent_encode_byte(byte));
-        } else {
-            out.push(char::from(byte));
-        }
-    }
-    Cow::Owned(out)
 }
 
 /// Sets the `EncodingType` echo the way legacy RustFS writes it, when `encoding` is the RustFS
