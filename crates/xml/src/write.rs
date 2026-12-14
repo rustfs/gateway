@@ -214,20 +214,11 @@ impl XmlWriter {
     /// as element text; otherwise it is [`Self::element`], quotes escaped as in every other text
     /// node.
     pub fn entity_tag_element(&mut self, name: &str, text: &str) {
-        if !self.legacy {
-            self.element(name, text);
-            return;
-        }
         self.child_starts(name);
         self.out.push('<');
         self.out.push_str(name);
         self.out.push('>');
-        for (index, part) in text.split('"').enumerate() {
-            if index > 0 {
-                self.out.push('"');
-            }
-            escape_text(part, &mut self.out);
-        }
+        escape_entity_tag(text, self.legacy, &mut self.out);
         self.out.push_str("</");
         self.out.push_str(name);
         self.out.push('>');
@@ -461,6 +452,25 @@ pub fn escape_text(text: &str, out: &mut String) {
     }
 }
 
+// A quoted digest starts with a character that forces the generic text writer
+// onto its slow path. Escape the quotes separately so the digest stays a slice.
+fn escape_entity_tag(text: &str, legacy: bool, out: &mut String) {
+    if legacy {
+        for (index, part) in text.split('"').enumerate() {
+            if index > 0 {
+                out.push('"');
+            }
+            escape_text(part, out);
+        }
+    } else if let Some(tag) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        out.push_str("&quot;");
+        escape_text(tag, out);
+        out.push_str("&quot;");
+    } else {
+        escape_text(text, out);
+    }
+}
+
 fn escape_text_chars(text: &str, out: &mut String) {
     for character in text.chars() {
         match character {
@@ -522,5 +532,25 @@ fn plain_text_fast_path_never_skips_an_escape_or_replacement() {
         let mut expected = String::from("<Key>");
         escape_text_chars(&text, &mut expected);
         assert_eq!(actual, expected, "character {ch:?}");
+    }
+}
+
+#[test]
+fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
+    let check = |tag: &str| {
+        let mut escaped = String::new();
+        escape_text_chars(tag, &mut escaped);
+        let mut actual = String::new();
+        escape_entity_tag(tag, false, &mut actual);
+        assert_eq!(actual, escaped, "default tag {tag:?}");
+        actual.clear();
+        escape_entity_tag(tag, true, &mut actual);
+        assert_eq!(actual, escaped.replace("&quot;", "\""), "legacy tag {tag:?}");
+    };
+    for tag in ["", "bare", "\"", "\"\"", "\"left", "right\"", "W/\"weak\""] {
+        check(tag);
+    }
+    for ch in (0..=127).map(char::from).chain(['é', '中', '🦀', '\u{fffe}', '\u{ffff}']) {
+        check(&format!("\"a{ch}b\""));
     }
 }
