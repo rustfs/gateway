@@ -23,6 +23,7 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod acl_overlap;
 mod calendar;
 mod census;
 mod controls;

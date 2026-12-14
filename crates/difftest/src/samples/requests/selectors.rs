@@ -24,6 +24,11 @@ use crate::RawRequest;
 pub(super) fn rows() -> Vec<RequestRow> {
     vec![
         row(
+            "list-parts-acl-overlap",
+            RawRequest::get("/bkt/k?acl&uploadId=u"),
+            &["kd-decode-0128", "kd-decode-0129"],
+        ),
+        row(
             "upload-part-encryption-overlap",
             RawRequest::put(
                 "/bkt/k?partNumber=1&encryption&uploadId=u",
