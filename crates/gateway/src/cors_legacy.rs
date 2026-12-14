@@ -84,6 +84,86 @@ use rustfs_gateway_core::cors::{
 };
 use rustfs_gateway_types::dto::{CorsConfiguration, CorsRule};
 
+/// Preflight reads the original map. Ordinary requests retain only the fields needed after dispatch.
+pub(crate) trait LegacyHeaders {
+    /// The first Origin and whether another was present.
+    fn origin(&self) -> (Option<&HeaderValue>, bool);
+    fn requested_method(&self) -> Option<&HeaderValue>;
+    /// The first requested header list and whether another was present.
+    fn requested_headers(&self) -> (Option<&HeaderValue>, bool);
+    fn credentialed(&self) -> bool;
+}
+
+impl LegacyHeaders for HeaderMap {
+    fn origin(&self) -> (Option<&HeaderValue>, bool) {
+        let mut values = self.get_all(ORIGIN).iter();
+        (values.next(), values.next().is_some())
+    }
+
+    fn requested_method(&self) -> Option<&HeaderValue> {
+        self.get(ACCESS_CONTROL_REQUEST_METHOD)
+    }
+
+    fn requested_headers(&self) -> (Option<&HeaderValue>, bool) {
+        let mut values = self.get_all(ACCESS_CONTROL_REQUEST_HEADERS).iter();
+        (values.next(), values.next().is_some())
+    }
+
+    fn credentialed(&self) -> bool {
+        [
+            "authorization",
+            "cookie",
+            "x-amz-s3session-token",
+            "x-amz-security-token",
+            "x-amz-content-sha256",
+        ]
+        .iter()
+        .any(|name| self.contains_key(*name))
+    }
+}
+
+pub(crate) struct CapturedHeaders {
+    origin: Option<HeaderValue>,
+    repeated_origin: bool,
+    requested_method: Option<HeaderValue>,
+    requested_headers: Option<HeaderValue>,
+    repeated_headers: bool,
+    credentialed: bool,
+}
+
+impl CapturedHeaders {
+    pub(crate) fn capture(headers: &HeaderMap) -> Self {
+        let (origin, repeated_origin) = headers.origin();
+        let (requested_headers, repeated_headers) = headers.requested_headers();
+        Self {
+            origin: origin.cloned(),
+            repeated_origin,
+            requested_method: headers.requested_method().cloned(),
+            requested_headers: requested_headers.cloned(),
+            repeated_headers,
+            credentialed: headers.credentialed(),
+        }
+    }
+}
+
+impl LegacyHeaders for CapturedHeaders {
+    fn origin(&self) -> (Option<&HeaderValue>, bool) {
+        (self.origin.as_ref(), self.repeated_origin)
+    }
+
+    fn requested_method(&self) -> Option<&HeaderValue> {
+        self.requested_method.as_ref()
+    }
+
+    fn requested_headers(&self) -> (Option<&HeaderValue>, bool) {
+        (self.requested_headers.as_ref(), self.repeated_headers)
+    }
+
+    fn credentialed(&self) -> bool {
+        self.credentialed
+    }
+}
+
 /// The console prefix RustFS serves by default (`RUSTFS_CONSOLE_PREFIX`).
 pub const DEFAULT_RUSTFS_CONSOLE_PREFIX: &str = "/rustfs/console";
 
@@ -206,8 +286,8 @@ impl LegacyRustfsCors {
     }
 
     /// The deployment-wide fallback headers for a request carrying `headers`.
-    pub(crate) fn fallback_headers(&self, policy: &CorsPolicy, headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
-        let Some(origin) = headers.get(ORIGIN) else {
+    pub(crate) fn fallback_headers(&self, policy: &CorsPolicy, headers: &impl LegacyHeaders) -> Vec<(HeaderName, HeaderValue)> {
+        let (Some(origin), repeated_origin) = headers.origin() else {
             return Vec::new();
         };
         let Ok(origin_text) = origin.to_str() else { return Vec::new() };
@@ -219,33 +299,33 @@ impl LegacyRustfsCors {
                 None => return Vec::new(),
             },
         };
-        let allow_origin = if matches!(allowance, AllowOrigin::Wildcard) {
+        let wildcard = matches!(allowance, AllowOrigin::Wildcard);
+        let allow_origin = if wildcard {
             HeaderValue::from_static("*")
         } else {
             origin.clone()
         };
-        let mut pairs = vec![
+        // Listed origins also need Vary and may include an allowance for credentials.
+        let mut pairs = Vec::with_capacity(if wildcard { 4 } else { 6 });
+        pairs.extend([
             (ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin),
             (ACCESS_CONTROL_ALLOW_METHODS, FALLBACK_METHODS),
             (ACCESS_CONTROL_ALLOW_HEADERS, FALLBACK_HEADERS),
             (ACCESS_CONTROL_EXPOSE_HEADERS, FALLBACK_EXPOSED),
-        ];
-        if !matches!(allowance, AllowOrigin::Wildcard) {
+        ]);
+        if !wildcard {
             pairs.push((VARY, HeaderValue::from_static("Origin")));
         }
-        if let Some(credential) = credential_allowance(policy, headers, allowance, origin_text) {
-            let vary = if headers.contains_key(ACCESS_CONTROL_REQUEST_METHOD) {
+        if let Some(credential) = credential_allowance(policy, repeated_origin, allowance, origin_text) {
+            let vary = if headers.requested_method().is_some() {
                 // A credentialed browser treats Allow-Headers: * as a literal name. Enumerate
                 // the validated names instead; Authorization always needs an explicit entry.
                 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Access-Control-Allow-Headers
-                if headers.get_all(ACCESS_CONTROL_REQUEST_HEADERS).iter().count() > 1 {
+                let (requested, repeated) = headers.requested_headers();
+                if repeated {
                     return pairs;
                 }
-                let raw = match headers
-                    .get(ACCESS_CONTROL_REQUEST_HEADERS)
-                    .map(HeaderValue::to_str)
-                    .transpose()
-                {
+                let raw = match requested.map(HeaderValue::to_str).transpose() {
                     Ok(value) => value.unwrap_or(""),
                     Err(_) => return pairs,
                 };
@@ -296,20 +376,22 @@ pub(crate) fn bucket_headers(
     policy: &CorsPolicy,
     configuration: &CorsConfiguration,
     method: &Method,
-    headers: &HeaderMap,
+    headers: &impl LegacyHeaders,
 ) -> Option<Vec<(HeaderName, HeaderValue)>> {
-    let origin = headers.get(ORIGIN)?.to_str().ok()?;
+    let (origin, repeated_origin) = headers.origin();
+    let origin = origin?.to_str().ok()?;
     if configuration.cors_rules.is_empty() || !RULE_METHODS.contains(&method.as_str()) {
         return Some(Vec::new());
     }
     let preflight = *method == Method::OPTIONS;
     let requested_method = headers
-        .get(ACCESS_CONTROL_REQUEST_METHOD)
+        .requested_method()
         .and_then(|value| value.to_str().ok())
         .unwrap_or(method.as_str());
     let requested_headers: Option<Vec<String>> = if preflight {
         headers
-            .get(ACCESS_CONTROL_REQUEST_HEADERS)
+            .requested_headers()
+            .0
             .and_then(|value| value.to_str().ok())
             .map(|list| list.split(',').map(|name| name.trim().to_lowercase()).collect())
     } else {
@@ -322,18 +404,9 @@ pub(crate) fn bucket_headers(
     else {
         return Some(Vec::new());
     };
-    let credentialed = [
-        "authorization",
-        "cookie",
-        "x-amz-s3session-token",
-        "x-amz-security-token",
-        "x-amz-content-sha256",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name));
     let mut pairs: Vec<(HeaderName, HeaderValue)> = Vec::new();
     let wildcard = rule.allowed_origins.iter().any(|allowed| allowed == "*");
-    let echoed = !wildcard || credentialed;
+    let echoed = !wildcard || headers.credentialed();
     if echoed {
         if let Ok(value) = HeaderValue::from_str(origin) {
             pairs.push((ACCESS_CONTROL_ALLOW_ORIGIN, value));
@@ -344,7 +417,7 @@ pub(crate) fn bucket_headers(
     }
     let echoed = pairs.iter().any(|(name, _)| *name == VARY);
     if let Some(allowance) = matching_origin(rule, origin)
-        && let Some(credential) = credential_allowance(policy, headers, allowance, origin)
+        && let Some(credential) = credential_allowance(policy, repeated_origin, allowance, origin)
     {
         pairs.push(credential);
     }
@@ -400,11 +473,11 @@ fn matching_origin<'a>(rule: &'a CorsRule, origin: &'a str) -> Option<AllowOrigi
 /// Ambiguous or malformed request origins cannot gain a credential allowance through compatibility parsing.
 fn credential_allowance(
     policy: &CorsPolicy,
-    headers: &HeaderMap,
+    repeated_origin: bool,
     allowance: AllowOrigin<'_>,
     origin: &str,
 ) -> Option<(HeaderName, HeaderValue)> {
-    if headers.get_all(ORIGIN).iter().count() != 1 || !is_plausible_origin(origin) {
+    if repeated_origin || !is_plausible_origin(origin) {
         return None;
     }
     credentials_for_origin(policy, allowance, origin)

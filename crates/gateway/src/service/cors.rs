@@ -26,9 +26,9 @@
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use rustfs_gateway_core::TargetKind;
 use rustfs_gateway_core::cors::{
-    ACCESS_CONTROL_ALLOW_ORIGIN, CorsHeaders, ORIGIN, PreflightClass, PreflightOutcome, PreflightRefusalCause, PreflightRequest,
-    VARY, VARY_ORIGIN, answer_actual, answer_preflight, classify, headers_apply_to_post_auth_errors,
-    invalid_target_is_uniform_refusal, preflight_bypasses_pipeline, preflight_uses_resolved_target,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CorsHeaders, PreflightClass, PreflightOutcome, PreflightRefusalCause, PreflightRequest, VARY,
+    VARY_ORIGIN, answer_actual, answer_preflight, classify, headers_apply_to_post_auth_errors, invalid_target_is_uniform_refusal,
+    preflight_bypasses_pipeline, preflight_uses_resolved_target,
 };
 use rustfs_gateway_http::HeaderView;
 use rustfs_gateway_sig::RequestNow;
@@ -36,7 +36,7 @@ use rustfs_gateway_stream::Body;
 use rustfs_gateway_types::BucketName;
 
 use crate::clock::MonotonicNow;
-use crate::cors_legacy::{ActualPlan, PreflightPlan, bucket_headers};
+use crate::cors_legacy::{ActualPlan, CapturedHeaders, LegacyHeaders, PreflightPlan, bucket_headers};
 use crate::ext::{CORS_PREFLIGHT, ClassKind, ClientAddr, GovernorRequest, ResolvedHost};
 use crate::logging::Refused;
 use crate::render::from_pre_auth;
@@ -242,14 +242,18 @@ impl S3Service {
         // read is a cost the gateway's own runtime only pays once a request is authorized. Kept so
         // browsers can read the refusals they read today; the intended future behaviour is the
         // gateway's decoration after authorization.
-        self.inner.legacy_cors.as_ref()?;
-        if *request.method() == Method::OPTIONS || !request.headers().contains_key(ORIGIN) {
+        let legacy = self.inner.legacy_cors.as_ref()?;
+        if *request.method() == Method::OPTIONS {
             return None;
         }
+        let bucket = match legacy.actual_plan(request.uri().path(), request.headers())? {
+            ActualPlan::Bucket(name) => BucketName::materialize(name, &self.inner.names).ok(),
+            ActualPlan::Fallback => None,
+        };
         Some(LegacyCorsRequest {
-            path: request.uri().path().to_owned(),
+            bucket,
             method: request.method().clone(),
-            headers: request.headers().clone(),
+            headers: CapturedHeaders::capture(request.headers()),
         })
     }
 
@@ -266,13 +270,9 @@ impl S3Service {
         let Some(legacy) = self.inner.legacy_cors.as_ref() else {
             return;
         };
-        let Some(plan) = legacy.actual_plan(&request.path, &request.headers) else {
-            return;
-        };
-        let from_bucket = match plan {
-            ActualPlan::Bucket(name) => self.legacy_bucket_headers(name, &request.method, &request.headers, now).await,
-            ActualPlan::Fallback => None,
-        };
+        let from_bucket = self
+            .legacy_bucket_headers(request.bucket.as_ref(), &request.method, &request.headers, now)
+            .await;
         let headers = response.headers_mut();
         match from_bucket {
             Some(pairs) => {
@@ -329,7 +329,10 @@ impl S3Service {
         let answer = match plan {
             PreflightPlan::BadRequest => None,
             PreflightPlan::Fallback => Some(legacy.fallback_headers(&self.inner.cors_policy, headers)),
-            PreflightPlan::Bucket(name) => match self.legacy_bucket_headers(name, &Method::OPTIONS, headers, now).await {
+            PreflightPlan::Bucket(_) => match self
+                .legacy_bucket_headers(bucket.as_ref(), &Method::OPTIONS, headers, now)
+                .await
+            {
                 Some(pairs) if pairs.iter().any(|(name, _)| *name == ACCESS_CONTROL_ALLOW_ORIGIN) => Some(pairs),
                 Some(_) => {
                     hold_failure_floor(self.inner.floor.failure_floor(), self.inner.authz_clock.as_ref(), started).await;
@@ -352,13 +355,12 @@ impl S3Service {
     /// unreadable `Origin`, all of which legacy RustFS answers with its fallback headers.
     async fn legacy_bucket_headers(
         &self,
-        name: &str,
+        bucket: Option<&BucketName>,
         method: &Method,
-        headers: &HeaderMap,
+        headers: &impl LegacyHeaders,
         now: RequestNow,
     ) -> Option<Vec<(HeaderName, HeaderValue)>> {
-        let bucket = BucketName::materialize(name, &self.inner.names).ok()?;
-        let document = self.inner.cors.get(&bucket, now).await?;
+        let document = self.inner.cors.get(bucket?, now).await?;
         bucket_headers(&self.inner.cors_policy, &document, method, headers)
     }
 }
@@ -417,9 +419,9 @@ pub(super) struct CorsDecoration {
 
 /// What [`S3Service::decorate_legacy_cors`] needs of a request the pipeline has consumed.
 pub(super) struct LegacyCorsRequest {
-    path: String,
+    bucket: Option<BucketName>,
     method: Method,
-    headers: HeaderMap,
+    headers: CapturedHeaders,
 }
 
 /// Appends every comma-separated `Vary` token in `addition` that is not already present on
