@@ -33,6 +33,7 @@ mod endpoint_replay_xml;
 mod fuzz;
 mod matrix;
 mod register;
+mod retention_overlap;
 mod runner;
 mod rustfs_profile;
 mod rustfs_selection;
