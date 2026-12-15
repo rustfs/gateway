@@ -514,8 +514,8 @@ mod tests {
             .expect("a non-zero throughput floor");
         let (monitor, _terminal, progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
         let feeder = tokio::spawn(async move {
-            for delivered in 1..=6 {
-                progress.send_replace(delivered);
+            for _ in 1..=6 {
+                progress.record_test_frame(b"x");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
@@ -542,7 +542,7 @@ mod tests {
             .try_with_throughput_floor(1, Duration::from_millis(100))
             .expect("a non-zero throughput floor");
         let (mut monitor, _terminal, progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
-        progress.send_replace(1);
+        progress.record_test_frame(b"x");
 
         let event = monitor.next_event().await;
 

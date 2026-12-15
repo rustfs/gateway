@@ -45,6 +45,7 @@
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -167,11 +168,25 @@ struct WireProgressState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RequestBodyUnfinished(());
 
+/// One monitor waits for the latest completed frame. It must never take
+/// the reader's digest lock to decide whether a deadline has expired.
+#[derive(Default)]
+pub(crate) struct ProgressSignal {
+    delivered: AtomicU64,
+    pub(crate) changed: tokio::sync::Notify,
+}
+
+impl ProgressSignal {
+    pub(crate) fn delivered(&self) -> u64 {
+        self.delivered.load(Ordering::Acquire)
+    }
+}
+
 /// Shared accounting retained by the request owner while a framed pipeline owns the reader.
 #[derive(Clone)]
 pub(crate) struct WireProgress {
     state: Arc<Mutex<WireProgressState>>,
-    observer: Option<tokio::sync::watch::Sender<u64>>,
+    observer: Option<Arc<ProgressSignal>>,
 }
 
 impl WireProgress {
@@ -210,9 +225,9 @@ impl WireProgress {
         Self::new(digest, body.is_none_or(http_body::Body::is_end_stream))
     }
 
-    /// Publishes cumulative wire-byte progress to the request owner.
+    /// Wake the single request owner after updating the shared byte count.
     #[must_use]
-    pub(crate) fn with_observer(mut self, observer: tokio::sync::watch::Sender<u64>) -> Self {
+    pub(crate) fn with_observer(mut self, observer: Arc<ProgressSignal>) -> Self {
         self.observer = Some(observer);
         self
     }
@@ -260,6 +275,11 @@ impl WireProgress {
         self.state().reached_eof = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_test_frame(&self, bytes: &'static [u8]) {
+        self.record(&Bytes::from_static(bytes));
+    }
+
     fn record(&self, bytes: &Bytes) -> u64 {
         let mut state = self.state();
         state.seen = state.seen.saturating_add(bytes.len() as u64);
@@ -267,9 +287,10 @@ impl WireProgress {
             hasher.update(bytes);
         }
         let seen = state.seen;
-        drop(state);
         if let Some(observer) = &self.observer {
-            observer.send_replace(seen);
+            observer.delivered.store(seen, Ordering::Release);
+            drop(state);
+            observer.changed.notify_one();
         }
         seen
     }
@@ -595,6 +616,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_verdict_does_not_wait_for_the_frame_digest_lock() -> Result<(), &'static str> {
+        use crate::request_body::{BodyEvent, BodyMonitor, BodyTerminal};
+        use std::sync::mpsc;
+        use std::task::Waker;
+
+        let (mut monitor, terminal, progress) = BodyMonitor::pending_for_test(BodyTimeouts::S3);
+        terminal.send(BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+        let (tx, rx) = mpsc::channel();
+        // The reader may still be hashing on a different task. A poll must
+        // be able to observe the terminal channel independently.
+        let hashing = progress.state();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut cx = Context::from_waker(Waker::noop());
+                let mut event = core::pin::pin!(monitor.next_event());
+                let _ = tx.send(matches!(event.as_mut().poll(&mut cx), Poll::Ready(BodyEvent::Quota(_))));
+            });
+            let ready = rx.recv_timeout(Duration::from_secs(5));
+            drop(hashing);
+            assert_eq!(ready, Ok(true), "the monitor blocked on the reader");
+        });
+        Ok(())
+    }
 
     /// A body whose next frame never arrives.
     struct Stalled;
