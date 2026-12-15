@@ -105,6 +105,11 @@ pub fn reject_qualified_root_namespace(request: &MetaView<'_>, body: &[u8]) -> R
     }
 }
 
+/// Count matching entries in a bounded prefix. The decoder still visits every element.
+pub(crate) fn entry_capacity(children: &[XmlNode], name: &str) -> usize {
+    children.iter().take(1024).filter(|child| child.name == name).count()
+}
+
 /// DeleteObjects has a single entity-tag slot, the entry's ETag. Codegen verifies that slot
 /// before selecting this reader.
 pub(crate) fn delete_objects_document(

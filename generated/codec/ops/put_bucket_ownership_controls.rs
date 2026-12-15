@@ -81,6 +81,8 @@ impl OperationCodec for dto::PutBucketOwnershipControls {
 /// body and a bare one decode identically.
 fn read_ownership_controls(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::OwnershipControls, CodecError> {
     let mut shape = dto::OwnershipControls { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Rule");
+    shape.rules.reserve_exact(entry_capacity);
     for item in node.children_named("Rule") {
         shape.rules.push(read_ownership_controls_rule(item)?);
     }

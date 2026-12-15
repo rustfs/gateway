@@ -596,7 +596,7 @@ fn xml_member(
             let _ = writeln!(out, "{}let raw = item.text.as_str();", " ".repeat(inner));
             out.push_str(&push_stmt(inner, presence.entries(), &conversion));
             let _ = writeln!(out, "{pad}}}");
-            out.push_str(&presence.assign(indent, node, super::list_elements(*flattened, member_name.as_deref(), &wire)?)?);
+            out.push_str(&presence.assign(indent, node, &super::list_elements(*flattened, member_name.as_deref(), &wire)?)?);
         }
         Type::List {
             member: entry,
@@ -612,11 +612,13 @@ fn xml_member(
             };
             let reader = format!("read_{}", naming::module_name(entry_name));
             let links = list_source(*flattened, member_name.as_deref(), &wire)?;
+            let names = super::list_elements(*flattened, member_name.as_deref(), &wire)?;
+            out.push_str(&presence.reserve_flattened(&pad, node, &names));
             out.push_str(&for_header(indent, node, &links));
             let read = super::name_policy::shape_reader_call(ir, rules, entry_name, &reader, "item", args)?;
             out.push_str(&push_stmt(inner, presence.entries(), &read));
             let _ = writeln!(out, "{pad}}}");
-            out.push_str(&presence.assign(indent, node, super::list_elements(*flattened, member_name.as_deref(), &wire)?)?);
+            out.push_str(&presence.assign(indent, node, &names)?);
             // Only the model's own `required` reaches here, and only `MalformedXML` can come
             // out of it. See the module documentation: an overlay that makes a list required in
             // order to reach an error code is taking the operation's answer, not stating a
@@ -628,7 +630,6 @@ fn xml_member(
             // member; reading the entry count there refuses a document this shape's own encoder
             // writes.
             if field.required {
-                let names = super::list_elements(*flattened, member_name.as_deref(), &wire)?;
                 let (absent, reason) = match &names.wrapper {
                     None => (format!("{target}.is_empty()"), MISSING_LIST_ENTRIES),
                     Some(wrapper) => (format!("{node}.child(\"{wrapper}\").is_none()"), MISSING_MEMBER),

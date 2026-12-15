@@ -82,18 +82,31 @@ impl<'a> Presence<'a> {
         self.local.as_deref().unwrap_or(self.target)
     }
 
+    /// A flattened list repeats the entry directly under the parent.
+    pub(super) fn reserve_flattened(&self, pad: &str, node: &str, names: &ListElements) -> String {
+        if names.wrapper.is_some() {
+            return String::new();
+        }
+        let entries = self.entries();
+        let name = &names.entry;
+        format!(
+            "{pad}let entry_capacity = crate::codec::document::entry_capacity(&{node}.children, \"{name}\");\n{pad}{entries}.reserve_exact(entry_capacity);\n"
+        )
+    }
+
     /// The assignment making the list of its own the member when `names`' wrapper is in `node`,
     /// at `indent`; nothing for any other list.
     ///
     /// # Errors
     ///
     /// A list whose presence is carried has no wrapper.
-    pub(super) fn assign(&self, indent: usize, node: &str, names: ListElements) -> Result<String, String> {
+    pub(super) fn assign(&self, indent: usize, node: &str, names: &ListElements) -> Result<String, String> {
         let Some(local) = &self.local else {
             return Ok(String::new());
         };
         let wrapper = names
             .wrapper
+            .as_deref()
             .ok_or_else(|| format!("codec: `{}` carries its presence and has no wrapper", self.target))?;
         Ok(assign(indent, self.target, &format!("{node}.child(\"{wrapper}\").map(|_| {local})")))
     }

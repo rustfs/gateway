@@ -83,6 +83,8 @@ impl OperationCodec for dto::PutBucketCors {
 /// body and a bare one decode identically.
 fn read_cors_configuration(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::CorsConfiguration, CodecError> {
     let mut shape = dto::CorsConfiguration { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "CORSRule");
+    shape.cors_rules.reserve_exact(entry_capacity);
     for item in node.children_named("CORSRule") {
         shape.cors_rules.push(read_cors_rule(item)?);
     }
