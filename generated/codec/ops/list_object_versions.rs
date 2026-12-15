@@ -26,7 +26,6 @@
 //! `crate::codec::ops`.
 
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_object_versions::Input;
 
@@ -263,7 +262,7 @@ fn write_delete_marker_entry(
     {
         let v = &value.last_modified;
         if !(writer.writes_legacy_layout() && rustfs_gateway_types::WirePlaceholder::is_wire_placeholder(v)) {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
     }
     if let Some(v) = value.owner.as_ref() {
@@ -297,7 +296,7 @@ fn write_object_version(
     {
         let v = &value.last_modified;
         if !(writer.writes_legacy_layout() && rustfs_gateway_types::WirePlaceholder::is_wire_placeholder(v)) {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
     }
     if let Some(v) = value.e_tag.as_ref() {
@@ -350,7 +349,7 @@ fn write_restore_status(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto:
         writer.element("IsRestoreInProgress", if *v { "true" } else { "false" });
     }
     if let Some(v) = value.restore_expiry_date.as_ref() {
-        writer.element("RestoreExpiryDate", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("RestoreExpiryDate", value::render_iso8601(v, &mut [0; 24])?);
     }
     Ok(())
 }

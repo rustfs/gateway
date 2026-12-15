@@ -427,7 +427,7 @@ impl OperationCodec for dto::CopyObject {
             writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
         }
         if let Some(v) = output.last_modified.as_ref() {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
         if let Some(v) = output.checksum_type.as_ref() {
             writer.element("ChecksumType", v.as_str());

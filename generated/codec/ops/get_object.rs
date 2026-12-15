@@ -189,7 +189,8 @@ impl OperationCodec for dto::GetObject {
         }
         // LastModified — header `last-modified`.
         if let Some(v) = output.last_modified.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("last-modified", rendered);
         }
         // ContentLength — header `content-length`.

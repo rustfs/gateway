@@ -26,7 +26,6 @@
 //! `crate::codec::ops`.
 
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_object_annotations::Input;
 
@@ -144,7 +143,7 @@ fn write_annotation_entry(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dt
     }
     {
         let v = &value.last_modified;
-        writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.e_tag.as_ref() {
         writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));

@@ -26,7 +26,7 @@
 //! Upstream: the IR. Downstream: the parent's encoders and shape writers, and
 //! `super::order::open_root`.
 
-use rustfs_gateway_model::ir::{EmptyValue, OperationIr, Type};
+use rustfs_gateway_model::ir::{EmptyValue, OperationIr, TimestampFormat, Type};
 
 /// The operations whose answer the legacy stack roots at another element than the gateway's
 /// `xml.response_root`, with that element: the legacy writer roots every output at its model
@@ -112,13 +112,14 @@ pub fn element_call(ty: &Type, policy: EmptyValue) -> &'static str {
     }
 }
 
-/// Decimal text is never empty. Only a filter on the rendered value needs the
-/// string before the writer receives it.
+/// Decimal and ISO timestamp text is never empty. A filter on the rendered value
+/// still needs the string before the writer receives it.
 #[must_use]
 pub fn scalar_element(ty: &Type, policy: EmptyValue, rendered: String, value_filter: Option<&str>) -> (&'static str, String) {
     match (ty, value_filter) {
         (Type::Integer, None) => ("element_i64", "i64::from(*v)".to_owned()),
         (Type::Long, None) => ("element_i64", "*v".to_owned()),
+        (Type::Timestamp(TimestampFormat::Iso8601), None) => ("element", "value::render_iso8601(v, &mut [0; 24])?".to_owned()),
         _ => (element_call(ty, policy), rendered),
     }
 }
@@ -164,4 +165,20 @@ fn filtered_integers_still_expose_the_rendered_text_to_omit_when() {
         assert_eq!(call, "element_if_present");
         assert_eq!(value, "&v.to_string()");
     }
+}
+
+#[test]
+fn n_only_unfiltered_extended_iso8601_uses_the_fixed_xml_buffer() {
+    for (format, filter) in [
+        (TimestampFormat::Iso8601, Some("!rendered.is_empty()")),
+        (TimestampFormat::HttpDate, None),
+        (TimestampFormat::Iso8601Basic, None),
+        (TimestampFormat::EpochSeconds, None),
+    ] {
+        let (call, value) = scalar_element(&Type::Timestamp(format), EmptyValue::Omit, "text".to_owned(), filter);
+        assert_eq!(call, "element_if_present");
+        assert_eq!(value, "text");
+    }
+    let (_, value) = scalar_element(&Type::Timestamp(TimestampFormat::Iso8601), EmptyValue::Emit, "text".to_owned(), None);
+    assert_eq!(value, "value::render_iso8601(v, &mut [0; 24])?");
 }

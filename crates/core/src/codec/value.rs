@@ -276,9 +276,29 @@ pub fn date_condition_in(request: &MetaView<'_>, value: &str, format: TimestampF
 /// [`CodecError::internal`]: a value the gateway itself produced has no wire form in the format
 /// its own IR chose, which is a defect on this side rather than anything a caller did.
 pub fn render_timestamp(value: &Timestamp, format: TimestampFormat) -> Result<String, CodecError> {
-    value
-        .render(format)
-        .map_err(|_| CodecError::internal("an output timestamp has no rendering in the format its binding declares"))
+    value.render(format).map_err(|_| invalid_output_timestamp())
+}
+
+/// Renders an extended ISO 8601 XML timestamp without allocating a string for each listing entry.
+///
+/// # Errors
+///
+/// Returns the same internal error as [`render_timestamp`] for an unrenderable instant.
+pub fn render_iso8601<'a>(value: &Timestamp, buffer: &'a mut [u8; 24]) -> Result<&'a str, CodecError> {
+    value.render_iso8601_into(buffer).map_err(|_| invalid_output_timestamp())
+}
+
+/// Renders an HTTP date directly in the header writer's buffer.
+///
+/// # Errors
+///
+/// Returns the same internal error as [`render_timestamp`] for an unrenderable instant.
+pub fn render_http_date<'a>(value: &Timestamp, buffer: &'a mut [u8; 29]) -> Result<&'a str, CodecError> {
+    value.render_http_date_into(buffer).map_err(|_| invalid_output_timestamp())
+}
+
+fn invalid_output_timestamp() -> CodecError {
+    CodecError::internal("an output timestamp has no rendering in the format its binding declares")
 }
 
 /// Parses a single conditional entity tag via [`crate::ops::shared::etag::parse_conditional_etag`].

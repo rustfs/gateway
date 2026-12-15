@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/ListMultipartUploads.json`, `spec/operations/ListMultipartUploads.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_multipart_uploads::Input;
 
@@ -211,7 +210,7 @@ fn write_multipart_upload(
         writer.element("Key", &value::url_encoded_key(v, url_encoding));
     }
     if let Some(v) = value.initiated.as_ref() {
-        writer.element("Initiated", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("Initiated", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.storage_class.as_ref() {
         writer.element("StorageClass", v.as_str());

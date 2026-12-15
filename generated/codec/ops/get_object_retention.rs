@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/GetObjectRetention.json`, `spec/operations/GetObjectRetention.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::get_object_retention::Input;
 
@@ -110,7 +109,7 @@ fn write_object_lock_retention(
         writer.element("Mode", v.as_str());
     }
     if let Some(v) = value.retain_until_date.as_ref() {
-        writer.element("RetainUntilDate", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("RetainUntilDate", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.event_hold.as_ref() {
         writer.element("EventHold", v.as_str());
