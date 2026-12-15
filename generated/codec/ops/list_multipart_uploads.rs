@@ -140,7 +140,7 @@ impl OperationCodec for dto::ListMultipartUploads {
         }
         {
             let v = &output.max_uploads;
-            writer.element("MaxUploads", &v.to_string());
+            writer.element_i64("MaxUploads", i64::from(*v));
         }
         {
             let v = &output.is_truncated;

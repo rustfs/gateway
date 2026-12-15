@@ -166,7 +166,7 @@ fn write_tiering(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Tierin
     writer.order_children(rustfs_order::TIERING);
     {
         let v = &value.days;
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     {
         let v = &value.access_tier;

@@ -224,7 +224,7 @@ fn write_replication_rule(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dt
         writer.element("ID", v.as_str());
     }
     if let Some(v) = value.priority.as_ref() {
-        writer.element("Priority", &v.to_string());
+        writer.element_i64("Priority", i64::from(*v));
     }
     if let Some(v) = value.prefix.as_ref() {
         writer.element("Prefix", v.as_str());
@@ -373,7 +373,7 @@ fn write_replication_time_value(
     value: &dto::ReplicationTimeValue,
 ) -> Result<(), CodecError> {
     if let Some(v) = value.minutes.as_ref() {
-        writer.element("Minutes", &v.to_string());
+        writer.element_i64("Minutes", i64::from(*v));
     }
     Ok(())
 }

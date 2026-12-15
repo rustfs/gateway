@@ -243,7 +243,7 @@ fn write_record_expiration(writer: &mut rustfs_gateway_xml::XmlWriter, value: &d
         writer.element("Expiration", v.as_str());
     }
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     Ok(())
 }

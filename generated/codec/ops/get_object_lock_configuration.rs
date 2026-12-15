@@ -81,10 +81,10 @@ fn write_default_retention(writer: &mut rustfs_gateway_xml::XmlWriter, value: &d
         writer.element("Mode", v.as_str());
     }
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     if let Some(v) = value.years.as_ref() {
-        writer.element("Years", &v.to_string());
+        writer.element_i64("Years", i64::from(*v));
     }
     if let Some(v) = value.default_event_hold.as_ref() {
         writer.open("DefaultEventHold", None);
@@ -100,10 +100,10 @@ fn write_event_hold_duration(
     value: &dto::EventHoldDuration,
 ) -> Result<(), CodecError> {
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     if let Some(v) = value.years.as_ref() {
-        writer.element("Years", &v.to_string());
+        writer.element_i64("Years", i64::from(*v));
     }
     Ok(())
 }

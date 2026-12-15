@@ -136,7 +136,7 @@ impl OperationCodec for dto::ListObjects {
         }
         {
             let v = &output.max_keys;
-            writer.element("MaxKeys", &v.to_string());
+            writer.element_i64("MaxKeys", i64::from(*v));
         }
         if let Some(v) = output.delimiter.as_ref() {
             let url_encoding = url_encoding.member("Delimiter");
@@ -213,7 +213,7 @@ fn write_object(
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     {
         let v = &value.storage_class;

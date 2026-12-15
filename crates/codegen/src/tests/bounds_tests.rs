@@ -257,6 +257,19 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
 }
 
 #[test]
+fn listing_xml_writes_integers_without_intermediate_strings() {
+    let artifacts = super::codegen_tests::artifacts();
+    let ir = artifacts
+        .operations
+        .iter()
+        .find(|ir| ir.operation == "ListObjectsV2")
+        .expect("ListObjectsV2 is generated");
+    let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+    assert!(body.contains(r#"writer.element_i64("Size", *v);"#));
+    assert!(body.contains(r#"writer.element_i64("KeyCount", i64::from(*v));"#));
+}
+
+#[test]
 fn n_xml_body_omit_when_wires_fetch_owner_only_on_list_objects_v2() {
     let artifacts = super::codegen_tests::artifacts();
     let render = |name: &str| {

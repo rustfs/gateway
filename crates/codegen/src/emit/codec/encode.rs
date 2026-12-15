@@ -445,7 +445,7 @@ fn body_member(
             let val_allow = omit::scalar_value_allow_expr(field);
             let rendered = layout::echoed_cursor_wire(field, encoded)
                 .map_or_else(|| wire_expr(other, member, &ir.operation, encoded), Ok)?;
-            let call = layout::element_call(other, policy);
+            let (call, rendered) = layout::scalar_element(other, policy, rendered, val_allow.as_deref());
             let narrowed = url::member_binding(&format!("{pad}    "), member, encoded);
             if field.required {
                 out.push_str(&omit::open_required(&pad, source, req_allow.as_deref()));
@@ -625,7 +625,7 @@ pub(crate) fn shape_writer(
                     Some(carrier) => return Err(format!("request carrier {carrier:?} cannot be written as a response field")),
                     None => wire_expr(other, &field.name, &ir.operation, encoded)?,
                 };
-                let call = layout::element_call(other, policy);
+                let (call, rendered) = layout::scalar_element(other, policy, rendered, val_allow.as_deref());
                 let narrowed = url::member_binding("        ", &format!("{name}.{}", field.name), encoded);
                 let unheld = layout::absent_when_unheld(name, &field.name);
                 if unheld && !Registry::is_bare(name, field) {
@@ -763,7 +763,8 @@ fn union_writer(ir: &OperationIr, name: &str, shape: &Shape, rules: &CodecRules)
             }
             scalar => {
                 let rendered = wire_expr(scalar, &field.name, &ir.operation, encoded)?;
-                let call = layout::element_call(scalar, empty_policy(&shape.xml.empty_value_policy, &field.name, true));
+                let policy = empty_policy(&shape.xml.empty_value_policy, &field.name, true);
+                let (call, rendered) = layout::scalar_element(scalar, policy, rendered, None);
                 if encoded {
                     let _ = writeln!(out, "        dto::{type_name}::{variant}(v) => {{");
                     out.push_str(&url::member_binding("            ", &format!("{name}.{}", field.name), encoded));

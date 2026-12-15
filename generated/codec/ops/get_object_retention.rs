@@ -93,10 +93,10 @@ fn write_event_hold_duration(
     value: &dto::EventHoldDuration,
 ) -> Result<(), CodecError> {
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     if let Some(v) = value.years.as_ref() {
-        writer.element("Years", &v.to_string());
+        writer.element_i64("Years", i64::from(*v));
     }
     Ok(())
 }
