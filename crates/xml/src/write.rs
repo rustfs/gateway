@@ -440,11 +440,22 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
-    // Most object keys, timestamps and sizes are plain ASCII. Leave controls,
-    // entity references and Unicode validation to the character-wise writer.
-    if text
-        .bytes()
-        .all(|b| matches!(b, b' '..=0x7f) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    // Check eight bytes per branch on plain keys, timestamps and digests.
+    // Controls, entities and all non-ASCII bytes still use the scalar writer.
+    const PLAIN: [bool; 256] = {
+        let mut table = [false; 256];
+        let mut b = b' ';
+        while b <= 0x7f {
+            table[b as usize] = !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'');
+            b += 1;
+        }
+        table
+    };
+    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+    if chunks
+        .iter()
+        .all(|chunk| chunk.iter().fold(true, |ok, &b| ok & PLAIN[usize::from(b)]))
+        && tail.iter().all(|&b| PLAIN[usize::from(b)])
     {
         out.push_str(text);
     } else {
@@ -555,5 +566,26 @@ fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
         .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
     {
         check(&format!("\"a{ch}b\""));
+    }
+}
+
+#[test]
+fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
+    for position in 0..24 {
+        let prefix = "x".repeat(position);
+        for ch in (0..=127)
+            .map(char::from)
+            .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+        {
+            // Check both a trailing byte and the same byte inside a full chunk.
+            for suffix in ["", "abcdefgh"] {
+                let text = format!("{prefix}{ch}{suffix}");
+                let mut expected = String::from("<Key>");
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::from("<Key>");
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected, "character {ch:?} at {position}");
+            }
+        }
     }
 }
