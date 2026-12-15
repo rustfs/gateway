@@ -35,11 +35,12 @@ use rustfs_gateway_stream::{
 use tokio::sync::{oneshot, watch};
 
 use crate::chunked::ChunkIngest;
+use crate::clock::Stopwatch;
 use crate::ext::{BodyQuota, VerifiedBodyProgress};
 use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::integrity::{Integrity, IntegrityCodes};
 use crate::render::S3Error;
-use crate::request_deadline::armed;
+use crate::request_deadline::{armed, is_incomplete_body};
 use crate::wire_read::{IdleDeadline, WireFrames, WireProgress, WireReader, transport_refusal};
 
 const DELIVERY_BYTES: usize = 64 * 1024;
@@ -202,7 +203,12 @@ pub(crate) enum BodyTerminal {
 }
 
 impl BodyMonitor {
-    pub(crate) async fn next_event(&mut self) -> BodyEvent {
+    /// A handler reply can arrive first, but cannot be returned until the body is accounted for.
+    pub(crate) async fn watch_handler<F: Future>(
+        &mut self,
+        mut handler: Pin<&mut F>,
+        output: &mut Option<F::Output>,
+    ) -> BodyEvent {
         enum Wake {
             Terminal(Result<BodyTerminal, oneshot::error::RecvError>),
             Progress(Result<(), watch::error::RecvError>),
@@ -211,34 +217,76 @@ impl BodyMonitor {
         }
 
         let mut body_started = *self.progress.borrow() != 0;
-        // A lifted deadline arms nothing, so its slot stays `None` and never wakes (ADR-0034).
-        let mut idle_deadline = IdleDeadline::new(self.timeouts.waiting_for(body_started));
+        // Charge the first poll, but only register a timer if we have to wait.
+        let interval = self.timeouts.waiting_for(body_started);
+        let mut first_wait = (!body_started && !interval.is_zero() && interval != crate::NO_DEADLINE).then(Stopwatch::start);
+        let mut idle_deadline = if first_wait.is_none() {
+            IdleDeadline::new(interval)
+        } else {
+            None
+        };
         let mut throughput_deadline = if body_started {
             armed(self.timeouts.throughput_window())
         } else {
             None
         };
+        let mut handler_was_pending = false;
         let mut window_start_bytes = 0_u64;
         loop {
             let wake = {
                 let mut changed = pin!(self.progress.changed());
                 poll_fn(|context| {
-                    if let Poll::Ready(verdict) = Pin::new(&mut self.terminal).poll(context) {
-                        return Poll::Ready(Wake::Terminal(verdict));
+                    let mut first_idle_expired = false;
+                    loop {
+                        // A terminal verdict wins a shared wake, including a verdict
+                        // the handler just produced while draining the whole body.
+                        if let Poll::Ready(verdict) = Pin::new(&mut self.terminal).poll(context) {
+                            // A pending handler may have finished a retryable refusal on this
+                            // same wake. Never start or wait for one after a short body.
+                            if handler_was_pending
+                                && output.is_none()
+                                && let Ok(BodyTerminal::Complete(Err(error))) = &verdict
+                                && is_incomplete_body(error)
+                                && let Poll::Ready(value) = handler.as_mut().poll(context)
+                            {
+                                *output = Some(value);
+                            }
+                            return Poll::Ready(Wake::Terminal(verdict));
+                        }
+                        if let Poll::Ready(progress) = changed.as_mut().poll(context) {
+                            return Poll::Ready(Wake::Progress(progress));
+                        }
+                        if throughput_deadline
+                            .as_mut()
+                            .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
+                        {
+                            return Poll::Ready(Wake::Throughput);
+                        }
+                        if first_idle_expired || idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
+                            return Poll::Ready(Wake::Idle);
+                        }
+                        if output.is_none() {
+                            if let Poll::Ready(value) = handler.as_mut().poll(context) {
+                                *output = Some(value);
+                                continue;
+                            }
+                            handler_was_pending = true;
+                        }
+                        if let Some(started) = first_wait.take() {
+                            // A handler can drain the body and then yield. The
+                            // terminal poll above registered our waker already.
+                            if !self.terminal.is_empty() {
+                                return Poll::Pending;
+                            }
+                            let remaining = interval.saturating_sub(started.elapsed());
+                            idle_deadline = IdleDeadline::new(remaining);
+                            if remaining.is_zero() || idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
+                                first_idle_expired = true;
+                                continue;
+                            }
+                        }
+                        return Poll::Pending;
                     }
-                    if let Poll::Ready(progress) = changed.as_mut().poll(context) {
-                        return Poll::Ready(Wake::Progress(progress));
-                    }
-                    if throughput_deadline
-                        .as_mut()
-                        .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
-                    {
-                        return Poll::Ready(Wake::Throughput);
-                    }
-                    if idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
-                        return Poll::Ready(Wake::Idle);
-                    }
-                    Poll::Pending
                 })
                 .await
             };
@@ -257,6 +305,7 @@ impl BodyMonitor {
                 Wake::Progress(Ok(())) => {
                     let delivered = *self.progress.borrow();
                     if delivered != 0 {
+                        first_wait = None;
                         if !body_started {
                             body_started = true;
                             throughput_deadline = armed(self.timeouts.throughput_window());
@@ -277,6 +326,11 @@ impl BodyMonitor {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn next_event(&mut self) -> BodyEvent {
+        self.watch_handler(pin!(core::future::pending::<()>()), &mut None).await
     }
 
     #[cfg(test)]

@@ -376,3 +376,45 @@ async fn c_ck_0062_dropping_an_unread_streaming_body_refuses_commit() {
     assert_eq!(error.as_ref().and_then(crate::render::S3Error::code), Some(&ErrorCode::INCOMPLETE_BODY));
     assert_eq!(read.bytes_read(), 0, "dropping the stream drained the peer");
 }
+
+#[test]
+fn a_ready_handler_waits_for_the_verdict_without_being_polled_again() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    let (mut monitor, terminal, _progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut output = None;
+    {
+        let mut handler = pin!(core::future::ready(42));
+        let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+        assert!(event.as_mut().poll(&mut cx).is_pending());
+        terminal.send(super::BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+        assert!(matches!(event.as_mut().poll(&mut cx), Poll::Ready(super::BodyEvent::Quota(_))));
+    }
+    assert_eq!(output, Some(42));
+    Ok(())
+}
+
+#[test]
+fn the_handler_first_poll_counts_against_the_first_byte_budget() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+    use std::time::{Duration, Instant};
+
+    let tick = Duration::from_nanos(1);
+    let timeouts = BodyTimeouts::new(tick, Duration::from_secs(1)).ok_or("valid limits")?;
+    let (mut monitor, _terminal, _progress) = super::BodyMonitor::pending_for_test(timeouts);
+    let mut handler = pin!(async {
+        let started = Instant::now();
+        while started.elapsed() < tick {
+            core::hint::spin_loop();
+        }
+        core::future::pending::<()>().await
+    });
+    let mut output = None;
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+    assert!(matches!(event.as_mut().poll(&mut cx), Poll::Ready(super::BodyEvent::Idle(_))));
+    Ok(())
+}
