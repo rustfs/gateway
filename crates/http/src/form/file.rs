@@ -321,8 +321,8 @@ impl FileReader {
 
         // A file can span thousands of frames. Reuse the same search plan
         // and skip the multi-byte search entirely for CR-free payloads.
-        let boundary = memchr::memchr(b'\r', input)
-            .and_then(|start| self.closing.find(input.get(start..)?).map(|at| start.saturating_add(at)));
+        let first_cr = memchr::memchr(b'\r', input);
+        let boundary = first_cr.and_then(|start| self.closing.find(input.get(start..)?).map(|at| start.saturating_add(at)));
         match boundary {
             Some(at) => {
                 self.emit_from(input, at, sink)?;
@@ -337,7 +337,7 @@ impl FileReader {
                 let suffix = input.get(split..).unwrap_or_default();
                 if input.len() >= closing
                     && input.len() as u64 <= self.ceiling.saturating_sub(self.file_bytes)
-                    && !suffix.contains(&b'\r')
+                    && (first_cr.is_none() || !self.has_delimiter_prefix(suffix))
                 {
                     self.emit(input, sink)?;
                     return Ok(input.len());
@@ -348,6 +348,14 @@ impl FileReader {
                 Ok(input.len())
             }
         }
+    }
+
+    // Both grammars exclude CR from the boundary itself. Only the last CR
+    // can start a split delimiter, even if several records end in the frame.
+    fn has_delimiter_prefix(&self, suffix: &[u8]) -> bool {
+        memchr::memrchr(b'\r', suffix)
+            .and_then(|at| suffix.get(at..))
+            .is_some_and(|candidate| self.closing.needle().starts_with(candidate))
     }
 
     /// Emits `bytes[..end]`.
