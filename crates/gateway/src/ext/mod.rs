@@ -65,6 +65,7 @@
 
 mod authenticator;
 mod authenticator_switches;
+pub(crate) use authenticator_switches::under_any;
 mod authorizer;
 mod authz_audit;
 mod bucket_owner;
