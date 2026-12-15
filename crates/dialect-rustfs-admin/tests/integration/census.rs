@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 424 routes in the main inventory accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 428 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        424
+        428
     );
 
     let status = native::ROUTES
@@ -562,6 +562,30 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
             .any(|claimed| claimed.name() == "rustfs:GetV3VersionCheck"),
         "rustfs:GetV3VersionCheck not claimed in native dialect"
     );
+}
+
+#[test]
+fn hourly_lifecycle_routes_require_bucket_permissions_and_only_put_reads_a_body() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let path = "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly";
+    let alias = "/minio/admin/v4/buckets/{bucket}/lifecycle/hourly";
+    let dialect = native::dialect().expect("the native dialect assembles");
+    for (method, action, body) in [
+        ("GET", "s3:GetLifecycleConfiguration", BodyKind::NotRead),
+        ("PUT", "s3:PutLifecycleConfiguration", BodyKind::Buffered),
+    ] {
+        let route = native::ROUTES
+            .iter()
+            .find(|route| route.method == method && route.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        assert_eq!(route.alias, Some(alias));
+        assert_eq!(route.action, action);
+        assert!(route.bucket.is_some(), "{method} must bind the bucket path parameter");
+        assert_eq!(route.request_body, body);
+        assert!(!route.caller_secret);
+        assert!(dialect.claimed_operations().iter().any(|op| op.name() == route.operation));
+    }
 }
 
 /// Replica repair keeps the evidence and version-specific authorization in RustFS.
@@ -639,4 +663,51 @@ fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
             }
         }
     }
+}
+
+#[test]
+fn native_storage_unit_routes_require_a_signed_caller_and_limit_config_updates() {
+    use rustfs_gateway_core::codec::OperationCodec;
+    use rustfs_gateway_dialect_rustfs_admin::native::{self, ops};
+
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = super::resolver(Some(&dialect));
+    let path = "/rustfs/admin/v3/storage-units";
+    let alias = "/minio/admin/v3/storage-units";
+
+    for (method, operation, action, ruling, body) in [
+        (
+            "GET",
+            ops::get_v3_storage_units::NAME,
+            "rustfs:ReadStorageUnits about caller",
+            Some("CredentialOnly"),
+            BodyKind::NotRead,
+        ),
+        ("PUT", ops::put_v3_storage_units::NAME, "admin:ConfigUpdate", None, BodyKind::Buffered),
+    ] {
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native storage units operation");
+        assert_eq!((row.method, row.path, row.alias), (method, path, Some(alias)));
+        assert_eq!((row.action, row.ruled, row.request_body), (action, ruling, body));
+        assert!(!row.anonymous);
+        assert!(!row.caller_secret);
+        assert!(row.bucket.is_none());
+        for spelling in [path, alias] {
+            assert_eq!(resolve(method, spelling), Some(operation));
+            assert_ne!(resolve("POST", spelling), Some(operation));
+            assert_ne!(resolve(method, &format!("{spelling}/extra")), Some(operation));
+        }
+    }
+    for floor in [
+        ops::get_v3_storage_units::GetV3StorageUnits::floor(),
+        ops::put_v3_storage_units::PutV3StorageUnits::floor(),
+    ] {
+        assert!(floor.requires_sigv4_under_every_policy());
+        assert!(!floor.allows_anonymous());
+        assert!(!floor.allowed_schemes().allows_presigned());
+    }
+    assert_eq!(ops::get_v3_storage_units::GetV3StorageUnits::REQUEST_BODY, RequestBodyMode::None);
+    assert_eq!(ops::put_v3_storage_units::PutV3StorageUnits::REQUEST_BODY, RequestBodyMode::Full);
 }

@@ -116,6 +116,43 @@ def read_with(call):
 
 
 class VariantTests(unittest.TestCase):
+    def test_optional_compatible_body_is_buffered_like_the_required_body(self):
+        for helper in ("read_optional_compatible_admin_body", "read_compatible_admin_body"):
+            self.assertEqual(inventory.body_facts(f"{helper}(req.take_body())", set()),
+                             ("request-on-minio-alias", "buffered", "buffered"))
+
+    def test_storage_unit_update_follows_only_the_permit_consumed_by_the_handler(self):
+        source = """
+        impl Operation for UpdateStorageUnitsHandler {
+            async fn call() {
+                let update = AuthorizedStorageUnitsUpdate::authorize(req.envelope()).await?;
+                let body = req.take_body();
+                update.apply(body, req.headers().get("x-request-id")).await
+            }
+        }
+        impl AuthorizedStorageUnitsUpdate {
+            async fn apply(self, mut body: Body) { body.store_all_limited(MAX_BODY_SIZE).await?; }
+        }
+        impl Other { async fn apply(self) { read_compatible_admin_body(req.take_body()); } }
+        """
+        def facts(text):
+            _, body, streams = inventory.handler_body(Source(text), "UpdateStorageUnitsHandler")
+            return inventory.body_facts(body, streams)
+
+        self.assertEqual(facts(source), ("none", "buffered", "buffered"))
+        self.assertEqual(facts(source.replace("store_all_limited", "unrelated")), ("none", "handed-on", "buffered"))
+        self.assertEqual(facts(source.replace("update.apply", "other.apply")), ("none", "handed-on", "buffered"))
+        self.assertEqual(facts(source.replace("AuthorizedStorageUnitsUpdate::", "Other::")), ("none", "handed-on", "buffered"))
+
+    def test_pool_json_helpers_are_buffered_without_secret_handoff(self):
+        for helper in ("parse_optional_json_body", "parse_required_json_body"):
+            with self.subTest(helper=helper):
+                self.assertEqual(
+                    inventory.body_facts(f'{helper}(&mut req, "maintenance").await?', set()),
+                    ("none", "buffered", "buffered"),
+                )
+        self.assertEqual(inventory.body_facts("return ready();", set()), ("none", "not-read", "buffered"))
+
     def test_loop_records_each_constructor_binding(self):
         sites = inventory.insert_sites(Source())
         self.assertEqual(
