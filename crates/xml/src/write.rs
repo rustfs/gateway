@@ -440,14 +440,47 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
-    if can_copy_text(text) {
+    let run = plain_text_run(text);
+    if run == text.len() {
         out.push_str(text);
     } else {
-        escape_text_chars(text, out);
+        escape_text_runs(text, run, out);
     }
 }
 
+fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
+    loop {
+        let (plain, rest) = text.split_at(run);
+        out.push_str(plain);
+        if rest.len() <= 8 {
+            escape_text_chars(rest, out);
+            return;
+        }
+        let Some(ch) = rest.chars().next() else {
+            return;
+        };
+        let (edit, tail) = rest.split_at(ch.len_utf8());
+        escape_text_chars(edit, out);
+        text = tail;
+        run = plain_text_run(text);
+        if run == text.len() {
+            out.push_str(text);
+            return;
+        }
+        // Closely spaced escapes cost less in one character pass.
+        if run < 8 {
+            escape_text_chars(text, out);
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
 fn can_copy_text(text: &str) -> bool {
+    plain_text_run(text) == text.len()
+}
+
+fn plain_text_run(text: &str) -> usize {
     // A Rust string cannot contain surrogates. Of the scalars starting with
     // 0xEF only U+FFFE and U+FFFF need replacing. Keep fullwidth punctuation
     // on the bulk copy path without searching ordinary keys for either one.
@@ -467,16 +500,36 @@ fn can_copy_text(text: &str) -> bool {
     };
     let (chunks, tail) = text.as_bytes().as_chunks::<8>();
     let mut flags = 0;
+    let mut start = 0;
     for chunk in chunks {
         flags |= chunk.iter().fold(0, |mask, &b| mask | FLAGS[usize::from(b)]);
         if flags & EDIT != 0 {
-            return false;
+            break;
+        }
+        start += chunk.len();
+    }
+    if flags & EDIT == 0 {
+        for &b in tail {
+            flags |= FLAGS[usize::from(b)];
         }
     }
-    for &b in tail {
-        flags |= FLAGS[usize::from(b)];
+    // EDIT only marks ASCII bytes, so the first one always starts a character.
+    if flags == 0 {
+        return text.len();
     }
-    flags == 0 || (flags == CHECK_NONCHARACTERS && !text.contains('\u{fffe}') && !text.contains('\u{ffff}'))
+    let end = if flags & EDIT == 0 {
+        text.len()
+    } else {
+        start
+            + text.as_bytes()[start..]
+                .iter()
+                .take_while(|&&b| FLAGS[usize::from(b)] & EDIT == 0)
+                .count()
+    };
+    if flags & CHECK_NONCHARACTERS != 0 && (text[..end].contains('\u{fffe}') || text[..end].contains('\u{ffff}')) {
+        return 0;
+    }
+    end
 }
 
 // A quoted digest starts with a character that forces the generic text writer
@@ -545,6 +598,40 @@ pub fn escape_attribute(value: &str, out: &mut String) {
 /// percent-encoded before it is escaped (`ObjectKey::needs_url_encoding`, `c-list-0035`).
 fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
+}
+
+#[test]
+fn a_late_edit_keeps_the_plain_prefix_in_one_run() {
+    for padding in 0..16 {
+        let prefix = format!("photos/\u{ff0c}/\u{1f980}/{}", "a".repeat(padding));
+        for edit in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}'] {
+            for tail in ["", "more-text-and-another&edit"] {
+                let text = format!("{prefix}{edit}{tail}");
+                assert_eq!(plain_text_run(&text), prefix.len(), "{text:?}");
+                let mut expected = String::from("<Key>");
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::from("<Key>");
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected, "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn runs_never_copy_a_noncharacter_before_or_after_an_edit() {
+    for ch in ['\u{fffe}', '\u{ffff}'] {
+        for text in [
+            format!("photos/long/{ch}name&tail"),
+            format!("photos/long/&another/long/{ch}name"),
+        ] {
+            let mut expected = String::new();
+            escape_text_chars(&text, &mut expected);
+            let mut actual = String::new();
+            escape_text(&text, &mut actual);
+            assert_eq!(actual, expected, "{text:?}");
+        }
+    }
 }
 
 #[test]
