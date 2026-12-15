@@ -106,10 +106,8 @@ impl DeleteObjectResources {
         &'a self,
         proof: &crate::AuthorizedRead,
     ) -> Option<impl ExactSizeIterator<Item = &'a ObjectIdentifier> + 'a> {
-        self.0
-            .iter()
-            .flat_map(DeleteObjectResource::permissions)
-            .all(|resource| proof.permits(resource))
+        proof
+            .permits_all(self.0.iter().flat_map(DeleteObjectResource::permissions))
             .then(|| self.0.iter().map(|resource| &resource.object))
     }
 }
@@ -239,6 +237,31 @@ mod tests {
             .resolve_objects(authorized.read_proof())
             .expect("proof covers all original entries");
         assert_eq!(resolved.map(fields).collect::<Vec<_>>(), expected.iter().map(fields).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn resolving_the_original_batch_needs_at_most_one_comparison_per_permission() {
+        let batch = authorize_objects((0..64).map(|n| conditioned_object(&format!("docs/{n}"))).collect());
+        crate::authz::RESOURCE_MATCHES.set(0);
+        let objects = batch.resources().resolve_objects(batch.read_proof()).expect("original proof");
+        let comparisons = crate::authz::RESOURCE_MATCHES.get();
+        assert!(comparisons <= objects.len(), "{comparisons} comparisons for {} objects", objects.len());
+    }
+
+    #[test]
+    fn a_different_proof_order_still_checks_every_required_version() {
+        let first = conditioned_object("a");
+        let last = conditioned_object("b");
+        let batch = authorize_objects(vec![first.clone(), last.clone(), first.clone()]);
+        let other_order = authorize_objects(vec![last.clone(), first.clone()]);
+        assert!(batch.resources().resolve_objects(other_order.read_proof()).is_some());
+
+        let wrong_version = ObjectIdentifier {
+            version_id: Some("old".into()),
+            ..last
+        };
+        let unrelated = authorize_objects(vec![wrong_version, first]);
+        assert!(batch.resources().resolve_objects(unrelated.read_proof()).is_none());
     }
 
     #[test]
