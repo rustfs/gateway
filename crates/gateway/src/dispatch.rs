@@ -206,15 +206,16 @@ impl OperationDispatch {
                         // No dispatch implementation can load or substitute another snapshot.
                         let _request_config = request_config;
                         let call = invoke_erased_typed::<O, _>(layered.as_ref(), request, context, sse, request_context);
-                        let response = match handler_with_request_cancellation(
-                            call,
+                        // Keep one typed call in this frame. The cancellation race only borrows it.
+                        let outcome = handler_with_request_cancellation(
+                            std::pin::pin!(call),
                             deadline_cancellation,
                             deadline,
                             cleanup_grace,
                             request_cancellation,
                         )
-                        .await
-                        {
+                        .await;
+                        let response = match outcome {
                             HandlerCancellationOutcome::Completed(response) => response.map_err(DispatchInvokeError::Handler)?,
                             HandlerCancellationOutcome::Expired { cleanup_completed: true } => {
                                 _request_config.record_handler_deadline(true);
@@ -607,6 +608,22 @@ mod tests {
             panic!("an uncooperative handler produced a response");
         };
         assert_eq!(error.message(), "handler deadline exceeded before cleanup completed");
+    }
+
+    /// Adding the cancellation race should only cost its control state, not another typed call.
+    #[test]
+    fn deadline_dispatch_borrows_the_pinned_backend_call() {
+        let dispatch = OperationDispatch::of::<rustfs_gateway_types::dto::ListBuckets, _>(Arc::new(NoBackend));
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("service view");
+        let frame_bytes = |deadline| {
+            let invocation =
+                invocation_with_deadline(&dispatch, &meta, deadline, Duration::from_millis(100)).expect("dispatchable");
+            size_of_val(invocation.inner.as_ref().get_ref())
+        };
+        let direct = frame_bytes(crate::NO_DEADLINE);
+        let managed = frame_bytes(Duration::from_secs(1));
+        assert!(managed <= direct + 512, "managed dispatch grew from {direct} to {managed} bytes");
     }
 
     /// Positive — a handler that completes before its class deadline keeps its ordinary response.

@@ -270,10 +270,11 @@ pub(crate) async fn handler_with_request_cancellation<T>(
     cleanup_grace: Duration,
     request_cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> HandlerCancellationOutcome<T> {
+    // Both paths poll the same slot, even for a large backend future.
+    let mut handler = pin!(handler);
     if deadline == crate::NO_DEADLINE && request_cancellation.is_none() {
         return HandlerCancellationOutcome::Completed(handler.await);
     }
-    let mut handler = pin!(handler);
     let mut timer: Option<futures_timer::Delay> = None;
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {
@@ -287,7 +288,8 @@ pub(crate) async fn handler_with_request_cancellation<T>(
     // Count the first poll against the budget, but register a wake only if the handler yields.
     // On every later poll the deadline still wins ties with disconnects and handler results.
     let mut started = (deadline != crate::NO_DEADLINE).then(Stopwatch::start);
-    let stopped = poll_fn(|context| {
+    // Finish matching the output before cleanup can suspend. Only the reason survives.
+    let reason = match poll_fn(|context| {
         if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) {
             return Poll::Ready(Err(HandlerCancellation::Deadline));
         }
@@ -312,8 +314,8 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         }
         Poll::Pending
     })
-    .await;
-    let reason = match stopped {
+    .await
+    {
         Ok(output) => return HandlerCancellationOutcome::Completed(output),
         Err(reason) => reason,
     };
