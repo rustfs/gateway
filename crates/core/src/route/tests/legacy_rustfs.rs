@@ -648,3 +648,45 @@ fn n_legacy_router_without_replica_dialect_keeps_versioned_put_as_put_object() {
         Ok("PutObject")
     );
 }
+
+#[test]
+fn legacy_bucket_deletes_use_only_opted_in_configuration_routes() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::route::{Predicate, RouteEntry, RouteSelector, RouteTable, ShadowingDecls};
+
+    for (key, operation, expected) in [
+        ("notification", "rustfs:DeleteBucketNotificationConfiguration", true),
+        ("logging", "rustfs:DeleteBucketLogging", true),
+        ("logging", "other:DeleteBucketLogging", false),
+        ("notification", "other:DeleteBucketNotificationConfiguration", false),
+        ("accelerate", "other:DeleteAccelerate", false),
+        ("requestPayment", "other:DeleteRequestPayment", false),
+    ] {
+        let entry = |op_name, precedence, query| RouteEntry {
+            op_name,
+            precedence,
+            path_shape: "/{Bucket}",
+            selector: RouteSelector::owned(vec![
+                Predicate::Method(Method::DELETE),
+                Predicate::Target(TargetKind::Bucket),
+                query,
+            ]),
+        };
+        let table = RouteTable::build(
+            vec![
+                entry(operation, 1, Predicate::QueryPresent(key)),
+                entry("DeleteBucket", 2, Predicate::QueryAbsent(key)),
+            ],
+            &ShadowingDecls::NONE,
+        )?;
+        let router = crate::Router::new(table, crate::registry::Registry::new())?.selecting(Selection::RustfsLegacy);
+        for query in [key.to_owned(), format!("{key}=&x-id=DeleteBucket")] {
+            let result = routed(&router, Method::DELETE, TargetKind::Bucket, &query);
+            if expected {
+                assert_eq!(result, Ok(operation), "{query}");
+            } else {
+                assert_eq!(result, Err("NotImplemented".to_owned()), "{query}");
+            }
+        }
+    }
+    Ok(())
+}
