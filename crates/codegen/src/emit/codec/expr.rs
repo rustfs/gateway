@@ -152,6 +152,7 @@ pub fn from_wire(
         Type::Boolean => match boolean_spelling.unwrap_or(BooleanSpelling::AsciiCaseInsensitive) {
             BooleanSpelling::AsciiCaseInsensitive => format!("value::boolean(raw, \"{member}\")?"),
             BooleanSpelling::LowercaseOnly => format!("value::boolean_lowercase(raw, \"{member}\")?"),
+            BooleanSpelling::TrueElseFalse => "value::boolean_true_else_false(raw)".to_owned(),
         },
         Type::Timestamp(format) => {
             format!("value::timestamp(raw, TimestampFormat::{}, \"{member}\")?", timestamp_format(*format))

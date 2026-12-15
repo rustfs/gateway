@@ -43,3 +43,30 @@ fn bypass_governance_boolean_spelling_comes_from_the_quirk_value() {
         crate::emit::codec::operation_for_test(operation, &rules, &artifacts.error_codes).expect("the boolean mutant renders");
     assert!(mutant.contains("value::boolean_lowercase(raw, \"BypassGovernanceRetention\")?"));
 }
+
+#[test]
+fn list_objects_v2_fetch_owner_spelling_comes_from_the_field_quirk_value() {
+    let artifacts = artifacts();
+    let operation = artifacts
+        .operations
+        .iter()
+        .find(|operation| operation.operation == "ListObjectsV2")
+        .expect("ListObjectsV2 is lowered");
+    let current = crate::emit::codec::operation_for_test(operation, &artifacts.codec_rules, &artifacts.error_codes)
+        .expect("the current boolean policy renders");
+    assert!(current.contains("value::boolean_true_else_false(raw)"));
+    assert!(
+        current.contains("request_query_equals_bool_true_else_false(request, \"fetch-owner\", false, false)"),
+        "the encoder guard follows the same spelling as the decoder: {current}"
+    );
+
+    let mut rules = artifacts.codec_rules;
+    rules
+        .get_mut("q-fetch-owner-0160")
+        .expect("the boolean quirk has a typed codec rule")
+        .current = CodecValue::BooleanSpelling(BooleanSpellingValue::AsciiCaseInsensitive);
+    let mutant =
+        crate::emit::codec::operation_for_test(operation, &rules, &artifacts.error_codes).expect("the boolean mutant renders");
+    assert!(mutant.contains("value::boolean(raw, \"FetchOwner\")?"));
+    assert!(mutant.contains("request_query_equals_bool(request, \"fetch-owner\", false, false)"));
+}

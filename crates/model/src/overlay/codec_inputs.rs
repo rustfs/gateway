@@ -147,6 +147,7 @@ pub(super) fn codec_rule(table: &Toml, id: &str) -> Result<Option<CodecRule>> {
             let policy = match spelling.as_str() {
                 "ascii_case_insensitive" => BooleanSpellingValue::AsciiCaseInsensitive,
                 "lowercase_only" => BooleanSpellingValue::LowercaseOnly,
+                "true_else_false" => BooleanSpellingValue::TrueElseFalse,
                 _ => return Err(Error::Overlay(format!("{what}: unknown boolean spelling `{spelling}`"))),
             };
             (CodecValue::BooleanSpelling(policy), MutationDimension::BooleanSpellingPolicy)

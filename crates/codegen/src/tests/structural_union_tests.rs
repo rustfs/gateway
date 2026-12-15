@@ -209,8 +209,8 @@ fn a_union_body_member_keeps_its_wrapper_and_delegates_to_the_union_writer() {
 fn a_union_writer_maps_each_variant_and_refuses_an_unknown_future_variant() {
     let ir = synthetic_filter_ir();
     let shape = ir.shapes.get("SyntheticFilter").expect("the synthetic union exists");
-    let writer =
-        encode::shape_writer(&ir, "SyntheticFilter", shape, &Default::default()).expect("the response union writer is generated");
+    let writer = encode::shape_writer(&ir, "SyntheticFilter", shape, &Default::default(), &Default::default())
+        .expect("the response union writer is generated");
 
     assert!(
         writer.contains("dto::SyntheticFilter::Prefix(v) => writer.element(\"Prefix\", v.as_str()),"),
@@ -238,7 +238,7 @@ fn analytics_filter_emits_every_modeled_variant_without_a_default_payload() {
         .shapes
         .get("AnalyticsFilter")
         .expect("the pinned Analytics operation carries its filter union");
-    let writer = encode::shape_writer(&ir, "AnalyticsFilter", shape, &Default::default())
+    let writer = encode::shape_writer(&ir, "AnalyticsFilter", shape, &Default::default(), &Default::default())
         .expect("the real response union writer is generated");
 
     assert!(writer.contains("dto::AnalyticsFilter::Prefix(v)"), "{writer}");
@@ -256,7 +256,7 @@ fn metrics_filter_emits_every_modeled_variant_without_a_default_payload() {
         .shapes
         .get("MetricsFilter")
         .expect("the pinned Metrics operation carries its filter union");
-    let writer = encode::shape_writer(&ir, "MetricsFilter", shape, &Default::default())
+    let writer = encode::shape_writer(&ir, "MetricsFilter", shape, &Default::default(), &Default::default())
         .expect("the real response union writer is generated");
 
     assert!(writer.contains("dto::MetricsFilter::Prefix(v)"), "{writer}");

@@ -213,7 +213,7 @@ fn operation(
         }
         if reachable_from(ir, name, Side::Output) {
             out.push('\n');
-            out.push_str(&encode::shape_writer(ir, name, shape, carriers)?);
+            out.push_str(&encode::shape_writer(ir, name, shape, carriers, rules)?);
             written.push((name.as_str(), shape));
         }
     }

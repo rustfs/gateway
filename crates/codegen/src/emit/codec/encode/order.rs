@@ -27,6 +27,7 @@ use std::fmt::Write as _;
 
 use rustfs_gateway_model::ir::{Binding, Field, OperationIr, Shape, ShapeKind, Type};
 
+use super::super::CodecRules;
 use super::super::carried_as_attribute;
 use super::ordered_members;
 use crate::emit::dto::naming;
@@ -317,6 +318,7 @@ pub(super) fn write_members(
     members: &[&Field],
     plan: &super::url::Plan,
     omit_plan: &super::omit::Plan,
+    rules: &CodecRules,
 ) -> Result<(), String> {
     for name in ordered_members(ir, members) {
         let Some(field) = members.iter().find(|f| f.name == name) else {
@@ -334,6 +336,7 @@ pub(super) fn write_members(
         }
         out.push_str(&super::body_member(
             ir,
+            rules,
             plan,
             omit_plan,
             field,

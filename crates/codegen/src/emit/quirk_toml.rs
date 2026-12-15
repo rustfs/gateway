@@ -281,6 +281,9 @@ pub fn render(
         Some(CodecValue::BooleanSpelling(BooleanSpellingValue::LowercaseOnly)) => {
             out.push_str("codec_value = \"lowercase_only\"\n");
         }
+        Some(CodecValue::BooleanSpelling(BooleanSpellingValue::TrueElseFalse)) => {
+            out.push_str("codec_value = \"true_else_false\"\n");
+        }
         None => {}
     }
     match contract_rule.map(|rule| &rule.current) {

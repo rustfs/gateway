@@ -41,6 +41,7 @@ mod body_literals;
 mod content_type_default;
 mod copy_object;
 mod empty_headers_absent;
+mod fetch_owner;
 mod header_lists;
 mod metadata_and_url;
 mod negative_max_keys;
