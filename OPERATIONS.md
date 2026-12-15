@@ -3788,6 +3788,7 @@ Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 - `q-owner-0065` (omit_when on `ListObjects.Object.Owner`) — The first listing version has no fetch owner parameter and writes owner information for every entry, so the suppression the entry shape carries applies to the second version alone.
 - `q-max-keys-0073` (bounded_range on `ListObjectsV2.MaxKeys`) — A page size runs from zero to the signed 32-bit maximum inclusive. AWS accepts and echoes a requested value above the 1000-key page cap, and returns at most a thousand entries with a truncation marker.
 - `q-token-form-0075` (wire_form on `ListObjectsV2.ContinuationToken`) — A cursor is a value this service minted, so one longer than anything it mints, one whose percent-decoded bytes are not text, and one spelling a parent traversal are all malformed input refused before the listing runs, rather than opaque bytes carried into whatever the listing does with them.
+- `q-fetch-owner-0160` (boolean_query on `ListObjectsV2.FetchOwner`) — fetch-owner asks for owner information only when its value is the exact lower-case true; every other value is accepted and behaves as false.
 
 Run `cargo xtask why <quirk-id>` for the evidence behind any of these.
 

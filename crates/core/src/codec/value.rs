@@ -148,6 +148,14 @@ pub fn boolean_lowercase(value: &str, member: &'static str) -> Result<bool, Code
     }
 }
 
+/// Parses a boolean that is true only for the exact lower-case spelling `true`.
+///
+/// S3 accepts every value of this kind: any value other than exact lower-case `true` is
+/// accepted and behaves as false, including `TRUE`, `yes`, `bogus` and `1`.
+pub fn boolean_true_else_false(value: &str) -> bool {
+    value == "true"
+}
+
 /// Parses a timestamp in the format the IR bound to this field.
 ///
 /// # Errors

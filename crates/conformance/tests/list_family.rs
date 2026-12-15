@@ -14,8 +14,8 @@
 
 //! The ledger of the list family, and the one case the family was blocked on.
 //!
-//! Responsible for: pinning the list family as a *closed* set — forty-six identifiers with no gap
-//! and no duplicate, twenty-four negative against twenty-two positive, every one of them carrying
+//! Responsible for: pinning the list family as a *closed* set — forty-eight identifiers with no gap
+//! and no duplicate, twenty-six negative against twenty-two positive, every one of them carrying
 //! a verdict in the checked-in baseline — and for proving the family executes against the
 //! in-process target with no regression and with `c-list-0021` green. A family whose size, polarity
 //! and baseline membership are only ever counted by a human is a family that silently loses a case:
@@ -47,11 +47,11 @@ fn reference_run(filter: &str) -> rustfs_gateway_conformance::report::Report {
 
 /// The size of the family. A number, not a range: the point of the guard is that growing or
 /// shrinking the family is a decision somebody writes down, and this is where they write it.
-const FAMILY_SIZE: usize = 47;
+const FAMILY_SIZE: usize = 48;
 
 /// The polarity split, in the order `AGENTS.md` states the rule: negatives must outnumber
-/// positives, and here they do by exactly three.
-const NEGATIVE: usize = 25;
+/// positives, and here they do by exactly four.
+const NEGATIVE: usize = 26;
 const POSITIVE: usize = 22;
 
 fn corpus() -> Corpus {
@@ -73,12 +73,12 @@ fn baseline() -> Baseline {
     Baseline::from_json(&source).expect("the baseline parses")
 }
 
-/// The list family is a closed ledger: forty-seven identifiers, contiguous, each in its own file.
+/// The list family is a closed ledger: forty-eight identifiers, contiguous, each in its own file.
 ///
 /// A gap means a case was deleted — which `AGENTS.md` lists as a silently dropped guarantee — and a
 /// duplicate means two files claim one identifier, after which only one of them is ever reported.
 #[test]
-fn the_list_family_is_a_closed_ledger_of_forty_seven_identifiers() {
+fn the_list_family_is_a_closed_ledger_of_forty_eight_identifiers() {
     let corpus = corpus();
     let cases = family(&corpus);
 
@@ -103,7 +103,7 @@ fn the_list_family_is_a_closed_ledger_of_forty_seven_identifiers() {
 /// The corpus-wide check in `tests/corpus.rs` compares two totals over six hundred cases, so a
 /// family that flipped every one of its own cases to positive would still leave it green.
 #[test]
-fn the_list_family_keeps_twenty_five_negative_against_twenty_two_positive() {
+fn the_list_family_keeps_twenty_six_negative_against_twenty_two_positive() {
     let corpus = corpus();
     let cases = family(&corpus);
 

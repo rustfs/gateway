@@ -1,0 +1,49 @@
+# c-list-0048 — fetch-owner accepts every value and is true only for exact lowercase true.
+#
+# Schema dimensions exercised: a boolean query parameter whose false spelling is open.
+
+[case]
+id = "c-list-0048"
+schema_version = 1
+title = "ListObjectsV2 treats fetch-owner=TRUE as false and still succeeds"
+rationale = """
+S3 accepts every value of fetch-owner and includes Owner only for the exact lowercase true. An implementation that reads the value case-insensitively treats TRUE as a request for owners and discloses the owner; one that requires true or false rejects a request S3 accepts. Either divergence is visible here because the bucket has an object and the response must both succeed and omit Owner."""
+polarity = "negative"
+operation = "ListObjectsV2"
+tags = ["list", "owner", "xml"]
+timeout_ms = 15000
+quirks = ["q-fetch-owner-0160"]
+
+[[case.evidence]]
+url = "https://github.com/rustfs/gateway/issues/1823"
+summary = "A live ListObjectsV2 probe against AWS S3 on 2026-12-10 returned 200 without Owner for fetch-owner=TRUE."
+kind = "observed"
+
+[clock]
+fixed = "2026-01-02T03:04:05Z"
+
+[[setup.buckets]]
+name = "conf-list"
+
+[[setup.objects]]
+bucket = "conf-list"
+key = "a/1.txt"
+body = { utf8 = "a1" }
+
+[request]
+method = "GET"
+target = "/conf-list?list-type=2&fetch-owner=TRUE"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 200
+
+[expect.body]
+contains_utf8 = ["<Key>a/1.txt</Key>"]
+not_contains_utf8 = ["<Owner>"]
+
+[expect.body.xml]
+root = "ListBucketResult"
+xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"
+empty_elements = "paired"

@@ -43,13 +43,13 @@ ops_dir = root / "model/overlays/ops"
 case_dir = root / "conformance/cases"
 
 EXPECTED = {
-    "records": 353,
-    "mutable": 104,
+    "records": 354,
+    "mutable": 105,
     "typed_contracts": 160,
     "untyped_contracts": 89,
-    "typed_sources": 264,
+    "typed_sources": 265,
     "dimensions": 179,
-    "wired": 262,
+    "wired": 263,
     "emitted_constants": 171,
 }
 CAPABILITY_BLOCKS = {"q-cors-0006", "q-cors-0047"}
@@ -971,5 +971,5 @@ if errors:
         print(f"check_quirk_ledger: {error}", file=sys.stderr)
     raise SystemExit(1)
 
-print("OK: quirk ledger 353 overlay facts = 264 proven sources (104 mutable + 160 typed contracts) + 89 deferred; 179 dimensions; 262 wired; 2 capability blocks")
+print("OK: quirk ledger 354 overlay facts = 265 proven sources (105 mutable + 160 typed contracts) + 89 deferred; 179 dimensions; 263 wired; 2 capability blocks")
 PYEOF

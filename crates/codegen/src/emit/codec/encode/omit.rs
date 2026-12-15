@@ -27,6 +27,8 @@ use std::fmt::Write as _;
 use rustfs_gateway_model::ir::{Binding, Field, OmitWhen, OperationIr, Type};
 use rustfs_gateway_model::json::Value;
 
+use super::super::CodecRules;
+use super::super::boolean::BooleanSpelling;
 use super::layout;
 
 /// Which nested output shapes in one operation need `request: &MetaView<'_>` for `omit_when`.
@@ -37,11 +39,11 @@ pub(super) struct Plan {
 
 impl Plan {
     /// Computes which output shapes in `ir` directly or transitively read `request` for `omit_when`.
-    pub(super) fn for_operation(ir: &OperationIr) -> Result<Self, String> {
+    pub(super) fn for_operation(ir: &OperationIr, rules: &CodecRules) -> Result<Self, String> {
         let mut needs_request = BTreeSet::new();
         for (name, shape) in &ir.shapes {
             for field in &shape.fields {
-                if request_field_allow_expr(ir, field)?.is_some() {
+                if request_field_allow_expr(ir, field, rules)?.is_some() {
                     needs_request.insert(name.clone());
                 }
             }
@@ -111,7 +113,7 @@ pub(super) fn header_suppression(field: &Field, write: &str) -> Result<String, S
 /// than an error: shared output shapes such as `Object.Owner` carry `FetchOwner` for
 /// `ListObjectsV2` while `ListObjects` has no `FetchOwner` input and emits `<Owner>`
 /// unconditionally (`q-owner-0065`).
-pub(super) fn request_field_allow_expr(ir: &OperationIr, field: &Field) -> Result<Option<String>, String> {
+pub(super) fn request_field_allow_expr(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Option<String>, String> {
     let Some(OmitWhen::RequestField {
         field: req_field,
         equals,
@@ -137,9 +139,13 @@ pub(super) fn request_field_allow_expr(ir: &OperationIr, field: &Field) -> Resul
                         ));
                     }
                 };
-                Ok(Some(format!(
-                    "!value::request_query_equals_bool(request, \"{wire}\", {default}, {target})"
-                )))
+                let predicate =
+                    match super::super::boolean::of(ir, input, rules)?.unwrap_or(BooleanSpelling::AsciiCaseInsensitive) {
+                        BooleanSpelling::AsciiCaseInsensitive => "request_query_equals_bool",
+                        BooleanSpelling::LowercaseOnly => "request_query_equals_bool_lowercase",
+                        BooleanSpelling::TrueElseFalse => "request_query_equals_bool_true_else_false",
+                    };
+                Ok(Some(format!("!value::{predicate}(request, \"{wire}\", {default}, {target})")))
             } else {
                 let default = default_str_expr(&ir.operation, &field.name, req_field, &input.default)?;
                 Ok(Some(format!("!value::request_query_equals(request, \"{wire}\", {default}, {equals:?})")))
@@ -173,10 +179,11 @@ pub(super) fn non_scalar_allow_expr(
     field: &Field,
     source: &str,
     presence: bool,
+    rules: &CodecRules,
 ) -> Result<Option<String>, String> {
     match &field.omit_when {
         None => Ok(None),
-        Some(OmitWhen::RequestField { .. }) => request_field_allow_expr(ir, field),
+        Some(OmitWhen::RequestField { .. }) => request_field_allow_expr(ir, field, rules),
         Some(OmitWhen::Empty | OmitWhen::Default) if matches!(field.ty, Type::List { .. }) => {
             if presence {
                 Ok(Some(format!("{source}.as_deref().is_some_and(|items| !items.is_empty())")))

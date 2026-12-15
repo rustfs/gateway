@@ -1357,6 +1357,17 @@ when_queries = ["acl", "uploadId"]
 reason = "The valid matrix listing reaches ListParts while the pinned oracle refuses its unimplemented GetObjectAcl handler. This exact outcome accompanies kd-decode-0128 under both literal selectors (https://github.com/rustfs/gateway/issues/1805); malformed listing refusals remain unregistered."
 expires = "2027-03-31"
 
+[[diff]]
+id = "kd-decode-0130"
+kind = "decode"
+operation = "ListObjectsV2"
+item = "outcome"
+gateway = "handled"
+s3s = "400 InvalidArgument: invalid query: fetch-owner: maybe"
+when_query = "fetch-owner"
+reason = "A live AWS S3 ListObjectsV2 probe on 2026-12-10 accepted fetch-owner=maybe with 200 and treated it as false (q-fetch-owner-0160, https://github.com/rustfs/gateway/issues/1823); the gateway therefore handles the request, while s3s 0.17.0 refuses any value other than true or false as an invalid query."
+expires = "2027-06-30"
+
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 
 [[diff]]

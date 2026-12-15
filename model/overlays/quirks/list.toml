@@ -463,3 +463,18 @@ cases   = ["c-list-0028"]
   kind    = "aws-doc"
   ref     = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html"
   summary = "Defines the member as the maximum number of keys the response may contain, and does not define a client-side refusal above the 1000-key page size."
+
+[[quirk]]
+id      = "q-fetch-owner-0160"
+kind    = "boolean_query"
+classification = "mutable"
+mutation_dimension = "boolean_spelling_policy"
+codec_value = "true_else_false"
+target  = "ListObjectsV2.FetchOwner"
+summary = "fetch-owner asks for owner information only when its value is the exact lower-case true; every other value is accepted and behaves as false."
+cases   = ["c-list-0048"]
+
+  [[quirk.evidence]]
+  kind    = "observed"
+  ref     = "https://github.com/rustfs/gateway/issues/1823"
+  summary = "A live ListObjectsV2 probe against AWS S3 on 2026-12-10 returned Owner only for fetch-owner=true; false, TRUE, yes, bogus and 1 all returned 200 without Owner."

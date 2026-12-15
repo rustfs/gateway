@@ -70,7 +70,7 @@ impl OperationCodec for dto::ListObjectsV2 {
         // FetchOwner — query `fetch-owner`, percent-decoded once.
         if let Some(raw) = value::query(request, "fetch-owner", "FetchOwner")? {
             let raw = raw.as_ref();
-            input.fetch_owner = Some(value::boolean(raw, "FetchOwner")?);
+            input.fetch_owner = Some(value::boolean_true_else_false(raw));
         } else {
             input.fetch_owner = Some(false);
         }
@@ -243,7 +243,7 @@ fn write_object(
             writer.element("StorageClass", v.as_str());
         }
     }
-    if !value::request_query_equals_bool(request, "fetch-owner", false, false)
+    if !value::request_query_equals_bool_true_else_false(request, "fetch-owner", false, false)
         && let Some(v) = value.owner.as_ref()
     {
         writer.open("Owner", None);

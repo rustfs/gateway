@@ -117,6 +117,28 @@ pub fn request_query_equals_bool(request: &MetaView<'_>, key: &str, default: boo
     actual == target
 }
 
+/// Whether a boolean query parameter using only lower-case spellings equals `target`.
+#[must_use]
+pub fn request_query_equals_bool_lowercase(request: &MetaView<'_>, key: &str, default: bool, target: bool) -> bool {
+    let actual = match request.query(key) {
+        Ok(Some(raw)) if raw.as_ref() == "true" => true,
+        Ok(Some(raw)) if raw.as_ref() == "false" => false,
+        _ => default,
+    };
+    actual == target
+}
+
+/// Whether a boolean query parameter that is true only for exact lower-case `true` equals
+/// `target`; any other present value behaves as false.
+#[must_use]
+pub fn request_query_equals_bool_true_else_false(request: &MetaView<'_>, key: &str, default: bool, target: bool) -> bool {
+    let actual = match request.query(key) {
+        Ok(Some(raw)) => raw.as_ref() == "true",
+        _ => default,
+    };
+    actual == target
+}
+
 /// Whether a string query parameter on `request` (falling back to `default` when absent) equals
 /// `target`.
 #[must_use]
