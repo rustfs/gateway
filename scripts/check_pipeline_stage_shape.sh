@@ -211,7 +211,7 @@ for transition in production_transitions:
 mode = mode_source.read_text()
 mode_code = re.sub(r"/\*.*?\*/", "", mode, flags=re.S)
 mode_code = re.sub(r"//[^\n]*", "", mode_code)
-dynamic_start = mode_code.find("impl OperationMode for DynamicMode")
+dynamic_start = mode_code.find("impl<'table> OperationMode for DynamicMode<'table>")
 static_start = mode_code.find("pub(crate) struct MonomorphicMode", dynamic_start)
 if dynamic_start < 0 or static_start < 0:
     print("crates/gateway/src/operation_mode.rs: dynamic dispatch boundary is missing", file=sys.stderr)
