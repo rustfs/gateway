@@ -18,8 +18,8 @@
 //! Responsible for: the document reading legacy RustFS applies, observed end to end — an element a
 //! nested structure does not know, a repeated member, a member name spelled with a prefix and a
 //! value its grammar does not read each refused with `400 MalformedXML` and nothing stored,
-//! replaced or deleted; an element the document's root does not know, and one inside a wrapped
-//! list, skipped as legacy RustFS skips them; a leading-digits integer read as legacy RustFS
+//! replaced or deleted; unknown root settings refused for public access block and Object Lock,
+//! but skipped for lifecycle; a leading-digits integer read as legacy RustFS
 //! reads it; and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
 //! `InvalidArgument` for lifecycle and `MissingRequestBodyError` for the other required documents
 //! tested here. No empty write changes storage.
@@ -113,6 +113,54 @@ fn refused_as_malformed(response: &WireResponse, what: &str) {
 
 fn accepted(response: &WireResponse, what: &str) {
     assert_eq!(response.status(), 200, "{what}: {}", body_of(response));
+}
+
+/// A rejected replacement must not change the active retention rule (c-lock-0010).
+#[tokio::test]
+async fn n_an_unknown_lock_setting_preserves_the_stored_rule() {
+    let root = TestRoot::new();
+    let service = bucket(&root).await;
+    let enabled = send(
+        &service,
+        http::Method::PUT,
+        "/documents?versioning",
+        VERSIONING_ENABLED,
+        VERSIONING_ENABLED_MD5,
+    )
+    .await;
+    accepted(&enabled, "enable versioning before setting retention");
+    let target = "/documents?object-lock";
+    let original = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>30</Days></DefaultRetention></Rule></ObjectLockConfiguration>";
+    let replacement = original.replace("<Days>30", "<Days>60");
+    let unknown = replacement.replace("<Rule>", "<FutureSetting>true</FutureSetting><Rule>");
+    let duplicate = replacement.replace("<Rule>", "<ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule>");
+
+    accepted(
+        &send(&service, http::Method::PUT, target, original, "0e4u0eMaR7+Y176UosH5CA==").await,
+        "store the original rule",
+    );
+    let before = get(&service, target).await;
+    accepted(&before, "read the original rule");
+    assert!(body_of(&before).contains("<Days>30</Days>"));
+
+    for (body, md5) in [
+        (&unknown, "9rFt5h9QtHxKJel343xNEg=="),
+        (&duplicate, "qHef5ka68YAgQdBEeO4s5Q=="),
+    ] {
+        let refused = send(&service, http::Method::PUT, target, body, md5).await;
+        let after = get(&service, target).await;
+        accepted(&after, "read after a rejected update");
+        assert_eq!(body_of(&after), body_of(&before));
+        refused_as_malformed(&refused, "invalid lock setting");
+    }
+
+    accepted(
+        &send(&service, http::Method::PUT, target, &replacement, "FWjOiL3AyjyKj77XqdAcPw==").await,
+        "store the corrected rule",
+    );
+    let updated = get(&service, target).await;
+    accepted(&updated, "read the corrected rule");
+    assert!(body_of(&updated).contains("<Days>60</Days>"));
 }
 
 /// An unregistered setting must leave the last valid configuration intact (c-bucketconfig-0061).

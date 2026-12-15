@@ -34,7 +34,7 @@ impl RequestDocuments {
     pub(super) fn apply<'a>(self, operation: &str, meta: MetaView<'a>) -> MetaView<'a> {
         match (self, operation) {
             (Self::Model, _) | (Self::RustFsProfile, "PutBucketCors") => meta.with_document_reading(DocumentReading::Tree),
-            (Self::RustFsProfile, "PutPublicAccessBlock") => meta.with_strict_rustfs_document(),
+            (Self::RustFsProfile, "PutPublicAccessBlock" | "PutObjectLockConfiguration") => meta.with_strict_rustfs_document(),
             (Self::RustFsProfile | Self::Legacy, _) => meta.with_document_reading(DocumentReading::RustFs),
         }
     }
@@ -43,7 +43,8 @@ impl RequestDocuments {
 impl ServiceBuilder {
     /// Read PutBucketCors with the S3 model and other request documents with the RustFS reader.
     ///
-    /// Public access block writes reject unknown settings while retaining RustFS scalar and duplicate checks.
+    /// Public access block and Object Lock configuration writes reject unknown root elements.
+    /// Both keep the RustFS scalar and duplicate checks.
     /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
     /// before storing rules. This does not change CORS preflight handling.
     /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
@@ -80,17 +81,27 @@ mod tests {
         let body = Bytes::from_static(
             b"<PublicAccessBlockConfiguration><FutureSetting>true</FutureSetting></PublicAccessBlockConfiguration>",
         );
-        let request = http::Request::put("/bucket?publicAccessBlock")
+        check_root_policy::<dto::PutPublicAccessBlock>("/bucket?publicAccessBlock", body, "c+20IcjRULEBsojgTR51FA==")
+    }
+
+    #[test]
+    fn n_object_lock_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(b"<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><FutureSetting>true</FutureSetting></ObjectLockConfiguration>");
+        check_root_policy::<dto::PutObjectLockConfiguration>("/bucket?object-lock", body, "SoKYcitkqjMHoGtMfYlatg==")
+    }
+
+    fn check_root_policy<O: OperationCodec>(target: &str, body: Bytes, md5: &str) -> Result<(), String> {
+        let request = http::Request::put(target)
             .header("host", "s3.example")
-            .header("content-md5", "c+20IcjRULEBsojgTR51FA==")
+            .header("content-md5", md5)
             .body(())
             .map_err(|e| e.to_string())?;
         let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
         let decode = |builder: ServiceBuilder| -> Result<_, String> {
             let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
-            let meta = builder.view_policy.apply::<Full<Bytes>>("PutPublicAccessBlock", meta, None);
+            let meta = builder.view_policy.apply::<Full<Bytes>>(O::NAME, meta, None);
             let framed = meta.with_framed_content_length(body.len() as u64);
-            Ok(dto::PutPublicAccessBlock::decode(&framed, RequestBody::Buffered(body.clone()))
+            Ok(O::decode(&framed, RequestBody::Buffered(body.clone()))
                 .err()
                 .map(|error| error.code().clone()))
         };
