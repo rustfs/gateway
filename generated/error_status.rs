@@ -647,6 +647,12 @@ impl ErrorCode {
         status: StatusCode::NOT_FOUND,
     };
 
+    /// `NoSuchPart`, HTTP `404`.
+    pub const NO_SUCH_PART: Self = Self {
+        name: Cow::Borrowed("NoSuchPart"),
+        status: StatusCode::NOT_FOUND,
+    };
+
     /// `NoSuchPublicAccessBlockConfiguration`, HTTP `404`.
     pub const NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION: Self = Self {
         name: Cow::Borrowed("NoSuchPublicAccessBlockConfiguration"),
@@ -931,6 +937,7 @@ pub(super) const CODE_TABLE: &[(&str, StatusCode)] = &[
     ("NoSuchKey", StatusCode::NOT_FOUND),
     ("NoSuchLifecycleConfiguration", StatusCode::NOT_FOUND),
     ("NoSuchObjectLockConfiguration", StatusCode::NOT_FOUND),
+    ("NoSuchPart", StatusCode::NOT_FOUND),
     ("NoSuchPublicAccessBlockConfiguration", StatusCode::NOT_FOUND),
     ("NoSuchTagSet", StatusCode::NOT_FOUND),
     ("NoSuchUpload", StatusCode::NOT_FOUND),

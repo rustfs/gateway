@@ -25,9 +25,8 @@ operations = [
 ]
 
 [[deferred]]
-reason = "New in the 81e275e75 model. GetPart is tracked for implementation in rustfs/gateway#1716; the bucket default-storage-class operations are re-pinned only and not yet scheduled."
+reason = "New in the 81e275e75 model. The bucket default-storage-class operations are re-pinned only and not yet scheduled."
 operations = [
   "GetBucketDefaultStorageClass",
-  "GetPart",
   "PutBucketDefaultStorageClass",
 ]

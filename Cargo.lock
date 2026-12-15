@@ -2042,7 +2042,7 @@ checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "rustfs-gateway"
-version = "0.76.0"
+version = "0.77.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "bytes",
  "dhat",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-types"
-version = "0.49.0+aws.2026-12-10"
+version = "0.50.0+aws.2026-12-10"
 dependencies = [
  "bytes",
  "crc-fast",

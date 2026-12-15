@@ -27,6 +27,17 @@ use http::Method;
 
 /// The selection for `method target?query` with `headers`, the path shaped to the target.
 fn select(method: Method, target: TargetKind, query: &str, headers: &[(&str, &str)]) -> LegacySelection {
+    select_handling(&[], method, target, query, headers)
+}
+
+/// [`select`] for a backend that registers the `handled` operations.
+fn select_handling(
+    handled: &[&str],
+    method: Method,
+    target: TargetKind,
+    query: &str,
+    headers: &[(&str, &str)],
+) -> LegacySelection {
     let path = match target {
         TargetKind::Service => "/",
         TargetKind::Bucket => "/bkt",
@@ -53,7 +64,11 @@ fn select(method: Method, target: TargetKind, query: &str, headers: &[(&str, &st
     };
     #[allow(clippy::expect_used, reason = "every fixture here is a request the wire accepts")]
     let materialised = shape.materialise().expect("an acceptable request");
-    legacy_rustfs_selection(&materialised.parts())
+    let selected = legacy_rustfs_selection_with(&materialised.parts(), |op| handled.contains(&op));
+    if handled.is_empty() {
+        assert_eq!(selected, legacy_rustfs_selection(&materialised.parts()));
+    }
+    selected
 }
 
 fn op(name: &'static str) -> LegacySelection {
@@ -85,6 +100,38 @@ fn two_operation_keys_select_the_first_in_legacy_order() {
     assert_eq!(object(Method::PUT, "tagging&acl"), op("PutObjectAcl"));
     assert_eq!(object(Method::DELETE, "tagging&uploadId=u"), op("DeleteObjectTagging"));
     assert_eq!(object(Method::POST, "uploadId=u&uploads"), op("CreateMultipartUpload"));
+}
+
+/// Without a GetPart handler, legacy RustFS's own answer stands: a part read is ListParts and an
+/// `x-id=GetPart` names no operation (rustfs/gateway#1729).
+#[test]
+fn without_a_get_part_handler_a_part_read_stays_list_parts() {
+    let get = |query| select(Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(get("part&partNumber=2&uploadId=u"), op("ListParts"));
+    assert_eq!(get("x-id=GetPart"), LegacySelection::Undeclared);
+    assert_eq!(get("part&partNumber=2&uploadId=u&x-id=GetPart"), LegacySelection::Undeclared);
+    let other = |query| select_handling(&["GetObject"], Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(other("part&partNumber=2&uploadId=u"), op("ListParts"), "only a GetPart handler opts in");
+}
+
+/// With a GetPart handler registered, a part read needs all three keys and yields to earlier
+/// subresources.
+#[test]
+fn with_a_get_part_handler_a_part_read_needs_all_three_keys() {
+    let get = |query| select_handling(&["GetPart"], Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(get("part&partNumber=2&uploadId=u"), op("GetPart"));
+    assert_eq!(get("partNumber=2&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&partNumber=2"), op("GetObject"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&tagging"), op("GetObjectTagging"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&acl"), op("GetObjectAcl"));
+    assert_eq!(
+        select_handling(&["GetPart"], Method::HEAD, TargetKind::Object, "part&partNumber=2&uploadId=u", &[]),
+        op("HeadObject")
+    );
+    assert_eq!(get("part&partNumber=2&uploadId=u&torrent"), op("GetObjectTorrent"));
+    assert_eq!(get("x-id=GetPart"), op("GetPart"), "the codec then refuses the missing keys");
+    assert_eq!(get("part&partNumber=2&uploadId=u&x-id=ListParts"), op("ListParts"));
 }
 
 /// An `x-id` named once is the operation, whatever else the query names.

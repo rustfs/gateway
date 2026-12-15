@@ -92,6 +92,9 @@ mod ext_field_policy;
 #[path = "extra_permissions.rs"]
 mod extra_permissions;
 
+#[path = "get_part.rs"]
+mod get_part;
+
 #[path = "golden.rs"]
 mod golden;
 

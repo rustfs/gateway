@@ -170,7 +170,10 @@ fn parse_floor_expression(expression: &syn::Expr, path: &Path) -> Result<(String
             return Err(unsupported_floor(path));
         }
         match call.method.to_string().as_str() {
-            "allow_post_policy" | "require_sigv4_under_every_policy" | "refuse_s3_express_session_auth" => {}
+            "allow_post_policy"
+            | "require_sigv4_under_every_policy"
+            | "refuse_sigv2_under_every_policy"
+            | "refuse_s3_express_session_auth" => {}
             "mark_privileged" if !privileged => privileged = true,
             "allow_anonymous_after_listing_in_the_posture_report" if !anonymous => anonymous = true,
             _ => return Err(unsupported_floor(path)),

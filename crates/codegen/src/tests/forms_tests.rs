@@ -130,7 +130,7 @@ fn upload_id_capabilities_use_the_owned_claim_decoder_and_have_no_response_form(
 }
 
 #[test]
-fn exactly_the_five_upload_ownership_inputs_are_capabilities() {
+fn exactly_the_six_upload_ownership_inputs_are_capabilities() {
     let mut actual: Vec<_> = artifacts()
         .operations
         .iter()
@@ -147,6 +147,7 @@ fn exactly_the_five_upload_ownership_inputs_are_capabilities() {
         [
             ("AbortMultipartUpload", "UploadId"),
             ("CompleteMultipartUpload", "UploadId"),
+            ("GetPart", "UploadId"),
             ("ListParts", "UploadId"),
             ("UploadPart", "UploadId"),
             ("UploadPartCopy", "UploadId"),
@@ -155,6 +156,7 @@ fn exactly_the_five_upload_ownership_inputs_are_capabilities() {
     for operation in [
         "AbortMultipartUpload",
         "CompleteMultipartUpload",
+        "GetPart",
         "ListParts",
         "UploadPart",
         "UploadPartCopy",
