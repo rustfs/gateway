@@ -497,23 +497,22 @@ impl<'a> MetaView<'a> {
 
     /// One header as the wire carries it, multi-line values joined with `, `.
     fn header_text(&self, name: &http::HeaderName, empty_absent: bool) -> Option<Cow<'a, str>> {
-        let first = self.headers.get_bytes(name)?;
-        if !self.headers.is_multi(name) {
-            if empty_absent && first.is_empty() {
-                return None;
-            }
-            return core::str::from_utf8(first).ok().map(Cow::Borrowed);
-        }
-        let mut joined = String::new();
-        let mut lines = 0usize;
-        for (_, value) in self.headers.iter_text().filter(|(each, _)| *each == name) {
-            if lines > 0 {
-                joined.push_str(", ");
-            }
+        let mut lines = self.headers.iter_values(name);
+        let first = lines.next()?;
+        let Some(second) = lines.next() else {
+            let value = core::str::from_utf8(first).ok()?;
+            return (!empty_absent || !value.is_empty()).then_some(Cow::Borrowed(value));
+        };
+        let capacity = first.len() + 2 + second.len() + lines.map(|v| v.len() + 2).sum::<usize>();
+        let mut text = self.headers.iter_values(name).filter_map(|v| core::str::from_utf8(v).ok());
+        let first = text.next()?;
+        let mut joined = String::with_capacity(capacity);
+        joined.push_str(first);
+        for value in text {
+            joined.push_str(", ");
             joined.push_str(value);
-            lines = lines.saturating_add(1);
         }
-        (lines > 0).then_some(Cow::Owned(joined))
+        Some(Cow::Owned(joined))
     }
 
     /// Every header under a prefix, as `(suffix, value)` pairs with the prefix stripped.

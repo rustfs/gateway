@@ -131,4 +131,42 @@ pub(super) fn repeated_header_values_keep_their_order() {
     let wire = WireRequest::accept(request, &Limits::default()).expect("an accepted request head");
     let view = MetaView::of(&wire, TargetKind::Object).expect("an object view");
     assert_eq!(view.header(FIRST).as_deref(), Some("first, second"));
+
+    // Read a fixed name so the only allocation belongs to the joined value.
+    let request = http::Request::builder()
+        .uri("/bucket/key")
+        .header("host", "localhost")
+        .header("cache-control", "max-age=86400")
+        .header(SECOND, "unrelated")
+        .header("cache-control", "must-revalidate")
+        .body(())
+        .expect("a static request head");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("an accepted request head");
+    let view = MetaView::of(&wire, TargetKind::Object).expect("an object view");
+    let profiler = dhat::Profiler::builder().testing().build();
+    let joined = view.header(std::hint::black_box("cache-control"));
+    let stats = dhat::HeapStats::get();
+    drop(profiler);
+    let expected = "max-age=86400, must-revalidate";
+    assert_eq!(joined.as_deref(), Some(expected));
+    assert_eq!(stats.total_blocks, 1, "a pair needs only its output buffer");
+    assert_eq!(stats.total_bytes, expected.len() as u64, "reserve the final length once");
+
+    // Empty-as-absent depends on the number of raw lines, even when a line isn't readable.
+    for (lines, expected) in [
+        (&[b"".as_slice()][..], None),
+        (&[b"".as_slice(), &[0xff]][..], Some("")),
+        (&[b"\xff".as_slice(), &[0xfe]][..], None),
+        (&[b"first".as_slice(), &[0xff], b"", b"last"][..], Some("first, , last")),
+    ] {
+        let mut request = http::Request::builder().uri("/bucket/key").header("host", "localhost");
+        for &line in lines {
+            request = request.header(FIRST, line);
+        }
+        let wire = WireRequest::accept(request.body(()).expect("a static head"), &Limits::default()).expect("accepted");
+        let view = MetaView::of(&wire, TargetKind::Object)
+            .expect("an object view")
+            .with_empty_headers_absent();
+        assert_eq!(view.header(FIRST).as_deref(), expected, "{lines:?}");
+    }
 }
