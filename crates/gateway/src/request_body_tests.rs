@@ -400,13 +400,13 @@ fn a_ready_handler_waits_for_the_verdict_without_being_polled_again() -> Result<
 fn the_handler_first_poll_counts_against_the_first_byte_budget() -> Result<(), &'static str> {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let tick = Duration::from_nanos(1);
     let timeouts = BodyTimeouts::new(tick, Duration::from_secs(1)).ok_or("valid limits")?;
     let (mut monitor, _terminal, _progress) = super::BodyMonitor::pending_for_test(timeouts);
     let mut handler = pin!(async {
-        let started = Instant::now();
+        let started = crate::clock::Stopwatch::start();
         while started.elapsed() < tick {
             core::hint::spin_loop();
         }

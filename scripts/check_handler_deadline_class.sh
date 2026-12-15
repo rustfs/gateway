@@ -173,7 +173,16 @@ if invoke_body.count("handler deadline exceeded before cleanup completed") != 1:
     fail("dynamic dispatch does not distinguish an exhausted cleanup grace")
 
 runtime_body = function_body(runtime_source, "pub(crate) async fn handler_with_request_cancellation<T>", "handler deadline race")
-deadline_poll = "if deadline.as_mut().poll(context).is_ready()"
+runtime_body = " ".join(runtime_body.split()).replace(" .", ".")
+deadline_poll = (
+    "if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) "
+    "{ return Poll::Ready(Err(HandlerCancellation::Deadline)); }"
+)
+arm_deadline = (
+    "if let Some(start) = started.take() { let remaining = deadline.saturating_sub(start.elapsed()); "
+    "if remaining.is_zero() || Pin::new(timer.insert(futures_timer::Delay::new(remaining))).poll(context).is_ready() "
+    "{ return Poll::Ready(Err(HandlerCancellation::Deadline)); } }"
+)
 handler_output_poll = "if let Poll::Ready(output) = handler.as_mut().poll(context)"
 request_cancel = "return Poll::Ready(Err(HandlerCancellation::RequestAborted));"
 cancel = "cancellation.cancel(reason);"
@@ -186,6 +195,10 @@ if runtime_body.find(deadline_poll) > runtime_body.find(handler_output_poll):
     fail("handler completion wins a simultaneous deadline race")
 if runtime_body.find(request_cancel) > runtime_body.find(handler_output_poll):
     fail("handler completion wins after the transport has already cancelled the request")
+if runtime_body.count(arm_deadline) != 1 or not (
+    runtime_body.find(handler_output_poll) < runtime_body.find(arm_deadline) < runtime_body.find(cancel)
+):
+    fail("handler deadline is not armed from the remaining first-poll budget")
 if runtime_body.find(cancel) > runtime_body.find(grace_poll):
     fail("handler cleanup grace starts before the deadline cancellation signal")
 if runtime_body.find(grace_poll) > runtime_body.find(cleanup_poll):

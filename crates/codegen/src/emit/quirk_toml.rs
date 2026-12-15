@@ -14,10 +14,9 @@
 
 //! `spec/quirks/*.toml` and `spec/contracts/*.toml`: disjoint typed protocol-rule tables.
 //!
-//! Responsible for: rendering common metadata plus the typed value and mutation dimension carried
-//! by proven mutable quirks and runtime contracts. NOT responsible for: classifying records,
-//! rendering deferred overlay facts, or deciding mutation alternatives. Upstream: the overlay.
-//! Downstream: reviewers, `xtask why`, and the mutation gate.
+//! Responsible for: rendering metadata, typed values and mutation dimensions from proven records.
+//! NOT responsible for: classifying records, deferred facts, or choosing mutations.
+//! Upstream: the overlay. Downstream: reviewers, `xtask why`, and the mutation gate.
 
 use std::fmt::Write as _;
 
@@ -69,10 +68,7 @@ pub fn resolve_sources(operations: &[OperationIr], rule: &SourceRule) -> Result<
     rule.sources.iter().map(|path| resolve_source(operations, path)).collect()
 }
 
-/// Reads the value one mutation source path names, without the path echoed back.
-///
-/// The mutation writer needs the reader's answer to prove it is about to overwrite the value the
-/// ledger recorded rather than a value the two have drifted apart on.
+/// Reads a source value so the mutation writer can check it against the ledger.
 ///
 /// # Errors
 ///

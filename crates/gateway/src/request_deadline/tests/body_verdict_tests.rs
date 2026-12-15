@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Tests the handoff from a live request body to a completed handler refusal.
-//! Covers terminal verdict precedence and dropped uploads, leaving HTTP framing to
-//! the socket tests. Exercises the monitor and response selection in request_deadline.
+//! Responsible for: terminal body verdicts, handler refusals, and dropped uploads.
+//! NOT responsible for: HTTP framing, covered by socket tests.
+//! Upstream: the request body monitor and handler result.
+//! Downstream: response selection in `request_deadline`.
 
 use super::*;
 use rustfs_gateway_core::HandlerError;

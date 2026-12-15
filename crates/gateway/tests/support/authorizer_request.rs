@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Builds the route question shared by the authorizer behavior and allocation tests.
-//! The calling tests provide the caller and resource shape and check the decision.
+//! Responsible for: building a shared route question for authorizer tests.
+//! NOT responsible for: evaluating or checking the decision.
+//! Upstream: the caller identity and resource shape supplied by tests.
+//! Downstream: authorizer behavior and allocation tests.
 
 use rustfs_gateway::{AuthzRequest, Identity, ResourceShape, TargetOrigin};
 
