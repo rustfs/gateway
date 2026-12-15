@@ -129,7 +129,7 @@ impl OperationCodec for dto::GetObjectAttributes {
         writer.open(root, Some(rustfs_gateway_xml::S3_XMLNS));
         writer.order_children(rustfs_order::RESPONSE);
         if let Some(v) = output.e_tag.as_ref() {
-            writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlBare));
+            writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlBare, &mut [0; 64]));
         }
         if let Some(v) = output.checksum.as_ref() {
             writer.open("Checksum", None);

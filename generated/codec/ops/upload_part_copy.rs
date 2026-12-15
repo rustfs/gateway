@@ -244,7 +244,7 @@ impl OperationCodec for dto::UploadPartCopy {
         writer.order_children(rustfs_order::RESPONSE);
         {
             let v = &output.e_tag;
-            writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+            writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
         }
         if let Some(v) = output.last_modified.as_ref() {
             writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);

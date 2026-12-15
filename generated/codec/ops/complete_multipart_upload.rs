@@ -190,7 +190,7 @@ impl OperationCodec for dto::CompleteMultipartUpload {
             writer.element("Key", v.as_str());
         }
         if let Some(v) = output.e_tag.as_ref() {
-            writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+            writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
         }
         if let Some(v) = output.checksum_crc32.as_ref() {
             writer.element("ChecksumCRC32", v.as_str());

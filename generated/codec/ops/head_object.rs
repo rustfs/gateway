@@ -251,7 +251,8 @@ impl OperationCodec for dto::HeadObject {
         }
         // ETag — header `etag`.
         if let Some(v) = output.e_tag.as_ref() {
-            let rendered = &value::render_etag(v, EtagRender::HeaderQuoted);
+            let mut tag = [0; 64];
+            let rendered = &v.render_into(EtagRender::HeaderQuoted, &mut tag);
             response.set_header("etag", rendered);
         }
         // MissingMeta — header `x-amz-missing-meta`.

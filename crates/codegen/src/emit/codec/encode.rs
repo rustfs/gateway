@@ -33,9 +33,7 @@
 
 use std::fmt::Write as _;
 
-use rustfs_gateway_model::ir::{
-    AttributeSource, Binding, EmptyValue, Field, OperationIr, Shape, ShapeKind, TimestampFormat, Type,
-};
+use rustfs_gateway_model::ir::{AttributeSource, Binding, EmptyValue, Field, OperationIr, Shape, ShapeKind, Type};
 
 use super::{CodecRules, attribute_name, carried_as_attribute, expr, media, url};
 use crate::emit::dto::{naming, registry::Registry};
@@ -91,13 +89,7 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
             } else {
                 let _ = writeln!(out, "        if let Some(v) = {source}.as_ref() {{");
             }
-            if matches!(field.ty, Type::Timestamp(TimestampFormat::HttpDate)) {
-                out.push_str("            let mut http_date = [0; 29];\n");
-                out.push_str("            let rendered = value::render_http_date(v, &mut http_date)?;\n");
-            } else {
-                let rendered = expr::to_wire(&field.ty, member, op)?;
-                let _ = writeln!(out, "            let rendered = {rendered};");
-            }
+            out.push_str(&layout::header_value(&field.ty, member, op)?);
             out.push_str(&omit::header_suppression(field, &format!("response.set_header(\"{wire}\", rendered);"))?);
             out.push_str(&header_default(field, &wire)?);
             out.push_str("        }\n");

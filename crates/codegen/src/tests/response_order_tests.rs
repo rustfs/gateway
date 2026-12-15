@@ -188,10 +188,9 @@ fn n_every_entity_tag_is_written_with_the_entity_tag_call() {
         if !path.to_string_lossy().contains("generated/codec/ops/") {
             continue;
         }
-        for line in text
-            .lines()
-            .filter(|line| line.contains("value::render_etag(") && line.contains("writer."))
-        {
+        for line in text.lines().filter(|line| {
+            (line.contains("value::render_etag(") || line.contains(".render_into(EtagRender::")) && line.contains("writer.")
+        }) {
             assert!(line.contains("writer.entity_tag_element"), "{}: {line}", path.display());
             tags += 1;
         }
@@ -200,4 +199,25 @@ fn n_every_entity_tag_is_written_with_the_entity_tag_call() {
         }
     }
     assert!(tags >= 8, "only {tags} entity tags written");
+}
+
+#[test]
+fn quoted_tags_use_scratch_space_in_listings_and_object_headers() {
+    let artifacts = artifacts();
+    for (operation, context) in [
+        ("GetObject", "HeaderQuoted"),
+        ("PutObject", "HeaderQuoted"),
+        ("ListObjects", "XmlQuoted"),
+        ("ListObjectsV2", "XmlQuoted"),
+        ("ListObjectVersions", "XmlQuoted"),
+    ] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("known operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        assert!(body.contains(&format!("v.render_into(EtagRender::{context}, &mut ")), "{operation}");
+        assert!(!body.contains("value::render_etag(v,"), "{operation}");
+    }
 }

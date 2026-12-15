@@ -212,3 +212,41 @@ proptest! {
         prop_assert_eq!(quoted.render(EtagRender::XmlBare), bare.render(EtagRender::XmlBare));
     }
 }
+
+#[test]
+fn quoted_tag_reuses_exact_space_and_preserves_the_tail() {
+    let tag = ETag::new(EMPTY_MD5).expect("digest");
+    for context in [EtagRender::HeaderQuoted, EtagRender::XmlQuoted] {
+        let mut buffer = [b'!'; 35];
+        let start = buffer.as_ptr();
+        let quoted = tag.render_into(context, &mut buffer[..34]);
+        assert_eq!(quoted, format!("\"{EMPTY_MD5}\""));
+        assert_eq!(quoted.as_ptr(), start, "reuse caller's space");
+        assert_eq!(buffer[34], b'!');
+    }
+}
+
+#[test]
+fn n_short_scratch_never_truncates_or_changes_the_quoting_context() {
+    let weak = ETag::new_weak("abc").expect("weak tag");
+    let mut short = [b'!'; 6];
+    let header = weak.render_into(EtagRender::HeaderQuoted, &mut short);
+    assert_eq!(header, r#"W/"abc""#);
+    assert!(matches!(header, std::borrow::Cow::Owned(_)));
+    assert_eq!(short, [b'!'; 6]);
+    for tag in [
+        weak,
+        ETag::parse_http_header("*").expect("wildcard"),
+        ETag::from_stored(r#""a\b""#),
+        ETag::from_stored("原样"),
+        ETag::from_stored("x".repeat(65)),
+    ] {
+        for context in [EtagRender::HeaderQuoted, EtagRender::XmlQuoted, EtagRender::XmlBare] {
+            let expected = tag.render(context);
+            for capacity in [0, 4, 7, 64] {
+                let mut scratch = [0; 64];
+                assert_eq!(tag.render_into(context, &mut scratch[..capacity]), expected);
+            }
+        }
+    }
+}
