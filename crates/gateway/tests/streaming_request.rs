@@ -317,6 +317,38 @@ async fn a_terminal_length_refusal_outranks_a_handlers_success() {
     stop(running).await;
 }
 
+struct QuorumRefusingBackend;
+
+impl Handler<StreamingPut> for QuorumRefusingBackend {
+    async fn call(&self, request: Req<StreamingPut>) -> HandlerResult<StreamingPut> {
+        let mut body = request.into_input().body.into_body();
+        let _ = body.frame().await;
+        Err(HandlerError::new(
+            rustfs_gateway::ErrorCode::SERVICE_UNAVAILABLE,
+            "write quorum unavailable",
+        ))
+    }
+}
+
+/// A completed storage refusal must keep its retryable status when the client closes a short body.
+#[tokio::test]
+async fn a_completed_quorum_refusal_outranks_a_short_body_verdict() {
+    let running = live_server(service(Arc::new(QuorumRefusingBackend), Duration::from_secs(1)));
+    let mut stream = TcpStream::connect(running.local_addr).await.expect("the client connects");
+    stream.write_all(&head(4)).await.expect("the head writes");
+    stream.write_all(b"abc").await.expect("the short body writes");
+    stream.shutdown().await.expect("the client publishes EOF");
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut response))
+        .await
+        .expect("the backend refusal completes")
+        .expect("the response reads");
+    let text = String::from_utf8(response).expect("an HTTP/1.1 response");
+    assert!(text.starts_with("HTTP/1.1 503"), "{text}");
+    assert!(text.contains("<Code>ServiceUnavailable</Code>"), "{text}");
+    stop(running).await;
+}
+
 /// `c-ing-0063`. Negative — eight concurrent 16 MiB logical uploads stay below the 4 MiB
 /// per-connection resident contract while all eight handlers are stopped at the same live-socket
 /// barrier. Every writer generates private changing pages; no shared pre-built body stands in for
