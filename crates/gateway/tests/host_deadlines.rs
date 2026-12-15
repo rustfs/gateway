@@ -578,23 +578,28 @@ const TIMER_SHORT: u64 = 16;
 const TIMER_MEASURED: u64 = 256;
 const TIMER_BODY: &[u8] = b"a small object body, sixty-four bytes long, for both directions.";
 
-/// Timers the shipped deadlines arm for one warm in-memory signed `PutObject`: the handler
-/// deadline and the body monitor's first idle deadline. (Its body arrives whole, so no read ever
-/// waits and nothing re-arms.) Lifted, neither is armed.
+/// The body arrives whole. Yielding once after draining it arms the handler deadline in
+/// addition to the body monitor's first idle deadline. Lifting both arms neither.
 const TIMERS_PER_PUT: u64 = 2;
 
-/// A `PutObject` backend that reads the body and answers at once.
-struct Drain;
+/// A `PutObject` backend with a single controlled wait after the last frame.
+struct Drain {
+    yield_once: bool,
+}
 
 impl Handler<dto::PutObject> for Drain {
     fn call(&self, request: Req<dto::PutObject>) -> impl core::future::Future<Output = HandlerResult<dto::PutObject>> + Send {
         let body = request.into_input().body;
+        let yield_once = self.yield_once;
         async move {
             let mut body = body
                 .ok_or_else(|| HandlerError::internal_error("PutObject reached its handler without a body stream"))?
                 .into_body();
             while let Some(frame) = body.frame().await {
                 frame.map_err(|_| HandlerError::internal_error("the request body stream failed"))?;
+            }
+            if yield_once {
+                tokio::task::yield_now().await;
             }
             Ok(Resp::new(dto::PutObjectOutput::default()))
         }
@@ -628,7 +633,7 @@ fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u
 
 /// What `TIMER_MEASURED` warm `PutObject` exchanges cost under `config`: a long window minus a
 /// short one, so every per-window constant cancels.
-fn timer_cost(config: ServiceConfig) -> u64 {
+fn timer_cost(config: ServiceConfig, yield_once: bool) -> u64 {
     // The governor must not refuse a measured request: every one of them is signed, and the
     // shipped credential class would run dry partway through the long window.
     let widest = rustfs_gateway::Rate::new(u32::MAX, u32::MAX);
@@ -641,7 +646,7 @@ fn timer_cost(config: ServiceConfig) -> u64 {
             unauthenticated: widest,
             ..rustfs_gateway::GovernorRates::default()
         })
-        .register::<dto::PutObject, _>(Arc::new(Drain))
+        .register::<dto::PutObject, _>(Arc::new(Drain { yield_once }))
         .config(config);
     let service = builder.build().expect("a complete assembly");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -665,8 +670,9 @@ fn timer_cost(config: ServiceConfig) -> u64 {
 fn lifted_deadlines_arm_no_timer() {
     if let Some(configs) = support::allocations::requested_sizes(TIMER_PROBE_ENV) {
         for config in configs {
+            let yield_once = config != 3;
             let config = match config {
-                0 => ServiceConfig::new(1 << 20),
+                0 | 3 => ServiceConfig::new(1 << 20),
                 1 => explicitly_lifted(),
                 _ => ServiceConfig::new(1 << 20).with_handler_deadlines(
                     HandlerDeadlineConfig::default()
@@ -674,11 +680,11 @@ fn lifted_deadlines_arm_no_timer() {
                         .without_deadline(rustfs_gateway::HandlerDeadlineClass::Extended),
                 ),
             };
-            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config)]);
+            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config, yield_once)]);
         }
         return;
     }
-    let rows = support::allocations::measure(TIMER_PROBE_TEST, TIMER_PROBE_ENV, TIMER_PROBE_SENTINEL, &[0, 1, 2], 1);
+    let rows = support::allocations::measure(TIMER_PROBE_TEST, TIMER_PROBE_ENV, TIMER_PROBE_SENTINEL, &[0, 1, 2, 3], 1);
     let (bounded, lifted, handler_lifted) = (rows[0][0], rows[1][0], rows[2][0]);
     let per_request = |blocks: u64| blocks as f64 / TIMER_MEASURED as f64;
     println!(
@@ -704,6 +710,11 @@ fn lifted_deadlines_arm_no_timer() {
         one_timer >= 2 * slack,
         "lifting the handler deadline saved {:.2} blocks per request, too little to distinguish a timer from measurement noise",
         per_request(one_timer)
+    );
+    let ready = rows[3][0];
+    assert!(
+        ready.abs_diff(handler_lifted) <= slack,
+        "ready handler allocated {ready} blocks, expected the same timer cost as a lifted handler ({handler_lifted})"
     );
     let saved = bounded.saturating_sub(lifted);
     assert!(
