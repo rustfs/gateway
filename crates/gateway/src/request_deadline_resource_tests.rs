@@ -570,6 +570,35 @@ impl Future for SlowFirstPoll {
     }
 }
 
+/// Cleanup runs after a cancellation, so its frame has no response to retain.
+#[test]
+fn cleanup_does_not_reserve_a_completed_response() {
+    fn frame<const N: usize>() -> usize {
+        let handler = std::future::pending::<([u8; N], String)>();
+        let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+        size_of_val(&super::handler_with_request_cancellation(handler, source, TIMEOUT, TIMEOUT, None))
+    }
+
+    assert_eq!(frame::<4096>(), frame::<0>());
+}
+
+/// The direct await and the deadline race must share the same pinned handler slot.
+#[tokio::test]
+async fn the_lifted_deadline_does_not_reserve_another_handler() {
+    fn call<const N: usize>() -> impl Future<Output = super::HandlerCancellationOutcome<usize>> {
+        let payload = [1_u8; N];
+        let handler = async move { payload.iter().map(|byte| usize::from(*byte)).sum() };
+        let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+        super::handler_with_request_cancellation(handler, source, crate::NO_DEADLINE, TIMEOUT, None)
+    }
+
+    // Account for the initial capture and its pinned slot, independent of the timer state.
+    let large = call::<4096>();
+    let limit = size_of_val(&call::<0>()) + 2 * 4096;
+    assert!(size_of_val(&large) <= limit, "handler frame {} bytes, limit {limit}", size_of_val(&large));
+    assert!(matches!(large.await, super::HandlerCancellationOutcome::Completed(4096)));
+}
+
 /// A ready handler needs no timer, even when the host also watches for a disconnect.
 #[test]
 fn n_immediate_handler_does_not_spawn_timer_thread() {
