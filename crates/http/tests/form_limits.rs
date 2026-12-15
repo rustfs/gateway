@@ -315,6 +315,11 @@ fn complete_post_frames_reach_the_sink_as_one_borrowed_slice() -> Result<(), For
     let header = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"binary\"\r\n\r\n");
     let closing = format!("\r\n--{BOUNDARY}--\r\n");
     let frame = [0x91; 1024];
+    let mut records = frame;
+    let row = b"\r\nrow\r\n--x";
+    for block in records.chunks_exact_mut(512) {
+        block[512 - row.len()..].copy_from_slice(row);
+    }
     for grammar in [
         FormGrammar::Gateway,
         FormGrammar::LegacyRustfs { declared_length: false },
@@ -327,23 +332,23 @@ fn complete_post_frames_reach_the_sink_as_one_borrowed_slice() -> Result<(), For
             // hide an accidentally emitted boundary.
             let mut file = head.into_file(3 * frame.len() as u64)?;
             let mut chunks = 0;
-            for count in 1..=2 {
-                file.push(&frame, &mut |bytes: &[u8]| {
-                    assert!(core::ptr::eq(bytes, frame.as_slice()), "the whole input frame is still available");
+            for (index, input) in [&frame, &records].into_iter().enumerate() {
+                file.push(input, &mut |bytes: &[u8]| {
+                    assert!(core::ptr::eq(bytes, input.as_slice()), "the whole input frame is still available");
                     chunks += 1;
                 })?;
-                assert_eq!(chunks, count);
+                assert_eq!(chunks, index + 1);
             }
             let (first, last) = closing.as_bytes().split_at(split);
             // The last frame can already contain the start of the
             // delimiter. Vary how much of it crosses into the next push.
-            let mut tail = frame[..512].to_vec();
+            let mut tail = records[..512].to_vec();
             tail.extend_from_slice(first);
             let mut remaining = Vec::new();
             for part in [tail.as_slice(), last] {
                 file.push(part, &mut |bytes: &[u8]| remaining.extend_from_slice(bytes))?;
             }
-            assert_eq!(remaining, frame[..512]);
+            assert_eq!(remaining, records[..512]);
             assert_eq!(file.finish()?, (2 * frame.len() + 512) as u64);
         }
     }
