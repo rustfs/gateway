@@ -147,7 +147,9 @@ const scenarios = {
 
   async "presigned-put"() {
     const payload = randomBytes(2048);
-    const url = await getSignedUrl(s3, new PutObjectCommand({ Bucket, Key: "presigned-put.bin" }), { expiresIn: 300 });
+    // The SDK computes the presigned CRC32 from Body. Let it checksum the bytes fetch will send.
+    const command = new PutObjectCommand({ Bucket, Key: "presigned-put.bin", Body: payload });
+    const url = await getSignedUrl(s3, command, { expiresIn: 300 });
     const { status } = await redeem(url, { method: "PUT", body: payload });
     if (status !== 200 && status !== 201) throw fail(`a presigned PUT was answered ${status}`);
     const read = await get("presigned-put.bin");
