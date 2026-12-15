@@ -550,7 +550,10 @@ fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
     for tag in ["", "bare", "\"", "\"\"", "\"left", "right\"", "W/\"weak\""] {
         check(tag);
     }
-    for ch in (0..=127).map(char::from).chain(['é', '中', '🦀', '\u{fffe}', '\u{ffff}']) {
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
         check(&format!("\"a{ch}b\""));
     }
 }

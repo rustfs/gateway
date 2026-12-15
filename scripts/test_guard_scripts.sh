@@ -25309,6 +25309,40 @@ expect_fail_with_diagnostic check_handler_deadline_class.sh \
     'request cancellation does not report bounded cleanup completion' \
     mut_handler_request_abort_cleanup_mapping_removed
 
+mut_handler_deadline_poll_removed() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+path = Path("crates/gateway/src/request_deadline.rs")
+text = path.read_text()
+subject = "Pin::new(delay).poll(context).is_ready()"
+if text.count(subject) != 1:
+    raise SystemExit("missing unique handler deadline poll mutation subject")
+path.write_text(text.replace(subject, "false", 1))
+PYEOF
+}
+expect_fail_with_diagnostic check_handler_deadline_class.sh \
+    'a pending handler no longer checking its armed deadline' \
+    'handler deadline race is missing a required poll or cancellation signal' \
+    mut_handler_deadline_poll_removed
+
+mut_handler_deadline_budget_removed() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+path = Path("crates/gateway/src/request_deadline.rs")
+text = path.read_text()
+subject = "deadline.saturating_sub(start.elapsed())"
+if text.count(subject) != 1:
+    raise SystemExit("missing unique handler deadline budget mutation subject")
+path.write_text(text.replace(subject, "deadline", 1))
+PYEOF
+}
+expect_fail_with_diagnostic check_handler_deadline_class.sh \
+    'a pending handler getting its first poll for free' \
+    'handler deadline is not armed from the remaining first-poll budget' \
+    mut_handler_deadline_budget_removed
+
 mut_handler_deadline_signal_removed() {
     python3 - <<'PYEOF'
 from pathlib import Path

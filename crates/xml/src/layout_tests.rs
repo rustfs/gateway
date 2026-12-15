@@ -203,7 +203,7 @@ fn nested_orders_do_not_leak_across_siblings() {
     writer.legacy_layout(true);
     writer.open("List", None);
     writer.order_children(&["First", "Row"]);
-    for value in ["one", "二"] {
+    for value in ["one", "\u{4e8c}"] {
         writer.open("Row", None);
         writer.order_children(&["C", "B"]);
         writer.element("B", value);
@@ -220,6 +220,6 @@ fn nested_orders_do_not_leak_across_siblings() {
     assert_eq!(
         writer.finish(),
         "<List><First>0</First><Row><B>one</B><A>one</A><B>old</B><B>new</B></Row>\
-         <Row><B>二</B><A>二</A><B>old</B><B>new</B></Row><Row></Row></List>"
+         <Row><B>\u{4e8c}</B><A>\u{4e8c}</A><B>old</B><B>new</B></Row><Row></Row></List>"
     );
 }
