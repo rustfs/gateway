@@ -109,13 +109,13 @@ pub type HandlerResult<O> = Result<Resp<O>, HandlerError>;
 /// their public fields, `Default`, and functional-update construction, while `Req<O>` stays one
 /// pointer plus its authorization proofs even for large operations such as `PutObject`. Keeping
 /// the DTO inline here made every async handler future carry the whole request layout across each
-/// suspension point. The context is boxed for the same reason.
+/// suspension point. The context already owns its box when dispatch hands it to the handler.
 pub struct Req<O: Operation> {
     input: Box<O::Input>,
     resources: O::DerivedResources,
     read: crate::AuthorizedRead,
     sse: crate::SseEnforced,
-    context: Box<crate::RequestContextView>,
+    context: crate::RequestContextView,
 }
 
 impl<O: Operation> Req<O> {
@@ -131,7 +131,7 @@ impl<O: Operation> Req<O> {
             resources,
             read,
             sse,
-            context: Box::new(context),
+            context,
         }
     }
 
@@ -205,7 +205,7 @@ where
             resources: crate::NoDerived,
             read: crate::AuthorizedRead::empty(),
             sse,
-            context: Box::new(crate::RequestContextView::detached(O::NAME)),
+            context: crate::RequestContextView::detached(O::NAME),
         }
     }
 }

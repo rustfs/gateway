@@ -34,17 +34,17 @@ impl RequestContextView {
     #[doc(hidden)]
     #[must_use]
     pub fn with_post_object_key_constraints(mut self, constraints: Option<PostKeyConstraints>) -> Self {
-        self.post_object_key_constraints = None;
+        self.0.post_object_key_constraints = None;
         let signed_form = self.principal().is_some_and(|principal| {
             let scheme = principal.scheme();
             matches!(scheme.family(), SigFamily::V4 | SigFamily::V2) && scheme.location() == SigLocation::FormField
         });
-        if self.operation == "PostObject"
+        if self.0.operation == "PostObject"
             && signed_form
-            && let (Some(key), Some(constraints)) = (self.addressed.key.as_ref(), constraints)
+            && let (Some(key), Some(constraints)) = (self.0.addressed.key.as_ref(), constraints)
             && constraints.permits(key.as_str())
         {
-            self.post_object_key_constraints = Some(Arc::new(constraints));
+            self.0.post_object_key_constraints = Some(Arc::new(constraints));
         }
         self
     }
@@ -55,7 +55,7 @@ impl RequestContextView {
     /// validate the complete form and authorize every derived write separately.
     #[must_use]
     pub fn post_object_key_constraints(&self) -> Option<&PostKeyConstraints> {
-        self.post_object_key_constraints.as_deref()
+        self.0.post_object_key_constraints.as_deref()
     }
 }
 
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn detached_post_cannot_acquire_signed_key_constraints() -> Result<(), Box<dyn std::error::Error>> {
         let mut context = RequestContextView::detached("PostObject");
-        context.addressed.key = Some(rustfs_gateway_types::ObjectKey::new("upload")?);
+        context.0.addressed.key = Some(rustfs_gateway_types::ObjectKey::new("upload")?);
         let context = context.with_post_object_key_constraints(Some(fixture_constraints()?));
         assert!(context.post_object_key_constraints().is_none());
         Ok(())
@@ -97,8 +97,8 @@ mod tests {
             ("PostObject", SigLocation::Header, "upload"),
         ] {
             let mut context = RequestContextView::detached(operation);
-            context.addressed.key = Some(rustfs_gateway_types::ObjectKey::new(key)?);
-            context.principal = Some(super::super::RequestPrincipal {
+            context.0.addressed.key = Some(rustfs_gateway_types::ObjectKey::new(key)?);
+            context.0.principal = Some(super::super::RequestPrincipal {
                 identity: Identity::new("fixture")?,
                 scheme: super::super::AuthenticatedScheme {
                     family: SigFamily::V2,
