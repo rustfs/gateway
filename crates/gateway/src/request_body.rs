@@ -40,7 +40,7 @@ use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::integrity::{Integrity, IntegrityCodes};
 use crate::render::S3Error;
 use crate::request_deadline::armed;
-use crate::wire_read::{WireFrames, WireProgress, WireReader, transport_refusal};
+use crate::wire_read::{IdleDeadline, WireFrames, WireProgress, WireReader, transport_refusal};
 
 const DELIVERY_BYTES: usize = 64 * 1024;
 
@@ -212,7 +212,7 @@ impl BodyMonitor {
 
         let mut body_started = *self.progress.borrow() != 0;
         // A lifted deadline arms nothing, so its slot stays `None` and never wakes (ADR-0034).
-        let mut idle_deadline = armed(self.timeouts.waiting_for(body_started));
+        let mut idle_deadline = IdleDeadline::new(self.timeouts.waiting_for(body_started));
         let mut throughput_deadline = if body_started {
             armed(self.timeouts.throughput_window())
         } else {
@@ -235,10 +235,7 @@ impl BodyMonitor {
                     {
                         return Poll::Ready(Wake::Throughput);
                     }
-                    if idle_deadline
-                        .as_mut()
-                        .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
-                    {
+                    if idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
                         return Poll::Ready(Wake::Idle);
                     }
                     Poll::Pending
@@ -264,7 +261,7 @@ impl BodyMonitor {
                             body_started = true;
                             throughput_deadline = armed(self.timeouts.throughput_window());
                         }
-                        idle_deadline = armed(self.timeouts.waiting_for(true));
+                        IdleDeadline::restart(&mut idle_deadline, self.timeouts.waiting_for(true));
                     }
                 }
                 Wake::Idle => {
