@@ -89,7 +89,7 @@ fn write_cors_rule(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Cors
         writer.element("ExposeHeader", v.as_str());
     }
     if let Some(v) = value.max_age_seconds.as_ref() {
-        writer.element("MaxAgeSeconds", &v.to_string());
+        writer.element_i64("MaxAgeSeconds", i64::from(*v));
     }
     Ok(())
 }

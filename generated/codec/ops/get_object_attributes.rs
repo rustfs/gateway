@@ -145,7 +145,7 @@ impl OperationCodec for dto::GetObjectAttributes {
             writer.element("StorageClass", v.as_str());
         }
         if let Some(v) = output.object_size.as_ref() {
-            writer.element("ObjectSize", &v.to_string());
+            writer.element_i64("ObjectSize", *v);
         }
         writer.close();
         response.body = ResponseBody::Complete(writer.finish().into_bytes());
@@ -205,7 +205,7 @@ fn write_get_object_attributes_parts(
     writer.order_children(rustfs_order::GET_OBJECT_ATTRIBUTES_PARTS);
     {
         let v = &value.total_parts_count;
-        writer.element("PartsCount", &v.to_string());
+        writer.element_i64("PartsCount", i64::from(*v));
     }
     if let Some(v) = value.part_number_marker.as_ref() {
         writer.element("PartNumberMarker", v.as_str());
@@ -215,7 +215,7 @@ fn write_get_object_attributes_parts(
     }
     {
         let v = &value.max_parts;
-        writer.element("MaxParts", &v.to_string());
+        writer.element_i64("MaxParts", i64::from(*v));
     }
     {
         let v = &value.is_truncated;
@@ -234,11 +234,11 @@ fn write_object_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Ob
     writer.order_children(rustfs_order::OBJECT_PART);
     {
         let v = &value.part_number;
-        writer.element("PartNumber", &v.to_string());
+        writer.element_i64("PartNumber", i64::from(*v));
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     if let Some(v) = value.checksum_crc32.as_ref() {
         writer.element("ChecksumCRC32", v.as_str());

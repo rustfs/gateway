@@ -223,3 +223,19 @@ fn nested_orders_do_not_leak_across_siblings() {
          <Row><B>\u{4e8c}</B><A>\u{4e8c}</A><B>old</B><B>new</B></Row><Row></Row></List>"
     );
 }
+
+#[test]
+fn signed_integers_keep_their_decimal_text_and_legacy_order() {
+    let mut writer = XmlWriter::document();
+    writer.legacy_layout(true);
+    writer.open("R", None);
+    writer.order_children(&["Zero", "Size"]);
+    writer.element_i64("Size", i64::MIN);
+    writer.element_i64("Zero", 0);
+    writer.element_i64("Size", i64::MAX);
+    writer.close();
+    assert_eq!(
+        writer.finish(),
+        format!("{COMPACT_DECLARATION}<R><Zero>0</Zero><Size>-9223372036854775808</Size><Size>9223372036854775807</Size></R>")
+    );
+}

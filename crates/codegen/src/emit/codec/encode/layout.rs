@@ -112,6 +112,17 @@ pub fn element_call(ty: &Type, policy: EmptyValue) -> &'static str {
     }
 }
 
+/// Decimal text is never empty. Only a filter on the rendered value needs the
+/// string before the writer receives it.
+#[must_use]
+pub fn scalar_element(ty: &Type, policy: EmptyValue, rendered: String, value_filter: Option<&str>) -> (&'static str, String) {
+    match (ty, value_filter) {
+        (Type::Integer, None) => ("element_i64", "i64::from(*v)".to_owned()),
+        (Type::Long, None) => ("element_i64", "*v".to_owned()),
+        _ => (element_call(ty, policy), rendered),
+    }
+}
+
 /// The loop header over a list member's entries at `pad`, each bound to `item`: over the list
 /// itself, or over the list a member whose presence is carried holds when it is set.
 #[must_use]
@@ -144,4 +155,13 @@ pub fn guard(out: &mut String, pad: &str, source: &str, presence: bool) {
     guarded.push_str(pad);
     guarded.push_str("}\n");
     *out = guarded;
+}
+
+#[test]
+fn filtered_integers_still_expose_the_rendered_text_to_omit_when() {
+    for ty in [Type::Long, Type::Integer] {
+        let (call, value) = scalar_element(&ty, EmptyValue::Omit, "&v.to_string()".to_owned(), Some("rendered != \"0\""));
+        assert_eq!(call, "element_if_present");
+        assert_eq!(value, "&v.to_string()");
+    }
 }

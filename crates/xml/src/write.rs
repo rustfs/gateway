@@ -282,11 +282,15 @@ impl XmlWriter {
 
     /// Writes a complete element with text content, escaped.
     pub fn element(&mut self, name: &str, text: &str) {
+        self.write_element(name, |out| escape_text(text, out));
+    }
+
+    fn write_element(&mut self, name: &str, content: impl FnOnce(&mut String)) {
         self.child_starts(name);
         self.out.push('<');
         self.out.push_str(name);
         self.out.push('>');
-        escape_text(text, &mut self.out);
+        content(&mut self.out);
         self.out.push_str("</");
         self.out.push_str(name);
         self.out.push('>');
@@ -333,9 +337,9 @@ impl XmlWriter {
 
     /// Writes an element holding a decimal integer.
     pub fn element_i64(&mut self, name: &str, value: i64) {
-        let mut buffer = String::new();
-        let _ = write!(buffer, "{value}");
-        self.element(name, &buffer);
+        self.write_element(name, |out| {
+            let _ = write!(out, "{value}");
+        });
     }
 
     /// Writes an element holding `true` or `false`.

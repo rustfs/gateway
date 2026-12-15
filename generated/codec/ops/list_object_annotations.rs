@@ -113,10 +113,10 @@ impl OperationCodec for dto::ListObjectAnnotations {
             writer.element("AnnotationPrefix", v.as_str());
         }
         if let Some(v) = output.max_annotation_results.as_ref() {
-            writer.element("MaxAnnotationResults", &v.to_string());
+            writer.element_i64("MaxAnnotationResults", i64::from(*v));
         }
         if let Some(v) = output.annotation_count.as_ref() {
-            writer.element("AnnotationCount", &v.to_string());
+            writer.element_i64("AnnotationCount", i64::from(*v));
         }
         if let Some(v) = output.continuation_token.as_ref() {
             writer.element("ContinuationToken", value::xml_cursor_text(v.as_str(), "ContinuationToken")?);
@@ -154,7 +154,7 @@ fn write_annotation_entry(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dt
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     if let Some(v) = value.replication_status.as_ref() {
         writer.element("ReplicationStatus", v.as_str());

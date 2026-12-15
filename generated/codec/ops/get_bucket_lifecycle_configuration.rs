@@ -82,7 +82,7 @@ fn write_abort_incomplete_multipart_upload(
     value: &dto::AbortIncompleteMultipartUpload,
 ) -> Result<(), CodecError> {
     if let Some(v) = value.days_after_initiation.as_ref() {
-        writer.element("DaysAfterInitiation", &v.to_string());
+        writer.element_i64("DaysAfterInitiation", i64::from(*v));
     }
     Ok(())
 }
@@ -93,7 +93,7 @@ fn write_del_marker_expiration(
     value: &dto::DelMarkerExpiration,
 ) -> Result<(), CodecError> {
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     Ok(())
 }
@@ -108,7 +108,7 @@ fn write_lifecycle_expiration(
         writer.element("Date", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
     }
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     if let Some(v) = value.expired_object_delete_marker.as_ref() {
         writer.element("ExpiredObjectDeleteMarker", if *v { "true" } else { "false" });
@@ -185,10 +185,10 @@ fn write_lifecycle_rule_and_operator(
         writer.close();
     }
     if let Some(v) = value.object_size_greater_than.as_ref() {
-        writer.element("ObjectSizeGreaterThan", &v.to_string());
+        writer.element_i64("ObjectSizeGreaterThan", *v);
     }
     if let Some(v) = value.object_size_less_than.as_ref() {
-        writer.element("ObjectSizeLessThan", &v.to_string());
+        writer.element_i64("ObjectSizeLessThan", *v);
     }
     Ok(())
 }
@@ -208,10 +208,10 @@ fn write_lifecycle_rule_filter(
         writer.close();
     }
     if let Some(v) = value.object_size_greater_than.as_ref() {
-        writer.element("ObjectSizeGreaterThan", &v.to_string());
+        writer.element_i64("ObjectSizeGreaterThan", *v);
     }
     if let Some(v) = value.object_size_less_than.as_ref() {
-        writer.element("ObjectSizeLessThan", &v.to_string());
+        writer.element_i64("ObjectSizeLessThan", *v);
     }
     if let Some(v) = value.and.as_ref() {
         writer.open("And", None);
@@ -228,10 +228,10 @@ fn write_noncurrent_version_expiration(
 ) -> Result<(), CodecError> {
     writer.order_children(rustfs_order::NONCURRENT_VERSION_EXPIRATION);
     if let Some(v) = value.noncurrent_days.as_ref() {
-        writer.element("NoncurrentDays", &v.to_string());
+        writer.element_i64("NoncurrentDays", i64::from(*v));
     }
     if let Some(v) = value.newer_noncurrent_versions.as_ref() {
-        writer.element("NewerNoncurrentVersions", &v.to_string());
+        writer.element_i64("NewerNoncurrentVersions", i64::from(*v));
     }
     Ok(())
 }
@@ -243,13 +243,13 @@ fn write_noncurrent_version_transition(
 ) -> Result<(), CodecError> {
     writer.order_children(rustfs_order::NONCURRENT_VERSION_TRANSITION);
     if let Some(v) = value.noncurrent_days.as_ref() {
-        writer.element("NoncurrentDays", &v.to_string());
+        writer.element_i64("NoncurrentDays", i64::from(*v));
     }
     if let Some(v) = value.storage_class.as_ref() {
         writer.element("StorageClass", v.as_str());
     }
     if let Some(v) = value.newer_noncurrent_versions.as_ref() {
-        writer.element("NewerNoncurrentVersions", &v.to_string());
+        writer.element_i64("NewerNoncurrentVersions", i64::from(*v));
     }
     Ok(())
 }
@@ -271,7 +271,7 @@ fn write_transition(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Tra
         writer.element("Date", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
     }
     if let Some(v) = value.days.as_ref() {
-        writer.element("Days", &v.to_string());
+        writer.element_i64("Days", i64::from(*v));
     }
     if let Some(v) = value.storage_class.as_ref() {
         writer.element("StorageClass", v.as_str());

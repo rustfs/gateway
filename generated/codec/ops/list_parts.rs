@@ -142,7 +142,7 @@ impl OperationCodec for dto::ListParts {
         }
         {
             let v = &output.max_parts;
-            writer.element("MaxParts", &v.to_string());
+            writer.element_i64("MaxParts", i64::from(*v));
         }
         {
             let v = &output.is_truncated;
@@ -212,7 +212,7 @@ fn write_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Part) -> 
     writer.order_children(rustfs_order::PART);
     {
         let v = &value.part_number;
-        writer.element("PartNumber", &v.to_string());
+        writer.element_i64("PartNumber", i64::from(*v));
     }
     if let Some(v) = value.last_modified.as_ref() {
         writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
@@ -223,7 +223,7 @@ fn write_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Part) -> 
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     if let Some(v) = value.checksum_crc32.as_ref() {
         writer.element("ChecksumCRC32", v.as_str());
