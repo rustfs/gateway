@@ -74,55 +74,62 @@ pub(super) async fn write_response(
             Err(body) => Err(body),
         })
     };
-    let head = encode_head(parts.status, &parts.headers)?;
-    write_all_progress(&mut io.stream, &head).await?;
-
-    if suppress_body {
-        completion.complete();
-        return Ok(close);
-    }
-
-    match body_plan.ok_or_else(|| io::Error::other("response body plan is absent after suppression was rejected"))? {
-        Ok(plan) => write_application_body(&mut io.stream, plan, framing, transport_metrics).await?,
-        Err(body) => {
+    let head = encode_head(parts.status, &parts.headers);
+    let writer = &mut io.stream;
+    match body_plan {
+        None => write_all_progress(writer, &head).await?,
+        Some(Err(body)) => {
+            write_all_progress(writer, &head).await?;
             record_fallback(transport_metrics, ResponseFallbackReason::NotFileBacked);
-            write_body(&mut io.stream, body, framing, transport_metrics).await?;
+            write_body(writer, body, framing, transport_metrics).await?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        Some(Ok(ApplicationBodyPlan::KernelFile(region))) => {
+            write_all_progress(writer, &head).await?;
+            write_file_region(writer, region, framing, transport_metrics).await?;
+        }
+        #[cfg(unix)]
+        Some(Ok(ApplicationBodyPlan::CopiedFile { source, fallback })) => {
+            write_all_progress(writer, &head).await?;
+            record_fallback(transport_metrics, fallback);
+            write_file_region_copied(writer, source, framing, transport_metrics).await?;
+        }
+        Some(Ok(ApplicationBodyPlan::Payload { body, fallback })) => {
+            write_non_file_response(writer, &head, body, framing, fallback, transport_metrics).await?;
         }
     }
     completion.complete();
     Ok(close)
 }
 
-async fn write_application_body(
-    writer: &mut PlaintextConnection,
-    plan: ApplicationBodyPlan,
-    framing: ResponseFraming,
-    transport_metrics: Option<&ResponseTransportMetrics>,
-) -> io::Result<()> {
-    match plan {
-        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-        ApplicationBodyPlan::KernelFile(region) => write_file_region(writer, region, framing, transport_metrics).await,
-        #[cfg(unix)]
-        ApplicationBodyPlan::CopiedFile { source, fallback } => {
-            record_fallback(transport_metrics, fallback);
-            write_file_region_copied(writer, source, framing, transport_metrics).await
-        }
-        ApplicationBodyPlan::Payload { body, fallback } => {
-            record_fallback(transport_metrics, fallback);
-            write_non_file_body(writer, body, framing, transport_metrics).await
-        }
-    }
-}
-
-async fn write_non_file_body<W>(
+async fn write_non_file_response<W>(
     writer: &mut W,
+    head: &[u8],
     body: Body,
     framing: ResponseFraming,
+    fallback: ResponseFallbackReason,
     transport_metrics: Option<&ResponseTransportMetrics>,
 ) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
 {
+    if let ResponseFraming::Fixed(length) = framing
+        && let Some([data]) = body.try_as_vectored()
+        && !data.is_empty()
+    {
+        let mut slices = [IoSlice::new(head), IoSlice::new(data)];
+        return write_all_vectored_payload_progress(
+            writer,
+            &mut slices,
+            u64::try_from(head.len()).map_err(io::Error::other)?,
+            length,
+            transport_metrics,
+            Some(fallback),
+        )
+        .await;
+    }
+    write_all_progress(writer, head).await?;
+    record_fallback(transport_metrics, fallback);
     if let Some(segments) = body.try_as_vectored() {
         return write_memory_segments(writer, segments, framing, transport_metrics).await;
     }
@@ -295,6 +302,7 @@ where
             payload_start.saturating_sub(progress),
             batch_payload,
             transport_metrics,
+            None,
         )
         .await?;
         progress = end;
@@ -370,7 +378,7 @@ fn prepare_headers(
     Ok(framing)
 }
 
-fn encode_head(status: StatusCode, headers: &HeaderMap) -> io::Result<Bytes> {
+fn encode_head(status: StatusCode, headers: &HeaderMap) -> BytesMut {
     let reason = status.canonical_reason().unwrap_or("");
     let mut encoded = BytesMut::with_capacity(256);
     encoded.extend_from_slice(b"HTTP/1.1 ");
@@ -385,7 +393,7 @@ fn encode_head(status: StatusCode, headers: &HeaderMap) -> io::Result<Bytes> {
         encoded.extend_from_slice(b"\r\n");
     }
     encoded.extend_from_slice(b"\r\n");
-    Ok(encoded.freeze())
+    encoded
 }
 
 async fn write_body<W, B>(
@@ -447,7 +455,7 @@ where
                 IoSlice::new(value.as_bytes()),
                 IoSlice::new(b"\r\n"),
             ];
-            write_all_vectored_payload_progress(writer, &mut slices, 0, 0, None).await?;
+            write_all_vectored_payload_progress(writer, &mut slices, 0, 0, None, None).await?;
         }
         write_all_progress(writer, b"\r\n").await?;
     }
@@ -467,6 +475,7 @@ where
         u64::try_from(prefix.len()).map_err(io::Error::other)?,
         u64::try_from(data.len()).map_err(io::Error::other)?,
         transport_metrics,
+        None,
     )
     .await
 }
@@ -530,6 +539,7 @@ async fn write_all_vectored_payload_progress<W>(
     payload_start: u64,
     payload_len: u64,
     transport_metrics: Option<&ResponseTransportMetrics>,
+    fallback_after_head: Option<ResponseFallbackReason>,
 ) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -547,6 +557,13 @@ where
         let next = progress
             .checked_add(u64::try_from(written).map_err(io::Error::other)?)
             .ok_or_else(|| io::Error::other("response write progress overflowed"))?;
+        // A failed head write never entered the fallback path. Count it only once the head is complete.
+        if progress < payload_start
+            && next >= payload_start
+            && let Some(reason) = fallback_after_head
+        {
+            record_fallback(transport_metrics, reason);
+        }
         let copied = next.min(payload_end).saturating_sub(progress.max(payload_start));
         if copied != 0 {
             record_copied_progress_u64(transport_metrics, copied);
