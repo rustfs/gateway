@@ -29,6 +29,12 @@ use rustfs_gateway_sig::{
 
 use super::*;
 
+/// Routing and dispatch should move a handle even before the handler owns its request.
+#[test]
+fn the_request_view_is_one_word_before_dispatch() {
+    assert_eq!(size_of::<RequestContextView>(), size_of::<usize>());
+}
+
 fn wire(target: &str, headers: &[(&str, &[u8])]) -> WireRequest<Bytes> {
     let mut builder = http::Request::builder()
         .method(Method::HEAD)
@@ -341,7 +347,7 @@ fn external_context_copy_preserves_request_facts_without_copying_the_caller_secr
     let verdict = anonymous_verdict(&wire);
     let mut context =
         RequestContextView::from_pipeline("HeadObject", &wire, path_style(), &verdict, None).expect("valid context fixture");
-    context.principal = Some(RequestPrincipal {
+    context.0.principal = Some(RequestPrincipal {
         identity: Identity::new("fixture-access-key").expect("valid context fixture"),
         scheme: AuthenticatedScheme {
             family: SigFamily::V4,
