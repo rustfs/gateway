@@ -46,12 +46,14 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use futures_timer::Delay;
 use rustfs_gateway_http::crypto::Sha256;
 use rustfs_gateway_stream::{AsyncPayloadRead, PayloadCaps, ReadProgress, StreamError, TrailingHeaders};
 
+use crate::clock::Stopwatch;
 use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::render::S3Error;
 
@@ -279,6 +281,48 @@ impl WireProgress {
     }
 }
 
+/// One idle timer per reader or monitor. Progress moves an unchanged interval forward,
+/// so the existing wake is early enough. Only reschedule it if that wake actually arrives.
+pub(crate) struct IdleDeadline {
+    delay: Delay,
+    interval: Duration,
+    renewed: Option<Stopwatch>,
+}
+
+impl IdleDeadline {
+    pub(crate) fn new(interval: Duration) -> Option<Self> {
+        crate::request_deadline::armed(interval).map(|delay| Self {
+            delay,
+            interval,
+            renewed: None,
+        })
+    }
+
+    pub(crate) fn restart(slot: &mut Option<Self>, interval: Duration) {
+        if let Some(timer) = slot
+            && timer.interval == interval
+        {
+            timer.renewed = Some(Stopwatch::start());
+        } else {
+            // The first-byte and between-read budgets can differ or be lifted independently.
+            *slot = Self::new(interval);
+        }
+    }
+
+    pub(crate) fn expired(&mut self, cx: &mut Context<'_>) -> bool {
+        if Pin::new(&mut self.delay).poll(cx).is_pending() {
+            return false;
+        }
+        let Some(start) = self.renewed.take() else { return true };
+        let remaining = self.interval.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return true;
+        }
+        self.delay.reset(remaining);
+        Pin::new(&mut self.delay).poll(cx).is_ready()
+    }
+}
+
 /// One request body's frames, bounded twice and deadlined between frames.
 ///
 /// Every frame passes the ceilings *before* its bytes are handed on, so the frame that crosses a
@@ -290,8 +334,9 @@ pub(crate) struct WireFrames<B: http_body::Body> {
     progress: WireProgress,
     ceilings: BodyCeilings,
     timeouts: BodyTimeouts,
-    /// The deadline for the frame currently being waited on; `None` before the first poll of one.
-    delay: Option<Delay>,
+    /// A timer can outlive its frame. Only an outstanding frame wait can expire.
+    delay: Option<IdleDeadline>,
+    waiting: bool,
     /// How many frames carrying no payload have arrived since the last one that carried some.
     /// Bounded by [`MAX_PAYLOAD_FREE_FRAME_RUN`], which is where the reason lives.
     payload_free_run: u32,
@@ -319,6 +364,7 @@ where
             ceilings,
             timeouts,
             delay: None,
+            waiting: false,
             payload_free_run: 0,
             ended: false,
         }
@@ -431,35 +477,26 @@ where
     /// The first poll of a frame asks the transport before it arms the deadline, so a frame that
     /// is already available is never charged for waiting; every poll after that checks the
     /// deadline first, so an expiry is not lost to a transport that keeps answering `Pending`.
-    /// The deadline is dropped with the frame it belonged to, which is what makes it a
-    /// *between-frame* idle bound rather than a bound on the whole body.
     fn poll_frame(&mut self, context: &mut Context<'_>) -> Poll<Result<Option<http_body::Frame<B::Data>>, S3Error>> {
-        match self.delay.as_mut() {
-            None => {
-                if let Poll::Ready(frame) = self.body.as_mut().poll_frame(context) {
-                    return Poll::Ready(self.settle(frame));
+        if self.waiting && self.delay.as_mut().is_some_and(|timer| timer.expired(context)) {
+            return Poll::Ready(Err(self.body_idle_refusal()));
+        }
+        match self.body.as_mut().poll_frame(context) {
+            Poll::Ready(frame) => {
+                self.waiting = false;
+                if !matches!(frame, Some(Ok(_))) {
+                    self.delay = None;
                 }
-                // A lifted idle deadline arms nothing: the frame's own wake-up is the only one.
-                let Some(mut delay) = crate::request_deadline::armed(self.timeouts.waiting_for(self.progress.seen() != 0)) else {
-                    return Poll::Pending;
-                };
-                if Pin::new(&mut delay).poll(context).is_ready() {
-                    return Poll::Ready(Err(self.body_idle_refusal()));
-                }
-                self.delay = Some(delay);
-                Poll::Pending
+                Poll::Ready(self.settle(frame))
             }
-            Some(delay) => {
-                if Pin::new(delay).poll(context).is_ready() {
+            Poll::Pending if self.waiting => Poll::Pending,
+            Poll::Pending => {
+                self.waiting = true;
+                IdleDeadline::restart(&mut self.delay, self.timeouts.waiting_for(self.progress.seen() != 0));
+                if self.delay.as_mut().is_some_and(|timer| timer.expired(context)) {
                     return Poll::Ready(Err(self.body_idle_refusal()));
                 }
-                match self.body.as_mut().poll_frame(context) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(frame) => {
-                        self.delay = None;
-                        Poll::Ready(self.settle(frame))
-                    }
-                }
+                Poll::Pending
             }
         }
     }
@@ -610,5 +647,34 @@ mod tests {
             assert!(lifted.poll_frame(&mut context).is_pending());
             assert!(lifted.delay.is_none(), "a lifted idle deadline armed a timer");
         }
+    }
+
+    /// A previous frame's wake may arrive while the next frame still has time left.
+    #[tokio::test]
+    async fn n_previous_wake_cannot_expire_a_fresh_wait() {
+        let budget = Duration::from_secs(60);
+        let mut delay = Delay::new(Duration::ZERO);
+        (&mut delay).await;
+        let mut timer = Some(IdleDeadline {
+            delay,
+            interval: budget,
+            renewed: None,
+        });
+        IdleDeadline::restart(&mut timer, budget);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(timer.as_mut().is_some_and(|active| !active.expired(&mut cx)));
+    }
+
+    /// Switching from first-byte to read-idle may lift the deadline or shorten the budget.
+    #[test]
+    fn n_idle_wait_does_not_inherit_a_different_first_byte_budget() {
+        let mut timer = IdleDeadline::new(Duration::from_secs(60));
+        let shorter = Duration::from_secs(1);
+        IdleDeadline::restart(&mut timer, shorter);
+        assert!(timer.as_ref().is_some_and(|t| t.interval == shorter && t.renewed.is_none()));
+        IdleDeadline::restart(&mut timer, crate::NO_DEADLINE);
+        assert!(timer.is_none());
+        IdleDeadline::restart(&mut timer, shorter);
+        assert!(timer.is_some());
     }
 }

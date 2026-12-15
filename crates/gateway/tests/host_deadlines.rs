@@ -615,14 +615,34 @@ fn timer_probe_put() -> http::Request<Bytes> {
     )
 }
 
+/// Pause once per data frame so that both the wire reader and the body monitor observe progress.
+async fn timer_send(service: &S3Service, request: http::Request<Bytes>, frames: usize) -> WireResponse {
+    if frames == 0 {
+        return send(service, request).await;
+    }
+    let request = request.map(|bytes| {
+        let size = bytes.len() / frames;
+        StreamBody::new(futures_util::stream::iter(0..frames).then(move |index| {
+            let chunk = bytes.slice(index * size..(index + 1) * size);
+            async move {
+                tokio::task::yield_now().await;
+                Ok::<_, Infallible>(Frame::data(chunk))
+            }
+        }))
+    });
+    rustfs_gateway::collect(service.call(request).await)
+        .await
+        .expect("a complete streamed PUT")
+}
+
 /// Heap blocks `count` warm `PutObject` exchanges allocate under `config`.
-fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u64) -> u64 {
+fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u64, frames: usize) -> u64 {
     let requests: Vec<_> = (0..count).map(|_| timer_probe_put()).collect();
     let mut statuses = Vec::with_capacity(requests.len());
     let profiler = dhat::Profiler::builder().testing().build();
     runtime.block_on(async {
         for request in requests {
-            statuses.push(send(service, request).await.status().as_u16());
+            statuses.push(timer_send(service, request, frames).await.status().as_u16());
         }
     });
     let stats = dhat::HeapStats::get();
@@ -633,7 +653,7 @@ fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u
 
 /// What `TIMER_MEASURED` warm `PutObject` exchanges cost under `config`: a long window minus a
 /// short one, so every per-window constant cancels.
-fn timer_cost(config: ServiceConfig, yield_once: bool) -> u64 {
+fn timer_cost(config: ServiceConfig, yield_once: bool, frames: usize) -> u64 {
     // The governor must not refuse a measured request: every one of them is signed, and the
     // shipped credential class would run dry partway through the long window.
     let widest = rustfs_gateway::Rate::new(u32::MAX, u32::MAX);
@@ -654,10 +674,16 @@ fn timer_cost(config: ServiceConfig, yield_once: bool) -> u64 {
         .build()
         .expect("a current-thread runtime");
     for _ in 0..16 {
-        assert_eq!(runtime.block_on(send(&service, timer_probe_put())).status().as_u16(), 200);
+        assert_eq!(
+            runtime
+                .block_on(timer_send(&service, timer_probe_put(), frames))
+                .status()
+                .as_u16(),
+            200
+        );
     }
-    let short = timer_window(&service, &runtime, TIMER_SHORT);
-    let long = timer_window(&service, &runtime, TIMER_SHORT + TIMER_MEASURED);
+    let short = timer_window(&service, &runtime, TIMER_SHORT, frames);
+    let long = timer_window(&service, &runtime, TIMER_SHORT + TIMER_MEASURED, frames);
     long.saturating_sub(short)
 }
 
@@ -680,7 +706,7 @@ fn lifted_deadlines_arm_no_timer() {
                         .without_deadline(rustfs_gateway::HandlerDeadlineClass::Extended),
                 ),
             };
-            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config, yield_once)]);
+            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config, yield_once, 0)]);
         }
         return;
     }
@@ -722,5 +748,26 @@ fn lifted_deadlines_arm_no_timer() {
         "lifting every deadline saved {:.2} blocks per request, not {TIMERS_PER_PUT} timers of {:.2}",
         per_request(saved),
         per_request(one_timer)
+    );
+}
+
+/// Splitting a fixed PUT into more frame waits must not allocate fresh timers on each read.
+#[test]
+fn n_streaming_waits_do_not_allocate_timers_per_frame() {
+    const PROBE: &str = "RUSTFS_GATEWAY_STREAMING_WAIT_PROBE";
+    const TEST: &str = "host_deadlines::n_streaming_waits_do_not_allocate_timers_per_frame";
+    if let Some(sizes) = support::allocations::requested_sizes(PROBE) {
+        for frames in sizes {
+            let count = timer_cost(ServiceConfig::new(1 << 20), false, frames);
+            support::allocations::report(TIMER_PROBE_SENTINEL, &[count]);
+        }
+        return;
+    }
+    let rows = support::allocations::measure(TEST, PROBE, TIMER_PROBE_SENTINEL, &[4, 32], 1);
+    let (short, long) = (rows[0][0], rows[1][0]);
+    assert!(short >= TIMER_MEASURED, "allocator did not observe the streaming requests");
+    assert!(
+        long <= short + TIMER_MEASURED,
+        "more frame waits allocated more timers: {short} blocks at four frames, {long} at 32"
     );
 }
