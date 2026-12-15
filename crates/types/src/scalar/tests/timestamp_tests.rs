@@ -55,6 +55,28 @@ fn c_ts_0002_the_xml_form_keeps_its_milliseconds() {
 }
 
 #[test]
+fn iso8601_keeps_fixed_width_at_year_and_fraction_boundaries() {
+    for (input, expected) in [
+        ("0000-01-01T00:00:00.000999999Z", "0000-01-01T00:00:00.000Z"),
+        ("0009-02-03T04:05:06.007Z", "0009-02-03T04:05:06.007Z"),
+        ("1969-12-31T23:59:59.999999999Z", "1969-12-31T23:59:59.999Z"),
+        ("9999-12-31T23:59:59.999Z", "9999-12-31T23:59:59.999Z"),
+    ] {
+        let actual = parse(input, TimestampFormat::Iso8601)
+            .render(TimestampFormat::Iso8601)
+            .expect("in range");
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn iso8601_rejects_instants_just_outside_four_digit_years() {
+    for seconds in [-62_167_219_201, 253_402_300_800] {
+        assert!(Timestamp::from_secs(seconds).render(TimestampFormat::Iso8601).is_err());
+    }
+}
+
+#[test]
 fn c_ts_0003_the_basic_form_is_the_signature_date() {
     let ts = parse("20130524T000000Z", TimestampFormat::Iso8601Basic);
     assert_eq!(ts.secs(), 1_369_353_600);

@@ -44,6 +44,7 @@
 //! both quotes escaped, as legacy RustFS escapes them.
 
 use core::fmt::Write as _;
+use core::ops::Range;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -67,11 +68,23 @@ pub const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 #[derive(Debug, Default)]
 pub struct XmlWriter {
     out: String,
-    open: Vec<String>,
+    // The opening name precedes its children, so reordering those children cannot
+    // invalidate its byte range. Ancestors are reordered only after it closes.
+    open: Vec<Range<usize>>,
     /// Whether this document is written in legacy RustFS's layout ([`XmlWriter::legacy_layout`]).
     legacy: bool,
+    // Only a legacy document that requests child ordering needs scratch space.
+    ordering: Option<Box<ChildOrdering>>,
+}
+
+#[derive(Debug, Default)]
+struct ChildOrdering {
     /// The open elements whose children are written in a declared order, innermost last.
     orders: Vec<ChildOrder>,
+    // Each open order owns a suffix while it is innermost. Closing it releases
+    // that suffix and keeps both buffers for the next sibling.
+    children: Vec<(usize, Range<usize>)>,
+    arranged: String,
 }
 
 /// One open element whose children are rearranged into a declared order when it closes.
@@ -81,8 +94,8 @@ struct ChildOrder {
     depth: usize,
     /// The child element names, in the order they are written.
     names: &'static [&'static str],
-    /// Where each child written so far starts, and its rank in `names`.
-    children: Vec<(usize, usize)>,
+    /// First entry in the writer's child buffer belonging to this order.
+    first_child: usize,
 }
 
 impl XmlWriter {
@@ -122,22 +135,30 @@ impl XmlWriter {
         if !self.legacy || self.open.is_empty() {
             return;
         }
+        let ordering = self.ordering.get_or_insert_default();
         let depth = self.open.len();
-        if self.orders.last().is_some_and(|order| order.depth == depth) {
-            self.orders.pop();
+        if let Some(order) = ordering.orders.last_mut()
+            && order.depth == depth
+        {
+            ordering.children.truncate(order.first_child);
+            order.names = names;
+            return;
         }
-        self.orders.push(ChildOrder {
+        ordering.orders.push(ChildOrder {
             depth,
             names,
-            children: Vec::new(),
+            first_child: ordering.children.len(),
         });
     }
 
     /// Records that a child named `name` starts here, when the element open now orders its children.
     fn child_starts(&mut self, name: &str) {
         let depth = self.open.len();
+        let Some(ordering) = self.ordering.as_mut() else {
+            return;
+        };
         let start = self.out.len();
-        if let Some(order) = self.orders.last_mut()
+        if let Some(order) = ordering.orders.last()
             && order.depth == depth
         {
             let rank = order
@@ -145,39 +166,39 @@ impl XmlWriter {
                 .iter()
                 .position(|listed| *listed == name)
                 .unwrap_or(order.names.len());
-            order.children.push((start, rank));
+            ordering.children.push((rank, start..start));
         }
     }
 
     /// Rearranges the children of the element about to close, when it orders them.
     fn arrange_children(&mut self) {
         let depth = self.open.len();
-        if !self.orders.last().is_some_and(|order| order.depth == depth) {
-            return;
-        }
-        let Some(order) = self.orders.pop() else {
+        let Some(ordering) = self.ordering.as_mut() else {
             return;
         };
-        let Some(&(first, _)) = order.children.first() else {
+        let Some(order) = ordering.orders.pop_if(|order| order.depth == depth) else {
             return;
         };
-        let end = self.out.len();
-        let mut segments: Vec<(usize, usize, usize)> = order
-            .children
-            .iter()
-            .enumerate()
-            .map(|(index, &(start, rank))| {
-                let stop = order.children.get(index + 1).map_or(end, |&(next, _)| next);
-                (rank, start, stop)
-            })
-            .collect();
-        segments.sort_by_key(|&(rank, _, _)| rank);
-        let mut arranged = String::with_capacity(end - first);
-        for (_, start, stop) in segments {
-            arranged.push_str(self.out.get(start..stop).unwrap_or_default());
+        let children = &mut ordering.children[order.first_child..];
+        if !children.is_sorted_by_key(|(rank, _)| *rank) {
+            // Every start was recorded at the end of the UTF-8 output. Nested
+            // reordering preserves the length, so these are still byte boundaries.
+            let mut first = self.out.len();
+            for (_, range) in children.iter_mut().rev() {
+                range.end = first;
+                first = range.start;
+            }
+            // The original offset breaks ties so repeated children stay in wire order.
+            children.sort_unstable_by_key(|(rank, range)| (*rank, range.start));
+            ordering.arranged.clear();
+            ordering.arranged.reserve(self.out.len() - first);
+            for (_, range) in children {
+                ordering.arranged.push_str(&self.out[range.clone()]);
+            }
+            self.out.truncate(first);
+            self.out.push_str(&ordering.arranged);
         }
-        self.out.truncate(first);
-        self.out.push_str(&arranged);
+        ordering.children.truncate(order.first_child);
     }
 
     /// Whether this document is written in legacy RustFS's layout ([`Self::legacy_layout`]): an
@@ -193,20 +214,11 @@ impl XmlWriter {
     /// as element text; otherwise it is [`Self::element`], quotes escaped as in every other text
     /// node.
     pub fn entity_tag_element(&mut self, name: &str, text: &str) {
-        if !self.legacy {
-            self.element(name, text);
-            return;
-        }
         self.child_starts(name);
         self.out.push('<');
         self.out.push_str(name);
         self.out.push('>');
-        for (index, part) in text.split('"').enumerate() {
-            if index > 0 {
-                self.out.push('"');
-            }
-            escape_text(part, &mut self.out);
-        }
+        escape_entity_tag(text, self.legacy, &mut self.out);
         self.out.push_str("</");
         self.out.push_str(name);
         self.out.push('>');
@@ -227,23 +239,18 @@ impl XmlWriter {
 
     /// Opens an element, optionally carrying the S3 namespace.
     pub fn open(&mut self, name: &str, xmlns: Option<&str>) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         if let Some(namespace) = xmlns {
             self.out.push_str(" xmlns=\"");
             escape_attribute(namespace, &mut self.out);
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
     }
 
     /// Opens an element with attributes.
     pub fn open_with(&mut self, name: &str, attributes: &[(&str, &str)]) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         for (attribute, value) in attributes {
             self.out.push(' ');
             self.out.push_str(attribute);
@@ -252,7 +259,14 @@ impl XmlWriter {
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
+    }
+
+    fn start_element(&mut self, name: &str) {
+        self.child_starts(name);
+        self.out.push('<');
+        let start = self.out.len();
+        self.out.push_str(name);
+        self.open.push(start..self.out.len());
     }
 
     /// Closes the most recently opened element. A close with nothing open writes nothing.
@@ -262,7 +276,7 @@ impl XmlWriter {
             return;
         };
         self.out.push_str("</");
-        self.out.push_str(&name);
+        self.out.extend_from_within(name);
         self.out.push('>');
     }
 
@@ -426,6 +440,49 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
+    // Check eight bytes per branch on plain keys, timestamps and digests.
+    // Controls, entities and all non-ASCII bytes still use the scalar writer.
+    const PLAIN: [bool; 256] = {
+        let mut table = [false; 256];
+        let mut b = b' ';
+        while b <= 0x7f {
+            table[b as usize] = !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'');
+            b += 1;
+        }
+        table
+    };
+    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+    if chunks
+        .iter()
+        .all(|chunk| chunk.iter().fold(true, |ok, &b| ok & PLAIN[usize::from(b)]))
+        && tail.iter().all(|&b| PLAIN[usize::from(b)])
+    {
+        out.push_str(text);
+    } else {
+        escape_text_chars(text, out);
+    }
+}
+
+// A quoted digest starts with a character that forces the generic text writer
+// onto its slow path. Escape the quotes separately so the digest stays a slice.
+fn escape_entity_tag(text: &str, legacy: bool, out: &mut String) {
+    if legacy {
+        for (index, part) in text.split('"').enumerate() {
+            if index > 0 {
+                out.push('"');
+            }
+            escape_text(part, out);
+        }
+    } else if let Some(tag) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        out.push_str("&quot;");
+        escape_text(tag, out);
+        out.push_str("&quot;");
+    } else {
+        escape_text(text, out);
+    }
+}
+
+fn escape_text_chars(text: &str, out: &mut String) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),
@@ -472,4 +529,63 @@ pub fn escape_attribute(value: &str, out: &mut String) {
 /// percent-encoded before it is escaped (`ObjectKey::needs_url_encoding`, `c-list-0035`).
 fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
+}
+
+#[test]
+fn plain_text_fast_path_never_skips_an_escape_or_replacement() {
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
+        let text = format!("photos/2026/{ch}.jpg");
+        let mut actual = String::from("<Key>");
+        escape_text(&text, &mut actual);
+        let mut expected = String::from("<Key>");
+        escape_text_chars(&text, &mut expected);
+        assert_eq!(actual, expected, "character {ch:?}");
+    }
+}
+
+#[test]
+fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
+    let check = |tag: &str| {
+        let mut escaped = String::new();
+        escape_text_chars(tag, &mut escaped);
+        let mut actual = String::new();
+        escape_entity_tag(tag, false, &mut actual);
+        assert_eq!(actual, escaped, "default tag {tag:?}");
+        actual.clear();
+        escape_entity_tag(tag, true, &mut actual);
+        assert_eq!(actual, escaped.replace("&quot;", "\""), "legacy tag {tag:?}");
+    };
+    for tag in ["", "bare", "\"", "\"\"", "\"left", "right\"", "W/\"weak\""] {
+        check(tag);
+    }
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
+        check(&format!("\"a{ch}b\""));
+    }
+}
+
+#[test]
+fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
+    for position in 0..24 {
+        let prefix = "x".repeat(position);
+        for ch in (0..=127)
+            .map(char::from)
+            .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+        {
+            // Check both a trailing byte and the same byte inside a full chunk.
+            for suffix in ["", "abcdefgh"] {
+                let text = format!("{prefix}{ch}{suffix}");
+                let mut expected = String::from("<Key>");
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::from("<Key>");
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected, "character {ch:?} at {position}");
+            }
+        }
+    }
 }

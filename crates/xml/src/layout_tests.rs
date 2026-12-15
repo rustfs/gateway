@@ -170,3 +170,56 @@ fn n_the_default_layout_escapes_an_entity_tags_quotes() {
     writer.close();
     assert_eq!(writer.finish(), format!("{DECLARATION}<R><ETag>&quot;v&quot;</ETag><Empty></Empty></R>"));
 }
+
+/// Moving child blocks must leave pending closing names intact, including byte
+/// offsets for UTF-8 names and names borrowed from a temporary string.
+#[test]
+fn n_reordering_and_growth_cannot_change_the_open_names() {
+    let mut writer = XmlWriter::document();
+    writer.legacy_layout(true);
+    let root = String::from("RootΔ");
+    writer.open(&root, Some(S3_XMLNS));
+    drop(root);
+    writer.order_children(&["First", "LastΔ"]);
+    writer.open_with("LastΔ", &[("kind", "a&b")]);
+    let long = "x".repeat(8192);
+    writer.text(&long);
+    writer.close();
+    writer.open("First", None);
+    writer.element("Value", "plain<&>\r\u{0}é");
+    assert_eq!(
+        writer.finish(),
+        format!(
+            "{COMPACT_DECLARATION}<RootΔ xmlns=\"{S3_XMLNS}\"><First><Value>plain&lt;&amp;&gt;&#13;\u{fffd}é</Value></First><LastΔ kind=\"a&amp;b\">{long}</LastΔ></RootΔ>"
+        )
+    );
+}
+
+/// Ordering a later sibling must not move a previous sibling's bytes, or
+/// disturb the outer order when an inner order is replaced or empty.
+#[test]
+fn nested_orders_do_not_leak_across_siblings() {
+    let mut writer = XmlWriter::fragment();
+    writer.legacy_layout(true);
+    writer.open("List", None);
+    writer.order_children(&["First", "Row"]);
+    for value in ["one", "\u{4e8c}"] {
+        writer.open("Row", None);
+        writer.order_children(&["C", "B"]);
+        writer.element("B", value);
+        writer.order_children(&["A", "B"]);
+        writer.element("B", "old");
+        writer.element("A", value);
+        writer.element("B", "new");
+        writer.close();
+    }
+    writer.open("Row", None);
+    writer.order_children(&["B"]);
+    writer.close();
+    writer.element("First", "0");
+    assert_eq!(
+        writer.finish(),
+        "<List><First>0</First><Row><B>one</B><A>one</A><B>old</B><B>new</B></Row>\
+         <Row><B>\u{4e8c}</B><A>\u{4e8c}</A><B>old</B><B>new</B></Row><Row></Row></List>"
+    );
+}
