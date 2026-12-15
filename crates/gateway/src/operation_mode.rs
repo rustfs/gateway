@@ -241,7 +241,17 @@ where
             let settled = dropped_body_answer(handler_result, response_kind_of(meta.method()), body_unfinished, partially_read);
             return Err(StaticDispatchError::Body(E::from(settled)));
         }
-        BodyMonitoredOutcome::Failed(error) => return Err(StaticDispatchError::Body(E::from(error))),
+        BodyMonitoredOutcome::Incomplete {
+            output: Err(crate::dispatch::DispatchInvokeError::Handler(refusal)),
+            error,
+        } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
+            let settled =
+                dropped_body_answer::<()>(Err(hide(refusal)), response_kind_of(meta.method()), error.body_unfinished, true);
+            return Err(StaticDispatchError::Body(E::from(settled)));
+        }
+        BodyMonitoredOutcome::Incomplete { error, .. } | BodyMonitoredOutcome::Failed(error) => {
+            return Err(StaticDispatchError::Body(E::from(error)));
+        }
     };
     answer.map_err(|error| match error {
         crate::dispatch::DispatchInvokeError::Handler(error) => StaticDispatchError::Handler(hide(error)),
