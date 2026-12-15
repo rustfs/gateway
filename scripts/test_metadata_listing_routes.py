@@ -1223,13 +1223,6 @@ class NativeMetadataTests(unittest.TestCase):
         inventory_rows, authorities = self._run_extension_inventory(files)
         self.assertEqual(len(inventory_rows["extension_tables"]["s3"]), 2)
         self.assertIn(helpers, authorities)
-        answer = "let body = metadata_listing::answer"
-        guard = "refuse_unrouted(&bucket, O::NAME)?;"
-        guarded = files[metadata.NATIVE_HANDLER].replace(answer, f"{guard} {answer}")
-        self._run_extension_inventory({**files, metadata.NATIVE_HANDLER: guarded})
-        for wrong in ("refuse_unrouted(&bucket, O::NAME);", "refuse_unrouted(&other, O::NAME)?;"):
-            with self.subTest(wrong=wrong), self.assertRaisesRegex(inventory.InventoryError, "counted listing"):
-                self._run_extension_inventory({**files, metadata.NATIVE_HANDLER: guarded.replace(guard, wrong)})
         for path, before, after in (
             (helpers, "authorized.map_err(handler_error)?;", ""),
             (helpers, "return Err(refusal);", "drop(refusal);"),
@@ -1244,6 +1237,112 @@ class NativeMetadataTests(unittest.TestCase):
                 self.assertIn(before, files[path])
                 with self.assertRaises(inventory.InventoryError):
                     self._run_extension_inventory({**files, path: files[path].replace(before, after)})
+
+        # The bucket-engine dialect and handler must both be installed, and listings must
+        # refuse an engine bucket after authorization and before reading the object layer.
+        stack = metadata.NATIVE_STACK
+        listing = metadata.NATIVE_HANDLER
+        engine_dialect = (
+            "let engine_operations = bucket_engine::dialect()"
+            ".map_err(GatewayAssemblyError::BucketEngineOperationDialect)?;"
+        )
+        engine_install = ".dialect(&engine_operations)"
+        engine_register = "let builder = bucket_engine::register(builder, &assembly.server_ctx);"
+        engine_guard = "refuse_unrouted(&bucket, O::NAME)?;"
+        files[stack] = (files[stack]
+            .replace("let builder = Self::configured_builder", engine_dialect + " let builder = Self::configured_builder")
+            .replace(".dialect(&listings);", ".dialect(&listings) " + engine_install + ";")
+            .replace(
+                "let builder = metadata_listing::register(register(OPERATIONS, builder, &backend), &assembly.server_ctx);",
+                "let builder = register(OPERATIONS, builder, &backend); " + engine_register
+                + " let builder = metadata_listing::register(builder, &assembly.server_ctx);",
+            )
+        )
+        files[listing] = files[listing].replace(
+            "let body = metadata_listing::answer", engine_guard + " let body = metadata_listing::answer",
+        )
+        self.assertEqual(self._run_extension_inventory(files)[0], inventory_rows)
+        for wrong in ("refuse_unrouted(&bucket, O::NAME);", "refuse_unrouted(&other, O::NAME)?;"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(inventory.InventoryError, "counted listing"):
+                self._run_extension_inventory({**files, metadata.NATIVE_HANDLER: files[listing].replace(engine_guard, wrong)})
+        for path, missing, error in (
+            (stack, engine_dialect, "unsupported S3 service assembly"),
+            (stack, engine_install, "unsupported S3 service assembly"),
+            (stack, engine_register, "unsupported S3 service assembly"),
+            (listing, engine_guard, "unsupported counted listing authorization order"),
+        ):
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(inventory.InventoryError, error):
+                    self._run_extension_inventory({**files, path: files[path].replace(missing, "")})
+
+    def test_http_services_accepts_returned_stateless_stack(self):
+        files = self._host_fixture_files("0" * 40)
+        source = files[metadata.HTTP_HOST]
+        start = source.index("{")
+        edge = " ".join(source[start + 1:inventory.matching_close(source, start, "{", "}")].split())
+        metadata.verify_http_services(edge, inventory.fail, shared_edge=False)
+        stateless = edge.replace("Ok(S3StackService::new(s3)", "let stack = S3StackService::new(s3)").removesuffix(")")
+        stateless += '; #[cfg(not(feature = "corpus-record"))] let stack = stack.with_stateless_ready(); Ok(stack)'
+        metadata.verify_http_services(stateless, inventory.fail, shared_edge=True)
+
+        for old, new in (
+            (".with_control_plane(Some(control_plane))", ".with_control_plane(None)"),
+            ("Ok(stack)", "Ok(S3StackService::new(s3))"),
+        ):
+            with self.subTest(replacement=new), self.assertRaisesRegex(inventory.InventoryError, "installed HTTP services"):
+                metadata.verify_http_services(stateless.replace(old, new), inventory.fail, shared_edge=True)
+
+    def test_shared_edge_keeps_claimed_routes_out_of_s3(self):
+        source = """
+            macro_rules! dispatch_gateway_route {
+                ($self:ident, $req:ident, ($($ref_tok:tt)+), |$svc:ident, $call_req:ident| $invoke:expr) => {{
+                    let claimed = claims_route($req.method(), $req.uri(), $req.headers());
+                    if !claimed {
+                        let $svc = $($ref_tok)+ $self.s3;
+                        let $call_req = Self::attach_s3_request_extensions($req);
+                        return $invoke;
+                    }
+                    match $($ref_tok)+ $self.control_plane {
+                        Some($svc) => { let $call_req = $req; $invoke }
+                        None => bare(http::StatusCode::NOT_IMPLEMENTED),
+                    }
+                }};
+            }
+            fn attach_s3_request_extensions<B>(mut request: Request<B>) -> Request<B> {
+                if let Some(path) = OriginalS3Path::from_uri(request.uri()) {
+                    request.extensions_mut().insert(path);
+                }
+                if let Some(authority) = request.uri().authority().cloned() {
+                    request.extensions_mut().insert(OriginalS3Authority(authority));
+                }
+                request
+            }
+            fn call<B, R, E>(&mut self, request: Request<B>) -> Answer<R, E> {
+                dispatch_gateway_route!(self, request, (&mut), |svc, req| Box::pin(svc.call(req)))
+            }
+            fn call_cloned<B, R, E>(&self, request: Request<B>) -> Answer<R, E> {
+                dispatch_gateway_route!(self, request, (&), |svc, req| {
+                    let mut svc = svc.clone(); Box::pin(svc.call(req))
+                })
+            }
+            fn call(&mut self, request: Request<B>) -> Self::Future {
+                if self.stateless_ready { return self.services.call_cloned(request); }
+                Arc::make_mut(&mut self.services).call(request)
+            }
+        """
+
+        def verify(text):
+            metadata.verify_shared_edge_dispatch(" ".join(text.split()), inventory.matching_close, inventory.fail)
+
+        verify(source)
+        for old, new, label in (
+            ("if !claimed", "if claimed", "shared exclusive edge dispatch"),
+            ("$self.control_plane", "$self.s3", "shared exclusive edge dispatch"),
+            ("let mut svc = svc.clone();", "let mut svc = self.s3.clone();", "cloned gateway dispatch"),
+            ("self.services.call_cloned(request)", "self.services.call(request)", "gateway service entry point"),
+        ):
+            with self.subTest(replacement=new), self.assertRaisesRegex(inventory.InventoryError, label):
+                verify(source.replace(old, new))
 
     def test_pre_native_routes_host_shape_still_passes(self):
         repo = Path(__file__).resolve().parents[1]
@@ -1529,6 +1628,9 @@ class NativeMetadataTests(unittest.TestCase):
         stack = stack.replace(".dialect(&config_deletes);", ".dialect(&config_deletes) " + install + ";")
         stack = stack.replace("let builder = metadata_listing::register", register + "\nlet builder = metadata_listing::register")
         files[metadata.NATIVE_STACK] = stack
+        files[metadata.NATIVE_HANDLER] = files[metadata.NATIVE_HANDLER].replace(
+            "let body = metadata_listing::answer", "refuse_unrouted(&bucket, O::NAME)?; let body = metadata_listing::answer",
+        )
         self._run_extension_inventory(files)
         for missing in (engine, install, register):
             with self.subTest(missing=missing):

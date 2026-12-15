@@ -652,8 +652,8 @@ def gateway_stack_lambda_field(stack, close, split, fail):
     return True
 
 
-def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail):
-    """Verify `GatewayStack::call` selects `object_lambda_fallback` on `object_lambda_target`."""
+def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, *, shared_edge):
+    """Verify `GatewayStack::call` selects `object_lambda_fallback` on the router classifier."""
     impl_match = direct_item(stack, r"\bimpl\s+GatewayStack\s*\{", "GatewayStack impl", close, fail)
     impl_body = stack[impl_match.end():close(stack, impl_match.end() - 1, "{", "}")]
     call_match = direct_item(
@@ -671,17 +671,23 @@ def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail):
     attach = re.search(attach_pattern, call_body)
     if not attach:
         fail("gateway stack: GatewayStack::call must attach control-plane head before dispatch")
+    classifier = (
+        r"(?P<prefix>crate::admin::router::)is_object_lambda_request"
+        if shared_edge
+        else r"(?P<prefix>crate::admin::router::)?object_lambda_target"
+    )
+    has_target = "" if shared_edge else r"\s*\.is_some\(\)"
     dispatch_pattern = (
         r"let\s+service\s*=\s*match\s+self\s*\.object_lambda_fallback\s*\.as_ref\(\)\s*\{\s*"
-        r"Some\(fallback\)\s+if\s+(?P<prefix>crate::admin::router::)?object_lambda_target\(\s*"
-        r"request\s*\.method\(\),\s*request\s*\.uri\(\),?\s*\)\s*\.is_some\(\)\s*=>\s*"
+        r"Some\(fallback\)\s+if\s+" + classifier + r"\(\s*"
+        r"request\s*\.method\(\),\s*request\s*\.uri\(\),?\s*\)" + has_target + r"\s*=>\s*"
         r"(?:\{\s*fallback\s*\.clone\(\)\s*\}\s*,?|fallback\s*\.clone\(\)\s*,)\s*"
         r"_\s*=>\s*(?:\{\s*self\s*\.service\s*\.clone\(\)\s*\}\s*,?|self\s*\.service\s*\.clone\(\)\s*,?)\s*"
         r"\};"
     )
     dispatches = list(re.finditer(dispatch_pattern, call_body))
     if len(dispatches) != 1:
-        fail("gateway stack: GatewayStack::call must select object_lambda_fallback via object_lambda_target")
+        fail("gateway stack: GatewayStack::call must select object_lambda_fallback via the router classifier")
     dispatch = dispatches[0]
     if dispatch.start() < attach.end():
         fail("gateway stack: GatewayStack::call must attach control-plane head before selecting object_lambda_fallback")
@@ -984,6 +990,75 @@ STACK_DISPATCH = "rustfs/src/server/stack.rs"
 ADMIN_ROUTER = "rustfs/src/admin/router.rs"
 
 
+def verify_http_services(edge, fail, *, shared_edge):
+    for assignment in ("let control_plane = GatewayEdgeService(GatewayStack::assemble_control_plane(assembly.clone(), Arc::new(router)).map_err(Error::other)?);",
+                       "let s3 = GatewayEdgeService(GatewayStack::assemble(assembly).map_err(Error::other)?);"):
+        if edge.count(assignment) != 1:
+            fail("native tables: missing HTTP host assembly")
+    installed = r"S3StackService::new\(s3\) [^;{}]*\.with_control_plane\(Some\(control_plane\)\)"
+    if shared_edge:
+        returned = (r"let stack = " + installed + r'; #\[cfg\(not\(feature = "corpus-record"\)\)\] '
+                    r"let stack = stack\.with_stateless_ready\(\); Ok\(stack\)$")
+    else:
+        returned = r"Ok\(" + installed + r"\)$"
+    one(returned, edge, "installed HTTP services", fail)
+
+
+def verify_shared_edge_dispatch(dispatcher, close, fail):
+    """Verify the shared route selection and both callers of the dispatcher."""
+    def literal(source):
+        return re.escape(" ".join(source.split()))
+
+    def body_after(pattern, label):
+        start = one(pattern, dispatcher, label, fail).end()
+        return dispatcher[start:close(dispatcher, start - 1, "{", "}")].strip()
+
+    dispatch = body_after(
+        literal("macro_rules! dispatch_gateway_route { "
+                "($self:ident, $req:ident, ($($ref_tok:tt)+), |$svc:ident, $call_req:ident| $invoke:expr) => {{"),
+        "shared edge dispatcher",
+    )
+    one(r"\blet (?:mut )?claimed\b", dispatch, "edge claim binding", fail)
+    one(literal("let claimed = claims_route($req.method(), $req.uri(), $req.headers());"),
+        dispatch, "edge claim", fail)
+    one(literal("""
+        if !claimed {
+            let $svc = $($ref_tok)+ $self.s3;
+            let $call_req = Self::attach_s3_request_extensions($req);
+            return $invoke;
+        }
+        match $($ref_tok)+ $self.control_plane {
+            Some($svc) => { let $call_req = $req; $invoke }
+            None => bare(http::StatusCode::NOT_IMPLEMENTED),
+        }
+        """) + r"$", dispatch, "shared exclusive edge dispatch", fail)
+    one(literal("""
+        fn attach_s3_request_extensions<B>(mut request: Request<B>) -> Request<B> {
+            if let Some(path) = OriginalS3Path::from_uri(request.uri()) {
+                request.extensions_mut().insert(path);
+            }
+            if let Some(authority) = request.uri().authority().cloned() {
+                request.extensions_mut().insert(OriginalS3Authority(authority));
+            }
+            request
+        }
+        """), dispatcher, "S3 request extensions", fail)
+    for signature, invoke, label in (
+        (r"fn call<B, R, E>\(&mut self, request: Request<B>\)",
+         "dispatch_gateway_route!(self, request, (&mut), |svc, req| Box::pin(svc.call(req)))", "mutable gateway dispatch"),
+        (r"fn call_cloned<B, R, E>\(&self, request: Request<B>\)",
+         "dispatch_gateway_route!(self, request, (&), |svc, req| { "
+         "let mut svc = svc.clone(); Box::pin(svc.call(req)) })", "cloned gateway dispatch"),
+    ):
+        if body_after(signature + r"[^;{}]*\{", label) != invoke:
+            fail(f"metadata listings: unsupported {label}")
+    one(literal(
+        "fn call(&mut self, request: Request<B>) -> Self::Future { "
+        "if self.stateless_ready { return self.services.call_cloned(request); } "
+        "Arc::make_mut(&mut self.services).call(request) }"
+    ), dispatcher, "gateway service entry point", fail)
+
+
 def native_tables(root, repository, actions, strip, close, split, fail, admin_actions=None):
     """Read each table from its host registrations and the dependency its Cargo.lock selects."""
     def read(path):
@@ -1031,54 +1106,63 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         if not function(stack, entry).endswith(result):
             fail(f"native tables: unsupported GatewayStack::{entry} return")
     edge = function(read(HTTP_HOST), "assemble_s3_stack")
-    for assignment in ("let control_plane = GatewayEdgeService(GatewayStack::assemble_control_plane(assembly.clone(), Arc::new(router)).map_err(Error::other)?);",
-                       "let s3 = GatewayEdgeService(GatewayStack::assemble(assembly).map_err(Error::other)?);"):
-        if edge.count(assignment) != 1:
-            fail("native tables: missing HTTP host assembly")
-    one(r"Ok\(S3StackService::new\(s3\) [^;{}]*\.with_control_plane\(Some\(control_plane\)\)\)$",
-        edge, "installed HTTP services", fail)
     dispatcher = " ".join(read(STACK_DISPATCH).split())
-    one(r"let claimed = claims_route\(request.method\(\), request.uri\(\), request.headers\(\)\);",
-        dispatcher, "edge claim", fail)
-    one(r"if !claimed \{ let mut request = request; if let Some\(path\) = OriginalS3Path::from_uri\(request.uri\(\)\) \{ "
-        r"request.extensions_mut\(\).insert\(path\); \} "
-        r"(?:if let Some\(authority\) = request\.uri\(\)\.authority\(\)\.cloned\(\) \{ "
-        r"request\.extensions_mut\(\)\.insert\(OriginalS3Authority\(authority\)\); \} )?"
-        r"return Box::pin\(self.s3.call\(request\)\); \} "
-        r"match &mut self.control_plane \{ Some\(control_plane\) => Box::pin\(control_plane.call\(request\)\), "
-        r"None => bare\(http::StatusCode::NOT_IMPLEMENTED\), \}", dispatcher, "exclusive edge dispatch", fail)
+    shared_edge = "macro_rules! dispatch_gateway_route" in dispatcher
+    verify_http_services(edge, fail, shared_edge=shared_edge)
+    if shared_edge:
+        verify_shared_edge_dispatch(dispatcher, close, fail)
+    else:
+        one(r"let claimed = claims_route\(request.method\(\), request.uri\(\), request.headers\(\)\);",
+            dispatcher, "edge claim", fail)
+        one(r"if !claimed \{ let mut request = request; if let Some\(path\) = OriginalS3Path::from_uri\(request.uri\(\)\) \{ "
+            r"request.extensions_mut\(\).insert\(path\); \} "
+            r"(?:if let Some\(authority\) = request\.uri\(\)\.authority\(\)\.cloned\(\) \{ "
+            r"request.extensions_mut\(\).insert\(OriginalS3Authority\(authority\)\); \} )?"
+            r"return Box::pin\(self.s3.call\(request\)\); \} "
+            r"match &mut self.control_plane \{ Some\(control_plane\) => Box::pin\(control_plane.call\(request\)\), "
+            r"None => bare\(http::StatusCode::NOT_IMPLEMENTED\), \}", dispatcher, "exclusive edge dispatch", fail)
     router_src = read(ADMIN_ROUTER)
-    shapes(r"s3_extension::route_key\(method, uri\)\.is_some\(\) \|\| parse_object_lambda_request\(method, uri\)\.is_some\(\) "
-           r"\|\| is_control_plane_route\(method, uri, headers\)", function(router_src, "claims_route"), "edge claims")
+    if shared_edge:
+        shapes(r"method == Method::GET && has_lambda_arn_query_key\(uri\) && has_bucket_and_object_path\(uri.path\(\)\)",
+               function(router_src, "is_object_lambda_request"), "object Lambda edge predicate")
+        lambda_claim = r"is_object_lambda_request\(method, uri\)"
+    else:
+        lambda_claim = r"parse_object_lambda_request\(method, uri\)\.is_some\(\)"
+    shapes(r"s3_extension::route_key\(method, uri\)\.is_some\(\) \|\| " + lambda_claim
+           + r" \|\| is_control_plane_route\(method, uri, headers\)", function(router_src, "claims_route"), "edge claims")
     assemble_with_return = (
         r"Ok\(Self \{ service, keystone_auth: assembly\.keystone_auth, control_plane: false, object_lambda_fallback: None,? \}\)"
         if stack_declares_lambda_fallback
         else r"Ok\(Self \{ service, keystone_auth: assembly\.keystone_auth, control_plane: false, \}\)"
     )
-    extra_dialects, extra_installs = "", ""
-    s3_registration = r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
+    dialect_bindings, installed_dialects, extra_handlers = "", "", ""
     if "bucket_config_delete::" in assembly:
-        extra_dialects = (
+        dialect_bindings += (
             r"let config_deletes = bucket_config_delete::dialect\(\)"
             r"\.map_err\(GatewayAssemblyError::BucketConfigurationDeleteDialect\)\?; "
         )
-        extra_installs = r" ?\.dialect\(&config_deletes\)"
+        installed_dialects += r" ?\.dialect\(&config_deletes\)"
+        extra_handlers += r"let builder = bucket_config_delete::register\(builder, &backend\); "
+    with_bucket_engine = "bucket_engine::" in assembly
+    if with_bucket_engine:
+        dialect_bindings += (
+            r"let engine_operations = bucket_engine::dialect\(\)"
+            r"\.map_err\(GatewayAssemblyError::BucketEngineOperationDialect\)\?; "
+        )
+        installed_dialects += r" ?\.dialect\(&engine_operations\)"
+        extra_handlers += r"let builder = bucket_engine::register\(builder, &assembly\.server_ctx\); "
+    if extra_handlers:
         s3_registration = (
             r"let builder = register\(OPERATIONS, builder, &backend\); "
-            r"let builder = bucket_config_delete::register\(builder, &backend\); "
+            + extra_handlers
+            + r"let builder = metadata_listing::register\(builder, &assembly.server_ctx\); "
         )
-        if "bucket_engine::" in assembly:
-            extra_dialects += (
-                r"let engine_operations = bucket_engine::dialect\(\)"
-                r"\.map_err\(GatewayAssemblyError::BucketEngineOperationDialect\)\?; "
-            )
-            extra_installs += r" ?\.dialect\(&engine_operations\)"
-            s3_registration += r"let builder = bucket_engine::register\(builder, &assembly\.server_ctx\); "
-        s3_registration += r"let builder = metadata_listing::register\(builder, &assembly\.server_ctx\); "
+    else:
+        s3_registration = r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
     shapes(r"let listings = metadata_listing::dialect\(\)\.map_err\(GatewayAssemblyError::MetadataListingDialect\)\?; "
-           + extra_dialects
+           + dialect_bindings
            + r"let builder = Self::configured_builder\(&assembly, iam, root, authorizer, std::convert::identity\)\? "
-           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\)" + extra_installs + r"; "
+           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\)" + installed_dialects + r"; "
            r"let backend = Arc::new\(GatewayBackend::new\(Arc::clone\(&assembly.server_ctx\)\)\); "
            + s3_registration
            + r"let service = builder.build\(\).map_err\(GatewayAssemblyError::Service\)\?; "
@@ -1137,7 +1221,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     shapes(r"let listings = Arc::new\(Listings \{ server_ctx: Arc::clone\(server_ctx\), \}\); builder "
            + rf"\.register::<{kinds[0]}, _>\(Arc::clone\(&listings\)\) \.register::<{kinds[1]}, _>\(listings\)",
            function(host, "register"), "registered listing handlers")
-    counted = listing_handler.verify(host, read, function, one, shapes, fail)
+    counted = listing_handler.verify(host, read, function, one, shapes, fail, with_bucket_engine=with_bucket_engine)
     app = read(NATIVE_ACCESS)
     shapes(r"authorize_bucket_listing\(req, bucket, listing.action\(\)\).await", function(app, "authorize"), "listing access")
     arms = re.fullmatch(r"match self \{ (.*?) \}", function(app, "action"))
@@ -1185,7 +1269,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     if stack_declares_lambda_fallback:
         if control_table is None:
             fail("control plane: object_lambda_fallback requires the published control_plane table")
-        verify_gateway_stack_call_lambda_fallback(stack, close, split, fail)
+        verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, shared_edge=shared_edge)
         verify_object_lambda_dialect(control, close, fail)
         fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail, scoped=scoped)
         bindings = control_bindings(

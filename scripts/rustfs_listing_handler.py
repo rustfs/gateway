@@ -5,7 +5,7 @@
 HELPERS = "rustfs/src/server/gateway_handlers/mod.rs"
 
 
-def verify(host, read, function, one, shapes, fail):
+def verify(host, read, function, one, shapes, fail, *, with_bucket_engine):
     """Return whether the installed handler checks deferred SSE refusals and counts the operation."""
     call = one(
         r"impl<O: Listing> Handler<O> for Listings\s*\{\s*async fn call\([^{}]+\{\s*"
@@ -16,8 +16,12 @@ def verify(host, read, function, one, shapes, fail):
     bucket = r"let bucket = request \.context\(\) \.bucket\(\) \.ok_or_else\(\|\| "
     missing = r's3_error!\(InternalError, "[^"]*"\)'
     owned = r"\? \.as_str\(\) \.to_owned\(\); "
-    answer = (r"let body = metadata_listing::answer\(&envelope, O::LISTING, bucket\)\.await\?; "
-              r'Ok\(Resp::new\(AdminResponse::bytes\("application/xml", body\)\)\)')
+    engine_admission = r"refuse_unrouted\(&bucket, O::NAME\)\?; " if with_bucket_engine else ""
+    answer = (
+        engine_admission
+        + r"let body = metadata_listing::answer\(&envelope, O::LISTING, bucket\)\.await\?; "
+        r'Ok\(Resp::new\(AdminResponse::bytes\("application/xml", body\)\)\)'
+    )
     if call["legacy"]:
         shapes(admit + r"\.await\?; " + bucket + missing + r"\)" + owned
                + r"metadata_listing::authorize\(&mut envelope, O::LISTING, &bucket\)\.await\?; " + answer,
@@ -28,7 +32,6 @@ def verify(host, read, function, one, shapes, fail):
            + r"let authorized = metadata_listing::authorize\(&mut envelope, O::LISTING, &bucket\)\.await; "
            + r"let deferred = request\.sse\(\)\.deferred_refusal\(\)\.map\(\|refusal\| refusal\.error\(\)\.clone\(\)\); "
            + r"super::authorized_then\(authorized, deferred, \|\| \{ record_s3_op\(O::METRIC\); async move \{ "
-           + r"(?:refuse_unrouted\(&bucket, O::NAME\)\?; )?"
            + answer + r" \} \}\)\s*\.await", function(host, "serve"), "counted listing authorization order")
     shapes(r"authorized\.map_err\(handler_error\)\?; if let Some\(refusal\) = deferred \{ return Err\(refusal\); \} "
            r"execute\(\)\.await\.map_err\(handler_error\)", function(read(HELPERS), "authorized_then"),
