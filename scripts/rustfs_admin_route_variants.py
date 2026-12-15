@@ -274,6 +274,21 @@ def removal_body_reader(source, relative, block, close, fail):
     return plain
 
 
+def storage_update_body(text, block, matching_close, fail):
+    """Follow the permit passed from authorize to apply, without importing other apply methods."""
+    handoff = (r"let update = AuthorizedStorageUnitsUpdate::authorize\(req\.envelope\(\)\)\.await\?;\s*"
+               r"let body = req\.take_body\(\);\s*update\.apply\(body,")
+    if not re.search(handoff, block):
+        return ""
+    for owner in re.finditer(r"\bimpl\s+AuthorizedStorageUnitsUpdate\s*\{", text):
+        start = owner.end()
+        methods = text[start:matching_close(text, start - 1, "{", "}")]
+        apply = re.search(r"\basync fn apply\(self,\s*mut body: Body\b[^{]*\{", methods)
+        if apply:
+            return methods[apply.end():matching_close(methods, apply.end() - 1, "{", "}")]
+    fail("storage unit update: missing apply method")
+
+
 def handler_body(source, type_name, variant, admin, matching_close, split_args, fail, seals=(), defining_file=None):
     for relative, text in source.files.items():
         if not relative.startswith(admin.as_posix() + "/"):
@@ -316,6 +331,8 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
             helpers.append(text[free.start():matching_close(text, brace, "{", "}")])
         # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
         reached = block + "\n".join(helpers)
+        if type_name == "UpdateStorageUnitsHandler":
+            helpers.append(storage_update_body(text, block, matching_close, fail))
         helpers.append(removal_body_reader(source, relative, reached, matching_close, fail))
         lent = shared_seals(source, set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", reached)), admin,
                             matching_close, seals)

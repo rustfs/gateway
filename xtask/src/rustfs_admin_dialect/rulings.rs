@@ -367,6 +367,15 @@ pub(super) const ACCOUNT_PERMISSIONS: Ruling = ruling(
     &[own("rustfs:AccountPermissions")],
 );
 
+/// Native inventory only. The handler reports display units to the authenticated caller,
+/// not the server config.
+const STORAGE_UNITS_READ: Ruling = ruling(
+    "GET",
+    "/rustfs/admin/v3/storage-units",
+    "CredentialOnly",
+    &[own("rustfs:ReadStorageUnits")],
+);
+
 /// Native inventory only. Pool maintenance status shares the dual-action read gate of
 /// `pools/list` and `pools/status` (`pools.rs`, `MaintenanceStatusPool`).
 pub(super) const POOLS_MAINTENANCE_STATUS: Ruling = ruling(
@@ -398,6 +407,21 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/disable", true),
     mfa_mutation("/rustfs/admin/v3/account/mfa/enroll", true),
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
+];
+
+const HOURLY_LIFECYCLE: &[Ruling] = &[
+    ruling(
+        "GET",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:GetLifecycleConfiguration")],
+    ),
+    ruling(
+        "PUT",
+        "/rustfs/admin/v4/buckets/{bucket}/lifecycle/hourly",
+        "S3Action",
+        &[one("s3:PutLifecycleConfiguration")],
+    ),
 ];
 
 const REPLICA_TAG_REPAIR: &str = "/rustfs/admin/v3/replication/replica-tags/{bucket}";
@@ -451,7 +475,9 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
         }
     }
     rulings.push(ACCOUNT_PERMISSIONS);
+    rulings.push(STORAGE_UNITS_READ);
     rulings.push(POOLS_MAINTENANCE_STATUS);
+    rulings.extend_from_slice(HOURLY_LIFECYCLE);
     rulings.extend_from_slice(NATIVE_REPLICA_REPAIR_RULES);
     rulings
 }

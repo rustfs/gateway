@@ -28,6 +28,7 @@ def verify(host, read, function, one, shapes, fail):
            + r"let authorized = metadata_listing::authorize\(&mut envelope, O::LISTING, &bucket\)\.await; "
            + r"let deferred = request\.sse\(\)\.deferred_refusal\(\)\.map\(\|refusal\| refusal\.error\(\)\.clone\(\)\); "
            + r"super::authorized_then\(authorized, deferred, \|\| \{ record_s3_op\(O::METRIC\); async move \{ "
+           + r"(?:refuse_unrouted\(&bucket, O::NAME\)\?; )?"
            + answer + r" \} \}\)\s*\.await", function(host, "serve"), "counted listing authorization order")
     shapes(r"authorized\.map_err\(handler_error\)\?; if let Some\(refusal\) = deferred \{ return Err\(refusal\); \} "
            r"execute\(\)\.await\.map_err\(handler_error\)", function(read(HELPERS), "authorized_then"),

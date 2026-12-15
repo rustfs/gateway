@@ -46,13 +46,15 @@ import rustfs_metadata_listing_routes as metadata_listing
 
 FORMAT = "rustfs-admin-route-inventory/1"
 ADMIN = pathlib.Path("rustfs/src/admin")
-SECRET_REQUEST = ("read_compatible_admin_body",)
+SECRET_REQUEST = ("read_compatible_admin_body", "read_optional_compatible_admin_body")
 SECRET_RESPONSE = ("encode_compatible_admin_payload", "encode_config_payload")
 BUFFERED_READS = (
     "store_all_limited",
-    "read_compatible_admin_body",
+    *SECRET_REQUEST,
     "read_body(",
     "read_json_body",
+    "parse_optional_json_body",
+    "parse_required_json_body",
     "read_plain_admin_body",
 )
 STREAMED_READS = ("drain_client_devnull", "drain_site_replication_devnull")
