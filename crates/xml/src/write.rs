@@ -152,6 +152,7 @@ impl XmlWriter {
     }
 
     /// Records that a child named `name` starts here, when the element open now orders its children.
+    #[inline]
     fn child_starts(&mut self, name: &str) {
         let depth = self.open.len();
         let Some(ordering) = self.ordering.as_mut() else {
@@ -166,6 +167,11 @@ impl XmlWriter {
                 .iter()
                 .position(|listed| *listed == name)
                 .unwrap_or(order.names.len());
+            // Adjacent children of equal rank move together, including unranked
+            // siblings. Never fold the first child into its parent's last run.
+            if ordering.children.len() > order.first_child && ordering.children.last().is_some_and(|(last, _)| *last == rank) {
+                return;
+            }
             ordering.children.push((rank, start..start));
         }
     }
@@ -536,10 +542,18 @@ fn plain_text_run(text: &str) -> usize {
     end
 }
 
+fn plain_quoted_tag(text: &str) -> bool {
+    text.strip_prefix('"')
+        .and_then(|tag| tag.strip_suffix('"'))
+        .is_some_and(|tag| plain_text_run(tag) == tag.len())
+}
+
 // A quoted digest starts with a character that forces the generic text writer
 // onto its slow path. Escape the quotes separately so the digest stays a slice.
 fn escape_entity_tag(text: &str, legacy: bool, out: &mut String) {
-    if legacy {
+    if legacy && plain_quoted_tag(text) {
+        out.push_str(text);
+    } else if legacy {
         for (index, part) in text.split('"').enumerate() {
             if index > 0 {
                 out.push('"');
@@ -730,5 +744,56 @@ fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
                 assert_eq!(actual, expected, "character {ch:?} at {position}");
             }
         }
+    }
+}
+
+#[test]
+fn adjacent_children_share_an_ordering_entry_only_within_the_same_parent() {
+    let mut writer = XmlWriter::document();
+    writer.legacy_layout(true);
+    writer.open("Page", None);
+    writer.order_children(&["First", "Row"]);
+    for _ in 0..1000 {
+        writer.open("Row", None);
+        writer.order_children(&["A", "B"]);
+        // B has the same rank as the enclosing Row. It still starts a new run.
+        writer.element("B", "1");
+        writer.element("B", "2");
+        writer.element("A", "α");
+        writer.close();
+    }
+    let ordering = writer.ordering.as_deref().expect("legacy ordering");
+    assert_eq!(ordering.children.len(), 1);
+    assert!(ordering.children.capacity() < 16, "only three runs overlap");
+    writer.element("First", "head");
+    writer.element("Other", "x");
+    writer.element("Unknown", "y");
+    writer.element("Row", "last");
+    writer.close();
+    assert_eq!(
+        writer.finish(),
+        format!(
+            "{COMPACT_DECLARATION}<Page><First>head</First>{}<Row>last</Row><Other>x</Other><Unknown>y</Unknown></Page>",
+            "<Row><A>α</A><B>1</B><B>2</B></Row>".repeat(1000)
+        )
+    );
+}
+
+#[test]
+fn only_plain_quoted_entity_tags_can_be_copied_whole() {
+    for tag in [r#""""#, r#""0123456789abcdef0123456789abcdef-2""#, "\"\u{5546}\u{54c1}\""] {
+        assert!(plain_quoted_tag(tag), "{tag:?}");
+    }
+    for tag in [
+        "",
+        "bare",
+        "\"",
+        "W/\"tag\"",
+        "\"a&b\"",
+        "\"a\rb\"",
+        "\"a\u{ffff}b\"",
+        "\"a\"b\"",
+    ] {
+        assert!(!plain_quoted_tag(tag), "{tag:?}");
     }
 }
