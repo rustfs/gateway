@@ -102,6 +102,90 @@ impl AsyncWrite for ObservedWriter {
     }
 }
 
+const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\n";
+
+async fn fixed_response(writer: &mut ObservedWriter, metrics: &ResponseTransportMetrics) -> io::Result<()> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("4"));
+    let head = encode_head(StatusCode::OK, &headers);
+    write_non_file_response(
+        writer,
+        &head,
+        Body::from_bytes(Bytes::from_static(b"data")),
+        ResponseFraming::Fixed(4),
+        ResponseFallbackReason::NotFileBacked,
+        Some(metrics),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_buffered_response_writes_its_head_and_payload_together() -> io::Result<()> {
+    let mut writer = ObservedWriter::default();
+    let metrics = ResponseTransportMetrics::new();
+    fixed_response(&mut writer, &metrics).await?;
+    assert_eq!(
+        (writer.scalar_calls, writer.vectored_calls, writer.first_vectored_slices),
+        (0, 1, Some(2))
+    );
+    assert_eq!(writer.bytes, [HEAD, b"data"].concat());
+    assert_eq!((metrics.fallback_responses_total(), metrics.copied_payload_bytes()), (1, 4));
+    Ok(())
+}
+
+#[tokio::test]
+async fn n_short_response_writes_count_only_bytes_after_the_head() {
+    let expected = [HEAD, b"data"].concat();
+    for (limit, responses, copied) in [
+        (0, 0, 0),
+        (HEAD.len() - 1, 0, 0),
+        (HEAD.len(), 1, 0),
+        (HEAD.len() + 1, 1, 1),
+        (HEAD.len() + 3, 1, 3),
+    ] {
+        let mut writer = ObservedWriter {
+            max_written: Some(3),
+            reject_after: Some(limit),
+            ..Default::default()
+        };
+        let metrics = ResponseTransportMetrics::new();
+        let result = fixed_response(&mut writer, &metrics).await;
+        assert_eq!(result.as_ref().err().map(io::Error::kind), Some(io::ErrorKind::BrokenPipe));
+        assert_eq!(Some(writer.bytes.as_slice()), expected.get(..limit));
+        assert_eq!((metrics.fallback_responses_total(), metrics.copied_payload_bytes()), (responses, copied));
+    }
+}
+
+#[tokio::test]
+async fn n_a_stalled_response_writes_no_head_or_payload() {
+    let mut writer = ObservedWriter {
+        max_written: Some(0),
+        ..Default::default()
+    };
+    let metrics = ResponseTransportMetrics::new();
+    let result = fixed_response(&mut writer, &metrics).await;
+    assert_eq!(result.as_ref().err().map(io::Error::kind), Some(io::ErrorKind::WriteZero));
+    assert!(writer.bytes.is_empty());
+    assert_eq!((metrics.fallback_responses_total(), metrics.copied_payload_bytes()), (0, 0));
+}
+
+#[tokio::test]
+async fn n_a_known_payload_does_not_override_chunked_framing() -> io::Result<()> {
+    let mut writer = ObservedWriter::default();
+    let head = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    write_non_file_response(
+        &mut writer,
+        head,
+        Body::from_bytes(Bytes::from_static(b"data")),
+        ResponseFraming::Chunked,
+        ResponseFallbackReason::NotFileBacked,
+        None,
+    )
+    .await?;
+    assert_eq!(writer.bytes, [&head[..], b"4\r\ndata\r\n0\r\n\r\n"].concat());
+    Ok(())
+}
+
 #[tokio::test]
 async fn vectored_payload_reaches_the_vectored_writer_once() {
     let mut writer = ObservedWriter::default();
