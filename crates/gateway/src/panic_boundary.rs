@@ -35,7 +35,7 @@ use crate::logging::Throttle;
 pin_project! {
     struct CatchFuture<Fut> {
         #[pin]
-        inner: Fut,
+        inner: Option<Fut>,
     }
 }
 
@@ -43,7 +43,9 @@ impl<Fut: Future> Future for CatchFuture<Fut> {
     type Output = Result<Fut::Output, ()>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let inner = self.project().inner;
+        let Some(inner) = self.project().inner.as_pin_mut() else {
+            return Poll::Ready(Err(()));
+        };
         match std::panic::catch_unwind(AssertUnwindSafe(|| inner.poll(context))) {
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
             Ok(Poll::Pending) => Poll::Pending,
@@ -62,19 +64,17 @@ where
     catch_future(build).await
 }
 
-pub(crate) async fn catch_future<T, Fut, F>(build: F) -> Result<T, ()>
+/// Build under the boundary now so that the future need not also hold
+/// the builder's captures. The boxed adapter above keeps its lazy start.
+pub(crate) fn catch_future<T, Fut, F>(build: F) -> impl Future<Output = Result<T, ()>>
 where
     Fut: Future<Output = T>,
     F: FnOnce() -> Fut,
 {
-    let future = match std::panic::catch_unwind(AssertUnwindSafe(build)) {
-        Ok(future) => future,
-        Err(payload) => {
-            drop_payload_safely(payload);
-            return Err(());
-        }
-    };
-    CatchFuture { inner: future }.await
+    let inner = std::panic::catch_unwind(AssertUnwindSafe(build))
+        .map_err(drop_payload_safely)
+        .ok();
+    CatchFuture { inner }
 }
 
 fn drop_payload_safely(payload: Box<dyn std::any::Any + Send>) {
@@ -125,4 +125,34 @@ pub(crate) fn contain_decision<T>(decide: impl FnOnce() -> T) -> Result<T, ()> {
             std::mem::forget(secondary);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_boundary_does_not_store_the_builder_beside_the_built_future() {
+        let payload = [9u8; 2048];
+        let built = std::future::ready(payload);
+        let limit = size_of_val(&built) + 2 * size_of::<usize>();
+        let caught = catch_future(move || built);
+        assert!(size_of_val(&caught) <= limit, "caught {} bytes, limit {limit}", size_of_val(&caught));
+        assert_eq!(caught.await, Ok(payload));
+    }
+
+    #[tokio::test]
+    async fn a_panic_during_construction_becomes_a_failed_dispatch() {
+        let caught = catch_future(|| -> std::future::Ready<()> { std::panic::resume_unwind(Box::new("construction")) });
+        assert_eq!(caught.await, Err(()));
+    }
+
+    #[tokio::test]
+    async fn a_panic_on_a_later_poll_stays_inside_the_boundary() {
+        let caught = catch_future(|| async {
+            tokio::task::yield_now().await;
+            std::panic::resume_unwind(Box::new("poll"));
+        });
+        assert_eq!(caught.await, Err::<(), ()>(()));
+    }
 }

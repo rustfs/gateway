@@ -22,6 +22,7 @@
 use core::future::Future;
 use std::sync::Arc;
 
+use futures_util::future::Either;
 use rustfs_gateway_core::{
     AuthRequirement, BoxFuture, Decision, MetaView, OwnedResource, RequestBody, RequestBodyMode, StaticDispatchError,
     StaticDispatchOutcome,
@@ -250,7 +251,7 @@ where
 
 /// Runs one operation mode inside the service panic boundary, avoiding an outer `Box::pin` on
 /// dynamic dispatch while keeping monomorphic dispatch on its boxed `StaticSet` entry.
-pub(crate) async fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
+pub(crate) fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
     mode: &'a M,
     op: M::Entry,
     operation: &'a str,
@@ -258,7 +259,7 @@ pub(crate) async fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadF
     authorize_route: Route,
     read_body: Read,
     authorize_input: Input,
-) -> Result<Result<StaticDispatchOutcome, StaticDispatchError<E>>, ()>
+) -> impl Future<Output = Result<Result<StaticDispatchOutcome, StaticDispatchError<E>>, ()>>
 where
     M: OperationMode,
     S: Send + 'a,
@@ -283,21 +284,12 @@ where
         + 'a,
 {
     match M::into_dynamic_entry(op) {
-        Ok(dynamic_op) => {
-            crate::panic_boundary::catch_future(|| {
-                dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
-            })
-            .await
-        }
-        Err(op) => {
-            let execution = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                mode.dispatch(op, operation, meta, authorize_route, read_body, authorize_input)
-            })) {
-                Ok(execution) => execution,
-                Err(_) => return Err(()),
-            };
-            crate::panic_boundary::catch_boxed_future(|| execution).await
-        }
+        Ok(dynamic_op) => Either::Left(crate::panic_boundary::catch_future(|| {
+            dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
+        })),
+        Err(op) => Either::Right(crate::panic_boundary::catch_future(|| {
+            mode.dispatch(op, operation, meta, authorize_route, read_body, authorize_input)
+        })),
     }
 }
 
