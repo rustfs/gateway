@@ -238,7 +238,7 @@ fn n_short_scratch_never_truncates_or_changes_the_quoting_context() {
         weak,
         ETag::parse_http_header("*").expect("wildcard"),
         ETag::from_stored(r#""a\b""#),
-        ETag::from_stored("原样"),
+        ETag::from_stored("\u{539f}\u{6837}"),
         ETag::from_stored("x".repeat(65)),
     ] {
         for context in [EtagRender::HeaderQuoted, EtagRender::XmlQuoted, EtagRender::XmlBare] {

@@ -740,7 +740,7 @@ fn n_simple_element_names_keep_unicode_errors_and_prefixed_local_parts() {
         assert!(!simple_element_name(name));
         assert_eq!(local_name(name), Err(XmlError::ForbiddenCharacter));
     }
-    for (name, local) in [("s:Key", "Key"), ("s:a:键", "键"), ("名", "名")] {
+    for (name, local) in [("s:Key", "Key"), ("s:a:\u{952e}", "\u{952e}"), ("\u{540d}", "\u{540d}")] {
         assert!(!simple_element_name(name));
         assert_eq!(local_name(name).as_deref(), Ok(local));
     }
