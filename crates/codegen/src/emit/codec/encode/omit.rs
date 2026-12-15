@@ -203,7 +203,7 @@ pub(super) fn non_scalar_allow_expr(
 pub(super) fn open_optional(pad: &str, source: &str, allow: Option<&str>) -> String {
     match allow {
         None => format!("{pad}if let Some(v) = {source}.as_ref() {{\n"),
-        Some(expr) => format!("{pad}if {expr}\n{pad}    && let Some(v) = {source}.as_ref()\n{pad}{{\n"),
+        Some(expr) => format!("{pad}if let Some(v) = {source}.as_ref()\n{pad}    && {expr}\n{pad}{{\n"),
     }
 }
 
