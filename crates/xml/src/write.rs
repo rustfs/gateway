@@ -440,27 +440,33 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
-    // Check eight bytes per branch on plain keys, timestamps and digests.
-    // Controls, entities and all non-ASCII bytes still use the scalar writer.
-    const PLAIN: [bool; 256] = {
-        let mut table = [false; 256];
-        let mut b = b' ';
-        while b <= 0x7f {
-            table[b as usize] = !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'');
-            b += 1;
-        }
-        table
-    };
-    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
-    if chunks
-        .iter()
-        .all(|chunk| chunk.iter().fold(true, |ok, &b| ok & PLAIN[usize::from(b)]))
-        && tail.iter().all(|&b| PLAIN[usize::from(b)])
-    {
+    if can_copy_text(text) {
         out.push_str(text);
     } else {
         escape_text_chars(text, out);
     }
+}
+
+fn can_copy_text(text: &str) -> bool {
+    // Check eight bytes per branch on plain keys, timestamps and digests.
+    // A str cannot contain surrogates. The only non-ASCII scalars rejected
+    // by is_xml_char are U+FFFE and U+FFFF. Both start with 0xEF in UTF-8,
+    // so leave that entire class of scalars to the character writer.
+    const PLAIN: [bool; 256] = {
+        let mut table = [true; 256];
+        let mut b = 0;
+        while b <= b'>' {
+            table[b as usize] = b >= b' ' && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'');
+            b += 1;
+        }
+        table[0xef] = false;
+        table
+    };
+    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+    chunks
+        .iter()
+        .all(|chunk| chunk.iter().fold(true, |ok, &b| ok & PLAIN[usize::from(b)]))
+        && tail.iter().all(|&b| PLAIN[usize::from(b)])
 }
 
 // A quoted digest starts with a character that forces the generic text writer
@@ -529,6 +535,17 @@ pub fn escape_attribute(value: &str, out: &mut String) {
 /// percent-encoded before it is escaped (`ObjectKey::needs_url_encoding`, `c-list-0035`).
 fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
+}
+
+#[test]
+fn plain_multilingual_keys_can_be_copied_without_skipping_xml_edits() {
+    for key in ["\u{e9}/2026", "\u{56fe}\u{7247}/2026", "archive/\u{1f980}.xml"] {
+        assert!(can_copy_text(key), "plain key should stay a slice: {key:?}");
+    }
+    for ch in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+        let key = format!("\u{56fe}\u{7247}/{ch}archive");
+        assert!(!can_copy_text(&key), "must escape or replace {ch:?}");
+    }
 }
 
 #[test]
