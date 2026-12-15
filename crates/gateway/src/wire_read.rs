@@ -156,12 +156,14 @@ pub(crate) const MAX_PAYLOAD_FREE_FRAME_RUN: u32 = 8;
 struct WireProgressState {
     seen: u64,
     reached_eof: bool,
+    notify_on_progress: bool,
     /// The obligation and the hasher opened for it, held together so that the value compared is
     /// necessarily the value the hasher was opened for. Two parameters, one at construction and
     /// one at comparison, is a rule stated in two places and therefore a rule that can drift.
     digest: BodyDigestObligation,
     sha256: Option<Sha256>,
-    refusal: Option<S3Error>,
+    // Keep the full error alive for the request owner only after a read fails.
+    refusal: Option<Box<S3Error>>,
 }
 
 /// Evidence that the transport reader has not observed the end of this request body.
@@ -185,8 +187,13 @@ impl ProgressSignal {
 /// Shared accounting retained by the request owner while a framed pipeline owns the reader.
 #[derive(Clone)]
 pub(crate) struct WireProgress {
-    state: Arc<Mutex<WireProgressState>>,
-    observer: Option<Arc<ProgressSignal>>,
+    inner: Arc<SharedProgress>,
+}
+
+struct SharedProgress {
+    state: Mutex<WireProgressState>,
+    // The monitor can still read the count while the reader holds the digest lock.
+    signal: ProgressSignal,
 }
 
 impl WireProgress {
@@ -200,17 +207,20 @@ impl WireProgress {
     /// rather than silently skipping it.
     fn new(digest: BodyDigestObligation, reached_eof: bool) -> Self {
         Self {
-            state: Arc::new(Mutex::new(WireProgressState {
-                seen: 0,
-                reached_eof,
-                digest,
-                sha256: match digest {
-                    BodyDigestObligation::None => None,
-                    BodyDigestObligation::Sha256(_) => Some(Sha256::new()),
-                },
-                refusal: None,
-            })),
-            observer: None,
+            inner: Arc::new(SharedProgress {
+                state: Mutex::new(WireProgressState {
+                    seen: 0,
+                    reached_eof,
+                    notify_on_progress: false,
+                    digest,
+                    sha256: match digest {
+                        BodyDigestObligation::None => None,
+                        BodyDigestObligation::Sha256(_) => Some(Sha256::new()),
+                    },
+                    refusal: None,
+                }),
+                signal: ProgressSignal::default(),
+            }),
         }
     }
 
@@ -227,13 +237,17 @@ impl WireProgress {
 
     /// Wake the single request owner after updating the shared byte count.
     #[must_use]
-    pub(crate) fn with_observer(mut self, observer: Arc<ProgressSignal>) -> Self {
-        self.observer = Some(observer);
+    pub(crate) fn with_observer(self) -> Self {
+        self.state().notify_on_progress = true;
         self
     }
 
+    pub(crate) fn signal(&self) -> &ProgressSignal {
+        &self.inner.signal
+    }
+
     fn state(&self) -> MutexGuard<'_, WireProgressState> {
-        match self.state.lock() {
+        match self.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -241,7 +255,7 @@ impl WireProgress {
 
     /// The refusal this read stopped on, when the reader produced one.
     pub(crate) fn take_refusal(&self) -> Option<S3Error> {
-        self.state().refusal.take()
+        self.state().refusal.take().map(|refusal| *refusal)
     }
 
     /// Whether the wire bytes that arrived match the digest the request was signed with.
@@ -287,7 +301,8 @@ impl WireProgress {
             hasher.update(bytes);
         }
         let seen = state.seen;
-        if let Some(observer) = &self.observer {
+        if state.notify_on_progress {
+            let observer = self.signal();
             observer.delivered.store(seen, Ordering::Release);
             drop(state);
             observer.changed.notify_one();
@@ -297,7 +312,7 @@ impl WireProgress {
 
     fn refuse(&self, refusal: S3Error) -> StreamError {
         let mut state = self.state();
-        state.refusal.get_or_insert(refusal);
+        state.refusal.get_or_insert_with(|| Box::new(refusal));
         StreamError::incomplete_body().with_bytes_before_error(state.seen)
     }
 }
@@ -616,6 +631,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successful_read_reserves_at_most_one_word_for_a_failure() {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let reserved = size_of_val(&progress.state().refusal);
+        assert!(reserved <= size_of::<usize>(), "unused refusal reserved {reserved} bytes");
+        assert!(progress.take_refusal().is_none());
+    }
+
+    #[test]
+    fn a_later_read_error_cannot_replace_the_first_or_consume_its_eof_evidence() -> Result<(), &'static str> {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let reader = progress.clone();
+        reader.record_test_frame(b"part");
+        let first = crate::gate::body_idle_timeout(reader.request_body_unfinished());
+        let message = first.message.clone();
+        assert_eq!(reader.refuse(first).bytes_before_error(), 4);
+        assert_eq!(reader.refuse(crate::gate::incomplete()).bytes_before_error(), 4);
+        drop(reader);
+
+        let refusal = progress.take_refusal().ok_or("first failure did not survive the reader")?;
+        assert_eq!(refusal.message, message);
+        assert!(refusal.body_unfinished.is_some());
+        assert!(progress.take_refusal().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn each_frame_reader_keeps_only_one_handle_to_the_body_state() {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let handle = size_of_val(&progress);
+        assert_eq!(handle, size_of::<usize>(), "body state should share one allocation");
+        progress.record_test_frame(b"data");
+        assert_eq!(progress.signal().delivered(), 0, "unmonitored reads have no listener");
+    }
 
     #[test]
     fn a_ready_verdict_does_not_wait_for_the_frame_digest_lock() -> Result<(), &'static str> {
