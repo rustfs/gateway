@@ -378,10 +378,17 @@ where
         }
     }
 
-    async fn call_with_context(&self, request: Req<O>, context: HandlerContext) -> rustfs_gateway_core::HandlerResult<O> {
+    fn call_with_context(
+        &self,
+        request: Req<O>,
+        context: HandlerContext,
+    ) -> impl Future<Output = rustfs_gateway_core::HandlerResult<O>> + Send {
+        use futures_util::future::Either;
+
+        // Select the future before suspending so only the chosen path owns the request.
         match &self.layers {
-            None => self.backend.call_with_context(request, context).await,
-            Some(layers) => run_layered::<O, B>(&self.backend, layers, request, context).await,
+            None => Either::Left(self.backend.call_with_context(request, context)),
+            Some(layers) => Either::Right(run_layered::<O, B>(&self.backend, layers, request, context)),
         }
     }
 }
@@ -608,6 +615,28 @@ mod tests {
             panic!("an uncooperative handler produced a response");
         };
         assert_eq!(error.message(), "handler deadline exceeded before cleanup completed");
+    }
+
+    #[test]
+    fn choosing_the_layer_path_does_not_retain_an_extra_request() {
+        use rustfs_gateway_types::dto::ListBuckets;
+
+        fn frame<F: Future>(_: impl FnOnce(Req<ListBuckets>, HandlerContext) -> F) -> usize {
+            size_of::<F>()
+        }
+        let registered = LayeredBackend {
+            backend: Arc::new(NoBackend),
+            layers: None,
+            operation: core::marker::PhantomData,
+        };
+        let direct = frame(|req, ctx| registered.backend.call_with_context(req, ctx));
+        let layered = frame(|req, ctx| run_layered(registered.backend.as_ref(), &[], req, ctx));
+        let selected = frame(|req, ctx| registered.call_with_context(req, ctx));
+        let larger = direct.max(layered);
+        assert!(
+            selected <= larger + size_of::<usize>(),
+            "choosing between {direct} and {layered} bytes took {selected}"
+        );
     }
 
     /// Adding the cancellation race should only cost its control state, not another typed call.
