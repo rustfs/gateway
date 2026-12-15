@@ -335,7 +335,7 @@ impl FormReader {
         Ok(FileReader::new(
             ceiling.min(self.limits.max_file_bytes()),
             self.limits.max_whole_stream_bytes(),
-            &self.delimiter,
+            &self.terminator,
             self.buffer,
             self.bytes_seen,
             self.grammar,
