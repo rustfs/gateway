@@ -27,7 +27,6 @@
 
 use rustfs_gateway_types::ErrorCode;
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_parts::Input;
 
@@ -97,7 +96,8 @@ impl OperationCodec for dto::ListParts {
         response.status = status_code(status)?;
         // AbortDate — header `x-amz-abort-date`.
         if let Some(v) = output.abort_date.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("x-amz-abort-date", rendered);
         }
         // AbortRuleId — header `x-amz-abort-rule-id`.
@@ -215,7 +215,7 @@ fn write_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Part) -> 
         writer.element_i64("PartNumber", i64::from(*v));
     }
     if let Some(v) = value.last_modified.as_ref() {
-        writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
     }
     {
         let v = &value.e_tag;

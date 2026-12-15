@@ -257,6 +257,31 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
 }
 
 #[test]
+fn n_fixed_width_timestamps_do_not_pull_an_unused_format_into_the_codec() {
+    let artifacts = super::codegen_tests::artifacts();
+    for operation in ["ListObjectsV2", "ListObjects", "ListObjectVersions", "GetObject", "PutObject"] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("known operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        if operation == "ListObjectsV2" {
+            assert!(body.contains(r#"writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);"#));
+        }
+        if operation == "GetObject" {
+            assert!(body.contains("value::render_http_date(v, &mut http_date)?"));
+            assert!(!body.contains("value::render_timestamp(v, TimestampFormat::HttpDate)?"));
+        }
+        assert_eq!(
+            body.contains("use rustfs_gateway_types::TimestampFormat;"),
+            body.contains("TimestampFormat::"),
+            "{operation}"
+        );
+    }
+}
+
+#[test]
 fn listing_xml_writes_integers_without_intermediate_strings() {
     let artifacts = super::codegen_tests::artifacts();
     let ir = artifacts

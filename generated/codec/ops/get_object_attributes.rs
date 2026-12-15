@@ -27,7 +27,6 @@
 
 use rustfs_gateway_types::ErrorCode;
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::get_object_attributes::Input;
 
@@ -106,7 +105,8 @@ impl OperationCodec for dto::GetObjectAttributes {
         }
         // LastModified — header `last-modified`.
         if let Some(v) = output.last_modified.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("last-modified", rendered);
         }
         // VersionId — header `x-amz-version-id`.

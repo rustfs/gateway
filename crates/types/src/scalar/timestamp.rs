@@ -178,6 +178,35 @@ impl Timestamp {
         }
     }
 
+    fn ensure_renderable(&self) -> Result<(), ParseError> {
+        if self.placeholder {
+            return Err(err("the placeholder instant cannot be rendered on the wire"));
+        }
+        Ok(())
+    }
+
+    /// Writes the extended UTC timestamp with millisecond precision into a reusable buffer.
+    ///
+    /// # Errors
+    ///
+    /// A placeholder or an instant outside the four-digit year range leaves the buffer unchanged.
+    pub fn render_iso8601_into<'a>(&self, buffer: &'a mut [u8; 24]) -> Result<&'a str, ParseError> {
+        self.ensure_renderable()?;
+        *buffer = CivilTime::from_timestamp(self)?.iso8601_bytes(self.subsec_millis());
+        std::str::from_utf8(buffer).map_err(|_| err("the instant could not be formatted"))
+    }
+
+    /// Writes an IMF-fixdate header into a reusable buffer, omitting fractional seconds.
+    ///
+    /// # Errors
+    ///
+    /// A placeholder or an instant outside the four-digit year range leaves the buffer unchanged.
+    pub fn render_http_date_into<'a>(&self, buffer: &'a mut [u8; 29]) -> Result<&'a str, ParseError> {
+        self.ensure_renderable()?;
+        *buffer = CivilTime::from_timestamp(self)?.http_date_bytes();
+        std::str::from_utf8(buffer).map_err(|_| err("the instant could not be formatted"))
+    }
+
     /// Renders the instant in exactly the given format.
     ///
     /// # Errors
@@ -185,43 +214,23 @@ impl Timestamp {
     /// Returns a [`ParseError`] when the instant falls outside the four-digit year range the wire
     /// formats can express. [`TimestampFormat::EpochSeconds`] never fails.
     pub fn render(&self, format: TimestampFormat) -> Result<String, ParseError> {
-        if self.placeholder {
-            return Err(ParseError::new(
-                "Timestamp",
-                rules::ISO8601,
-                "the placeholder instant cannot be rendered on the wire",
-            ));
-        }
-        if format == TimestampFormat::EpochSeconds {
-            return Ok(render_epoch_seconds(self));
+        match format {
+            TimestampFormat::Iso8601 => return self.render_iso8601_into(&mut [0; 24]).map(str::to_owned),
+            TimestampFormat::HttpDate => return self.render_http_date_into(&mut [0; 29]).map(str::to_owned),
+            TimestampFormat::EpochSeconds => {
+                self.ensure_renderable()?;
+                return Ok(render_epoch_seconds(self));
+            }
+            TimestampFormat::Iso8601Basic => self.ensure_renderable()?,
         }
         let civil = CivilTime::from_timestamp(self)?;
-        if format == TimestampFormat::Iso8601 {
-            return civil.render_iso8601(self.subsec_millis());
-        }
         let mut out = String::with_capacity(32);
-        let write_failed = |_| ParseError::new("Timestamp", rules::ISO8601, "the instant could not be formatted");
-        match format {
-            TimestampFormat::HttpDate => write!(
-                out,
-                "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-                DAY_NAMES[civil.weekday],
-                civil.day,
-                MONTH_NAMES[civil.month as usize - 1],
-                civil.year,
-                civil.hour,
-                civil.minute,
-                civil.second
-            )
-            .map_err(write_failed)?,
-            TimestampFormat::Iso8601Basic => write!(
-                out,
-                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-                civil.year, civil.month, civil.day, civil.hour, civil.minute, civil.second
-            )
-            .map_err(write_failed)?,
-            TimestampFormat::EpochSeconds | TimestampFormat::Iso8601 => unreachable!("handled above"),
-        }
+        write!(
+            out,
+            "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+            civil.year, civil.month, civil.day, civil.hour, civil.minute, civil.second
+        )
+        .map_err(|_| err("the instant could not be formatted"))?;
         Ok(out)
     }
 }
@@ -270,27 +279,39 @@ struct CivilTime {
     weekday: usize,
 }
 
+fn write_digits(field: &mut [u8], mut value: u32) {
+    for byte in field.iter_mut().rev() {
+        *byte = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    debug_assert_eq!(value, 0);
+}
+
 impl CivilTime {
+    fn http_date_bytes(&self) -> [u8; 29] {
+        let mut text = *b"Mon, 00 Jan 0000 00:00:00 GMT";
+        text[..3].copy_from_slice(DAY_NAMES[self.weekday].as_bytes());
+        write_digits(&mut text[5..7], self.day);
+        text[8..11].copy_from_slice(MONTH_NAMES[self.month as usize - 1].as_bytes());
+        write_digits(&mut text[12..16], self.year as u32);
+        write_digits(&mut text[17..19], self.hour);
+        write_digits(&mut text[20..22], self.minute);
+        write_digits(&mut text[23..25], self.second);
+        text
+    }
+
     // One LastModified per object in a listing. All fields are range-checked before
     // formatting, so we can fill the fixed-width XML timestamp in one pass.
-    fn render_iso8601(&self, millis: u32) -> Result<String, ParseError> {
-        fn digits(field: &mut [u8], mut value: u32) {
-            for byte in field.iter_mut().rev() {
-                *byte = b'0' + (value % 10) as u8;
-                value /= 10;
-            }
-            debug_assert_eq!(value, 0);
-        }
-
+    fn iso8601_bytes(&self, millis: u32) -> [u8; 24] {
         let mut text = *b"0000-00-00T00:00:00.000Z";
-        digits(&mut text[..4], self.year as u32);
-        digits(&mut text[5..7], self.month);
-        digits(&mut text[8..10], self.day);
-        digits(&mut text[11..13], self.hour);
-        digits(&mut text[14..16], self.minute);
-        digits(&mut text[17..19], self.second);
-        digits(&mut text[20..23], millis);
-        String::from_utf8(text.to_vec()).map_err(|_| err("the instant could not be formatted"))
+        write_digits(&mut text[..4], self.year as u32);
+        write_digits(&mut text[5..7], self.month);
+        write_digits(&mut text[8..10], self.day);
+        write_digits(&mut text[11..13], self.hour);
+        write_digits(&mut text[14..16], self.minute);
+        write_digits(&mut text[17..19], self.second);
+        write_digits(&mut text[20..23], millis);
+        text
     }
 
     fn from_timestamp(ts: &Timestamp) -> Result<Self, ParseError> {

@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/ListBuckets.json`, `spec/operations/ListBuckets.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_buckets::Input;
 
@@ -110,7 +109,7 @@ fn write_bucket(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Bucket)
     }
     {
         let v = &value.creation_date;
-        writer.element("CreationDate", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("CreationDate", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.bucket_region.as_ref() {
         writer.element("BucketRegion", v.as_str());

@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/CreateSession.json`, `spec/operations/CreateSession.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::create_session::Input;
 
@@ -132,7 +131,7 @@ fn write_session_credentials(
     }
     {
         let v = &value.expiration;
-        writer.element("Expiration", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("Expiration", value::render_iso8601(v, &mut [0; 24])?);
     }
     Ok(())
 }

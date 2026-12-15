@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/GetBucketLifecycleConfiguration.json`, `spec/operations/GetBucketLifecycleConfiguration.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::get_bucket_lifecycle_configuration::Input;
 
@@ -105,7 +104,7 @@ fn write_lifecycle_expiration(
 ) -> Result<(), CodecError> {
     writer.order_children(rustfs_order::LIFECYCLE_EXPIRATION);
     if let Some(v) = value.date.as_ref() {
-        writer.element("Date", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("Date", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.days.as_ref() {
         writer.element_i64("Days", i64::from(*v));
@@ -268,7 +267,7 @@ fn write_tag(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Tag) -> Re
 /// Writes one `Transition` element's children, in the wire order the IR records.
 fn write_transition(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Transition) -> Result<(), CodecError> {
     if let Some(v) = value.date.as_ref() {
-        writer.element("Date", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("Date", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.days.as_ref() {
         writer.element_i64("Days", i64::from(*v));
