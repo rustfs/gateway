@@ -285,6 +285,11 @@ fn n_xml_body_omit_when_wires_fetch_owner_only_on_list_objects_v2() {
         v2.contains("request_query_equals_bool_true_else_false(request, \"fetch-owner\", false, false)"),
         "ListObjectsV2 Object writer must guard Owner with FetchOwner omit_when:\n{v2}"
     );
+    let owner = v2.find("if let Some(v) = value.owner.as_ref()").expect("Owner is optional");
+    let fetch = v2
+        .find("!value::request_query_equals_bool_true_else_false(")
+        .expect("FetchOwner guard");
+    assert!(owner < fetch, "an absent Owner must short-circuit the query lookup");
     let v1 = render("ListObjects");
     assert!(
         !v1.contains("fetch-owner"),

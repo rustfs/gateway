@@ -243,8 +243,8 @@ fn write_object(
             writer.element("StorageClass", v.as_str());
         }
     }
-    if !value::request_query_equals_bool_true_else_false(request, "fetch-owner", false, false)
-        && let Some(v) = value.owner.as_ref()
+    if let Some(v) = value.owner.as_ref()
+        && !value::request_query_equals_bool_true_else_false(request, "fetch-owner", false, false)
     {
         writer.open("Owner", None);
         write_owner(writer, v)?;
