@@ -28,7 +28,7 @@ use std::time::Duration;
 use rustfs_gateway_core::{BoxFuture, HandlerCancellation, HandlerCancellationSource, HandlerError, ResponseKind};
 use rustfs_gateway_sig::timing::FailureFloor;
 
-use crate::clock::{MonotonicClock, MonotonicNow};
+use crate::clock::{MonotonicClock, MonotonicNow, SystemMonotonic};
 use crate::close::ConnectionIntent;
 use crate::ext::{PolicyError, PolicySnapshot, PolicySource};
 use crate::render::S3Error;
@@ -97,21 +97,10 @@ pub(crate) async fn handler_with_body_monitor<T>(
         return BodyMonitoredOutcome::Completed(handler.await);
     };
     let mut handler = pin!(handler);
-    let mut body_event = pin!(monitor.next_event());
-    let raced = poll_fn(|context| {
-        // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
-        // a handler that stopped reading may still return an intentional refusal.
-        if let Poll::Ready(event) = body_event.as_mut().poll(context) {
-            return Poll::Ready(Err(event));
-        }
-        if let Poll::Ready(output) = handler.as_mut().poll(context) {
-            return Poll::Ready(Ok(output));
-        }
-        Poll::Pending
-    })
-    .await;
-    match raced {
-        Ok(output) => match body_event.await {
+    let mut output = None;
+    let event = monitor.watch_handler(handler.as_mut(), &mut output).await;
+    match (output, event) {
+        (Some(output), event) => match event {
             BodyEvent::Complete(Ok(_)) => BodyMonitoredOutcome::Completed(output),
             BodyEvent::Complete(Err(error)) => BodyMonitoredOutcome::Failed(error),
             BodyEvent::Dropped {
@@ -133,17 +122,20 @@ pub(crate) async fn handler_with_body_monitor<T>(
                 BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
             }
         },
-        Err(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
-        Err(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
-        Err(BodyEvent::Dropped {
-            progress,
-            partially_read,
-        }) => BodyMonitoredOutcome::Dropped {
+        (None, BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
+        (None, BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
+        (
+            None,
+            BodyEvent::Dropped {
+                progress,
+                partially_read,
+            },
+        ) => BodyMonitoredOutcome::Dropped {
             output: handler.await,
             body_unfinished: progress.request_body_unfinished(),
             partially_read,
         },
-        Err(BodyEvent::Quota(progress)) => {
+        (None, BodyEvent::Quota(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyQuota);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -159,7 +151,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Idle(progress)) => {
+        (None, BodyEvent::Idle(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyIdle);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -175,7 +167,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_idle_timeout(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Throughput(progress)) => {
+        (None, BodyEvent::Throughput(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyThroughput);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -255,10 +247,7 @@ pub(crate) fn armed(deadline: Duration) -> Option<futures_timer::Delay> {
 
 /// [`armed`] as the future a deadline race polls: one that never completes when nothing is armed.
 ///
-/// Constructing the timer inside the async function defers registration until this future is first
-/// polled, so `commit_with_progress_deadline` (which polls work first) skips timer creation on
-/// immediate completions. `handler_with_request_cancellation` polls expiry first and still arms
-/// immediately when a finite deadline is configured.
+/// Committed work polls first, so immediate completions skip timer registration.
 async fn expiry(deadline: Duration) {
     match armed(deadline) {
         Some(delay) => delay.await,
@@ -277,7 +266,7 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         return HandlerCancellationOutcome::Completed(handler.await);
     }
     let mut handler = pin!(handler);
-    let mut deadline = pin!(expiry(deadline));
+    let mut timer: Option<futures_timer::Delay> = None;
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {
             while !*cancellation.borrow() {
@@ -287,8 +276,11 @@ pub(crate) async fn handler_with_request_cancellation<T>(
             }
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     });
+    // Count the first poll against the budget, but register a wake only if the handler yields.
+    // On every later poll the deadline still wins ties with disconnects and handler results.
+    let mut started = (deadline != crate::NO_DEADLINE).then(SystemMonotonic::new);
     let stopped = poll_fn(|context| {
-        if deadline.as_mut().poll(context).is_ready() {
+        if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) {
             return Poll::Ready(Err(HandlerCancellation::Deadline));
         }
         if request_cancellation
@@ -299,6 +291,16 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         }
         if let Poll::Ready(output) = handler.as_mut().poll(context) {
             return Poll::Ready(Ok(output));
+        }
+        if let Some(start) = started.take() {
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero()
+                || Pin::new(timer.insert(futures_timer::Delay::new(remaining)))
+                    .poll(context)
+                    .is_ready()
+            {
+                return Poll::Ready(Err(HandlerCancellation::Deadline));
+            }
         }
         Poll::Pending
     })
