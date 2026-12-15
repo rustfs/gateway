@@ -301,7 +301,17 @@ impl Router {
                 },
             }
         }?;
-        Ok(entry.filter(|entry| !unsupported_bucket_configuration_delete(entry, request)))
+        if entry.is_some_and(|entry| unsupported_bucket_configuration_delete(entry, request)) {
+            // A deployment can register configuration-only DELETEs in the RustFS dialect.
+            // On a legacy bucket-delete fallback, only those operations may replace the route.
+            return Ok(from_table().filter(|entry| {
+                matches!(
+                    entry.op_name,
+                    "rustfs:DeleteBucketNotificationConfiguration" | "rustfs:DeleteBucketLogging"
+                )
+            }));
+        }
+        Ok(entry)
     }
 
     const fn is_non_s3_service(&self) -> bool {
