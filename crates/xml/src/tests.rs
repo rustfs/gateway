@@ -192,6 +192,30 @@ fn reads_a_nested_body_into_a_tree() {
 }
 
 #[test]
+fn a_compact_delete_entry_does_not_allocate_spare_key_slots() -> Result<(), XmlError> {
+    let root = parse(b"<Delete><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>")?;
+    assert_eq!(root.children.len(), 2);
+    for entry in &root.children {
+        assert_eq!(entry.children.capacity(), 1, "one slot for the paired key");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_self_closing_key_does_not_allocate_spare_slots() -> Result<(), XmlError> {
+    let root = parse(b"<Object><Key/></Object>")?;
+    assert_eq!(root.child_text("Key"), Some(""));
+    assert_eq!(root.children.capacity(), 1, "one slot for the empty key");
+    Ok(())
+}
+
+#[test]
+fn a_closing_tag_after_the_first_child_still_has_to_match() {
+    assert_eq!(parse(b"<Object><Key>a</Key></Other>"), Err(XmlError::Malformed));
+    assert_eq!(parse(b"<Object><Key/></Other>"), Err(XmlError::Malformed));
+}
+
+#[test]
 fn c_lim_0003_reads_a_body_at_depth_thirty() {
     let mut body = String::new();
     for _ in 0..30 {

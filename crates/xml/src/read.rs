@@ -210,6 +210,16 @@ pub struct XmlNode {
 }
 
 impl XmlNode {
+    fn push_child(&mut self, child: Self, remaining: &[u8]) {
+        // Compact lists often have one child per entry. A following end tag is
+        // only a capacity hint. The reader still consumes and checks every tag.
+        if self.children.is_empty() && remaining.starts_with(b"</") {
+            self.children = vec![child];
+        } else {
+            self.children.push(child);
+        }
+    }
+
     /// The value of the unprefixed attribute with this name.
     ///
     /// Deliberately does not match a prefixed attribute of the same local name: an unprefixed
@@ -408,7 +418,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                     ..XmlNode::default()
                 };
                 match stack.last_mut() {
-                    Some(parent) => parent.children.push(node),
+                    Some(parent) => parent.push_child(node, reader.get_ref()),
                     None => {
                         if root.is_some() {
                             return Err(XmlError::Malformed);
@@ -423,7 +433,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                     return Err(XmlError::Malformed);
                 };
                 match stack.last_mut() {
-                    Some(parent) => parent.children.push(node),
+                    Some(parent) => parent.push_child(node, reader.get_ref()),
                     None => {
                         if root.is_some() {
                             return Err(XmlError::Malformed);
