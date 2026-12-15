@@ -62,6 +62,25 @@ expect_fail 'a successful empty allocation main cannot bypass the assertions' mu
 expect_fail 'the signature allocation main cannot drop candidate storage assertions' mut_gateway_signature_missing_candidates \
     'signature allocation main must execute the complete allocation suite'
 
+for check in fixed_names_cost_only_borrowed_lookup other_spellings_and_invalid_inputs_keep_their_meaning \
+    an_empty_fixed_name_obeys_the_selected_policy repeated_fixed_names_keep_both_lines; do
+    mut_gateway_header_missing_check() { mut_gateway_signature_source "    static_header_allocations::$check();" ''; }
+    expect_fail "the allocation main cannot drop $check" mut_gateway_header_missing_check \
+        'signature allocation main must execute the complete allocation suite'
+done
+
+mut_gateway_header_unexecuted_test() {
+    cat >>crates/gateway/tests/static_header_allocations.rs <<'RUSTEOF'
+
+#[test]
+fn silently_unexecuted_header_test() {
+    panic!("this assertion must not be silently omitted");
+}
+RUSTEOF
+}
+expect_fail 'the standalone header module cannot silently omit a libtest test' mut_gateway_header_unexecuted_test \
+    'standalone signature allocation target may not declare unexecuted libtest tests'
+
 mut_gateway_signature_unexecuted_test() {
     cat >>crates/gateway/tests/signature_text_allocations.rs <<'RUSTEOF'
 

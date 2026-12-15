@@ -15,7 +15,7 @@
 //! Consolidated integration-test entry point for `rustfs-gateway`.
 //!
 //! Responsible for: registering every gateway integration-test source in one Cargo target, except
-//! the socket-timing suites and the standalone signature-allocation probe.
+//! the socket-timing suites and the standalone signature/header allocation checks.
 //! NOT responsible for: test behavior or production implementation.
 //! Upstream: the gateway integration-test modules. Downstream: Cargo's test harness.
 
@@ -273,8 +273,6 @@ mod signing_services;
 mod sigv2_runtime;
 #[path = "sse_runtime.rs"]
 mod sse_runtime;
-#[path = "static_header_allocations.rs"]
-mod static_header_allocations;
 #[path = "steady_state_allocations.rs"]
 mod steady_state_allocations;
 #[path = "store_fault_answer.rs"]
