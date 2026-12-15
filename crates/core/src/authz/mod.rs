@@ -116,6 +116,11 @@ impl Denied {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESOURCE_MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An owned derived resource that can cross the operation-erasure boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedResource {
@@ -180,6 +185,8 @@ impl OwnedResource {
     }
 
     fn matches(&self, resource: ResourceRef<'_>) -> bool {
+        #[cfg(test)]
+        RESOURCE_MATCHES.with(|count| count.set(count.get() + 1));
         self.action == resource.action()
             && self.bucket.as_ref() == resource.bucket()
             && self.inherit_bucket == resource.inherits_routed_bucket()
@@ -538,6 +545,14 @@ impl AuthorizedRead {
 
     pub(crate) fn permits(&self, resource: ResourceRef<'_>) -> bool {
         self.resources.iter().any(|allowed| allowed.matches(resource))
+    }
+
+    pub(crate) fn permits_all<'a>(&self, resources: impl Iterator<Item = ResourceRef<'a>>) -> bool {
+        // The original batch visits permissions in proof order. A caller can
+        // also present a covering proof in a different order or with duplicates.
+        resources.enumerate().all(|(index, resource)| {
+            self.resources.get(index).is_some_and(|allowed| allowed.matches(resource)) || self.permits(resource)
+        })
     }
 }
 
