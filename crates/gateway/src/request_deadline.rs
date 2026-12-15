@@ -97,21 +97,10 @@ pub(crate) async fn handler_with_body_monitor<T>(
         return BodyMonitoredOutcome::Completed(handler.await);
     };
     let mut handler = pin!(handler);
-    let mut body_event = pin!(monitor.next_event());
-    let raced = poll_fn(|context| {
-        // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
-        // a handler that stopped reading may still return an intentional refusal.
-        if let Poll::Ready(event) = body_event.as_mut().poll(context) {
-            return Poll::Ready(Err(event));
-        }
-        if let Poll::Ready(output) = handler.as_mut().poll(context) {
-            return Poll::Ready(Ok(output));
-        }
-        Poll::Pending
-    })
-    .await;
-    match raced {
-        Ok(output) => match body_event.await {
+    let mut output = None;
+    let event = monitor.watch_handler(handler.as_mut(), &mut output).await;
+    match (output, event) {
+        (Some(output), event) => match event {
             BodyEvent::Complete(Ok(_)) => BodyMonitoredOutcome::Completed(output),
             BodyEvent::Complete(Err(error)) => BodyMonitoredOutcome::Failed(error),
             BodyEvent::Dropped {
@@ -133,17 +122,20 @@ pub(crate) async fn handler_with_body_monitor<T>(
                 BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
             }
         },
-        Err(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
-        Err(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
-        Err(BodyEvent::Dropped {
-            progress,
-            partially_read,
-        }) => BodyMonitoredOutcome::Dropped {
+        (None, BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
+        (None, BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
+        (
+            None,
+            BodyEvent::Dropped {
+                progress,
+                partially_read,
+            },
+        ) => BodyMonitoredOutcome::Dropped {
             output: handler.await,
             body_unfinished: progress.request_body_unfinished(),
             partially_read,
         },
-        Err(BodyEvent::Quota(progress)) => {
+        (None, BodyEvent::Quota(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyQuota);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -159,7 +151,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Idle(progress)) => {
+        (None, BodyEvent::Idle(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyIdle);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -175,7 +167,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_idle_timeout(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Throughput(progress)) => {
+        (None, BodyEvent::Throughput(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyThroughput);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {

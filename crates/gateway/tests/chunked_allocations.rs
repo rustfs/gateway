@@ -520,7 +520,9 @@ fn pending_poll_cost(pending_polls: usize) -> (u64, u64) {
         let req = http::Request::from_parts(
             parts.clone(),
             PendingBeforeData {
-                remaining_pending: 0,
+                // Warm the shared timer driver outside both measurements.
+                // A fully ready upload no longer starts it.
+                remaining_pending: 1,
                 wire: Some(wire.clone()),
             },
         );
