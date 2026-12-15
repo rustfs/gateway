@@ -111,7 +111,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `read_checksum_declarations_as_legacy_rustfs` | a doubled `x-amz-checksum-algorithm` and a two-checksum trailer refused with RustFS's codes | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) | use the core's checksum declaration refusal codes |
 | `read_checksums_as_legacy_rustfs` | claims read as the storage reader reads them; `x-amz-sdk-checksum-algorithm` not read | "trailer algorithm ignores `x-amz-sdk-checksum-algorithm`" | read the SDK algorithm header as the core does |
 | `read_empty_headers_as_absent` | an empty optional header claims nothing | "empty request headers read as absent" | an empty header is a value; an empty expected owner is refused |
-| `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock and PutObjectLockConfiguration, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) | use the core's document reading |
+| `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock and all three Object Lock writes, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) | use the core's document reading |
 | `refuse_copy_source_arns_as_not_implemented` | an access-point or Outposts ARN copy source `501` before input authorization (ADR-0045) | `rustfs/gateway#1634` (origin: `ADR-0045`, `rustfs/gateway#1609`) | serve ARN sources once access points and Outposts are implemented |
 | `refuse_plaintext_customer_keys_before_routing` | a customer key over cleartext refused before routing, copy source included, in RustFS's words | "SSE-C TLS gate" (R11) | the core's gate after routing |
 | `refuse_unreadable_date_conditions` | a conditional date in one spelling, the rest refused with `400` | "conditional dates read strictly" (R14) | ignore an unreadable date as RFC 9110 does |
@@ -177,7 +177,7 @@ A line that reads otherwise is an assembly that is not running the profile whole
 
 `PutPublicAccessBlock` rejects unregistered settings with `400 MalformedXML` before dispatch. Send only [the four modeled switches](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PublicAccessBlockConfiguration.html). The RustFS reader still checks duplicate settings and boolean values and returns `MissingRequestBodyError` for an empty body.
 
-`PutObjectLockConfiguration` rejects unknown root elements with `400 MalformedXML` before replacing the stored rule. Send only `ObjectLockEnabled` and `Rule` at the root. Existing stored configurations are unaffected.
+The three Object Lock writes reject unknown root elements with `400 MalformedXML` before the handler runs. For `PutObjectLockConfiguration`, send only `ObjectLockEnabled` and `Rule` at the root. For `PutObjectRetention`, use `Mode` and `RetainUntilDate`. For `PutObjectLegalHold`, use `Status`. Existing stored configurations are unaffected.
 
 To replay the old shape checks on all documents, call `read_request_documents_as_rustfs()` after the preset. The startup report shows the selected reader.
 
