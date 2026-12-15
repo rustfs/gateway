@@ -527,7 +527,7 @@ mod tests {
         use crate::route::TargetKind;
         use rustfs_gateway_types::{ETag, Timestamp, dto};
 
-        for method in ["GET", "HEAD"] {
+        for (method, status) in [("GET", 200), ("HEAD", 200), ("GET", 206), ("HEAD", 206)] {
             let request = accepted(method, "/photos/key", &[]);
             let view = MetaView::of(&request, TargetKind::Object).expect("view");
             let tag = ETag::new("d41d8cd98f00b204e9800998ecf8427e").expect("tag");
@@ -541,7 +541,7 @@ mod tests {
                         ..Default::default()
                     },
                     &view,
-                    200,
+                    status,
                 )
             } else {
                 dto::HeadObject::encode(
@@ -553,10 +553,11 @@ mod tests {
                         ..Default::default()
                     },
                     &view,
-                    200,
+                    status,
                 )
             }
             .expect("object");
+            assert_eq!(response.status.as_u16(), status, "{method}");
             let first = response.headers.capacity();
             assert_eq!(response.headers.len(), 4);
             for (name, value) in [
@@ -567,7 +568,7 @@ mod tests {
             ] {
                 response.set_header(name, value);
             }
-            assert_eq!(response.headers.capacity(), first, "{method}");
+            assert_eq!(response.headers.capacity(), first, "{method} {status}");
         }
     }
 
