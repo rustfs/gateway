@@ -26,7 +26,6 @@ use core::panic::AssertUnwindSafe;
 use core::pin::{Pin, pin};
 use core::task::{Context, Poll};
 use std::panic::catch_unwind;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use rustfs_gateway_http::{BodyDigests, IngestPipeline};
@@ -42,7 +41,7 @@ use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::integrity::{Integrity, IntegrityCodes};
 use crate::render::S3Error;
 use crate::request_deadline::{armed, is_incomplete_body};
-use crate::wire_read::{IdleDeadline, ProgressSignal, WireFrames, WireProgress, WireReader, transport_refusal};
+use crate::wire_read::{IdleDeadline, WireFrames, WireProgress, WireReader, transport_refusal};
 
 const DELIVERY_BYTES: usize = 64 * 1024;
 
@@ -100,8 +99,7 @@ impl StreamingRead {
     {
         let (ceilings, timeouts, body_quota) = body_plan;
         let Integrity { claims, codes } = integrity.into();
-        let progress_signal = Arc::new(ProgressSignal::default());
-        let progress = WireProgress::for_body(digest, body.as_ref()).with_observer(Arc::clone(&progress_signal));
+        let progress = WireProgress::for_body(digest, body.as_ref()).with_observer();
         if let Some(cap) = ceilings.declared
             && declared_length.is_some_and(|length| length > cap)
         {
@@ -129,8 +127,7 @@ impl StreamingRead {
                 stream: ByteStream::from_bytes(Bytes::new()),
                 terminal: BodyMonitor {
                     terminal: terminal_rx,
-                    progress: progress_signal,
-                    wire_progress: progress,
+                    progress,
                     timeouts,
                 },
             });
@@ -162,8 +159,7 @@ impl StreamingRead {
             stream,
             terminal: BodyMonitor {
                 terminal: terminal_rx,
-                progress: progress_signal,
-                wire_progress: progress,
+                progress,
                 timeouts,
             },
         })
@@ -179,8 +175,7 @@ pub struct BodyMonitor {
     terminal: oneshot::Receiver<BodyTerminal>,
     // A single permit is enough for any burst of completed frames. Each
     // wake observes a cumulative count, even when it precedes the wait.
-    progress: Arc<ProgressSignal>,
-    wire_progress: WireProgress,
+    progress: WireProgress,
     pub(crate) timeouts: BodyTimeouts,
 }
 
@@ -219,7 +214,7 @@ impl BodyMonitor {
             Throughput,
         }
 
-        let mut body_started = self.progress.delivered() != 0;
+        let mut body_started = self.progress.signal().delivered() != 0;
         // Charge the first poll, but only register a timer if we have to wait.
         let interval = self.timeouts.waiting_for(body_started);
         let mut first_wait = (!body_started && !interval.is_zero() && interval != crate::NO_DEADLINE).then(Stopwatch::start);
@@ -238,7 +233,7 @@ impl BodyMonitor {
         let mut try_inline = first_wait.is_some() && output.is_none();
         loop {
             let wake = {
-                let mut changed = pin!(self.progress.changed.notified());
+                let mut changed = pin!(self.progress.signal().changed.notified());
                 poll_fn(|context| {
                     // The first poll often produces both progress and a terminal
                     // verdict. Check for an earlier verdict before starting work,
@@ -313,16 +308,16 @@ impl BodyMonitor {
                 Wake::Terminal(Some(BodyTerminal::Complete(verdict))) => return BodyEvent::Complete(verdict),
                 Wake::Terminal(Some(BodyTerminal::Dropped { partially_read })) => {
                     return BodyEvent::Dropped {
-                        progress: self.wire_progress.clone(),
+                        progress: self.progress.clone(),
                         partially_read,
                     };
                 }
-                Wake::Terminal(Some(BodyTerminal::Quota)) => return BodyEvent::Quota(self.wire_progress.clone()),
+                Wake::Terminal(Some(BodyTerminal::Quota)) => return BodyEvent::Quota(self.progress.clone()),
                 Wake::Terminal(None) => {
                     return BodyEvent::Complete(Err(crate::gate::incomplete()));
                 }
                 Wake::Progress => {
-                    let delivered = self.progress.delivered();
+                    let delivered = self.progress.signal().delivered();
                     if delivered != 0 {
                         first_wait = None;
                         if !body_started {
@@ -333,12 +328,12 @@ impl BodyMonitor {
                     }
                 }
                 Wake::Idle => {
-                    return BodyEvent::Idle(self.wire_progress.clone());
+                    return BodyEvent::Idle(self.progress.clone());
                 }
                 Wake::Throughput => {
-                    let delivered = self.progress.delivered();
+                    let delivered = self.progress.signal().delivered();
                     if delivered.saturating_sub(window_start_bytes) < self.timeouts.minimum_throughput_bytes() {
-                        return BodyEvent::Throughput(self.wire_progress.clone());
+                        return BodyEvent::Throughput(self.progress.clone());
                     }
                     window_start_bytes = delivered;
                     throughput_deadline = armed(self.timeouts.throughput_window());
@@ -390,13 +385,11 @@ impl BodyMonitor {
         wire_progress: WireProgress,
     ) -> (Self, oneshot::Sender<BodyTerminal>, WireProgress) {
         let (terminal_tx, terminal) = oneshot::channel();
-        let progress = Arc::new(ProgressSignal::default());
-        let wire_progress = wire_progress.with_observer(Arc::clone(&progress));
+        let wire_progress = wire_progress.with_observer();
         (
             Self {
                 terminal,
-                progress,
-                wire_progress: wire_progress.clone(),
+                progress: wire_progress.clone(),
                 timeouts,
             },
             terminal_tx,
