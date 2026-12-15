@@ -128,6 +128,8 @@ fn read_server_side_encryption_configuration(
     if node.children.iter().any(|child| !known.contains(&child.name.as_str())) {
         return Err(CodecError::malformed_xml("the body contains an unknown element"));
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Rule");
+    shape.rules.reserve_exact(entry_capacity);
     for item in node.children_named("Rule") {
         shape.rules.push(read_server_side_encryption_rule(item)?);
     }

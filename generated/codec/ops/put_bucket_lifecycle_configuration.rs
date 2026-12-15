@@ -110,6 +110,8 @@ fn read_bucket_lifecycle_configuration(
     reading: crate::codec::DocumentReading,
 ) -> Result<dto::BucketLifecycleConfiguration, CodecError> {
     let mut shape = dto::BucketLifecycleConfiguration { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Rule");
+    shape.rules.reserve_exact(entry_capacity);
     for item in node.children_named("Rule") {
         shape.rules.push(read_lifecycle_rule(item, reading)?);
     }
@@ -184,9 +186,13 @@ fn read_lifecycle_rule(
     } else {
         return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Status"));
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Transition");
+    shape.transitions.reserve_exact(entry_capacity);
     for item in node.children_named("Transition") {
         shape.transitions.push(read_transition(item)?);
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "NoncurrentVersionTransition");
+    shape.noncurrent_version_transitions.reserve_exact(entry_capacity);
     for item in node.children_named("NoncurrentVersionTransition") {
         shape
             .noncurrent_version_transitions
@@ -212,6 +218,8 @@ fn read_lifecycle_rule_and_operator(
     if let Some(raw) = node.child_text("Prefix") {
         shape.prefix = Some(raw.to_owned());
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Tag");
+    shape.tags.reserve_exact(entry_capacity);
     for item in node.children_named("Tag") {
         shape.tags.push(read_tag(item, reading)?);
     }

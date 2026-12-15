@@ -246,6 +246,8 @@ fn read_replication_configuration(
     } else {
         return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Role"));
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Rule");
+    shape.rules.reserve_exact(entry_capacity);
     for item in node.children_named("Rule") {
         shape.rules.push(read_replication_rule(item, reading)?);
     }
@@ -318,6 +320,8 @@ fn read_replication_rule_and_operator(
     if let Some(raw) = node.child_text("Prefix") {
         shape.prefix = Some(raw.to_owned());
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Tag");
+    shape.tags.reserve_exact(entry_capacity);
     for item in node.children_named("Tag") {
         shape.tags.push(read_tag(item, reading)?);
     }
@@ -382,6 +386,8 @@ fn read_replication_rule_or_operator(
         let raw = item.text.as_str();
         shape.prefixes.push(raw.to_owned());
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Tag");
+    shape.tags.reserve_exact(entry_capacity);
     for item in node.children_named("Tag") {
         shape.tags.push(read_tag(item, reading)?);
     }

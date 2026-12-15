@@ -118,6 +118,8 @@ fn read_delete(
     reading: crate::codec::DocumentReading,
 ) -> Result<dto::Delete, CodecError> {
     let mut shape = dto::Delete { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Object");
+    shape.objects.reserve_exact(entry_capacity);
     for item in node.children_named("Object") {
         shape.objects.push(read_object_identifier(item, names, reading)?);
     }

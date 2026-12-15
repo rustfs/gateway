@@ -264,6 +264,8 @@ fn read_completed_multipart_upload(
     reading: crate::codec::DocumentReading,
 ) -> Result<dto::CompletedMultipartUpload, CodecError> {
     let mut shape = dto::CompletedMultipartUpload { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Part");
+    shape.parts.reserve_exact(entry_capacity);
     for item in node.children_named("Part") {
         shape.parts.push(read_completed_part(item, reading)?);
     }

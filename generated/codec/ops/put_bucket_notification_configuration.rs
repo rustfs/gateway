@@ -125,12 +125,18 @@ fn read_lambda_function_configuration(
 /// body and a bare one decode identically.
 fn read_notification_configuration(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::NotificationConfiguration, CodecError> {
     let mut shape = dto::NotificationConfiguration { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "TopicConfiguration");
+    shape.topic_configurations.reserve_exact(entry_capacity);
     for item in node.children_named("TopicConfiguration") {
         shape.topic_configurations.push(read_topic_configuration(item)?);
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "QueueConfiguration");
+    shape.queue_configurations.reserve_exact(entry_capacity);
     for item in node.children_named("QueueConfiguration") {
         shape.queue_configurations.push(read_queue_configuration(item)?);
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "CloudFunctionConfiguration");
+    shape.lambda_function_configurations.reserve_exact(entry_capacity);
     for item in node.children_named("CloudFunctionConfiguration") {
         shape
             .lambda_function_configurations
@@ -183,6 +189,8 @@ fn read_queue_configuration(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::Q
 /// body and a bare one decode identically.
 fn read_s3key_filter(node: &rustfs_gateway_xml::XmlNode) -> Result<dto::S3KeyFilter, CodecError> {
     let mut shape = dto::S3KeyFilter { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "FilterRule");
+    shape.filter_rules.reserve_exact(entry_capacity);
     for item in node.children_named("FilterRule") {
         shape.filter_rules.push(read_filter_rule(item)?);
     }
