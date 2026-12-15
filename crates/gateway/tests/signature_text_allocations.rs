@@ -23,6 +23,7 @@
 //! Upstream: the signature crate. Downstream: Cargo's standalone allocation-test target and the
 //! resource ratchet. This process has no libtest monitor thread: even an exact, single-test
 //! libtest child can allocate monitor bookkeeping inside a process-wide profiling window.
+//! Fixed header lookup checks share this process for the same reason.
 
 use http::{HeaderMap, HeaderValue, Method};
 use rustfs_gateway_sig::{
@@ -33,6 +34,9 @@ use rustfs_gateway_sig::{
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+
+#[path = "static_header_allocations.rs"]
+mod static_header_allocations;
 
 const CALLS: u64 = 256;
 const CASES: usize = 6;
@@ -402,4 +406,8 @@ fn candidate_storage_owns_only_selected_paths_and_method() {
 fn main() {
     string_to_sign_owns_only_its_final_text();
     candidate_storage_owns_only_selected_paths_and_method();
+    static_header_allocations::fixed_names_cost_only_borrowed_lookup();
+    static_header_allocations::other_spellings_and_invalid_inputs_keep_their_meaning();
+    static_header_allocations::an_empty_fixed_name_obeys_the_selected_policy();
+    static_header_allocations::repeated_fixed_names_keep_both_lines();
 }

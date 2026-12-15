@@ -17,15 +17,11 @@
 //! Responsible for: holding each measured fixed name to borrowed lookup cost, observing both
 //! value directions, and preserving fallback, empty and repeated inputs. NOT responsible for:
 //! interning arbitrary external names, whole-request cost or time.
-//! Upstream: core MetaView and the isolated allocator harness. Downstream: the allocation gate.
-
-use crate::support;
+//! Upstream: core MetaView. Downstream: the harness-free allocation target; no libtest monitor
+//! may allocate inside these process-wide measurement windows.
 
 use rustfs_gateway::{Limits, MetaView, TargetKind, WireRequest};
 
-const ENV: &str = "RUSTFS_GATEWAY_STATIC_HEADER_ALLOCATION_PROBE";
-const SENTINEL: &str = "rustfs-gateway static header allocations: ";
-const TEST: &str = "static_header_allocations::fixed_names_cost_only_borrowed_lookup";
 // The first 27 names came from the GetObject/PutObject binding census; the copy-source SSE
 // trio came from an independent allocation trace before its repair.
 const NAMES: &[&str] = &[
@@ -104,16 +100,13 @@ fn cost(kind: usize) -> (u64, u64, u64) {
 }
 
 /// Negative resource cases: every fixed name's read, miss and presence check owes no owned parse.
-#[test]
-fn fixed_names_cost_only_borrowed_lookup() {
-    if let Some(kinds) = support::allocations::requested_sizes(ENV) {
-        for kind in kinds {
+pub(super) fn fixed_names_cost_only_borrowed_lookup() {
+    let rows: Vec<_> = (0..8)
+        .map(|kind| {
             let (blocks, bytes, matched) = cost(kind);
-            support::allocations::report(SENTINEL, &[blocks, bytes, matched]);
-        }
-        return;
-    }
-    let rows = support::allocations::measure(TEST, ENV, SENTINEL, &[0, 1, 2, 3, 4, 5, 6, 7], 3);
+            vec![blocks, bytes, matched]
+        })
+        .collect();
     for (kind, row) in rows.iter().enumerate() {
         let expected = if kind == 7 { 0 } else { CALLS };
         assert_eq!(row[2], expected, "the value observer did not measure probe {kind}");
@@ -135,8 +128,7 @@ fn fixed_names_cost_only_borrowed_lookup() {
 }
 
 /// Differently cased and unknown names are still valid; malformed names stay absent.
-#[test]
-fn other_spellings_and_invalid_inputs_keep_their_meaning() {
+pub(super) fn other_spellings_and_invalid_inputs_keep_their_meaning() {
     let values: Vec<_> = (0..NAMES.len()).map(|index| format!("field-{index}")).collect();
     let wire = accepted(true, &values);
     let view = MetaView::of(&wire, TargetKind::Object).expect("an object view");
@@ -162,8 +154,7 @@ fn other_spellings_and_invalid_inputs_keep_their_meaning() {
 }
 
 /// Static names retain the one-empty-line rule in both lookup methods.
-#[test]
-fn an_empty_fixed_name_obeys_the_selected_policy() {
+pub(super) fn an_empty_fixed_name_obeys_the_selected_policy() {
     let values = vec![String::new(); NAMES.len()];
     let wire = accepted(true, &values);
     let ordinary = MetaView::of(&wire, TargetKind::Object).expect("an object view");
@@ -180,8 +171,7 @@ fn an_empty_fixed_name_obeys_the_selected_policy() {
 
 /// Joining retains order and an empty first line even under the empty-header policy, while
 /// single-valued fixed headers (`content-md5`, `x-amz-sdk-checksum-algorithm`) reject repetition.
-#[test]
-fn repeated_fixed_names_keep_both_lines() {
+pub(super) fn repeated_fixed_names_keep_both_lines() {
     for &name in NAMES
         .iter()
         .filter(|name| !matches!(**name, "content-md5" | "x-amz-sdk-checksum-algorithm"))
