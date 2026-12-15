@@ -247,10 +247,7 @@ pub(crate) fn armed(deadline: Duration) -> Option<futures_timer::Delay> {
 
 /// [`armed`] as the future a deadline race polls: one that never completes when nothing is armed.
 ///
-/// Constructing the timer inside the async function defers registration until this future is first
-/// polled, so `commit_with_progress_deadline` (which polls work first) skips timer creation on
-/// immediate completions. `handler_with_request_cancellation` polls expiry first and still arms
-/// immediately when a finite deadline is configured.
+/// Committed work polls first, so immediate completions skip timer registration.
 async fn expiry(deadline: Duration) {
     match armed(deadline) {
         Some(delay) => delay.await,
@@ -269,7 +266,7 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         return HandlerCancellationOutcome::Completed(handler.await);
     }
     let mut handler = pin!(handler);
-    let mut deadline = pin!(expiry(deadline));
+    let mut timer: Option<futures_timer::Delay> = None;
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {
             while !*cancellation.borrow() {
@@ -279,8 +276,11 @@ pub(crate) async fn handler_with_request_cancellation<T>(
             }
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     });
+    // Count the first poll against the budget, but register a wake only if the handler yields.
+    // On every later poll the deadline still wins ties with disconnects and handler results.
+    let mut started = (deadline != crate::NO_DEADLINE).then(Stopwatch::start);
     let stopped = poll_fn(|context| {
-        if deadline.as_mut().poll(context).is_ready() {
+        if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) {
             return Poll::Ready(Err(HandlerCancellation::Deadline));
         }
         if request_cancellation
@@ -291,6 +291,16 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         }
         if let Poll::Ready(output) = handler.as_mut().poll(context) {
             return Poll::Ready(Ok(output));
+        }
+        if let Some(start) = started.take() {
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero()
+                || Pin::new(timer.insert(futures_timer::Delay::new(remaining)))
+                    .poll(context)
+                    .is_ready()
+            {
+                return Poll::Ready(Err(HandlerCancellation::Deadline));
+            }
         }
         Poll::Pending
     })
