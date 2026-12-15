@@ -196,13 +196,37 @@ impl XmlWriter {
             }
             // The original offset breaks ties so repeated children stay in wire order.
             children.sort_unstable_by_key(|(rank, range)| (*rank, range.start));
-            ordering.arranged.clear();
-            ordering.arranged.reserve(self.out.len() - first);
-            for (_, range) in children {
-                ordering.arranged.push_str(&self.out[range.clone()]);
+            let scratch = &mut ordering.arranged;
+            scratch.clear();
+            let len = self.out.len() - first;
+            // Keep small rows on the reusable scratch path. Otherwise a long
+            // key can trigger a separate search and shift for every row.
+            // For a large page, move the dominant run of rows just once by
+            // replacing its prefix instead of buffering the entire page.
+            if len > 4096
+                && len > scratch.capacity()
+                && let Some((_, rows)) = children.iter().find(|(_, range)| range.len() > len / 2)
+            {
+                scratch.reserve(len - rows.len());
+                let mut split = 0;
+                for (_, range) in children.iter() {
+                    if range == rows {
+                        split = scratch.len();
+                    } else {
+                        scratch.push_str(&self.out[range.clone()]);
+                    }
+                }
+                self.out.truncate(rows.end);
+                self.out.replace_range(first..rows.start, &scratch[..split]);
+                self.out.push_str(&scratch[split..]);
+            } else {
+                scratch.reserve(len);
+                for (_, range) in children {
+                    scratch.push_str(&self.out[range.clone()]);
+                }
+                self.out.truncate(first);
+                self.out.push_str(scratch);
             }
-            self.out.truncate(first);
-            self.out.push_str(&ordering.arranged);
         }
         ordering.children.truncate(order.first_child);
     }
@@ -747,37 +771,8 @@ fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
     }
 }
 
-#[test]
-fn adjacent_children_share_an_ordering_entry_only_within_the_same_parent() {
-    let mut writer = XmlWriter::document();
-    writer.legacy_layout(true);
-    writer.open("Page", None);
-    writer.order_children(&["First", "Row"]);
-    for _ in 0..1000 {
-        writer.open("Row", None);
-        writer.order_children(&["A", "B"]);
-        // B has the same rank as the enclosing Row. It still starts a new run.
-        writer.element("B", "1");
-        writer.element("B", "2");
-        writer.element("A", "α");
-        writer.close();
-    }
-    let ordering = writer.ordering.as_deref().expect("legacy ordering");
-    assert_eq!(ordering.children.len(), 1);
-    assert!(ordering.children.capacity() < 16, "only three runs overlap");
-    writer.element("First", "head");
-    writer.element("Other", "x");
-    writer.element("Unknown", "y");
-    writer.element("Row", "last");
-    writer.close();
-    assert_eq!(
-        writer.finish(),
-        format!(
-            "{COMPACT_DECLARATION}<Page><First>head</First>{}<Row>last</Row><Other>x</Other><Unknown>y</Unknown></Page>",
-            "<Row><A>α</A><B>1</B><B>2</B></Row>".repeat(1000)
-        )
-    );
-}
+#[cfg(test)]
+mod order_tests;
 
 #[test]
 fn only_plain_quoted_entity_tags_can_be_copied_whole() {
