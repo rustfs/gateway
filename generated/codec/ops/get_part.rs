@@ -100,7 +100,8 @@ impl OperationCodec for dto::GetPart {
         }
         // ETag — header `etag`.
         if let Some(v) = output.e_tag.as_ref() {
-            let rendered = &value::render_etag(v, EtagRender::HeaderQuoted);
+            let mut tag = [0; 64];
+            let rendered = &v.render_into(EtagRender::HeaderQuoted, &mut tag);
             response.set_header("etag", rendered);
         }
         // MultipartUploadStatus — header `x-amz-multipart-upload-status`.

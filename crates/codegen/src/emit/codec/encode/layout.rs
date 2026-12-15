@@ -28,6 +28,24 @@
 
 use rustfs_gateway_model::ir::{EmptyValue, OperationIr, TimestampFormat, Type};
 
+use super::expr;
+
+/// Keep temporary buffers alive until header suppression and insertion have finished.
+pub(super) fn header_value(ty: &Type, member: &str, operation: &str) -> Result<String, String> {
+    let (buffer, rendered) = match ty {
+        Type::Timestamp(TimestampFormat::HttpDate) => (
+            "            let mut http_date = [0; 29];\n",
+            "value::render_http_date(v, &mut http_date)?".to_owned(),
+        ),
+        Type::ETag(context) => (
+            "            let mut tag = [0; 64];\n",
+            format!("&v.render_into(EtagRender::{}, &mut tag)", expr::etag_render(*context)),
+        ),
+        _ => ("", expr::to_wire(ty, member, operation)?),
+    };
+    Ok(format!("{buffer}            let rendered = {rendered};\n"))
+}
+
 /// The operations whose answer the legacy stack roots at another element than the gateway's
 /// `xml.response_root`, with that element: the legacy writer roots every output at its model
 /// `xmlName`, and the gateway roots the attributes answer at the element AWS documents instead
@@ -120,6 +138,10 @@ pub fn scalar_element(ty: &Type, policy: EmptyValue, rendered: String, value_fil
         (Type::Integer, None) => ("element_i64", "i64::from(*v)".to_owned()),
         (Type::Long, None) => ("element_i64", "*v".to_owned()),
         (Type::Timestamp(TimestampFormat::Iso8601), None) => ("element", "value::render_iso8601(v, &mut [0; 24])?".to_owned()),
+        (Type::ETag(context), None) => (
+            element_call(ty, policy),
+            format!("&v.render_into(EtagRender::{}, &mut [0; 64])", expr::etag_render(*context)),
+        ),
         _ => (element_call(ty, policy), rendered),
     }
 }

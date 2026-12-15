@@ -146,7 +146,7 @@ fn write_annotation_entry(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dt
         writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.e_tag.as_ref() {
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     for v in &value.checksum_algorithm {
         writer.element("ChecksumAlgorithm", v.as_str());

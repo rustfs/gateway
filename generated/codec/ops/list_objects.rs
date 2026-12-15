@@ -202,7 +202,7 @@ fn write_object(
         }
     }
     if let Some(v) = value.e_tag.as_ref() {
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     for v in &value.checksum_algorithm {
         writer.element("ChecksumAlgorithm", v.as_str());

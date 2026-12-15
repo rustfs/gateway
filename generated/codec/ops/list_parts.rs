@@ -219,7 +219,7 @@ fn write_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Part) -> 
     }
     {
         let v = &value.e_tag;
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     {
         let v = &value.size;
