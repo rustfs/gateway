@@ -291,25 +291,33 @@ where
                 }
                 (decoded.into_body(), verified)
             }
-            // Not framed, so these bytes are the object's own and the collector keeps them whole.
-            // Every digest this body owes is fed from the frame while it is still in cache, so the
-            // body is walked once however many claims it carries.
+            // Keep the first frame immutable until another arrives. Converting a shared or
+            // static frame to BytesMut would copy it even if it was the entire body.
             None => {
+                enum Collected {
+                    Single(Bytes),
+                    Joined(BytesMut),
+                }
                 let mut frames = WireFrames::new(body, progress.clone(), ceilings, timeouts);
-                let mut collected = BytesMut::new();
+                let mut collected = Collected::Single(Bytes::new());
                 while let Some(frame) = core::future::poll_fn(|context| frames.poll_next(context)).await? {
                     if fuse_digests {
                         digests.update(&frame);
                     }
-                    // `BytesMut::put` into a collector with no capacity yet takes the frame's own
-                    // allocation instead of copying into a new one, so a body that arrives as one
-                    // frame leaves this function as the memory it arrived in. A mebibyte request
-                    // allocated 1,078,095 bytes before rustfs/gateway#225 and under thirty
-                    // kibibytes since; `tests/request_allocations.rs` is what keeps it there, and
-                    // it is a bound on the shape rather than on the number.
-                    collected.put(frame);
+                    match &mut collected {
+                        Collected::Single(first) if first.is_empty() => *first = frame,
+                        Collected::Single(first) => {
+                            let mut joined = BytesMut::from(core::mem::take(first));
+                            joined.put(frame);
+                            collected = Collected::Joined(joined);
+                        }
+                        Collected::Joined(buffer) => buffer.put(frame),
+                    }
                 }
-                let body = collected.freeze();
+                let body = match collected {
+                    Collected::Single(first) => first,
+                    Collected::Joined(buffer) => buffer.freeze(),
+                };
                 let verified = digests.verify().map_err(refuse)?;
                 (body, verified)
             }
