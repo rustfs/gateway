@@ -448,25 +448,35 @@ pub fn escape_text(text: &str, out: &mut String) {
 }
 
 fn can_copy_text(text: &str) -> bool {
-    // Check eight bytes per branch on plain keys, timestamps and digests.
-    // A str cannot contain surrogates. The only non-ASCII scalars rejected
-    // by is_xml_char are U+FFFE and U+FFFF. Both start with 0xEF in UTF-8,
-    // so leave that entire class of scalars to the character writer.
-    const PLAIN: [bool; 256] = {
-        let mut table = [true; 256];
+    // A Rust string cannot contain surrogates. Of the scalars starting with
+    // 0xEF only U+FFFE and U+FFFF need replacing. Keep fullwidth punctuation
+    // on the bulk copy path without searching ordinary keys for either one.
+    const EDIT: u8 = 1;
+    const CHECK_NONCHARACTERS: u8 = 2;
+    const FLAGS: [u8; 256] = {
+        let mut table = [0; 256];
         let mut b = 0;
         while b <= b'>' {
-            table[b as usize] = b >= b' ' && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'');
+            if b < b' ' || matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'') {
+                table[b as usize] = EDIT;
+            }
             b += 1;
         }
-        table[0xef] = false;
+        table[0xef] = CHECK_NONCHARACTERS;
         table
     };
     let (chunks, tail) = text.as_bytes().as_chunks::<8>();
-    chunks
-        .iter()
-        .all(|chunk| chunk.iter().fold(true, |ok, &b| ok & PLAIN[usize::from(b)]))
-        && tail.iter().all(|&b| PLAIN[usize::from(b)])
+    let mut flags = 0;
+    for chunk in chunks {
+        flags |= chunk.iter().fold(0, |mask, &b| mask | FLAGS[usize::from(b)]);
+        if flags & EDIT != 0 {
+            return false;
+        }
+    }
+    for &b in tail {
+        flags |= FLAGS[usize::from(b)];
+    }
+    flags == 0 || (flags == CHECK_NONCHARACTERS && !text.contains('\u{fffe}') && !text.contains('\u{ffff}'))
 }
 
 // A quoted digest starts with a character that forces the generic text writer
@@ -545,6 +555,31 @@ fn plain_multilingual_keys_can_be_copied_without_skipping_xml_edits() {
     for ch in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
         let key = format!("\u{56fe}\u{7247}/{ch}archive");
         assert!(!can_copy_text(&key), "must escape or replace {ch:?}");
+    }
+}
+
+#[test]
+fn fullwidth_keys_do_not_need_a_character_at_a_time() {
+    for ch in (0xf000..=0xffff).filter_map(char::from_u32) {
+        let key = format!("archive/{ch}/photo");
+        assert_eq!(can_copy_text(&key), is_xml_char(ch), "character {ch:?}");
+    }
+}
+
+#[test]
+fn fullwidth_punctuation_cannot_hide_an_edit_in_another_chunk_or_the_tail() {
+    for offset in 0..16 {
+        let prefix = "a".repeat(offset);
+        for edit in ['&', '"', '\r', '\0', '\u{fffe}', '\u{ffff}'] {
+            for text in [format!("{prefix}\u{ff0c}{edit}"), format!("{edit}{prefix}\u{ff0c}")] {
+                assert!(!can_copy_text(&text), "must edit {text:?}");
+                let mut expected = String::new();
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::new();
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
     }
 }
 
