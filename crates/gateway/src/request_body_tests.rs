@@ -377,6 +377,133 @@ async fn c_ck_0062_dropping_an_unread_streaming_body_refuses_commit() {
     assert_eq!(read.bytes_read(), 0, "dropping the stream drained the peer");
 }
 
+#[derive(Default)]
+struct WatchWakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for WatchWakes {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn one_upload_has_one_progress_listener() {
+    let (monitor, _terminal, _progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    assert_eq!(
+        core::mem::size_of_val(&monitor.progress),
+        core::mem::size_of::<usize>(),
+        "one task needs one progress handle, without a second cursor"
+    );
+}
+
+#[test]
+fn progress_is_coalesced_across_polls_and_the_next_wait_can_still_wake() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+    use std::sync::atomic::Ordering;
+
+    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let wakes = std::sync::Arc::new(WatchWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut output = None;
+    let mut handler = pin!(core::future::pending::<()>());
+    let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+    assert!(event.as_mut().poll(&mut cx).is_pending());
+    for _ in 1..=4 {
+        progress.record_test_frame(b"x");
+    }
+    assert_eq!(wakes.0.swap(0, Ordering::Relaxed), 1);
+    assert!(event.as_mut().poll(&mut cx).is_pending());
+    progress.record_test_frame(b"y");
+    assert_eq!(progress.seen(), 5);
+    assert_eq!(wakes.0.swap(0, Ordering::Relaxed), 1);
+    terminal.send(super::BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+    assert!(matches!(event.as_mut().poll(&mut cx), Poll::Ready(super::BodyEvent::Quota(_))));
+    Ok(())
+}
+
+#[test]
+fn an_upload_completed_inline_does_not_schedule_another_poll() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let wakes = std::sync::Arc::new(WatchWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut output = None;
+    {
+        let mut handler = pin!(async move {
+            progress.record_test_frame(b"payload");
+            terminal.send(super::BodyTerminal::Quota).map_err(|_| "terminal closed")?;
+            Ok::<_, &'static str>(42)
+        });
+        let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+        assert!(matches!(event.as_mut().poll(&mut cx), Poll::Ready(super::BodyEvent::Quota(_))));
+    }
+    assert_eq!(output, Some(Ok(42)));
+    assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn an_earlier_body_verdict_prevents_the_first_handler_poll() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    for closed in [false, true] {
+        let (mut monitor, terminal, _progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+        if closed {
+            drop(terminal);
+        } else {
+            terminal.send(super::BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+        }
+        let mut output = None;
+        {
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut handler = pin!(core::future::ready(42));
+            let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+            let result = event.as_mut().poll(&mut cx);
+            if closed {
+                assert!(matches!(result, Poll::Ready(super::BodyEvent::Complete(Err(_)))));
+            } else {
+                assert!(matches!(result, Poll::Ready(super::BodyEvent::Quota(_))));
+            }
+        }
+        assert!(output.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pending_upload_registers_progress_and_terminal_wakes_before_yielding() -> Result<(), &'static str> {
+    use core::pin::pin;
+    use core::sync::atomic::Ordering;
+    use core::task::{Context, Poll, Waker};
+
+    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let wakes = std::sync::Arc::new(WatchWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let polls = core::cell::Cell::new(0);
+    let mut output = None;
+    let mut handler = pin!(core::future::poll_fn(|_| {
+        polls.set(polls.get() + 1);
+        Poll::Pending::<()>
+    }));
+    let mut event = pin!(monitor.watch_handler(handler.as_mut(), &mut output));
+    assert!(event.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(polls.get(), 1);
+    progress.record_test_frame(b"x");
+    assert!(wakes.0.swap(0, Ordering::Relaxed) > 0);
+    assert!(event.as_mut().poll(&mut cx).is_pending());
+    terminal.send(super::BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+    assert!(wakes.0.load(Ordering::Relaxed) > 0);
+    assert!(matches!(event.as_mut().poll(&mut cx), Poll::Ready(super::BodyEvent::Quota(_))));
+    Ok(())
+}
+
 #[test]
 fn a_ready_handler_waits_for_the_verdict_without_being_polled_again() -> Result<(), &'static str> {
     use core::pin::pin;
