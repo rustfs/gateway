@@ -56,7 +56,7 @@ pub(crate) trait OperationMode {
         false
     }
 
-    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+    fn try_dynamic_entry(&self, entry: Self::Entry) -> Result<&OperationDispatch, Self::Entry> {
         Err(entry)
     }
 
@@ -96,20 +96,21 @@ pub(crate) struct DynamicMode<'a> {
     pub(crate) dispatch: &'a DispatchTable,
 }
 
-impl OperationMode for DynamicMode<'_> {
+impl<'table> OperationMode for DynamicMode<'table> {
     #[cfg(feature = "external-payload")]
     fn supports_external_payload(entry: &Self::Entry) -> bool {
         entry.supports_external_payload()
     }
 
-    type Entry = OperationDispatch;
+    // The request keeps its dispatch table alive through response encoding.
+    type Entry = &'table OperationDispatch;
 
-    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+    fn try_dynamic_entry(&self, entry: Self::Entry) -> Result<&OperationDispatch, Self::Entry> {
         Ok(entry)
     }
 
     fn entry(&self, operation: &str) -> Option<Self::Entry> {
-        self.dispatch.get(operation).cloned()
+        self.dispatch.get(operation)
     }
 
     fn floor(entry: &Self::Entry) -> &'static rustfs_gateway_sig::OperationFloor {
@@ -169,7 +170,7 @@ impl OperationMode for DynamicMode<'_> {
 
 /// Runs the dynamic-dispatch operation pipeline without boxing the outer pipeline future.
 pub(crate) async fn dispatch_dynamic<S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
-    entry: OperationDispatch,
+    entry: &OperationDispatch,
     meta: &MetaView<'_>,
     authorize_route: Route,
     read_body: Read,
@@ -293,7 +294,7 @@ where
         > + Send
         + 'a,
 {
-    match M::into_dynamic_entry(op) {
+    match mode.try_dynamic_entry(op) {
         Ok(dynamic_op) => Either::Left(crate::panic_boundary::catch_future(|| {
             dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
         })),
@@ -404,6 +405,18 @@ mod tests {
             .expect("a valid request");
         let wire = Box::leak(Box::new(WireRequest::accept(request, &Limits::default()).expect("an accepted request")));
         MetaView::of(wire, TargetKind::Service).expect("service metadata")
+    }
+
+    #[test]
+    fn dynamic_dispatch_carries_one_pointer_to_the_registered_operation() {
+        let mut dispatch = DispatchTable::default();
+        let registered = OperationDispatch::of::<crate::dto::ListBuckets, _>(Arc::new(crate::tests::NoBackend));
+        assert!(dispatch.insert("ListBuckets", registered));
+        let mode = DynamicMode { dispatch: &dispatch };
+        let entry = mode.entry("ListBuckets").expect("registered operation");
+        let registered = dispatch.get("ListBuckets").expect("dispatch slot");
+        assert!(core::ptr::eq(entry, registered));
+        assert!(mode.entry("GetObject").is_none());
     }
 
     /// a-asm-0007. Even if an internal cache hands dispatch metadata selected for ListBuckets to
