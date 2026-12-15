@@ -119,7 +119,12 @@ impl PayloadFramingSource for FramingOf<'_> {
 }
 
 /// One request's `aws-chunked` decode, prepared from the head and run over the wire bytes.
-pub(crate) struct ChunkIngest {
+///
+/// Keep the plan out of the request future until framing is selected. Even an
+/// ordinary GET carries several optional plans across the dispatch layers.
+pub(crate) struct ChunkIngest(Box<ChunkPlan>);
+
+struct ChunkPlan {
     framing: ChunkFraming,
     declared: DecodedLength,
     signer: Option<ChunkSigner>,
@@ -154,24 +159,25 @@ impl ChunkOutput {
 
 impl ChunkIngest {
     pub(crate) fn decoded_length(&self) -> u64 {
-        self.declared.get()
+        self.0.declared.get()
     }
 
     pub(crate) fn into_pipeline<R>(self, wire: R) -> Result<IngestPipeline<R>, S3Error>
     where
         R: AsyncPayloadRead + Unpin,
     {
+        let plan = *self.0;
         let pipeline = IngestPipeline::new(
             wire,
-            self.framing,
-            self.declared,
-            self.signer,
+            plan.framing,
+            plan.declared,
+            plan.signer,
             Default::default(),
-            self.limits,
+            plan.limits,
             IngestPolicy::verify_before_deliver(),
         )
         .map_err(from_chunk_reject)?;
-        match self.trailer_declaration {
+        match plan.trailer_declaration {
             Some(declaration) => pipeline.with_trailer_declaration(declaration).map_err(from_chunk_reject),
             None => Ok(pipeline),
         }
@@ -233,13 +239,13 @@ impl ChunkIngest {
             None
         };
 
-        Ok(Some(Self {
+        Ok(Some(Self(Box::new(ChunkPlan {
             framing,
             declared,
             signer,
             trailer_declaration,
             limits,
-        }))
+        }))))
     }
 
     /// Runs the pass over the wire bytes and returns the decoded body.
@@ -463,6 +469,13 @@ mod tests {
             http::HeaderValue::from_str(&length.to_string()).expect("a digit run"),
         );
         Framing::classify(http::Version::HTTP_11, &headers, &rustfs_gateway_http::Limits::default()).expect("a framed request")
+    }
+
+    /// The service carries this option across several awaits even for a bodyless GET.
+    #[test]
+    fn an_unframed_request_reserves_at_most_one_word_for_the_chunk_plan() {
+        let bytes = size_of::<Option<ChunkIngest>>();
+        assert!(bytes <= size_of::<usize>(), "each request reserves {bytes} bytes for optional framing");
     }
 
     /// Negative — a mode that does not frame the body produces no ingest at all, whatever
