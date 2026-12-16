@@ -50,11 +50,11 @@ impl AsyncPayloadRead for DropReader {
     }
 
     fn caps(&self) -> PayloadCaps {
-        PayloadCaps::PULL
+        self.inner.caps()
     }
 
     fn len_hint(&self) -> Option<u64> {
-        None
+        self.inner.len_hint()
     }
 }
 
@@ -113,4 +113,36 @@ fn finished_bodies_release_the_producer_before_the_body_is_dropped() {
         .expect_err("short read");
     assert!(matches!(error.kind(), StreamErrorKind::IncompleteBody));
     assert_eq!(error.bytes_before_error(), 4);
+}
+
+#[test]
+fn byte_stream_releases_the_producer_on_eof_failure_and_overrun() {
+    use crate::{ByteStream, PayloadRead, PayloadStream, ReaderToStream};
+
+    for last in [
+        Step::Eof(TrailingHeaders::empty()),
+        Step::Fail(StreamErrorKind::IncompleteBody),
+        Step::Chunk("b"),
+    ] {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let reader = DropReader {
+            inner: ScriptedReader::new([Step::Pending, Step::Chunk("a"), last])
+                .with_caps(PayloadCaps::PULL | PayloadCaps::KNOWN_LENGTH)
+                .with_len_hint(Some(1)),
+            polls: Arc::default(),
+            drops: Arc::clone(&drops),
+        };
+        let mut stream = ByteStream::new(Box::pin(ReaderToStream::new(Box::pin(reader)))).expect("one declared byte");
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut stream).poll_read(&mut cx).is_pending());
+        assert!(matches!(Pin::new(&mut stream).poll_read(&mut cx), Poll::Ready(Ok(PayloadRead::Chunk(_)))));
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            Pin::new(&mut stream).poll_read(&mut cx),
+            Poll::Ready(Ok(PayloadRead::Eof { .. }) | Err(_))
+        ));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(matches!(Pin::new(&mut stream).poll_read(&mut cx), Poll::Ready(Err(err))
+            if matches!(err.kind(), StreamErrorKind::PolledAfterEof) && err.bytes_before_error() == 1));
+    }
 }
