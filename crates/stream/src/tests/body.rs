@@ -119,6 +119,7 @@ fn wrapping_a_byte_stream_in_a_body_keeps_the_length_check() {
     let second = core::pin::Pin::new(&mut body).poll_frame(&mut context);
     let core::task::Poll::Ready(Some(Err(err))) = second else { panic!("a short body must fail") };
     assert!(matches!(err.kind(), crate::error::StreamErrorKind::IncompleteBody));
+    assert_eq!(body.len_hint(), Some(0));
     assert_eq!(metrics.adapt_copies_total(), 0);
 }
 
