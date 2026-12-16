@@ -409,10 +409,21 @@ fn body_member(
             if let Some(wrapper) = &names.wrapper {
                 let _ = writeln!(out, "{pad}writer.open(\"{wrapper}\", None);");
             }
-            out.push_str(&layout::for_items(&pad, "item", source, presence));
+            let objects = !presence && matches!(inner_name.as_str(), "Object" | "DeletedObject");
+            if objects {
+                let _ = writeln!(out, "{pad}let start = writer.len();");
+                let _ = writeln!(out, "{pad}for (index, item) in {source}.iter().enumerate() {{");
+            } else {
+                out.push_str(&layout::for_items(&pad, "item", source, presence));
+            }
             let _ = writeln!(out, "{pad}    {open}");
             let _ = writeln!(out, "{pad}    {writer_fn}(&mut writer, item{argument})?;");
             let _ = writeln!(out, "{pad}    writer.close();");
+            if objects {
+                let _ = writeln!(out, "{pad}    if index == 0 {{");
+                let _ = writeln!(out, "{pad}        writer.reserve_object_rows(start, {source}.len());");
+                let _ = writeln!(out, "{pad}    }}");
+            }
             let _ = writeln!(out, "{pad}}}");
             if names.wrapper.is_some() {
                 let _ = writeln!(out, "{pad}writer.close();");

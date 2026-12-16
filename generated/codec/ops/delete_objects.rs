@@ -89,10 +89,14 @@ impl OperationCodec for dto::DeleteObjects {
         let mut writer = rustfs_gateway_xml::XmlWriter::document();
         writer.legacy_layout(request.rustfs_response_layout());
         writer.open("DeleteResult", Some(rustfs_gateway_xml::S3_XMLNS));
-        for item in &output.deleted {
+        let start = writer.len();
+        for (index, item) in output.deleted.iter().enumerate() {
             writer.open("Deleted", None);
             write_deleted_object(&mut writer, item)?;
             writer.close();
+            if index == 0 {
+                writer.reserve_object_rows(start, output.deleted.len());
+            }
         }
         for item in &output.errors {
             writer.open("Error", None);

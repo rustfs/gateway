@@ -771,6 +771,8 @@ fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
     }
 }
 
+mod object_rows;
+
 #[cfg(test)]
 mod order_tests;
 

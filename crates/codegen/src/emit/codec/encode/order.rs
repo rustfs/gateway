@@ -360,7 +360,9 @@ fn version_entries(out: &mut String, plan: &super::url::Plan, omit: &super::omit
         let mut markers = output.delete_markers.iter();
         let mut indices = positions.unwrap_or_default().iter().copied().peekable();
         let invalid = || CodecError::internal("invalid delete marker positions");
-        for index in 0..versions.len() + markers.len() {{
+        let rows = versions.len() + markers.len();
+        let start = writer.len();
+        for index in 0..rows {{
             let is_marker = match positions {{
                 Some(_) => indices.next_if_eq(&index).is_some(),
                 None => versions.len() == 0,
@@ -375,6 +377,9 @@ fn version_entries(out: &mut String, plan: &super::url::Plan, omit: &super::omit
                 write_object_version(&mut writer, item{version})?;
             }}
             writer.close();
+            if index == 0 {{
+                writer.reserve_object_rows(start, rows);
+            }}
         }}
         if indices.next().is_some() {{
             return Err(invalid());
