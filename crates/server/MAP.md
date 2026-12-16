@@ -46,6 +46,7 @@ Ring-1 generic HTTP runtime. Start at `src/lib.rs`; read only the row needed for
 | `tests/server_runtime/connection_driver.rs` | Live custom-driver ownership, managed-service and shutdown controls | `serve_with` releases admission or bypasses request lifecycle |
 | `tests/server_runtime/connection_lifetime.rs` | Graceful close and hard fallback on `connection_lifetime` expiry for HTTP/1.1 and HTTP/2 | Connection lifetime hard-drops in-flight requests or fails to reclaim hung connections |
 | `tests/server_runtime/proxy_admission.rs` | Live PROXY protocol v1/v2 and `ExemptTrustedProxies` per-IP admission controls | Untrusted peers spoof PROXY headers or proxies are capped by per-IP limits |
+| `tests/server_runtime/paused_io.rs` | Polling real socket setup under an already paused clock | A handler never starts because virtual time elapses before loopback delivers the request |
 | `tests/server_runtime/frozen_clock.rs` | Frozen fixture-clock polling with an independent watchdog | Slow-header setup races deadlines under host load |
 | `tests/server_runtime/global_admission.rs` | a-srv-0014 global-limit refusal and permit reuse, with a scheduling-stall control on a frozen fixture clock | The global connection limit accepts early, or a host stall expires the permit holder |
 | `tests/server_runtime/task_reaping.rs` | Connect/close loops read through `retained_connection_tasks` | The listener keeps finished connection tasks |
