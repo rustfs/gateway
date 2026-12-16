@@ -103,11 +103,14 @@ pub fn validate_metadata_key(name: &str) -> Result<(), MetadataReject> {
 /// * [`MetadataReject::ControlCharacterAfterDecoding`] — the decoded bytes contain CR, LF or
 ///   another control character.
 pub fn validate_metadata_value(value: &[u8]) -> Result<(), MetadataReject> {
+    if is_plain_metadata(value) {
+        return Ok(());
+    }
     if contains_metadata_control(value) {
         return Err(MetadataReject::ControlCharacterInValue);
     }
     let value = core::str::from_utf8(value).map_err(|_| MetadataReject::MalformedEncodedWord)?;
-    let _ = decode_metadata_value(value)?;
+    let _ = decode_metadata_words(value)?;
     Ok(())
 }
 
@@ -122,6 +125,13 @@ pub fn validate_metadata_value(value: &[u8]) -> Result<(), MetadataReject> {
 /// valid text in its declared charset, or the value contains a control character before or after
 /// decoding.
 pub fn decode_metadata_value(value: &str) -> Result<Cow<'_, str>, MetadataReject> {
+    if is_plain_metadata(value.as_bytes()) {
+        return Ok(Cow::Borrowed(value));
+    }
+    decode_metadata_words(value)
+}
+
+fn decode_metadata_words(value: &str) -> Result<Cow<'_, str>, MetadataReject> {
     if value.chars().any(char::is_control) {
         return Err(MetadataReject::ControlCharacterInValue);
     }
@@ -179,11 +189,7 @@ pub fn decode_metadata_value(value: &str) -> Result<Cow<'_, str>, MetadataReject
 ///
 /// Retains the fallible codec interface. Every UTF-8 character fits within the word budget.
 pub fn encode_metadata_value(value: &str) -> Result<Cow<'_, str>, MetadataReject> {
-    // A full byte scan lets the compiler check printable ASCII in parallel.
-    // Only a value containing '=' can include the encoded-word introducer.
-    let bytes = value.as_bytes();
-    let printable = bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte));
-    if printable && (!bytes.contains(&b'=') || find(bytes, b"=?").is_none()) {
+    if is_plain_metadata(value.as_bytes()) {
         return Ok(Cow::Borrowed(value));
     }
 
@@ -259,7 +265,7 @@ fn decode_encoded_word(input: &[u8]) -> Result<(usize, String), MetadataReject> 
     let charset = input
         .get(after_prefix..after_prefix.saturating_add(charset_len))
         .ok_or(MetadataReject::MalformedEncodedWord)?;
-    let decoded = decode_charset(charset, &decoded)?;
+    let decoded = decode_charset(charset, decoded)?;
     if decoded.chars().any(char::is_control) {
         return Err(MetadataReject::ControlCharacterAfterDecoding);
     }
@@ -364,22 +370,12 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 /// Converts the charsets S3 metadata clients use into Unicode.
-fn decode_charset(charset: &[u8], bytes: &[u8]) -> Result<String, MetadataReject> {
-    if charset.eq_ignore_ascii_case(b"utf-8") {
-        return core::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| MetadataReject::MalformedEncodedWord);
-    }
-    if charset.eq_ignore_ascii_case(b"us-ascii") {
-        if !bytes.is_ascii() {
-            return Err(MetadataReject::MalformedEncodedWord);
-        }
-        return core::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| MetadataReject::MalformedEncodedWord);
+fn decode_charset(charset: &[u8], bytes: Vec<u8>) -> Result<String, MetadataReject> {
+    if charset.eq_ignore_ascii_case(b"utf-8") || (charset.eq_ignore_ascii_case(b"us-ascii") && bytes.is_ascii()) {
+        return String::from_utf8(bytes).map_err(|_| MetadataReject::MalformedEncodedWord);
     }
     if charset.eq_ignore_ascii_case(b"iso-8859-1") {
-        return Ok(bytes.iter().map(|byte| char::from(*byte)).collect());
+        return Ok(bytes.into_iter().map(char::from).collect());
     }
     Err(MetadataReject::MalformedEncodedWord)
 }
@@ -413,6 +409,13 @@ fn base64_char(value: u8) -> char {
     ALPHABET.get(usize::from(value)).copied().map(char::from).unwrap_or('=')
 }
 
+// Printable ASCII is already valid UTF-8 and contains no control characters.
+// Only a value containing '=' can include the encoded-word introducer.
+fn is_plain_metadata(bytes: &[u8]) -> bool {
+    let printable = bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte));
+    printable && (!bytes.contains(&b'=') || find(bytes, b"=?").is_none())
+}
+
 /// Metadata values must be printable before they are stored or encoded.
 fn contains_metadata_control(bytes: &[u8]) -> bool {
     bytes.iter().any(|byte| matches!(byte, 0x00..=0x1F | 0x7F))
@@ -430,6 +433,62 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::{MetadataReject, decode_metadata_value, encode_metadata_value};
     use std::borrow::Cow;
+
+    #[test]
+    fn plain_input_excludes_every_control_high_byte_and_word_marker() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(super::is_plain_metadata(&[b'a', byte, b'z']), (32..=126).contains(&byte));
+        }
+        for prefix in ["", "x", "123456789012345", "1234567890123456789012345678901"] {
+            assert!(super::is_plain_metadata(format!("{prefix}=a?b=").as_bytes()));
+            assert!(!super::is_plain_metadata(format!("{prefix}=?").as_bytes()));
+            assert!(!super::is_plain_metadata(format!("{prefix}=?UTF-8?Q?x?=").as_bytes()));
+        }
+    }
+
+    #[test]
+    fn charset_conversion_reuses_decoded_text_without_changing_the_alphabet() -> Result<(), MetadataReject> {
+        for (name, text) in [("UtF-8", "price \u{20ac}"), ("US-ASCII", "part-03")] {
+            let bytes = text.as_bytes().to_vec();
+            let original = bytes.as_ptr();
+            let value = super::decode_charset(name.as_bytes(), bytes)?;
+            assert_eq!(value, text);
+            assert_eq!(value.as_ptr(), original);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn character_sets_keep_distinct_byte_rules() -> Result<(), MetadataReject> {
+        for name in ["utf-8", "us-ascii", "unknown"] {
+            assert_eq!(
+                super::decode_charset(name.as_bytes(), vec![0xe9]),
+                Err(MetadataReject::MalformedEncodedWord)
+            );
+        }
+        assert_eq!(super::decode_charset(b"ISO-8859-1", vec![0xe9])?, "\u{e9}");
+        Ok(())
+    }
+
+    #[test]
+    fn input_checks_keep_the_same_errors_around_encoded_words() {
+        use MetadataReject::{ControlCharacterAfterDecoding, ControlCharacterInValue, MalformedEncodedWord};
+        for (input, expected) in [
+            ("prefix=?", MalformedEncodedWord),
+            ("=?bad?B?QQ==?=", MalformedEncodedWord),
+            ("=?UTF-8?Q?=00?=", ControlCharacterAfterDecoding),
+            ("=?UTF-8?Q?=C2=85?=", ControlCharacterAfterDecoding),
+            ("bad=?\u{1f}", ControlCharacterInValue),
+            ("\u{85}tag", ControlCharacterInValue),
+        ] {
+            assert_eq!(super::validate_metadata_value(input.as_bytes()), Err(expected));
+            assert_eq!(decode_metadata_value(input), Err(expected));
+        }
+        assert_eq!(super::validate_metadata_value(b"\xff"), Err(MalformedEncodedWord));
+        assert_eq!(super::validate_metadata_value(b"\xff\x7f"), Err(ControlCharacterInValue));
+        assert!(matches!(decode_metadata_value("key=plain?value"), Ok(Cow::Borrowed("key=plain?value"))));
+        assert_eq!(decode_metadata_value("=?UTF-8?Q?x?= =?UTF-8?B?eQ==?=").as_deref(), Ok("xy"));
+    }
 
     #[test]
     fn encoded_words_fill_the_header_allocation_at_utf8_boundaries() -> Result<(), MetadataReject> {
