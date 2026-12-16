@@ -26,7 +26,6 @@
 //! `crate::codec::ops`.
 
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_object_versions::Input;
 
@@ -58,7 +57,7 @@ impl OperationCodec for dto::ListObjectVersions {
         // MaxKeys — query `max-keys`, percent-decoded once.
         if let Some(raw) = value::query(request, "max-keys", "MaxKeys")? {
             let raw = raw.as_ref();
-            input.max_keys = Some(value::integer_in_range(raw, "MaxKeys", 0, 2147483647)?);
+            input.max_keys = Some(value::integer_floor(raw, "MaxKeys", 0, 2147483647, value::MAX_KEYS_NEGATIVE)?);
         } else {
             input.max_keys = Some(1000i32);
         }
@@ -174,7 +173,7 @@ impl OperationCodec for dto::ListObjectVersions {
         }
         {
             let v = &output.max_keys;
-            writer.element("MaxKeys", &v.to_string());
+            writer.element_i64("MaxKeys", i64::from(*v));
         }
         if let Some(v) = output.delimiter.as_ref() {
             let url_encoding = url_encoding.member("Delimiter");
@@ -188,7 +187,9 @@ impl OperationCodec for dto::ListObjectVersions {
         let mut markers = output.delete_markers.iter();
         let mut indices = positions.unwrap_or_default().iter().copied().peekable();
         let invalid = || CodecError::internal("invalid delete marker positions");
-        for index in 0..versions.len() + markers.len() {
+        let rows = versions.len() + markers.len();
+        let start = writer.len();
+        for index in 0..rows {
             let is_marker = match positions {
                 Some(_) => indices.next_if_eq(&index).is_some(),
                 None => versions.len() == 0,
@@ -203,6 +204,9 @@ impl OperationCodec for dto::ListObjectVersions {
                 write_object_version(&mut writer, item, url_encoding)?;
             }
             writer.close();
+            if index == 0 {
+                writer.reserve_object_rows(start, rows);
+            }
         }
         if indices.next().is_some() {
             return Err(invalid());
@@ -263,7 +267,7 @@ fn write_delete_marker_entry(
     {
         let v = &value.last_modified;
         if !(writer.writes_legacy_layout() && rustfs_gateway_types::WirePlaceholder::is_wire_placeholder(v)) {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
     }
     if let Some(v) = value.owner.as_ref() {
@@ -297,11 +301,11 @@ fn write_object_version(
     {
         let v = &value.last_modified;
         if !(writer.writes_legacy_layout() && rustfs_gateway_types::WirePlaceholder::is_wire_placeholder(v)) {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
     }
     if let Some(v) = value.e_tag.as_ref() {
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     for v in &value.checksum_algorithm {
         writer.element("ChecksumAlgorithm", v.as_str());
@@ -311,7 +315,7 @@ fn write_object_version(
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     {
         let v = &value.storage_class;
@@ -350,7 +354,7 @@ fn write_restore_status(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto:
         writer.element("IsRestoreInProgress", if *v { "true" } else { "false" });
     }
     if let Some(v) = value.restore_expiry_date.as_ref() {
-        writer.element("RestoreExpiryDate", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("RestoreExpiryDate", value::render_iso8601(v, &mut [0; 24])?);
     }
     Ok(())
 }

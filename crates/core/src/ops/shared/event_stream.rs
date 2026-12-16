@@ -169,11 +169,11 @@ impl EventKind {
 /// The producer splits; this function never truncates.
 pub fn encode_event(kind: EventKind, payload: &[u8], out: &mut Vec<u8>) -> Result<(), EventStreamError> {
     let mut headers = Vec::new();
-    push_string_header(&mut headers, ":message-type", "event")?;
     push_string_header(&mut headers, ":event-type", kind.event_type())?;
     if let Some(content_type) = kind.content_type() {
         push_string_header(&mut headers, ":content-type", content_type)?;
     }
+    push_string_header(&mut headers, ":message-type", "event")?;
     encode_message(&headers, payload, out)
 }
 
@@ -203,22 +203,29 @@ pub fn encode_exception(code: &str, message: &str, out: &mut Vec<u8>) -> Result<
 /// The `<Stats>` document a [`EventKind::Stats`] frame carries.
 #[must_use]
 pub fn stats_document(bytes_scanned: u64, bytes_processed: u64, bytes_returned: u64) -> String {
-    accounting_document("Stats", bytes_scanned, bytes_processed, bytes_returned)
+    accounting_document("Stats", [Some(bytes_processed), Some(bytes_returned), Some(bytes_scanned)])
 }
 
 /// The `<Progress>` document a [`EventKind::Progress`] frame carries.
 #[must_use]
 pub fn progress_document(bytes_scanned: u64, bytes_processed: u64, bytes_returned: u64) -> String {
-    accounting_document("Progress", bytes_scanned, bytes_processed, bytes_returned)
+    accounting_document("Progress", [Some(bytes_processed), Some(bytes_returned), Some(bytes_scanned)])
 }
 
-/// The one renderer behind both accounting documents, which have the same three counters.
-fn accounting_document(root: &str, scanned: u64, processed: u64, returned: u64) -> String {
-    format!(
-        "<{root}><Details><BytesScanned>{scanned}</BytesScanned>\
-         <BytesProcessed>{processed}</BytesProcessed>\
-         <BytesReturned>{returned}</BytesReturned></Details></{root}>"
-    )
+/// The event payload is the accounting document itself. The DTO's Details member is not an
+/// XML wrapper. See <https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTSelectObjectAppendix.html>.
+fn accounting_document<T: core::fmt::Display>(root: &str, values: [Option<T>; 3]) -> String {
+    use core::fmt::Write as _;
+
+    let mut document = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+    let _ = write!(document, "<{root}>");
+    for (name, value) in ["BytesProcessed", "BytesReturned", "BytesScanned"].into_iter().zip(values) {
+        if let Some(value) = value {
+            let _ = write!(document, "<{name}>{value}</{name}>");
+        }
+    }
+    let _ = write!(document, "</{root}>");
+    document
 }
 
 /// Writes `name: value` as one header of the block, in the `7` (string) value type.

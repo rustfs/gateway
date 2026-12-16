@@ -52,7 +52,7 @@
 //! 8. no `x-amz-content-sha256` on an `s3`-scoped request: `400 InvalidRequest` "missing header:
 //!    x-amz-content-sha256". An `sts` scope on an S3 or unrouted operation, an `s3vectors` scope on
 //!    the S3 Vectors service, and an `s3tables` scope on the S3 Tables service are verified over
-//!    their body instead.
+//!    their body. Claimed routes can also opt into this check for specific signing services.
 //!
 //! A header-signed SigV2 request (`AWS <key>:<signature>`) is dated by a single `x-amz-date`,
 //! else by a single `Date`, and refused, before the lookup: without either, `400 InvalidRequest`

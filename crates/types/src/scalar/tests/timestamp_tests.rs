@@ -55,6 +55,55 @@ fn c_ts_0002_the_xml_form_keeps_its_milliseconds() {
 }
 
 #[test]
+fn iso8601_keeps_fixed_width_at_year_and_fraction_boundaries() {
+    for (input, expected) in [
+        ("0000-01-01T00:00:00.000999999Z", "0000-01-01T00:00:00.000Z"),
+        ("0009-02-03T04:05:06.007Z", "0009-02-03T04:05:06.007Z"),
+        ("1969-12-31T23:59:59.999999999Z", "1969-12-31T23:59:59.999Z"),
+        ("9999-12-31T23:59:59.999Z", "9999-12-31T23:59:59.999Z"),
+    ] {
+        let actual = parse(input, TimestampFormat::Iso8601)
+            .render(TimestampFormat::Iso8601)
+            .expect("in range");
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn iso8601_reuses_the_destination_at_fraction_and_calendar_boundaries() {
+    let mut buffer = [0; 24];
+    for (input, expected) in [
+        ("9999-12-31T23:59:59.999999999Z", "9999-12-31T23:59:59.999Z"),
+        ("0000-01-01T00:00:00.000Z", "0000-01-01T00:00:00.000Z"),
+        ("1969-12-31T23:59:59.007Z", "1969-12-31T23:59:59.007Z"),
+    ] {
+        let value = parse(input, TimestampFormat::Iso8601);
+        assert_eq!(value.render_iso8601_into(&mut buffer).expect("representable"), expected);
+        assert_eq!(buffer.as_slice(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn n_iso8601_leaves_the_destination_intact_when_the_instant_has_no_wire_form() {
+    let mut buffer = [b'x'; 24];
+    for value in [
+        Timestamp::default(),
+        Timestamp::from_secs(-62_167_219_201),
+        Timestamp::from_secs(253_402_300_800),
+    ] {
+        assert!(value.render_iso8601_into(&mut buffer).is_err());
+        assert_eq!(buffer, [b'x'; 24]);
+    }
+}
+
+#[test]
+fn iso8601_rejects_instants_just_outside_four_digit_years() {
+    for seconds in [-62_167_219_201, 253_402_300_800] {
+        assert!(Timestamp::from_secs(seconds).render(TimestampFormat::Iso8601).is_err());
+    }
+}
+
+#[test]
 fn c_ts_0003_the_basic_form_is_the_signature_date() {
     let ts = parse("20130524T000000Z", TimestampFormat::Iso8601Basic);
     assert_eq!(ts.secs(), 1_369_353_600);
@@ -63,6 +112,35 @@ fn c_ts_0003_the_basic_form_is_the_signature_date() {
     assert_eq!(ts, parse("2013-05-24T00:00:00Z", TimestampFormat::Iso8601));
     assert_eq!(ts, parse("Fri, 24 May 2013 00:00:00 GMT", TimestampFormat::HttpDate));
     assert_eq!(ts.render(TimestampFormat::Iso8601Basic).expect("in range"), "20130524T000000Z");
+}
+
+#[test]
+fn http_date_reuses_the_wire_buffer_and_discards_subseconds() {
+    let mut buffer = [0; 29];
+    for (input, expected) in [
+        ("9999-12-31T23:59:59.999Z", "Fri, 31 Dec 9999 23:59:59 GMT"),
+        ("0000-01-01T00:00:00.000Z", "Sat, 01 Jan 0000 00:00:00 GMT"),
+        ("1969-12-31T23:59:59.999Z", "Wed, 31 Dec 1969 23:59:59 GMT"),
+        ("2000-02-29T05:04:03.001Z", "Tue, 29 Feb 2000 05:04:03 GMT"),
+    ] {
+        let value = parse(input, TimestampFormat::Iso8601);
+        assert_eq!(value.render_http_date_into(&mut buffer).expect("representable"), expected);
+        assert_eq!(buffer.as_slice(), expected.as_bytes());
+        assert_eq!(value.render(TimestampFormat::HttpDate).expect("owned date"), expected);
+    }
+}
+
+#[test]
+fn n_invalid_http_dates_never_overwrite_a_previous_header() {
+    let mut buffer = *b"Thu, 01 Jan 1970 00:00:00 GMT";
+    for value in [
+        Timestamp::default(),
+        Timestamp::from_secs(-62_167_219_201),
+        Timestamp::from_secs(253_402_300_800),
+    ] {
+        assert!(value.render_http_date_into(&mut buffer).is_err());
+        assert_eq!(&buffer, b"Thu, 01 Jan 1970 00:00:00 GMT");
+    }
 }
 
 #[test]

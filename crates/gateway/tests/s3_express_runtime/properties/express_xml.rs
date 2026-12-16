@@ -20,7 +20,7 @@
 //! output, directory bucket listing, and conditional batch delete; checking that arbitrary bytes
 //! never panic, valid inputs round-trip cleanly, and negative `DeleteObjects.Size` never decodes.
 //! NOT responsible for: libFuzzer entry points (`fuzz/fuzz_targets/express_xml.rs`), rename source
-//! parsing (`fuzz/support/express_rename.rs`), or integer header bounds (`fuzz/support/express_offset.rs`).
+//! parsing (`express_rename.rs`), or integer header bounds (`express_offset.rs`).
 //! Upstream: libFuzzer bytes, committed seeds under `fuzz/seeds/express_xml/`, or the stable
 //! replay suite. Downstream: `fuzz/fuzz_targets/express_xml.rs` and `express_fuzz_replay.rs`.
 

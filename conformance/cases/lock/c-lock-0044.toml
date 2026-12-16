@@ -1,0 +1,94 @@
+[case]
+id = "c-lock-0044"
+schema_version = 3
+title = "Object Lock follows the latest bucket versioning state"
+rationale = """
+Suspending versioning after setup must prevent a first lock configuration. Re-enable versioning and retry the same document to distinguish a state error from a document error."""
+polarity = "negative"
+operation = "PutObjectLockConfiguration"
+tags = ["object-lock", "versions", "error-shape"]
+timeout_ms = 10000
+# Bucket versioning state has no corresponding overlay entry yet.
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-configure.html"
+summary = "Enabling Object Lock on an existing bucket requires versioning."
+kind = "aws-doc"
+
+[[case.evidence]]
+url = "https://github.com/rustfs/rustfs/blob/a56a2a042/rustfs/src/app/bucket_usecase/object_lock.rs#L141-L150"
+summary = "RustFS returns InvalidBucketState before storing a configuration on an unversioned bucket."
+kind = "other"
+
+[[setup.buckets]]
+name = "conf-lock"
+versioning = "enabled"
+
+[[exchanges]]
+name = "suspended-versioning"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-lock?versioning"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>' }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[[exchanges]]
+name = "enable-while-suspended"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-lock?object-lock"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>' }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 409
+connection_after = "open"
+
+[exchanges.expect.error]
+code = "InvalidBucketState"
+request_id_present = true
+
+[[exchanges]]
+name = "enabled-versioning"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-lock?versioning"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>' }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[[exchanges]]
+name = "retry-when-enabled"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-lock?object-lock"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>' }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"

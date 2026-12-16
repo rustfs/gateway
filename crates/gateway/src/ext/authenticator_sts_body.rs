@@ -14,7 +14,7 @@
 
 //! Header signatures whose payload digest is computed from a bounded request body.
 //!
-//! Responsible for: reading S3 Vectors bodies within the service's limits and preserving RustFS's
+//! Responsible for: reading S3 Vectors, S3 Tables and configured dialect bodies within service limits and preserving RustFS's
 //! STS body reading after credential lookup, using the body's digest when the payload header is
 //! absent, retaining a body-read refusal before signature comparison, turning a verification
 //! failure into the trait's answer, and reporting whether a header signature covers the body.
@@ -70,7 +70,7 @@ impl<'a> Authentication<'a> {
                 || self.payload().digest().is_some()
                 || matches!(self.payload(), PayloadMode::StreamingSigned { .. } | PayloadMode::StreamingEcdsa { .. }))
     }
-    /// The verified SHA-256 digest of a bounded STS or S3 Vectors body hashed when
+    /// The verified SHA-256 digest of a bounded request body hashed when
     /// `x-amz-content-sha256` was absent, once the signature comparison over that digest succeeded.
     pub(crate) fn signed_sts_body_digest(&self) -> Option<[u8; 32]> {
         self.sts_body.as_ref().and_then(|reading| reading.signed.get().copied())

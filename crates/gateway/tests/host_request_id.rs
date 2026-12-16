@@ -308,3 +308,45 @@ async fn a_committed_failure_under_the_rustfs_profile_names_the_hosts_request() 
     assert_eq!(response.header("x-request-id"), Some(HOST_ID));
     assert_eq!(response.header("x-amz-id-2"), None);
 }
+
+#[tokio::test]
+async fn profile_s3_refusals_pair_the_extended_id_with_the_document() {
+    let service = assembled(support::wired().rustfs_profile(), &sinks());
+    let mut previous = None;
+    for path in ["/nowhere", "/elsewhere"] {
+        let response = exchange_wire(&service, with_host_id(plain(http::Method::PATCH, path))).await;
+        let xml = body(&response);
+        assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED, "{xml}");
+        assert_eq!(response.header("x-amz-request-id"), Some(HOST_ID));
+        assert_eq!(response.header("x-request-id"), Some(HOST_ID));
+        assert_eq!(element_text(&xml, "RequestId"), Some(HOST_ID));
+        let extended = response.header("x-amz-id-2").expect("extended request id");
+        assert_eq!(response.header_values("x-amz-id-2").count(), 1);
+        assert_ne!(extended, FILTER_CHOSEN);
+        assert_ne!(previous.as_deref(), Some(extended));
+        assert_eq!(element_text(&xml, "HostId"), Some(extended), "{xml}");
+        assert_eq!(xml.matches("<HostId>").count(), 1);
+        previous = Some(extended.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn profile_leaves_claimed_path_ids_to_the_host() {
+    let admin = rustfs_gateway_dialect_rustfs_admin::rustfs_admin_dialect().expect("admin dialect");
+    let service = assembled(support::wired().rustfs_profile().dialect(&admin), &sinks());
+    let response = exchange_wire(&service, with_host_id(plain(http::Method::GET, "/rustfs/admin/v3/info"))).await;
+    let xml = body(&response);
+    assert!(xml.contains("<Code>"), "{xml}");
+    assert_eq!(response.header("x-amz-request-id"), None);
+    assert_eq!(response.header("x-amz-id-2"), None);
+    assert!(!xml.contains("HostId") && !xml.contains("RequestId"), "{xml}");
+}
+
+#[tokio::test]
+async fn profile_legacy_override_keeps_the_extended_id_out_of_s3_errors() {
+    let service = assembled(support::wired().rustfs_profile().identify_requests_as_legacy_rustfs(), &sinks());
+    let response = exchange_wire(&service, with_host_id(plain(http::Method::PATCH, "/nowhere"))).await;
+    assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.header("x-amz-id-2"), None);
+    assert!(!body(&response).contains("HostId"));
+}

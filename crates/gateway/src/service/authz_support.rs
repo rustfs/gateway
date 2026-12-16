@@ -44,13 +44,13 @@ use crate::{PolicySnapshot, RequestId, SnapshotId, TargetOrigin};
 use rustfs_gateway_http::WireRequest;
 use rustfs_gateway_sig::{RequestNow, Verdict};
 
-/// The route-stage authorization question(s): a stack-allocated primary request plus optional extras.
-pub(super) struct RouteQuestions<'a> {
+/// Keep one primary question inline. An expanded list starts with that question.
+pub(super) struct AuthzQuestions<'a> {
     pub(super) primary: AuthzRequest<'a>,
     expanded: Vec<AuthzRequest<'a>>,
 }
 
-impl<'a> RouteQuestions<'a> {
+impl<'a> AuthzQuestions<'a> {
     /// Builds the route-stage authorization questions for one operation and subject list.
     #[allow(clippy::too_many_arguments)] // All inputs are borrowed request facts from the pipeline.
     pub(super) fn build(
@@ -97,7 +97,14 @@ impl<'a> RouteQuestions<'a> {
         Self { primary, expanded }
     }
 
-    /// The slice of route questions to ask (zero-allocation for single-question operations).
+    /// The authorizer receives the route separately. The audit event borrows
+    /// the complete ordered slice, including the route.
+    pub(super) fn input_request(&self) -> InputAuthzRequest<'_> {
+        let (route, resources) = self.expanded.split_first().unwrap_or((&self.primary, &[]));
+        InputAuthzRequest::new(route, resources)
+    }
+
+    /// All questions in order, without allocating for the primary alone.
     pub(super) fn as_slice(&self) -> &[AuthzRequest<'a>] {
         if self.expanded.is_empty() {
             std::slice::from_ref(&self.primary)
@@ -196,7 +203,7 @@ pub(super) fn build_input_authz_requests<'a>(
     identity: Option<&'a Identity>,
     target_origin: TargetOrigin,
     resources: &'a [OwnedResource],
-) -> (AuthzRequest<'a>, Vec<AuthzRequest<'a>>) {
+) -> AuthzQuestions<'a> {
     let route_request = AuthzRequest {
         operation,
         action: deciding_action,
@@ -212,7 +219,11 @@ pub(super) fn build_input_authz_requests<'a>(
         target_origin,
         subject: input_subject,
     };
-    let mut input_resources = Vec::with_capacity(resources.len());
+    let mut expanded = Vec::new();
+    if !resources.is_empty() {
+        expanded.reserve_exact(resources.len().saturating_add(1));
+        expanded.push(route_request);
+    }
     for resource in resources {
         let shape = if resource.key().is_some() {
             ResourceShape::Object
@@ -221,7 +232,7 @@ pub(super) fn build_input_authz_requests<'a>(
         } else {
             ResourceShape::Service
         };
-        input_resources.push(AuthzRequest {
+        expanded.push(AuthzRequest {
             operation,
             action: resource.action(),
             resource: shape,
@@ -237,7 +248,10 @@ pub(super) fn build_input_authz_requests<'a>(
             subject: input_subject,
         });
     }
-    (route_request, input_resources)
+    AuthzQuestions {
+        primary: route_request,
+        expanded,
+    }
 }
 
 /// Emits one input-stage authorization audit event including any missing-object visibility query.
@@ -249,8 +263,7 @@ pub(super) fn emit_input_audit(
     requirement: AuthRequirement,
     meta: &MetaView<'_>,
     effective_key: Option<&ObjectKey>,
-    route_request: AuthzRequest<'_>,
-    input_resources: &[AuthzRequest<'_>],
+    audited_resources: &[AuthzRequest<'_>],
     input_request: &InputAuthzRequest<'_>,
     auth_scheme: AuthSchemeRef,
     identity: Option<&Identity>,
@@ -269,16 +282,6 @@ pub(super) fn emit_input_audit(
             .copied()
             .find(|decision| *decision != Decision::Allow)
             .unwrap_or(Decision::Allow)
-    };
-    let single_resource = [route_request];
-    let mut extra_resources = Vec::new();
-    let audited_resources: &[AuthzRequest<'_>] = if input_resources.is_empty() {
-        &single_resource
-    } else {
-        extra_resources.reserve_exact(input_resources.len().saturating_add(1));
-        extra_resources.push(route_request);
-        extra_resources.extend(input_resources.iter().copied());
-        &extra_resources
     };
     crate::ext::emit_input_safely(
         sink,

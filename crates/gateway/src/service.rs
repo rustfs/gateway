@@ -104,7 +104,6 @@
 //! what to fix.
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
@@ -127,7 +126,7 @@ use crate::close::ConnectionIntent;
 use crate::config::{ConfigSnapshot, ConfigStore};
 use crate::ext::{
     AuthSchemeRef, Authenticator, BucketOwnerSource, CachedCorsSource, ClassKind, ClientAddr, ClientFacts, Governor,
-    GovernorRequest, HostResolver, InputAuthzRequest, RequestEvent, ResponseView, RoutedView,
+    GovernorRequest, HostResolver, RequestEvent, ResponseView, RoutedView,
 };
 use crate::gate::{MetadataAdmission, SealedBody};
 use crate::logging::{Extension, Refused};
@@ -874,15 +873,17 @@ impl S3Service {
         let route_post_expected_owner = post_expected_owner.as_deref();
         let route_subjects = subjects.as_ref();
         let route_resolved = &resolved;
-        let cors_slot = Mutex::new(None);
-        let route_cors = &cors_slot;
+        // Only the one-shot route callback writes this value. Dispatch drops
+        // its borrow before the response (including an error) is rendered.
+        let mut cors_slot = None;
+        let route_cors = &mut cors_slot;
         let policy_slot = std::sync::OnceLock::new();
         let route_policy = &policy_slot;
         let authorize_route = move || async move {
             // ADR-0025, ADR-0026: one question per action and per account, all of them asked so the
             // audit record carries each. The first is the request itself; one question allocates
             // nothing.
-            let route_questions = authz_support::RouteQuestions::build(
+            let route_questions = authz_support::AuthzQuestions::build(
                 operation,
                 requirement,
                 route_meta,
@@ -1049,21 +1050,13 @@ impl S3Service {
                 return Err(refusal);
             }
             let cors_bucket = if claimed { None } else { route_meta.bucket() };
-            let cors = if non_s3 {
+            *route_cors = if non_s3 {
                 None
             } else {
                 route_service
                     .actual_cors(&headers, cors_bucket, route_wire.method(), now)
                     .await
             };
-            let mut stored = route_cors.lock().map_err(|_| {
-                from_handler(
-                    HandlerError::internal_error("the request configuration state failed"),
-                    response_kind,
-                    ConnectionIntent::MayKeepAlive,
-                )
-            })?;
-            *stored = cors;
             Ok(AuthorizedRoute {
                 config: config.route_authorized(),
                 headers,
@@ -1179,7 +1172,7 @@ impl S3Service {
             let deciding = requirement
                 .question(input_subjects, state.deciding)
                 .ok_or_else(|| internal("the route stage decided no question"))?;
-            let (route_request, input_resources) = authz_support::build_input_authz_requests(
+            let input_questions = authz_support::build_input_authz_requests(
                 operation,
                 requirement,
                 deciding.action,
@@ -1191,7 +1184,7 @@ impl S3Service {
                 target_origin,
                 &resources,
             );
-            let input_request = InputAuthzRequest::new(&route_request, &input_resources);
+            let input_request = input_questions.input_request();
             let authz_context =
                 authz_support::authz_context(now, policy, auth_scheme, input_verdict, input_wire, input_query, input_resolved);
             let input_started = input_service.inner.authz_clock.monotonic();
@@ -1207,7 +1200,7 @@ impl S3Service {
                         ));
                     }
                 };
-            let decisions = input_decisions.as_slice().to_vec();
+            let decisions = input_decisions.as_slice();
             let visibility = input_decisions.visibility();
             let mut stage = input_decisions.stage();
             let input_allowed = stage == Decision::Allow && decisions.iter().all(|decision| *decision == Decision::Allow);
@@ -1239,15 +1232,14 @@ impl S3Service {
                 requirement,
                 input_meta,
                 input_effective_key,
-                route_request,
-                &input_resources,
+                input_questions.as_slice(),
                 &input_request,
                 auth_scheme,
                 input_verdict.identity(),
                 target_origin,
                 policy.id(),
                 stage,
-                &decisions,
+                decisions,
                 visibility,
                 elapsed_since(input_service.inner.authz_clock.as_ref(), input_started),
             );
@@ -1292,7 +1284,7 @@ impl S3Service {
             };
             #[cfg(feature = "external-payload")]
             crate::external_payload::record_download_context(&context);
-            Ok((decisions, config, sse, context))
+            Ok((input_decisions.into_decisions(), config, sse, context))
         };
         let dispatched = match crate::operation_mode::execute_mode(
             mode,
@@ -1311,12 +1303,7 @@ impl S3Service {
                 return outcome.refuse_handler(HandlerError::internal_error("the handler failed"));
             }
         };
-        outcome.cors = match cors_slot.lock() {
-            Ok(mut stored) => stored.take(),
-            Err(_) => {
-                return outcome.refuse_handler(HandlerError::internal_error("the request configuration state failed"));
-            }
-        };
+        outcome.cors = cors_slot;
         let dispatched = match dispatched {
             Ok(dispatched) => dispatched,
             Err(error) => return self.render_dispatch_error(error, outcome, auth_started, authz_started).await,

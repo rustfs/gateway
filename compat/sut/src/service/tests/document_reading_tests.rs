@@ -18,11 +18,11 @@
 //! Responsible for: the document reading legacy RustFS applies, observed end to end — an element a
 //! nested structure does not know, a repeated member, a member name spelled with a prefix and a
 //! value its grammar does not read each refused with `400 MalformedXML` and nothing stored,
-//! replaced or deleted; an element the document's root does not know, and one inside a wrapped
-//! list, skipped as legacy RustFS skips them; a leading-digits integer read as legacy RustFS
-//! reads it; and an empty body answered as legacy RustFS answers it — `MissingRequestBodyError`
-//! where the document is required, `MalformedXML` for a multipart completion, and the lifecycle
-//! handler's `InvalidArgument` — with nothing stored.
+//! replaced or deleted; unknown root settings refused for public access block and Object Lock,
+//! but skipped for lifecycle; a leading-digits integer read as legacy RustFS
+//! reads it; and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
+//! `InvalidArgument` for lifecycle and `MissingRequestBodyError` for the other required documents
+//! tested here. No empty write changes storage.
 //! NOT responsible for: proving each answer is legacy RustFS's (the `request_documents` parity
 //! battery in `crates/goldens` does, over every perturbation of every request document) or the
 //! tree reading other deployments keep (the conformance corpus).
@@ -113,6 +113,77 @@ fn refused_as_malformed(response: &WireResponse, what: &str) {
 
 fn accepted(response: &WireResponse, what: &str) {
     assert_eq!(response.status(), 200, "{what}: {}", body_of(response));
+}
+
+/// A rejected replacement must not change the active retention rule (c-lock-0010).
+#[tokio::test]
+async fn n_an_unknown_lock_setting_preserves_the_stored_rule() {
+    let root = TestRoot::new();
+    let service = bucket(&root).await;
+    let enabled = send(
+        &service,
+        http::Method::PUT,
+        "/documents?versioning",
+        VERSIONING_ENABLED,
+        VERSIONING_ENABLED_MD5,
+    )
+    .await;
+    accepted(&enabled, "enable versioning before setting retention");
+    let target = "/documents?object-lock";
+    let original = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>30</Days></DefaultRetention></Rule></ObjectLockConfiguration>";
+    let replacement = original.replace("<Days>30", "<Days>60");
+    let unknown = replacement.replace("<Rule>", "<FutureSetting>true</FutureSetting><Rule>");
+    let duplicate = replacement.replace("<Rule>", "<ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule>");
+
+    accepted(
+        &send(&service, http::Method::PUT, target, original, "0e4u0eMaR7+Y176UosH5CA==").await,
+        "store the original rule",
+    );
+    let before = get(&service, target).await;
+    accepted(&before, "read the original rule");
+    assert!(body_of(&before).contains("<Days>30</Days>"));
+
+    for (body, md5) in [
+        (&unknown, "9rFt5h9QtHxKJel343xNEg=="),
+        (&duplicate, "qHef5ka68YAgQdBEeO4s5Q=="),
+    ] {
+        let refused = send(&service, http::Method::PUT, target, body, md5).await;
+        let after = get(&service, target).await;
+        accepted(&after, "read after a rejected update");
+        assert_eq!(body_of(&after), body_of(&before));
+        refused_as_malformed(&refused, "invalid lock setting");
+    }
+
+    accepted(
+        &send(&service, http::Method::PUT, target, &replacement, "FWjOiL3AyjyKj77XqdAcPw==").await,
+        "store the corrected rule",
+    );
+    let updated = get(&service, target).await;
+    accepted(&updated, "read the corrected rule");
+    assert!(body_of(&updated).contains("<Days>60</Days>"));
+}
+
+/// An unregistered setting must leave the last valid configuration intact (c-bucketconfig-0061).
+#[tokio::test]
+async fn n_an_unregistered_setting_preserves_the_public_access_block() {
+    let root = TestRoot::new();
+    let service = bucket(&root).await;
+    let target = "/documents?publicAccessBlock";
+    let valid = "<PublicAccessBlockConfiguration><BlockPublicPolicy>true</BlockPublicPolicy></PublicAccessBlockConfiguration>";
+    let unknown = "<PublicAccessBlockConfiguration><FutureSetting>true</FutureSetting></PublicAccessBlockConfiguration>";
+    accepted(
+        &send(&service, http::Method::PUT, target, valid, "yxnb++Lt7UGHbQ3ig0g7SA==").await,
+        "the original public access block",
+    );
+    let before = get(&service, target).await;
+    accepted(&before, "read back the original public access block");
+    assert!(body_of(&before).contains("<BlockPublicPolicy>true</BlockPublicPolicy>"));
+
+    let refused = send(&service, http::Method::PUT, target, unknown, "c+20IcjRULEBsojgTR51FA==").await;
+    refused_as_malformed(&refused, "an unregistered setting");
+    let after = get(&service, target).await;
+    accepted(&after, "read back the preserved public access block");
+    assert_eq!(body_of(&after), body_of(&before));
 }
 
 /// Negative — inside a lifecycle rule, an unknown element, a repeated `Status`, a prefixed `Status`
@@ -349,13 +420,10 @@ async fn read_backs(service: &S3Service) -> Vec<(u16, String)> {
     out
 }
 
-/// Negative — an empty body where legacy RustFS requires the document is `400
-/// MissingRequestBodyError`, the legacy stack's answer before any handler runs, on every such
-/// write this launcher serves (a batch delete, the CORS, encryption, public-access-block, tagging
-/// and versioning configurations, and an object's tag set), and none of them stores, replaces or
-/// deletes anything.
+/// An empty CORS document is malformed under the S3 model. Other required documents
+/// keep the legacy missing-body error. No refusal may change the stored configuration.
 #[tokio::test]
-async fn n_an_empty_required_document_is_a_missing_body_and_changes_nothing() {
+async fn n_an_empty_required_document_is_refused_and_changes_nothing() {
     let root = TestRoot::new();
     let service = bucket(&root).await;
     accepted(
@@ -382,9 +450,10 @@ async fn n_an_empty_required_document_is_a_missing_body_and_changes_nothing() {
         "versioning",
     );
     let before = read_backs(&service).await;
+    let cors = send(&service, http::Method::PUT, "/documents?cors", "", EMPTY_MD5).await;
+    refused_as_malformed(&cors, "empty CORS document");
     for (method, target) in [
         (http::Method::POST, "/documents?delete"),
-        (http::Method::PUT, "/documents?cors"),
         (http::Method::PUT, "/documents?encryption"),
         (http::Method::PUT, "/documents?publicAccessBlock"),
         (http::Method::PUT, "/documents?tagging"),

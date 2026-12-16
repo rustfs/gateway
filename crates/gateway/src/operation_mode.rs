@@ -22,6 +22,7 @@
 use core::future::Future;
 use std::sync::Arc;
 
+use futures_util::future::Either;
 use rustfs_gateway_core::{
     AuthRequirement, BoxFuture, Decision, MetaView, OwnedResource, RequestBody, RequestBodyMode, StaticDispatchError,
     StaticDispatchOutcome,
@@ -55,7 +56,7 @@ pub(crate) trait OperationMode {
         false
     }
 
-    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+    fn try_dynamic_entry(&self, entry: Self::Entry) -> Result<&OperationDispatch, Self::Entry> {
         Err(entry)
     }
 
@@ -95,20 +96,21 @@ pub(crate) struct DynamicMode<'a> {
     pub(crate) dispatch: &'a DispatchTable,
 }
 
-impl OperationMode for DynamicMode<'_> {
+impl<'table> OperationMode for DynamicMode<'table> {
     #[cfg(feature = "external-payload")]
     fn supports_external_payload(entry: &Self::Entry) -> bool {
         entry.supports_external_payload()
     }
 
-    type Entry = OperationDispatch;
+    // The request keeps its dispatch table alive through response encoding.
+    type Entry = &'table OperationDispatch;
 
-    fn into_dynamic_entry(entry: Self::Entry) -> Result<OperationDispatch, Self::Entry> {
+    fn try_dynamic_entry(&self, entry: Self::Entry) -> Result<&OperationDispatch, Self::Entry> {
         Ok(entry)
     }
 
     fn entry(&self, operation: &str) -> Option<Self::Entry> {
-        self.dispatch.get(operation).cloned()
+        self.dispatch.get(operation)
     }
 
     fn floor(entry: &Self::Entry) -> &'static rustfs_gateway_sig::OperationFloor {
@@ -168,7 +170,7 @@ impl OperationMode for DynamicMode<'_> {
 
 /// Runs the dynamic-dispatch operation pipeline without boxing the outer pipeline future.
 pub(crate) async fn dispatch_dynamic<S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
-    entry: OperationDispatch,
+    entry: &OperationDispatch,
     meta: &MetaView<'_>,
     authorize_route: Route,
     read_body: Read,
@@ -240,7 +242,17 @@ where
             let settled = dropped_body_answer(handler_result, response_kind_of(meta.method()), body_unfinished, partially_read);
             return Err(StaticDispatchError::Body(E::from(settled)));
         }
-        BodyMonitoredOutcome::Failed(error) => return Err(StaticDispatchError::Body(E::from(error))),
+        BodyMonitoredOutcome::Incomplete {
+            output: Err(crate::dispatch::DispatchInvokeError::Handler(refusal)),
+            error,
+        } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
+            let settled =
+                dropped_body_answer::<()>(Err(hide(refusal)), response_kind_of(meta.method()), error.body_unfinished, true);
+            return Err(StaticDispatchError::Body(E::from(settled)));
+        }
+        BodyMonitoredOutcome::Incomplete { error, .. } | BodyMonitoredOutcome::Failed(error) => {
+            return Err(StaticDispatchError::Body(E::from(error)));
+        }
     };
     answer.map_err(|error| match error {
         crate::dispatch::DispatchInvokeError::Handler(error) => StaticDispatchError::Handler(hide(error)),
@@ -250,7 +262,7 @@ where
 
 /// Runs one operation mode inside the service panic boundary, avoiding an outer `Box::pin` on
 /// dynamic dispatch while keeping monomorphic dispatch on its boxed `StaticSet` entry.
-pub(crate) async fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
+pub(crate) fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadFuture, Input, InputFuture>(
     mode: &'a M,
     op: M::Entry,
     operation: &'a str,
@@ -258,7 +270,7 @@ pub(crate) async fn execute_mode<'a, M, S, T, E, Route, RouteFuture, Read, ReadF
     authorize_route: Route,
     read_body: Read,
     authorize_input: Input,
-) -> Result<Result<StaticDispatchOutcome, StaticDispatchError<E>>, ()>
+) -> impl Future<Output = Result<Result<StaticDispatchOutcome, StaticDispatchError<E>>, ()>>
 where
     M: OperationMode,
     S: Send + 'a,
@@ -282,22 +294,13 @@ where
         > + Send
         + 'a,
 {
-    match M::into_dynamic_entry(op) {
-        Ok(dynamic_op) => {
-            crate::panic_boundary::catch_future(|| {
-                dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
-            })
-            .await
-        }
-        Err(op) => {
-            let execution = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                mode.dispatch(op, operation, meta, authorize_route, read_body, authorize_input)
-            })) {
-                Ok(execution) => execution,
-                Err(_) => return Err(()),
-            };
-            crate::panic_boundary::catch_boxed_future(|| execution).await
-        }
+    match mode.try_dynamic_entry(op) {
+        Ok(dynamic_op) => Either::Left(crate::panic_boundary::catch_future(|| {
+            dispatch_dynamic(dynamic_op, meta, authorize_route, read_body, authorize_input)
+        })),
+        Err(op) => Either::Right(crate::panic_boundary::catch_future(|| {
+            mode.dispatch(op, operation, meta, authorize_route, read_body, authorize_input)
+        })),
     }
 }
 
@@ -402,6 +405,18 @@ mod tests {
             .expect("a valid request");
         let wire = Box::leak(Box::new(WireRequest::accept(request, &Limits::default()).expect("an accepted request")));
         MetaView::of(wire, TargetKind::Service).expect("service metadata")
+    }
+
+    #[test]
+    fn dynamic_dispatch_carries_one_pointer_to_the_registered_operation() {
+        let mut dispatch = DispatchTable::default();
+        let registered = OperationDispatch::of::<crate::dto::ListBuckets, _>(Arc::new(crate::tests::NoBackend));
+        assert!(dispatch.insert("ListBuckets", registered));
+        let mode = DynamicMode { dispatch: &dispatch };
+        let entry = mode.entry("ListBuckets").expect("registered operation");
+        let registered = dispatch.get("ListBuckets").expect("dispatch slot");
+        assert!(core::ptr::eq(entry, registered));
+        assert!(mode.entry("GetObject").is_none());
     }
 
     /// a-asm-0007. Even if an internal cache hands dispatch metadata selected for ListBuckets to

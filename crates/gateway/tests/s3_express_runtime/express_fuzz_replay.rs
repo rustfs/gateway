@@ -18,21 +18,21 @@
 //! pinning exact expected outcomes on targeted edge seeds, and driving deterministic pseudo-random
 //! mutations through all five properties in the normal `cargo test` gate.
 //! NOT responsible for: long-run libFuzzer coverage exploration (`.github/workflows/fuzz-nightly.yml`).
-//! Upstream: `fuzz/support/express_*.rs` and `fuzz/seeds/express_*/`. Downstream: Cargo's test runner.
+//! Upstream: `crates/gateway/tests/s3_express_runtime/properties/express_*.rs` and `fuzz/seeds/express_*/`. Downstream: Cargo's test runner.
 
 use std::path::{Path, PathBuf};
 
 use rustfs_gateway::{ExpressEndpointKind, HostClass};
 
-#[path = "../../../fuzz/support/express_auth.rs"]
+#[path = "properties/express_auth.rs"]
 mod express_auth;
-#[path = "../../../fuzz/support/express_host.rs"]
+#[path = "properties/express_host.rs"]
 mod express_host;
-#[path = "../../../fuzz/support/express_offset.rs"]
+#[path = "properties/express_offset.rs"]
 mod express_offset;
-#[path = "../../../fuzz/support/express_rename.rs"]
+#[path = "properties/express_rename.rs"]
 mod express_rename;
-#[path = "../../../fuzz/support/express_xml.rs"]
+#[path = "properties/express_xml.rs"]
 mod express_xml;
 
 fn seeds_root(target: &str) -> PathBuf {

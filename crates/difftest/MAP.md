@@ -42,11 +42,14 @@ compare and why this is not an in-process dual stack.
 | `src/tests/matrix.rs` | Judges the matrix: exact ids per row, no stale entry, every member (shared, one-sided, list element) exercised. | A matrix check fails, or the census rule changes. |
 | `src/tests/rustfs_profile.rs` | Judges the RustFS-profile matrix: exact ids per row, the key each handler was handed, and the mismatched-profile controls. | A RustFS-profile row or control fails. |
 | `src/tests/controls.rs` | The injected faults (misroute, one byte eaten, one member skewed) and the finding rules. | Auditing that a difference cannot go unreported. |
+| `src/tests/encryption_overlap.rs` | Captured encryption/multipart overlap and strict registration controls. | The encryption overlap replay or scope changes. |
 | `src/tests/encoding.rs` | Judges the output samples: exact ids per sample, no stale encode entry, every s3s output member set. | An encode matrix check fails. |
 | `src/tests/encode_controls.rs` | The encoder faults (order, xmlns, empty spelling, upload id, extra header, request id), Content-Length, and every format both ways. | Auditing that an encode difference cannot go unreported. |
 | `src/tests/calendar.rs` | Calendar, weekday and clock bounds for independently checked output dates. | Auditing a date hidden by normalization. |
 | `src/tests/register.rs` | Every register refusal and matching rule. | Changing the register format. |
 | `src/tests/uri_scope.rs` | Parsed URI boundaries in request scopes and the fragment/events nightly replay. | A scoped difference disagrees with the request sent to both stacks. |
+| `src/tests/acl_overlap.rs` | ListParts/GetObjectAcl nightly inputs and strict selector, finding and outcome controls. | Reviewing the ACL/uploadId overlap registration. |
+| `src/tests/retention_overlap.rs` | ListParts/GetObjectRetention nightly inputs and strict selector, finding and outcome controls. | Reviewing the retention/uploadId overlap registration. |
 | `src/tests/runner.rs` | Empty and missing corpus, unregistered corpus difference, sampling, budget, command line, every corpus adjustment and skip. | A runner or corpus behaviour changes. |
 | `src/fuzz.rs` | The fuzz input format (a raw request) and the two fuzz properties, with the known classes each input domain leaves out. | A fuzz target reports something, or its input domain changes. |
 | `src/endpoint_replay/{mod,encode,http_client}.rs` | Out-of-process HTTP/1.1 replay of `decode_diff` and `encode_diff` fuzz corpora against a live `--endpoint`, with health probes and redacted crash artifacts. | The nightly candidate endpoint replay changes. |

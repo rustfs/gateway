@@ -254,9 +254,9 @@ id = "kd-decode-0114"
 kind = "decode"
 operation = "ListObjects"
 item = "outcome"
-gateway = "400 InvalidArgument: the request carries a value this member cannot hold"
+gateway = "400 InvalidArgument: Argument maxKeys must be an integer between 0 and 2147483647"
 s3s = "handled"
-reason = "A ListObjects max-keys outside 0..=1000 is refused at decode with 400 InvalidArgument; s3s 0.17.0 does not range-check max-keys and forwards negative values to the handler."
+reason = "A ListObjects max-keys below zero is refused at decode with 400 InvalidArgument and the live-S3 wording; s3s 0.17.0 does not range-check max-keys and forwards negative values to the handler."
 expires = "2027-06-30"
 
 [[diff]]
@@ -1233,6 +1233,131 @@ s3s = "501 NotImplemented: PutObjectLegalHold is not implemented yet"
 when_queries = ["legal-hold", "uploadId", "partNumber"]
 reason = "The matrix's valid legal-hold XML on a part-upload PUT reaches the default UploadPart handler, while the pinned oracle refuses its unimplemented PutObjectLegalHold handler. This exact complete outcome accompanies kd-decode-0118 under all three literal selectors (https://github.com/rustfs/gateway/issues/1686); malformed XML, invalid part numbers and other refusals remain unregistered."
 expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0120"
+kind = "decode"
+operation = "UploadPart"
+item = "route"
+gateway = "UploadPart"
+s3s = "PutObjectRetention"
+when_queries = ["retention", "uploadId", "partNumber"]
+reason = "The default table selects UploadPart for an object PUT carrying all three selectors, while the pinned s3s selects PutObjectRetention. The original nightly input and its 40-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1686). This records existing selector policies, not an AWS precedence claim; all three literal names and both operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0121"
+kind = "decode"
+operation = "UploadPart"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: PutObjectRetention is not implemented yet"
+when_queries = ["retention", "uploadId", "partNumber"]
+reason = "Valid retention XML on the matrix's part-upload PUT reaches UploadPart, while the pinned oracle refuses its unimplemented PutObjectRetention handler. This exact outcome accompanies kd-decode-0120 under the same literal selectors (https://github.com/rustfs/gateway/issues/1686); malformed XML, invalid part numbers and other refusals remain unregistered."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0122"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectLegalHold"
+when_queries = ["uploadId", "legal-hold"]
+reason = "The default table selects ListParts for an object GET carrying uploadId and legal-hold, while the pinned s3s selects GetObjectLegalHold. The 30-byte nightly artifact reproduces this exact pair (https://github.com/rustfs/gateway/issues/1686). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0123"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectLegalHold is not implemented yet"
+when_queries = ["uploadId", "legal-hold"]
+reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectLegalHold handler. This exact outcome accompanies kd-decode-0122 under both literal selectors (https://github.com/rustfs/gateway/issues/1686); other refusals remain unregistered."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0124"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectRetention"
+when_queries = ["uploadId", "retention"]
+reason = "The default table selects ListParts for an object GET carrying uploadId and retention, while the pinned s3s selects GetObjectRetention. The original nightly input and its 29-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1776). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0125"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectRetention is not implemented yet"
+when_queries = ["uploadId", "retention"]
+reason = "The matrix's valid list-parts GET reaches ListParts, while the pinned oracle refuses its unimplemented GetObjectRetention handler. This exact outcome accompanies kd-decode-0124 under both literal selectors (https://github.com/rustfs/gateway/issues/1776); malformed max-parts values and other refusals remain unregistered."
+expires = "2027-03-31"
+
+# Decode: encryption and multipart-part selector overlap (nightly issue #1791).
+
+[[diff]]
+id = "kd-decode-0126"
+kind = "decode"
+operation = "UploadPart"
+item = "route"
+gateway = "UploadPart"
+s3s = "UpdateObjectEncryption"
+when_queries = ["encryption", "uploadId", "partNumber"]
+reason = "The default table selects UploadPart at precedence 410 before UpdateObjectEncryption at 596, while the pinned legacy selector checks encryption before multipart. The original nightly input and its 41-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1791). This records existing selector policies, not an AWS precedence claim; all three literal names and both operation pins are required. Non-route findings need their own exact records."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0127"
+kind = "decode"
+operation = "UploadPart"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: UpdateObjectEncryption is not implemented yet"
+when_queries = ["encryption", "uploadId", "partNumber"]
+reason = "Valid object-encryption XML on the matrix's part-upload PUT reaches UploadPart, while the pinned oracle refuses its unimplemented UpdateObjectEncryption handler. This exact outcome accompanies kd-decode-0126 under the same three literal selectors (https://github.com/rustfs/gateway/issues/1791); invalid part numbers, malformed XML and other refusals remain unregistered."
+expires = "2027-03-31"
+
+# Decode: object ACL and multipart listing selector overlap (nightly issue #1805).
+
+[[diff]]
+id = "kd-decode-0128"
+kind = "decode"
+operation = "ListParts"
+item = "route"
+gateway = "ListParts"
+s3s = "GetObjectAcl"
+when_queries = ["acl", "uploadId"]
+reason = "The default table selects ListParts at precedence 440 before GetObjectAcl at 550, while the pinned legacy selector checks acl before uploadId. The original nightly input and its 23-byte reduction reproduce this exact pair (https://github.com/rustfs/gateway/issues/1805). This records existing selector policies, not an AWS precedence claim; both literal names and operation pins are required."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0129"
+kind = "decode"
+operation = "ListParts"
+item = "outcome"
+gateway = "handled"
+s3s = "501 NotImplemented: GetObjectAcl is not implemented yet"
+when_queries = ["acl", "uploadId"]
+reason = "The valid matrix listing reaches ListParts while the pinned oracle refuses its unimplemented GetObjectAcl handler. This exact outcome accompanies kd-decode-0128 under both literal selectors (https://github.com/rustfs/gateway/issues/1805); malformed listing refusals remain unregistered."
+expires = "2027-03-31"
+
+[[diff]]
+id = "kd-decode-0130"
+kind = "decode"
+operation = "ListObjectsV2"
+item = "outcome"
+gateway = "handled"
+s3s = "400 InvalidArgument: invalid query: fetch-owner: maybe"
+when_query = "fetch-owner"
+reason = "A live AWS S3 ListObjectsV2 probe on 2026-12-10 accepted fetch-owner=maybe with 200 and treated it as false (q-fetch-owner-0160, https://github.com/rustfs/gateway/issues/1823); the gateway therefore handles the request, while s3s 0.17.0 refuses any value other than true or false as an invalid query."
+expires = "2027-06-30"
 
 # ── Encode: what the gateway writes on every answer ─────────────────────────────────────────
 

@@ -401,6 +401,17 @@ pub(crate) mod sealed {
                                     body_unfinished,
                                     partially_read,
                                 } => (output, Some((body_unfinished, partially_read))),
+                                BodyMonitoredOutcome::Incomplete {
+                                    output: HandlerCancellationOutcome::Completed(Err(refusal)),
+                                    error,
+                                } if refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE => {
+                                    let settled =
+                                        dropped_body_answer::<()>(Err(refusal), response_kind, error.body_unfinished, true);
+                                    return Err(StaticDispatchError::Body(E::from(settled)));
+                                }
+                                BodyMonitoredOutcome::Incomplete { error, .. } => {
+                                    return Err(StaticDispatchError::Body(E::from(error)));
+                                }
                                 BodyMonitoredOutcome::Failed(error) => {
                                     return Err(StaticDispatchError::Body(E::from(error)));
                                 }

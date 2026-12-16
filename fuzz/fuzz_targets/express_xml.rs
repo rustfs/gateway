@@ -17,11 +17,11 @@
 //! Responsible for: the libFuzzer entry point for the `express_xml` property (FUZZ-02).
 //! NOT responsible for: the property itself, or the fixed-seed replay that runs it on stable.
 //! Upstream: libFuzzer bytes; seed from `fuzz/seeds/express_xml/`.
-//! Downstream: `rustfs_gateway_core::codec::OperationCodec` through `fuzz/support/express_xml.rs`.
+//! Downstream: `rustfs_gateway_core::codec::OperationCodec` through `crates/gateway/tests/s3_express_runtime/properties/express_xml.rs`.
 
 #![no_main]
 
-#[path = "../support/express_xml.rs"]
+#[path = "../../crates/gateway/tests/s3_express_runtime/properties/express_xml.rs"]
 mod express_xml;
 
 use libfuzzer_sys::fuzz_target;

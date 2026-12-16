@@ -160,11 +160,6 @@ pub(crate) fn build_service(
     backend: &Arc<FsBackend>,
     owners: &Arc<BucketOwners>,
 ) -> Result<S3Service, Box<dyn std::error::Error>> {
-    let mut credentials = StaticCredentials::new();
-    for account in options.accounts.all() {
-        credentials = credentials.with(Credentials::new(&account.access_key, account.secret_key.as_bytes())?);
-    }
-    let supported = capability_names(backend);
     let assembly = ServiceBuilder::new()
         // The whole RustFS profile, in one reviewable place (rustfs/backlog#2751): every
         // legacy RustFS reading of a request, a credential scope and an answer, the security
@@ -174,7 +169,22 @@ pub(crate) fn build_service(
         // posture this assembly reports is held to the gateway's golden by
         // `service/tests/rustfs_profile_tests.rs`. Everything below the two halves is the
         // host's: its credentials, its authorizer, its sources and its settings.
-        .rustfs_profile()
+        .rustfs_profile();
+    build_with_profile(options, backend, owners, assembly)
+}
+
+fn build_with_profile(
+    options: &Options,
+    backend: &Arc<FsBackend>,
+    owners: &Arc<BucketOwners>,
+    profile: ServiceBuilder,
+) -> Result<S3Service, Box<dyn std::error::Error>> {
+    let mut credentials = StaticCredentials::new();
+    for account in options.accounts.all() {
+        credentials = credentials.with(Credentials::new(&account.access_key, account.secret_key.as_bytes())?);
+    }
+    let supported = capability_names(backend);
+    let assembly = profile
         .authenticator(SigV4Authenticator::new(Arc::new(credentials), RegionSet::new([options.region.clone()])?).rustfs_profile())
         // Not an allow-all, and not a bare operation-set filter either: the matrix must see a
         // refusal for anything outside the reference backend's registered set, and the

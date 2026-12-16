@@ -27,6 +27,7 @@ use std::fmt::Write as _;
 
 use rustfs_gateway_model::ir::{Binding, Field, OperationIr, Shape, ShapeKind, Type};
 
+use super::super::CodecRules;
 use super::super::carried_as_attribute;
 use super::ordered_members;
 use crate::emit::dto::naming;
@@ -317,6 +318,7 @@ pub(super) fn write_members(
     members: &[&Field],
     plan: &super::url::Plan,
     omit_plan: &super::omit::Plan,
+    rules: &CodecRules,
 ) -> Result<(), String> {
     for name in ordered_members(ir, members) {
         let Some(field) = members.iter().find(|f| f.name == name) else {
@@ -334,6 +336,7 @@ pub(super) fn write_members(
         }
         out.push_str(&super::body_member(
             ir,
+            rules,
             plan,
             omit_plan,
             field,
@@ -357,7 +360,9 @@ fn version_entries(out: &mut String, plan: &super::url::Plan, omit: &super::omit
         let mut markers = output.delete_markers.iter();
         let mut indices = positions.unwrap_or_default().iter().copied().peekable();
         let invalid = || CodecError::internal("invalid delete marker positions");
-        for index in 0..versions.len() + markers.len() {{
+        let rows = versions.len() + markers.len();
+        let start = writer.len();
+        for index in 0..rows {{
             let is_marker = match positions {{
                 Some(_) => indices.next_if_eq(&index).is_some(),
                 None => versions.len() == 0,
@@ -372,6 +377,9 @@ fn version_entries(out: &mut String, plan: &super::url::Plan, omit: &super::omit
                 write_object_version(&mut writer, item{version})?;
             }}
             writer.close();
+            if index == 0 {{
+                writer.reserve_object_rows(start, rows);
+            }}
         }}
         if indices.next().is_some() {{
             return Err(invalid());

@@ -38,6 +38,9 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tower::service_fn;
 
+#[path = "../../tests/server_runtime/paused_io.rs"]
+mod paused_io;
+
 use super::{RunningServer, Server, ServerConfig};
 use crate::io::HeaderPendingObserver;
 
@@ -229,12 +232,18 @@ async fn c_lim_0032_a_srv_0010_one_byte_per_second_header_closes_at_ten_seconds(
         .serve()
         .expect("server starts");
 
-    let mut first = TcpStream::connect(local_addr).await.expect("first connection succeeds");
-    first
-        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .expect("first request writes");
-    entered.notified().await;
+    // Stay runnable while the first request crosses the real socket. An idle
+    // runtime can otherwise expire it before its handler ever signals entry.
+    let first = paused_io::poll_without_auto_advance(async {
+        let mut first = TcpStream::connect(local_addr).await.expect("first connection succeeds");
+        first
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("first request writes");
+        entered.notified().await;
+        first
+    })
+    .await;
     assert_eq!(metrics.active_connections(), 1, "the blocked handler owns the admission permit");
     let before_rss = rss_bytes();
 

@@ -89,10 +89,14 @@ impl OperationCodec for dto::DeleteObjects {
         let mut writer = rustfs_gateway_xml::XmlWriter::document();
         writer.legacy_layout(request.rustfs_response_layout());
         writer.open("DeleteResult", Some(rustfs_gateway_xml::S3_XMLNS));
-        for item in &output.deleted {
+        let start = writer.len();
+        for (index, item) in output.deleted.iter().enumerate() {
             writer.open("Deleted", None);
             write_deleted_object(&mut writer, item)?;
             writer.close();
+            if index == 0 {
+                writer.reserve_object_rows(start, output.deleted.len());
+            }
         }
         for item in &output.errors {
             writer.open("Error", None);
@@ -118,6 +122,8 @@ fn read_delete(
     reading: crate::codec::DocumentReading,
 ) -> Result<dto::Delete, CodecError> {
     let mut shape = dto::Delete { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Object");
+    shape.objects.reserve_exact(entry_capacity);
     for item in node.children_named("Object") {
         shape.objects.push(read_object_identifier(item, names, reading)?);
     }

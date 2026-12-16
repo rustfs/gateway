@@ -64,6 +64,8 @@ pub enum BooleanSpellingValue {
     AsciiCaseInsensitive,
     /// Mutation alternative that accepts lower-case spellings only.
     LowercaseOnly,
+    /// Treat only exact lower-case `true` as true and every other value as false.
+    TrueElseFalse,
 }
 
 /// The typed codec behavior carried by a protocol quirk.

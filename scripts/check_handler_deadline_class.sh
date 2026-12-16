@@ -173,7 +173,16 @@ if invoke_body.count("handler deadline exceeded before cleanup completed") != 1:
     fail("dynamic dispatch does not distinguish an exhausted cleanup grace")
 
 runtime_body = function_body(runtime_source, "pub(crate) async fn handler_with_request_cancellation<T>", "handler deadline race")
-deadline_poll = "if deadline.as_mut().poll(context).is_ready()"
+runtime_body = " ".join(runtime_body.split()).replace(" .", ".")
+deadline_poll = (
+    "if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) "
+    "{ return Poll::Ready(Err(HandlerCancellation::Deadline)); }"
+)
+arm_deadline = (
+    "if let Some(start) = started.take() { let remaining = deadline.saturating_sub(start.elapsed()); "
+    "if remaining.is_zero() || Pin::new(timer.insert(futures_timer::Delay::new(remaining))).poll(context).is_ready() "
+    "{ return Poll::Ready(Err(HandlerCancellation::Deadline)); } }"
+)
 handler_output_poll = "if let Poll::Ready(output) = handler.as_mut().poll(context)"
 request_cancel = "return Poll::Ready(Err(HandlerCancellation::RequestAborted));"
 cancel = "cancellation.cancel(reason);"
@@ -186,6 +195,10 @@ if runtime_body.find(deadline_poll) > runtime_body.find(handler_output_poll):
     fail("handler completion wins a simultaneous deadline race")
 if runtime_body.find(request_cancel) > runtime_body.find(handler_output_poll):
     fail("handler completion wins after the transport has already cancelled the request")
+if runtime_body.count(arm_deadline) != 1 or not (
+    runtime_body.find(handler_output_poll) < runtime_body.find(arm_deadline) < runtime_body.find(cancel)
+):
+    fail("handler deadline is not armed from the remaining first-poll budget")
 if runtime_body.find(cancel) > runtime_body.find(grace_poll):
     fail("handler cleanup grace starts before the deadline cancellation signal")
 if runtime_body.find(grace_poll) > runtime_body.find(cleanup_poll):
@@ -369,8 +382,8 @@ for path in sorted(ops_dir.glob("*.rs")):
         fail(f"standard operation name is duplicated: {name}")
     operations.add(name)
 
-if len(operations) != 112:
-    fail(f"standard operation census is {len(operations)}, expected 112")
+if len(operations) != 113:
+    fail(f"standard operation census is {len(operations)}, expected 113")
 missing = sorted(operations - declared.keys())
 extra = sorted(declared.keys() - operations)
 if missing or extra:
@@ -509,14 +522,14 @@ for path in sorted((root / "crates").rglob("*.rs")):
 # declares Standard on its custom operation spec alongside the existing service-routing fixtures.
 # explicit=56: the bearer-download hardening fixture in
 # crates/gateway/tests/hardening_auth_and_owner.rs declares Standard on its custom operation spec.
-if central_builders != 122 or explicit_builders != 56:
+if central_builders != 123 or explicit_builders != 56:
     fail(
         "repository builder census drifted: "
-        f"central={central_builders} explicit={explicit_builders}, expected central=122 explicit=56"
+        f"central={central_builders} explicit={explicit_builders}, expected central=123 explicit=56"
     )
 
 print(
-    "check_handler_deadline_class: 183 repository builder sites are inventoried "
-    "(178 classified: 122 central standard, 56 explicit; 5 authority tests)"
+    "check_handler_deadline_class: 184 repository builder sites are inventoried "
+    "(179 classified: 123 central standard, 56 explicit; 5 authority tests)"
 )
 PY

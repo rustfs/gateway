@@ -1,7 +1,7 @@
 [case]
 id = "c-encryption-0012"
 schema_version = 1
-title = "An unconfigured bucket answers the encryption read with the family's 404, never an empty 200"
+title = "An unconfigured bucket answers the encryption read with the family's 400, never an empty 200"
 rationale = """
 Clients branch on the code, not the number: NoSuchBucket means the bucket is gone, ServerSideEncryptionConfigurationNotFoundError means the bucket is fine and no default encryption is configured. Worse than the wrong code is a 200 with an empty document, which compliance tooling reads as a configuration that exists and encrypts nothing — an audit that should have flagged the bucket passes it instead. The body is pinned byte for byte so a renderer that swaps the code for the message, or truncates the longest code in the error table, fails here."""
 polarity = "negative"
@@ -11,8 +11,8 @@ timeout_ms = 10000
 quirks = ["q-enc-0001"]
 
 [[case.evidence]]
-url = "https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
-summary = "The error code list documents ServerSideEncryptionConfigurationNotFoundError with HTTP status 404."
+url = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html"
+summary = "S3 assigns HTTP 400 to ServerSideEncryptionConfigurationNotFoundError."
 kind = "aws-doc"
 
 [[case.evidence]]
@@ -31,7 +31,7 @@ sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential
 
 [expect]
 kind = "response"
-status = 404
+status = 400
 connection_after = "open"
 
 [expect.error]

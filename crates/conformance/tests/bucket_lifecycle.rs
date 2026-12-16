@@ -122,7 +122,7 @@ impl Harness {
             // The lifecycle read rides along for the recreation test below: the unconfigured 404
             // is the observable proof that a recreated bucket inherited no lifecycle document.
             .register::<dto::GetBucketLifecycleConfiguration, _>(Arc::clone(&backend))
-            // The encryption read rides along for the same reason: the unconfigured 404 is the
+            // The encryption read rides along for the same reason: the unconfigured 400 is the
             // observable proof that a recreated bucket inherited no default-encryption document.
             .register::<dto::GetBucketEncryption, _>(Arc::clone(&backend))
             // And the object-lock read, where inheritance would be worst: a recreated bucket
@@ -541,7 +541,7 @@ fn n_deleting_a_bucket_that_was_never_created_is_a_not_found() {
 /// never asked for, and COMPLIANCE is by definition the mode nobody can lift. A name is not a
 /// bucket.
 ///
-/// Three of the eight answer no 404 at all, and they are the quiet ones. The access control
+/// Three of the eight answer 200 even without a stored configuration, and they are the quiet ones. The access control
 /// policy answers a `200` either way: an inherited grant to the previous owner's account, or to
 /// AllUsers, looks exactly like a grant the new owner meant to make. The configuration band's
 /// versioning and logging reads answer a **200 with an empty document** for the same reason, so
@@ -697,9 +697,9 @@ fn n_a_deleted_buckets_seven_documents_and_its_acl_do_not_survive_a_recreation()
     read.assert_contains("NoSuchLifecycleConfiguration");
 
     // The encryption half likewise: the recreated bucket must answer this family's unconfigured
-    // 404, and the previous owner's KMS key id must be nowhere in the response.
+    // 400, and the previous owner's KMS key id must be nowhere in the response.
     let read = harness.send("GET", "/conf-bkt-reborn?encryption", b"");
-    assert_eq!(read.status, 404, "{}", read.body);
+    assert_eq!(read.status, 400, "{}", read.body);
     read.assert_contains("ServerSideEncryptionConfigurationNotFoundError");
     assert!(
         !read.body.contains("previous-owner"),

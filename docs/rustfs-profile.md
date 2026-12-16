@@ -1,7 +1,6 @@
 # The RustFS profile
 
-The RustFS profile is the set of legacy RustFS readings a gateway in front of RustFS applies so
-that the clients RustFS serves today keep seeing what they see today. It is one reviewable entity
+The RustFS profile selects the compatibility behavior of a gateway in front of RustFS. It is one reviewable entity
 (rustfs/backlog#2751): two preset methods apply it, one start-up line names what it applied, and
 one golden pins the whole of it.
 
@@ -81,7 +80,6 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the trailer section, in both trailer modes | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | enforce the core's trailer section, which that CRLF ends |
 | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" | `411 MissingContentLength` (`q-length-0007`) |
 | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes without a NUL reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) | the AWS key floor; only behind a backend that validates keys itself |
-| `accept_minio_body_literals` | a bare `Enabled` body on a versioning or object-lock write | "bare `Enabled` body" (R6) | complete XML documents only |
 | `accept_mismatched_payload_digests_without_a_body` | a bodyless request's signed digest is not compared | "bodyless signed digest unchecked" | compare the signed digest on every request |
 | `address_paths_as_legacy_rustfs` | the path decoded whole before the bucket split, judged before routing, `GET //` as `GET /` | "paths, keys and addressing as legacy" (`addressing.rs`, `legacy_addressing.rs`) | split the path as it arrived; refuse an escaped bucket label |
 | `answer_aws_chunk_refusals_as_legacy_rustfs` | a malformed aws-chunked body `400 IncompleteBody`, a chunk or a size line past its ceiling `400 EntityTooLarge`, a size line read up to 1 KiB, a body too short for its decoded length refused by the decoder | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | return the core's refusal codes and head-time length check |
@@ -93,7 +91,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `answer_denials_with_legacy_rustfs_sentence` | every authorization denial is `Access Denied` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) | use the core's per-stage sentence |
 | `answer_head_refusals_without_content_length` | a refused `HEAD` carries no `Content-Length` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1120`) | use the core's framed refusal |
 | `answer_header_signatures_as_legacy_rustfs` | header-signature refusals before the credential lookup, naming the field | "signature verification as legacy" (GW-SIG, item 4) | strict SigV4 semantics |
-| `answer_heads_as_legacy_rustfs` | `HeadBucket` without a region, a policy write `204`, every restore `200`, a policy read untyped | "response heads and statuses as legacy" | the model's heads, which the core writes by default |
+| `answer_heads_as_rustfs` | `HeadBucket` without a region, a policy write `204`, every restore `200`, a policy read as JSON | "response heads and statuses as legacy" | the model's heads, which the core writes by default |
 | `answer_not_modified_with_legacy_rustfs_headers` | a `304` retaining stored validators, caching fields and evaluated version id on `GET` and `HEAD` | "RustFS errors answered as legacy" | the model's `304` headers |
 | `answer_presigned_urls_as_legacy_rustfs` | presigned refusals before the credential lookup, naming the parameter | "signature verification as legacy" (GW-SIG, item 5) | strict SigV4 semantics |
 | `authorize_header_permissions_as_legacy_rustfs` | a tagging or ACL header asks the base permission only | `rustfs/gateway#1634` (security; origin: `GHSA-3ppv`-adjacent) | ask `s3:PutObjectTagging` / `s3:PutObjectAcl` as AWS does (high-priority security retirement) |
@@ -103,7 +101,8 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `bound_claimed_route_bodies_as_legacy_rustfs` | a claimed route's body over 1 MiB refused before its access check | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) | use each claimed route's own ceiling |
 | `drain_unread_request_bodies` (300 s idle) | an unread HTTP/1 body drained behind the answer, then the connection closed | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1120`, `rustfs/rustfs#7019`) | enforce bounded total-duration, byte, and concurrency limits from RustFS configuration (high-priority DoS retirement) |
 | `enforce_unsigned_post_policies_as_legacy_rustfs` | a form policy no signature covers parsed and enforced, the request still anonymous; its refusals in RustFS's codes (`400 InvalidPolicyDocument`, `403 AccessDenied`, `400 EntityTooLarge`/`EntityTooSmall`) and sentences, naming the field and the form's own `bucket` value, never a policy value (an exception to rustfs/gateway#1444's no-echo rule); a repeated `key` or `bucket` field `400 InvalidPolicyDocument`; a `starts-with` condition over a field the form lacks read as the empty string, so an empty prefix passes (`eq` and a non-empty prefix still fail) | `rustfs/gateway#1634` (security; origin: `rustfs/backlog#2734`) | refuse any unsigned policy, as the core does (high-priority security retirement) |
-| `identify_requests_as_legacy_rustfs` | one UUID in `x-amz-request-id` and `x-request-id`, no `x-amz-id-2`, none in an error document | `rustfs/gateway#1634` (origin: ruling R10) | host hands its identifier over via `HostRequestId`; emit `x-amz-request-id` on error documents too |
+| `identify_requests_as_legacy_rustfs` | non-S3 services keep the two request ID aliases without an extended ID | `rustfs/gateway#1634` (origin: ruling R10) | drop the `x-request-id` alias when RustFS clients use `x-amz-request-id` alone |
+| `identify_s3_requests_as_rustfs` | one request ID in both aliases and an extended S3 request ID | `rustfs/gateway#1634` (origin: ruling R10) | drop the `x-request-id` alias when RustFS clients use `x-amz-request-id` alone |
 | `ignore_unknown_checksum_algorithms` | a checksum header naming an unknown algorithm is ignored | "unknown-algorithm checksum headers ignored" | refuse unknown algorithms |
 | `leave_anonymous_streaming_payloads_undecoded` | an anonymous aws-chunked upload is refused, not decoded | "anonymous aws-chunked upload not decoded" | decode and store, as the generic gateway does |
 | `leave_bodies_of_bodyless_operations_unread` | a body on a bodyless operation is never polled | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) | use the core default |
@@ -112,7 +111,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `read_checksum_declarations_as_legacy_rustfs` | a doubled `x-amz-checksum-algorithm` and a two-checksum trailer refused with RustFS's codes | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) | use the core's checksum declaration refusal codes |
 | `read_checksums_as_legacy_rustfs` | claims read as the storage reader reads them; `x-amz-sdk-checksum-algorithm` not read | "trailer algorithm ignores `x-amz-sdk-checksum-algorithm`" | read the SDK algorithm header as the core does |
 | `read_empty_headers_as_absent` | an empty optional header claims nothing | "empty request headers read as absent" | an empty header is a value; an empty expected owner is refused |
-| `read_request_documents_as_rustfs` | request documents refused by shape with `MalformedXML` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) | use the core's document reading |
+| `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock and all three Object Lock writes, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) | use the core's document reading |
 | `refuse_copy_source_arns_as_not_implemented` | an access-point or Outposts ARN copy source `501` before input authorization (ADR-0045) | `rustfs/gateway#1634` (origin: `ADR-0045`, `rustfs/gateway#1609`) | serve ARN sources once access points and Outposts are implemented |
 | `refuse_plaintext_customer_keys_before_routing` | a customer key over cleartext refused before routing, copy source included, in RustFS's words | "SSE-C TLS gate" (R11) | the core's gate after routing |
 | `refuse_unreadable_date_conditions` | a conditional date in one spelling, the rest refused with `400` | "conditional dates read strictly" (R14) | ignore an unreadable date as RFC 9110 does |
@@ -123,7 +122,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 | `sign_presigned_payloads_as_unsigned` | every presigned request signed over `UNSIGNED-PAYLOAD` | "presigned payload digest not covered by the signature" | the declared digest covered by the signature |
 | `slash_policy(SlashPolicy::RustfsLegacy)` | the leading slashes of a key folded | "paths, keys and addressing as legacy" (`slash.rs`) | AWS slash semantics (persistence-affecting: it renames keys) |
 | `url_encode_listings_like_rustfs` | `encoding-type=url` echoed as sent, only some members encoded | "listing echoes `encoding-type`, encodes some members" | the core's encoding |
-| `write_responses_as_rustfs` | members in RustFS's order, no line end after the declaration, no namespace on a payload root, a listing entry's `LastModified` or `StorageClass` the host does not hold written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) | use the core's layout and the model's required entry members |
+| `write_rustfs_profile_responses` | S3 XML for the six configuration reads listed below, RustFS layout otherwise, a listing entry's `LastModified` or `StorageClass` the host does not hold written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) | use the core's layout and the model's required entry members |
 | `framework_governor_rates` (every layer unlimited) | no pre-authentication limit on any layer | "failed signatures and anonymous requests unlimited" (DoS; `rustfs/gateway#1634`) | a bounded `credential_lookup` class from RustFS configuration (high-priority DoS retirement) |
 | floor: `delegate_anonymous_to_authorizer_after_listing_in_the_posture_report` | every request decided by policy, anonymous ones included | `rustfs/gateway#1634` (deployment choice; origin: `ADR-0021`) | stays while RustFS decides every request by policy |
 | floor: `enable_sigv2_presigned_compatibility` | SigV2 presigned URLs accepted | `rustfs/gateway#1634` (origin: `rustfs/gateway#913`) | drop when SigV2 clients are no longer served |
@@ -171,3 +170,31 @@ An assembly running the profile writes six lines at start-up, in this order, and
    pre-authentication layer under `unlimited pre-authentication layers`.
 
 A line that reads otherwise is an assembly that is not running the profile whole.
+
+## CORS, public access block and Object Lock request XML
+
+`rustfs_profile()` now reads `PutBucketCors` with the S3 model. Unknown XML members are skipped and unreadable max ages return `InvalidArgument`. Handlers must call `rustfs_gateway::validate_cors` before persisting the decoded rules. CORS preflight is unchanged.
+
+`PutPublicAccessBlock` rejects unregistered settings with `400 MalformedXML` before dispatch. Send only [the four modeled switches](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PublicAccessBlockConfiguration.html). The RustFS reader still checks duplicate settings and boolean values and returns `MissingRequestBodyError` for an empty body.
+
+The three Object Lock writes reject unknown root elements with `400 MalformedXML` before the handler runs. For `PutObjectLockConfiguration`, send only `ObjectLockEnabled` and `Rule` at the root. For `PutObjectRetention`, use `Mode` and `RetainUntilDate`. For `PutObjectLegalHold`, use `Status`. Existing stored configurations are unaffected.
+
+To replay the old shape checks on all documents, call `read_request_documents_as_rustfs()` after the preset. The startup report shows the selected reader.
+
+## Bucket policy response headers
+
+Successful `GetBucketPolicy` responses keep `Content-Type: application/json` and the original document bytes. Policy writes still return an empty `204` and errors still use XML. To omit the JSON header for older clients, call `answer_heads_as_legacy_rustfs()` after `rustfs_profile()`. The startup report names the last selection.
+
+## Versioning and Object Lock request bodies
+
+The RustFS preset requires XML for [PutBucketVersioning](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketVersioning.html) and [PutObjectLockConfiguration](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLockConfiguration.html). A bare `Enabled` now returns `400 MalformedXML` before the handler runs. Send a `VersioningConfiguration` or `ObjectLockConfiguration` document. For clients that still send the bare word, call `accept_minio_body_literals()` after `rustfs_profile()`.
+
+## Configuration response XML
+
+The profile uses the S3 model's XML namespace and member order for `GetBucketEncryption`, `GetBucketPolicyStatus`, `GetPublicAccessBlock`, `GetObjectLockConfiguration`, `GetObjectLegalHold` and `GetObjectRetention`. Namespace-aware clients can now find these elements by their qualified names. Other operations retain their previous layout.
+
+For byte-for-byte legacy output, call `write_responses_as_rustfs()` after `rustfs_profile()`. The startup report identifies this override as `write_responses_as_rustfs` and the preset as `write_rustfs_profile_responses`.
+
+## S3 request IDs
+
+The S3 preset keeps the host's ID in `x-amz-request-id` and `x-request-id` and sends an opaque extended ID in `x-amz-id-2`. XML errors carry the matching `RequestId` and `HostId`. [AWS describes the pair](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/get-request-ids.html) used by SDK diagnostics. Claimed paths remain host-owned. For the former S3 format, call `identify_requests_as_legacy_rustfs()` after `rustfs_profile()`.

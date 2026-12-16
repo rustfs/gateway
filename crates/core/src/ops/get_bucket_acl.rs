@@ -41,7 +41,7 @@
 //! Every bucket has one from the moment it exists — at minimum its owner's `FULL_CONTROL` — so
 //! this operation is the bucket-subresource read that has **no** `not_configured_error`
 //! (`q-acl-0008`). A bucket nobody ever called `PutBucketAcl` on answers `200` with the owner
-//! grant, never the `404` its `?cors`, `?lifecycle`, `?encryption` and `?replication` neighbours
+//! grant, never the `404` its `?cors`, `?lifecycle` and `?replication` neighbours
 //! answer.
 
 use rustfs_gateway_sig::{OperationFloor, SigService};

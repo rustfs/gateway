@@ -668,7 +668,7 @@ fn n_a_value_below_a_differing_root_that_the_gateway_lacks_is_named() {
     assert!(judge("same", &same_root, written, &register).is_empty());
 }
 
-/// The register ids whose entry is about the body: its prolog, a child order, or an element.
+/// Body differences from both registers. A header difference still requires identical bytes.
 fn body_entries() -> &'static BTreeSet<String> {
     static ENTRIES: OnceLock<BTreeSet<String>> = OnceLock::new();
     ENTRIES.get_or_init(|| {
@@ -678,6 +678,12 @@ fn body_entries() -> &'static BTreeSet<String> {
             .iter()
             .filter(|entry| entry.item.starts_with("body"))
             .map(|entry| entry.id.clone())
+            .chain(
+                ANSWER_FINDINGS
+                    .iter()
+                    .filter(|entry| entry.item.starts_with("body"))
+                    .map(|entry| entry.id.to_owned()),
+            )
             .collect()
     })
 }
@@ -685,7 +691,7 @@ fn body_entries() -> &'static BTreeSet<String> {
 /// Positive — every answer the seam diff writes in the RustFS profile — each answer row and each
 /// encode-matrix sample, across every covered operation — is the legacy stack's document byte for
 /// byte whenever no body difference is declared (rustfs/gateway#1078); an answer that declares one
-/// (a register entry about the body, an answer finding, a child order) is one whose bytes do
+/// (a body entry in either register or a child order) is one whose bytes do
 /// differ.
 #[test]
 fn every_rustfs_profile_document_is_the_legacy_bytes_bar_its_declared_differences() {
@@ -698,7 +704,7 @@ fn every_rustfs_profile_document_is_the_legacy_bytes_bar_its_declared_difference
         let Some((gateway, legacy)) = &outcome.diff.answers else {
             continue;
         };
-        let body_declared = !answer.is_empty() || !orders.is_empty() || known.iter().any(|id| body_entries().contains(*id));
+        let body_declared = !orders.is_empty() || known.iter().chain(answer).any(|id| body_entries().contains(*id));
         let same = gateway.body == legacy.body;
         if !body_declared && !same {
             problems.push(format!(

@@ -740,3 +740,6 @@ fn rename_object_empty_client_token_header_follows_empty_header_policy() {
     let absent_decoded = dto::RenameObject::decode(&absent_view, RequestBody::None).expect("absent decode");
     assert_eq!(absent_decoded.client_token, None);
 }
+
+#[path = "express_and_bucket_ops/express_session_floor.rs"]
+mod express_session_floor;

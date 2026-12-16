@@ -594,3 +594,107 @@ fn n_immediate_commit_continuation_does_not_spawn_timer_thread() {
         );
     });
 }
+
+/// Cleanup runs after a cancellation, so its frame has no response to retain.
+#[test]
+fn cleanup_does_not_reserve_a_completed_response() {
+    fn frame<const N: usize>() -> usize {
+        let handler = std::future::pending::<([u8; N], String)>();
+        let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+        size_of_val(&super::handler_with_request_cancellation(handler, source, TIMEOUT, TIMEOUT, None))
+    }
+
+    assert_eq!(frame::<4096>(), frame::<0>());
+}
+
+/// The direct await and the deadline race must share the same pinned handler slot.
+#[tokio::test]
+async fn the_lifted_deadline_does_not_reserve_another_handler() {
+    fn call<const N: usize>() -> impl Future<Output = super::HandlerCancellationOutcome<usize>> {
+        let payload = [1_u8; N];
+        let handler = async move { payload.iter().map(|byte| usize::from(*byte)).sum() };
+        let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+        super::handler_with_request_cancellation(handler, source, crate::NO_DEADLINE, TIMEOUT, None)
+    }
+
+    // Account for the initial capture and its pinned slot, independent of the timer state.
+    let large = call::<4096>();
+    let limit = size_of_val(&call::<0>()) + 2 * 4096;
+    assert!(size_of_val(&large) <= limit, "handler frame {} bytes, limit {limit}", size_of_val(&large));
+    assert!(matches!(large.await, super::HandlerCancellationOutcome::Completed(4096)));
+}
+
+/// A ready handler needs no timer, even when the host also watches for a disconnect.
+#[test]
+fn n_immediate_handler_does_not_spawn_timer_thread() {
+    isolated("n_immediate_handler_does_not_spawn_timer_thread", || {
+        let mut cx = Context::from_waker(Waker::noop());
+        let Some(before) = threads() else { return };
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        for request in [None, Some(receiver)] {
+            let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+            let mut call = Box::pin(super::handler_with_request_cancellation(
+                async { 7_u8 },
+                source,
+                TIMEOUT,
+                TIMEOUT,
+                request,
+            ));
+            assert!(matches!(
+                call.as_mut().poll(&mut cx),
+                Poll::Ready(super::HandlerCancellationOutcome::Completed(7))
+            ));
+        }
+        assert_eq!(threads(), Some(before), "ready handler registered a timer");
+
+        let (source, _context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+        let mut pending = Box::pin(super::handler_with_request_cancellation(
+            std::future::pending::<()>(),
+            source,
+            TIMEOUT,
+            TIMEOUT,
+            None,
+        ));
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            threads().is_some_and(|after| after > before),
+            "pending handler failed to arm its deadline"
+        );
+    });
+}
+
+/// A disconnect already observed on entry wins over an immediately ready handler.
+#[tokio::test]
+async fn n_ready_handler_does_not_win_over_disconnect() {
+    let (_sender, receiver) = tokio::sync::watch::channel(true);
+    let (source, context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+    let result = super::handler_with_request_cancellation(async { 7_u8 }, source, TIMEOUT, TIMEOUT, Some(receiver)).await;
+    assert!(matches!(
+        result,
+        super::HandlerCancellationOutcome::RequestAborted { cleanup_completed: true }
+    ));
+    assert_eq!(context.cancelled().await, rustfs_gateway_core::HandlerCancellation::RequestAborted);
+}
+
+/// A first poll that yields after the deadline must enter cleanup without a second budget.
+#[test]
+fn n_pending_handler_cannot_restart_the_deadline_after_first_poll() {
+    let (source, context) = rustfs_gateway_core::HandlerCancellationSource::pair();
+    let mut cx = Context::from_waker(Waker::noop());
+    let handler = SlowFirstPoll {
+        first_poll: Duration::from_millis(20),
+        polled: false,
+    };
+    let mut call = Box::pin(super::handler_with_request_cancellation(
+        handler,
+        source,
+        Duration::from_millis(10),
+        TIMEOUT,
+        None,
+    ));
+    assert!(call.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(
+        std::pin::pin!(context.cancelled()).poll(&mut cx),
+        Poll::Ready(rustfs_gateway_core::HandlerCancellation::Deadline)
+    );
+}

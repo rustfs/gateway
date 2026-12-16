@@ -27,6 +27,17 @@ use http::Method;
 
 /// The selection for `method target?query` with `headers`, the path shaped to the target.
 fn select(method: Method, target: TargetKind, query: &str, headers: &[(&str, &str)]) -> LegacySelection {
+    select_handling(&[], method, target, query, headers)
+}
+
+/// [`select`] for a backend that registers the `handled` operations.
+fn select_handling(
+    handled: &[&str],
+    method: Method,
+    target: TargetKind,
+    query: &str,
+    headers: &[(&str, &str)],
+) -> LegacySelection {
     let path = match target {
         TargetKind::Service => "/",
         TargetKind::Bucket => "/bkt",
@@ -53,7 +64,11 @@ fn select(method: Method, target: TargetKind, query: &str, headers: &[(&str, &st
     };
     #[allow(clippy::expect_used, reason = "every fixture here is a request the wire accepts")]
     let materialised = shape.materialise().expect("an acceptable request");
-    legacy_rustfs_selection(&materialised.parts())
+    let selected = legacy_rustfs_selection_with(&materialised.parts(), |op| handled.contains(&op));
+    if handled.is_empty() {
+        assert_eq!(selected, legacy_rustfs_selection(&materialised.parts()));
+    }
+    selected
 }
 
 fn op(name: &'static str) -> LegacySelection {
@@ -85,6 +100,38 @@ fn two_operation_keys_select_the_first_in_legacy_order() {
     assert_eq!(object(Method::PUT, "tagging&acl"), op("PutObjectAcl"));
     assert_eq!(object(Method::DELETE, "tagging&uploadId=u"), op("DeleteObjectTagging"));
     assert_eq!(object(Method::POST, "uploadId=u&uploads"), op("CreateMultipartUpload"));
+}
+
+/// Without a GetPart handler, legacy RustFS's own answer stands: a part read is ListParts and an
+/// `x-id=GetPart` names no operation (rustfs/gateway#1729).
+#[test]
+fn without_a_get_part_handler_a_part_read_stays_list_parts() {
+    let get = |query| select(Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(get("part&partNumber=2&uploadId=u"), op("ListParts"));
+    assert_eq!(get("x-id=GetPart"), LegacySelection::Undeclared);
+    assert_eq!(get("part&partNumber=2&uploadId=u&x-id=GetPart"), LegacySelection::Undeclared);
+    let other = |query| select_handling(&["GetObject"], Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(other("part&partNumber=2&uploadId=u"), op("ListParts"), "only a GetPart handler opts in");
+}
+
+/// With a GetPart handler registered, a part read needs all three keys and yields to earlier
+/// subresources.
+#[test]
+fn with_a_get_part_handler_a_part_read_needs_all_three_keys() {
+    let get = |query| select_handling(&["GetPart"], Method::GET, TargetKind::Object, query, &[]);
+    assert_eq!(get("part&partNumber=2&uploadId=u"), op("GetPart"));
+    assert_eq!(get("partNumber=2&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&uploadId=u"), op("ListParts"));
+    assert_eq!(get("part&partNumber=2"), op("GetObject"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&tagging"), op("GetObjectTagging"));
+    assert_eq!(get("part&partNumber=2&uploadId=u&acl"), op("GetObjectAcl"));
+    assert_eq!(
+        select_handling(&["GetPart"], Method::HEAD, TargetKind::Object, "part&partNumber=2&uploadId=u", &[]),
+        op("HeadObject")
+    );
+    assert_eq!(get("part&partNumber=2&uploadId=u&torrent"), op("GetObjectTorrent"));
+    assert_eq!(get("x-id=GetPart"), op("GetPart"), "the codec then refuses the missing keys");
+    assert_eq!(get("part&partNumber=2&uploadId=u&x-id=ListParts"), op("ListParts"));
 }
 
 /// An `x-id` named once is the operation, whatever else the query names.
@@ -688,4 +735,46 @@ fn s3_express_get_service_selects_list_directory_buckets_without_x_id() {
     );
     assert_eq!(select_on(HostClass::Standard, ""), op("ListBuckets"));
     assert_eq!(select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"), op("ListDirectoryBuckets"));
+}
+
+#[test]
+fn legacy_bucket_deletes_use_only_opted_in_configuration_routes() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::route::{Predicate, RouteEntry, RouteSelector, RouteTable, ShadowingDecls};
+
+    for (key, operation, expected) in [
+        ("notification", "rustfs:DeleteBucketNotificationConfiguration", true),
+        ("logging", "rustfs:DeleteBucketLogging", true),
+        ("logging", "other:DeleteBucketLogging", false),
+        ("notification", "other:DeleteBucketNotificationConfiguration", false),
+        ("accelerate", "other:DeleteAccelerate", false),
+        ("requestPayment", "other:DeleteRequestPayment", false),
+    ] {
+        let entry = |op_name, precedence, query| RouteEntry {
+            op_name,
+            precedence,
+            path_shape: "/{Bucket}",
+            selector: RouteSelector::owned(vec![
+                Predicate::Method(Method::DELETE),
+                Predicate::Target(TargetKind::Bucket),
+                query,
+            ]),
+        };
+        let table = RouteTable::build(
+            vec![
+                entry(operation, 1, Predicate::QueryPresent(key)),
+                entry("DeleteBucket", 2, Predicate::QueryAbsent(key)),
+            ],
+            &ShadowingDecls::NONE,
+        )?;
+        let router = crate::Router::new(table, crate::registry::Registry::new())?.selecting(Selection::RustfsLegacy);
+        for query in [key.to_owned(), format!("{key}=&x-id=DeleteBucket")] {
+            let result = routed(&router, Method::DELETE, TargetKind::Bucket, &query);
+            if expected {
+                assert_eq!(result, Ok(operation), "{query}");
+            } else {
+                assert_eq!(result, Err("NotImplemented".to_owned()), "{query}");
+            }
+        }
+    }
+    Ok(())
 }

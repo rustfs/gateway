@@ -21,7 +21,7 @@
 //! `<LastModifiedTime>` with arbitrary strings, negative integers, overflow boundaries, whitespace,
 //! and valid round-trip values, proving non-negative invariants and zero panics.
 //! NOT responsible for: libFuzzer entry points (`fuzz/fuzz_targets/express_offset.rs`), host
-//! resolution (`fuzz/support/express_host.rs`), or storage append state machines.
+//! resolution (`express_host.rs`), or storage append state machines.
 //! Upstream: libFuzzer bytes, committed seeds under `fuzz/seeds/express_offset/`, or the stable
 //! replay suite. Downstream: `fuzz/fuzz_targets/express_offset.rs` and `express_fuzz_replay.rs`.
 

@@ -194,7 +194,8 @@ impl OperationDispatch {
                     // Separate future without deadline/abort/grace state shrinks the boxed frame
                     // when deadlines are lifted (ADR-0034).
                     Box::pin(async move {
-                        let _request_config = request_config;
+                        // Keep the governor lease in the async move capture through the call.
+                        let _keep_alive = &request_config;
                         let response = invoke_erased_typed::<O, _>(layered.as_ref(), request, context, sse, request_context)
                             .await
                             .map_err(DispatchInvokeError::Handler)?;
@@ -204,20 +205,20 @@ impl OperationDispatch {
                     Box::pin(async move {
                         // Keep the request's one configuration snapshot alive through the backend call.
                         // No dispatch implementation can load or substitute another snapshot.
-                        let _request_config = request_config;
                         let call = invoke_erased_typed::<O, _>(layered.as_ref(), request, context, sse, request_context);
-                        let response = match handler_with_request_cancellation(
-                            call,
+                        // Keep one typed call in this frame. The cancellation race only borrows it.
+                        let outcome = handler_with_request_cancellation(
+                            std::pin::pin!(call),
                             deadline_cancellation,
                             deadline,
                             cleanup_grace,
                             request_cancellation,
                         )
-                        .await
-                        {
+                        .await;
+                        let response = match outcome {
                             HandlerCancellationOutcome::Completed(response) => response.map_err(DispatchInvokeError::Handler)?,
                             HandlerCancellationOutcome::Expired { cleanup_completed: true } => {
-                                _request_config.record_handler_deadline(true);
+                                request_config.record_handler_deadline(true);
                                 return Err(DispatchInvokeError::Handler(HandlerError::internal_error(
                                     "handler deadline exceeded after cleanup completed",
                                 )));
@@ -225,7 +226,7 @@ impl OperationDispatch {
                             HandlerCancellationOutcome::Expired {
                                 cleanup_completed: false,
                             } => {
-                                _request_config.record_handler_deadline(false);
+                                request_config.record_handler_deadline(false);
                                 return Err(DispatchInvokeError::Handler(HandlerError::internal_error(
                                     "handler deadline exceeded before cleanup completed",
                                 )));
@@ -377,10 +378,17 @@ where
         }
     }
 
-    async fn call_with_context(&self, request: Req<O>, context: HandlerContext) -> rustfs_gateway_core::HandlerResult<O> {
+    fn call_with_context(
+        &self,
+        request: Req<O>,
+        context: HandlerContext,
+    ) -> impl Future<Output = rustfs_gateway_core::HandlerResult<O>> + Send {
+        use futures_util::future::Either;
+
+        // Select the future before suspending so only the chosen path owns the request.
         match &self.layers {
-            None => self.backend.call_with_context(request, context).await,
-            Some(layers) => run_layered::<O, B>(&self.backend, layers, request, context).await,
+            None => Either::Left(self.backend.call_with_context(request, context)),
+            Some(layers) => Either::Right(run_layered::<O, B>(&self.backend, layers, request, context)),
         }
     }
 }
@@ -609,6 +617,47 @@ mod tests {
         assert_eq!(error.message(), "handler deadline exceeded before cleanup completed");
     }
 
+    #[test]
+    fn choosing_the_layer_path_does_not_retain_an_extra_request() {
+        use rustfs_gateway_types::dto::ListBuckets;
+
+        fn frame<F: Future>(_: impl FnOnce(Req<ListBuckets>, HandlerContext) -> F) -> usize {
+            size_of::<F>()
+        }
+        let registered = LayeredBackend {
+            backend: Arc::new(NoBackend),
+            layers: None,
+            operation: core::marker::PhantomData,
+        };
+        let direct = frame(|req, ctx| registered.backend.call_with_context(req, ctx));
+        let layered = frame(|req, ctx| run_layered(registered.backend.as_ref(), &[], req, ctx));
+        let selected = frame(|req, ctx| registered.call_with_context(req, ctx));
+        let larger = direct.max(layered);
+        assert!(
+            selected <= larger + size_of::<usize>(),
+            "choosing between {direct} and {layered} bytes took {selected}"
+        );
+    }
+
+    /// Adding the cancellation race should only cost its control state, not another typed call.
+    #[test]
+    fn deadline_dispatch_borrows_the_pinned_backend_call() {
+        let dispatch = OperationDispatch::of::<rustfs_gateway_types::dto::ListBuckets, _>(Arc::new(NoBackend));
+        let wire = service_wire();
+        let meta = MetaView::of(&wire, TargetKind::Service).expect("service view");
+        let frame_bytes = |deadline| {
+            let invocation =
+                invocation_with_deadline(&dispatch, &meta, deadline, Duration::from_millis(100)).expect("dispatchable");
+            size_of_val(invocation.inner.as_ref().get_ref())
+        };
+        let direct = frame_bytes(crate::NO_DEADLINE);
+        let managed = frame_bytes(Duration::from_secs(1));
+        assert!(managed <= direct + 512, "managed dispatch grew from {direct} to {managed} bytes");
+        // A second slot for the request config pushed this small operation over both budgets.
+        assert!(direct <= 768, "direct dispatch took {direct} bytes");
+        assert!(managed <= 1024, "managed dispatch took {managed} bytes");
+    }
+
     /// Positive — a handler that completes before its class deadline keeps its ordinary response.
     #[tokio::test]
     async fn handler_result_before_deadline_is_preserved() {
@@ -681,7 +730,8 @@ mod tests {
         let authorized = dispatch
             .authorize(decoded, &vec![Decision::Allow; resources.len()])
             .expect("authz");
-        let cfg = RequestConfig::enter(Arc::new(config))
+        let snapshot = Arc::new(config);
+        let cfg = RequestConfig::enter(Arc::clone(&snapshot))
             .wire()
             .targeted()
             .routed()
@@ -691,7 +741,12 @@ mod tests {
             .guarded(crate::request_config::sse_proof_for_test())
             .decoded()
             .authorized();
-        dispatch.invoke_and_encode(authorized, cfg, RequestContextView::detached("ListBuckets"), meta, false)
+        let invocation = dispatch.invoke_and_encode(authorized, cfg, RequestContextView::detached("ListBuckets"), meta, false)?;
+        assert!(
+            Arc::strong_count(&snapshot) > 1,
+            "dispatch released the request snapshot before polling the handler"
+        );
+        Ok(invocation)
     }
 
     struct NoBackend;

@@ -85,7 +85,7 @@
                            "type": { "kind": "Boolean" },
                            "hot": false,
                            "default": false,
-                           "quirk_refs": ["q-owner-0017"]
+                           "quirk_refs": ["q-owner-0017", "q-fetch-owner-0160"]
                          },
                          {
                            "name": "StartAfter",
@@ -762,6 +762,20 @@
                               }
                             ],
                 "cases": ["c-list-0029", "c-list-0030", "c-list-0031"]
+              },
+              {
+                "id": "q-fetch-owner-0160",
+                "kind": "boolean_query",
+                "target": "ListObjectsV2.FetchOwner",
+                "summary": "fetch-owner asks for owner information only when its value is the exact lower-case true; every other value is accepted and behaves as false.",
+                "evidence": [
+                              {
+                                "kind": "observed",
+                                "ref": "https://github.com/rustfs/gateway/issues/1823",
+                                "summary": "A live ListObjectsV2 probe against AWS S3 on 2026-12-10 returned Owner only for fetch-owner=true; false, TRUE, yes, bogus and 1 all returned 200 without Owner."
+                              }
+                            ],
+                "cases": ["c-list-0048"]
               }
             ],
   "ext_points": []

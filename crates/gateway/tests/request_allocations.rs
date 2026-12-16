@@ -43,13 +43,7 @@ const LARGE: usize = 256 * SMALL;
 const SMALL_SHA256: &str = "d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca";
 const LARGE_SHA256: &str = "631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769";
 
-/// Names the body size one isolated probe process measures.
-///
-/// One process per size, and not two windows in one process. `dhat` profiles a whole process and
-/// the tests in this binary run in parallel threads, so a window opened here would count whatever
-/// the tests beside it were allocating at the time — and a second window opened after the first has
-/// been dropped is a question about `dhat`'s own bookkeeping that this file should not have to
-/// answer. Two processes, each measuring one thing, is the arrangement with no such question in it.
+/// The probe runs outside the parallel test process so each profiler window contains one exchange.
 const PROBE_ENV: &str = "RUSTFS_GATEWAY_REQUEST_ALLOCATION_PROBE";
 const PROBE_SENTINEL: &str = "rustfs-gateway request allocation probe: ";
 const PROBE_TEST: &str = "request_allocations::a_requests_heap_does_not_grow_with_its_body";
@@ -77,7 +71,7 @@ fn exchange(service: &S3Service, runtime: &tokio::runtime::Runtime, body: Bytes,
 /// Everything that is not the exchange itself — the service, the runtime, the body, and one warm-up
 /// exchange at the same size — happens before the profiler exists, so what the window holds is the
 /// request and nothing else.
-fn cost(len: usize, sha256: &str) -> (u64, u64) {
+fn cost(len: usize, sha256: &str, shared: bool) -> (u64, u64) {
     let service = support::allocations::probe_service();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -88,19 +82,16 @@ fn cost(len: usize, sha256: &str) -> (u64, u64) {
     let warm = exchange(&service, &runtime, body.clone(), sha256);
     assert_eq!(warm, http::StatusCode::OK, "the {len}-byte exchange was not accepted");
 
+    // A transport or caller can still own the allocation when the service reads its frame.
+    let retained = shared.then(|| body.clone());
     let profiler = dhat::Profiler::builder().testing().build();
     let status = exchange(&service, &runtime, body, sha256);
     let stats = dhat::HeapStats::get();
     drop(profiler);
+    drop(retained);
 
     assert_eq!(status, http::StatusCode::OK, "the measured {len}-byte exchange was not accepted");
     (stats.total_blocks, stats.total_bytes)
-}
-
-/// Runs one isolated probe process measuring both sizes, and reads back what it measured.
-fn measure() -> ((u64, u64), (u64, u64)) {
-    let rows = support::allocations::measure(PROBE_TEST, PROBE_ENV, PROBE_SENTINEL, &[SMALL, LARGE], 2);
-    ((rows[0][0], rows[0][1]), (rows[1][0], rows[1][1]))
 }
 
 /// How many more heap *blocks* the larger request may allocate than the smaller one.
@@ -122,18 +113,8 @@ const BLOCK_HEADROOM: u64 = 16;
 
 /// How many times the request path may copy a body that arrived as one frame.
 ///
-/// Zero. Not an aspiration: `crate::gate` hands each frame to the collector whole instead of
-/// walking it into one, and a `BytesMut` with no capacity yet takes the frame's allocation rather
-/// than copying into a new one — so a body handed over as a single `Bytes`, which is every body
-/// given to `S3Service::call_bytes`, leaves the read path as the memory it arrived in. Before that
-/// change this was one, and the difference was a whole mebibyte on the larger of the two runs
-/// below. That is what makes the bound something the instrument has been shown to resolve, rather
-/// than a zero nobody has watched become a one.
-///
-/// It is deliberately not a claim about a socket. Over hyper a large body arrives as many frames,
-/// and every frame after the first is copied into a collector that now has capacity. Pinning the
-/// multi-frame path needs a transport in the loop and belongs with the rest of
-/// rustfs/backlog#1701.
+/// A single frame can pass through unchanged, even while its caller holds a clone. A split
+/// transport body still needs a contiguous collector and is outside this measurement.
 const COPIES_ALLOWED: u64 = 0;
 
 /// Allocator bookkeeping that does not scale with the payload, so it cancels between the two runs
@@ -195,13 +176,21 @@ fn a_requests_heap_does_not_grow_with_its_body() {
     if let Some(sizes) = support::allocations::requested_sizes(PROBE_ENV) {
         for len in sizes {
             let sha256 = if len == SMALL { SMALL_SHA256 } else { LARGE_SHA256 };
-            let (blocks, bytes) = cost(len, sha256);
-            support::allocations::report(PROBE_SENTINEL, &[blocks, bytes]);
+            let (blocks, bytes) = cost(len, sha256, false);
+            let (shared_blocks, shared_bytes) = cost(len, sha256, true);
+            support::allocations::report(PROBE_SENTINEL, &[blocks, bytes, shared_blocks, shared_bytes]);
         }
         return;
     }
 
-    let ((small_blocks, small_bytes), (large_blocks, large_bytes)) = measure();
+    let rows = support::allocations::measure(PROBE_TEST, PROBE_ENV, PROBE_SENTINEL, &[SMALL, LARGE], 4);
+    for (label, field) in [("unique", 0), ("shared", 2)] {
+        println!("{label} frame");
+        assert_bounded(rows[0][field], rows[0][field + 1], rows[1][field], rows[1][field + 1]);
+    }
+}
+
+fn assert_bounded(small_blocks: u64, small_bytes: u64, large_blocks: u64, large_bytes: u64) {
     println!("small body {SMALL}: {small_blocks} blocks, {small_bytes} bytes");
     println!("large body {LARGE}: {large_blocks} blocks, {large_bytes} bytes");
 

@@ -775,6 +775,19 @@ async fn n_ordinary_cors_decoration_preserves_existing_vary_header() {
     assert_eq!(origin_count, 1, "Vary must not duplicate Origin: {:?}", response.headers());
 }
 
+#[tokio::test]
+async fn a_response_cannot_reuse_the_previous_requests_cors_headers() {
+    let built = build(&[NAMED], &["POST"], CorsPolicy::default(), None);
+    let allowed = send(&built.service, "POST", PING, &[("origin", NAMED)]).await;
+    assert_eq!(header(&allowed, "access-control-allow-origin").as_deref(), Some(NAMED));
+    for headers in [&[][..], &[("origin", STRANGER)][..]] {
+        let response = send(&built.service, "POST", PING, headers).await;
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(header(&response, "access-control-allow-origin"), None);
+        assert_eq!(header(&response, "vary").as_deref(), (!headers.is_empty()).then_some("origin"));
+    }
+}
+
 #[path = "cors_runtime/failure_floor.rs"]
 mod failure_floor;
 #[path = "cors_runtime/headerless.rs"]

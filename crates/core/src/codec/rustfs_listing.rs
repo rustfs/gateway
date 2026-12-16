@@ -16,10 +16,10 @@
 //! (rustfs/gateway#1059).
 //!
 //! Responsible for: [`RustFsListing`] — which members one listing percent-encodes and whether it
-//! echoes `encoding-type` — the per-member decision [`UrlEncoding::member`], the `/`-preserving
-//! escape, and the echo [`rustfs_listing_echo`].
+//! echoes `encoding-type` — the per-member decision [`UrlEncoding::member`], and the echo
+//! [`rustfs_listing_echo`].
 //! NOT responsible for: which operations use which table (the assembly's RustFS profile), the
-//! AWS-model default (`super::value`), or the member list the IR declares encodable.
+//! encoding pass (`super::url_encoding`), or the member list the IR declares encodable.
 //! Upstream: the view (`super::view::MetaView::with_rustfs_listing_encoding`). Downstream: the
 //! generated listing encoders, through `super::value`.
 //!
@@ -129,19 +129,6 @@ pub(crate) fn any_requires_url_encoding<T, V: UrlEncodingValue>(
     field: impl Fn(&T) -> &V,
 ) -> bool {
     values.iter().any(|value| requires_url_encoding(request, field(value)))
-}
-
-/// `value` percent-encoded the way legacy RustFS encodes a listing value: segment by segment, so
-/// `/` stays literal.
-pub(crate) fn slash_preserving(value: &str) -> Cow<'_, str> {
-    let mut out = String::with_capacity(value.len());
-    for (index, segment) in value.split('/').enumerate() {
-        if index > 0 {
-            out.push('/');
-        }
-        out.push_str(&rustfs_gateway_sig::percent_encode(segment.as_bytes()));
-    }
-    Cow::Owned(out)
 }
 
 /// Sets the `EncodingType` echo the way legacy RustFS writes it, when `encoding` is the RustFS

@@ -35,10 +35,8 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use crate::support;
-
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -799,5 +797,7 @@ fn redact(body: &str) -> String {
     text
 }
 
+#[path = "authz_contract/input_rows.rs"]
+mod input_rows;
 #[path = "authz_contract/route_result.rs"]
 mod route_result;

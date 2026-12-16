@@ -549,6 +549,22 @@ fn an_error_document_listing_is_not_an_empty_bucket() {
     );
 }
 
+#[test]
+fn versioned_setup_does_not_admit_bucket_writes_without_the_flag() {
+    let setup = "[[setup.buckets]]\nname = \"write-versioned\"\nversioning = \"enabled\"\n\n";
+    for (operation, method, target) in [
+        ("PutObjectLockConfiguration", "PUT", "/write-versioned?object-lock"),
+        ("DeleteBucket", "DELETE", "/write-versioned"),
+    ] {
+        let id = "c-external-writes-0016";
+        let (report, lines) = run(&[(id, case(id, operation, setup, method, target))], &["--allow-external-fixtures"]);
+        assert!(lines.is_empty(), "{operation} sent {lines:?}");
+        let row = line(&report, id);
+        assert!(row.contains("\"phase\": \"preflight\""), "{row}");
+        assert!(row.contains("--allow-external-writes"), "{row}");
+    }
+}
+
 /// Negative — a write the pre-check leaves to exact version ownership, refused at the exchange
 /// after setup went out, is reported at the execute phase, never as a preflight skip.
 #[test]

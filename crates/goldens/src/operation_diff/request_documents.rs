@@ -18,10 +18,10 @@
 //!
 //! Responsible for: the harness — one request document of any of the twenty-four operations that
 //! read one, through the gateway's generated decoder under either [`DocumentReading`] (the RustFS
-//! one with MinIO's body literal read, as the RustFS profile assembles it) and the seam's input
+//! one with the legacy MinIO body literal opt-in) and the seam's input
 //! conversion, and through the legacy service, whose handlers record the document
 //! they are handed — and, in the submodules, the proofs built on it: the empty required
-//! enumeration (`empty_enumeration`), and the RustFS profile's reading against the legacy stack
+//! enumeration (`empty_enumeration`), and the explicit legacy reading against the legacy stack
 //! over a sample of every document and every perturbation of it (`parity`, `perturb`, `samples`).
 //! NOT responsible for: what RustFS does with a document (its own handlers, behind the seam), or
 //! persistence (the `dto_bridge` tests).
@@ -167,7 +167,7 @@ fn decode<O: OperationCodec>(op: Op, reading: DocumentReading, body: &[u8]) -> R
     let view = MetaView::of(&wire, op.request().2)
         .map_err(|error| error.code().as_str().to_owned())?
         .with_document_reading(reading);
-    // The RustFS profile reads MinIO's bare body literal as well (`accept_minio_body_literals`), on
+    // Legacy replay opts in to MinIO's bare body literal (`accept_minio_body_literals`), on
     // exactly the operations it names; an `Op` is spelled as its operation.
     let literal = reading == DocumentReading::RustFs && BODY_LITERAL_OPERATIONS.contains(&format!("{op:?}").as_str());
     let view = if literal { view.with_body_literals() } else { view };

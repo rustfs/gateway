@@ -104,3 +104,59 @@ fn n_a_declared_length_too_short_fixes_nothing() {
     assert_eq!(reader.declared_file_length(shortest - 1), None);
     assert_eq!(reader.declared_file_length(0), None);
 }
+
+/// A browser often sends some or all of the file in the frame ending the headers.
+#[test]
+fn file_bytes_stay_in_the_transport_frame_that_completed_the_headers() {
+    let content = "p".repeat(16 * 1024);
+    let body = form(&[field("key", "photo.jpg"), file("photo.jpg", &content)]);
+    let start = body.windows(16).position(|w| w == b"pppppppppppppppp").expect("file start");
+    let total = body.len() as u64;
+    for grammar in [
+        FormGrammar::Gateway,
+        LEGACY,
+        FormGrammar::LegacyRustfs { declared_length: false },
+    ] {
+        for split in 0..start {
+            let limits = FormLimits::default().with_max_whole_stream_bytes(total);
+            let mut head = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
+            assert_eq!(head.push(&body[..split]), Ok(FormStep::NeedMore));
+            let expected = FormStep::FileReached { consumed: start - split };
+            assert_eq!(head.push(&body[split..]), Ok(expected), "head split at {split}");
+            assert_eq!(head.bytes_seen(), start as u64);
+            let mut reader = head.into_file(content.len() as u64).expect("file");
+            let mut output = Vec::new();
+            reader
+                .push(&body[start..], &mut |chunk: &[u8]| output.extend_from_slice(chunk))
+                .expect("file bytes");
+            assert_eq!(reader.bytes_seen(), total);
+            assert_eq!(reader.finish(), Ok(content.len() as u64));
+            assert_eq!(output, content.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn the_returned_file_tail_still_counts_against_the_whole_stream_limit() {
+    let body = form(&[field("key", "k"), file("k", &"x".repeat(16 * 1024))]);
+    for grammar in [FormGrammar::Gateway, LEGACY] {
+        let limits = FormLimits::default().with_max_whole_stream_bytes(body.len() as u64 - 1);
+        let mut head = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
+        let FormStep::FileReached { consumed } = head.push(&body).expect("head") else {
+            panic!("the file header is complete");
+        };
+        let mut reader = head.into_file(u64::MAX).expect("file");
+        let error = reader.push(&body[consumed..], &mut |_: &[u8]| {}).expect_err("one byte over");
+        assert_eq!(error, rustfs_gateway_http::FormReject::WholeStreamTooLarge);
+    }
+}
+
+#[test]
+fn the_stream_ceiling_is_still_checked_before_the_short_prelude_is_returned() {
+    let body = form(&[field("key", "k"), file("k", &"x".repeat(16 * 1024))]);
+    for grammar in [FormGrammar::Gateway, LEGACY] {
+        let limits = FormLimits::default().with_max_whole_stream_bytes(2048);
+        let mut reader = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
+        assert_eq!(reader.push(&body), Err(rustfs_gateway_http::FormReject::WholeStreamTooLarge));
+    }
+}

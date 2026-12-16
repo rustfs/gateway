@@ -470,7 +470,7 @@ pub(super) fn requests() -> Vec<RequestRow> {
         ),
         row("list-v2-bare", RawRequest::get("/bkt?list-type=2"), &["kd-decode-0006", "kd-decode-0007"]),
         row("list-v2-empty-token", RawRequest::get("/bkt?list-type=2&continuation-token="), &["kd-decode-0006", "kd-decode-0007"]),
-        row("list-v2-bad-fetch", RawRequest::get("/bkt?list-type=2&fetch-owner=maybe"), &["kd-decode-0023"]),
+        row("list-v2-bad-fetch", RawRequest::get("/bkt?list-type=2&fetch-owner=maybe"), &["kd-decode-0130"]),
         row(
             "list-versions",
             RawRequest::get("/bkt?versions&prefix=p&key-marker=k&version-id-marker=v&max-keys=7&delimiter=%2F&encoding-type=url")

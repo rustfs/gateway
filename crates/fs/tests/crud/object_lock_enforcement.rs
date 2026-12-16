@@ -491,9 +491,9 @@ async fn n_legal_hold_blocks_deletion_regardless_of_bypass_or_retention_expiry()
 }
 
 /// Negative — DeleteObjects reports per-key AccessDenied for protected versions while deleting
-/// unprotected versions in the same batch, and refuses batch governance bypass with 501.
+/// unprotected versions in the same batch; authorized bypass removes only GOVERNANCE versions.
 #[tokio::test]
-async fn n_bulk_delete_reports_protected_per_key_errors_and_refuses_batch_bypass() {
+async fn n_bulk_delete_reports_protected_per_key_errors_and_limits_batch_bypass() {
     let root = TestRoot::new();
     let (_, svc) = service(&root);
     create_locked_bucket(&svc, "bulk").await;
@@ -528,15 +528,6 @@ async fn n_bulk_delete_reports_protected_per_key_errors_and_refuses_batch_bypass
         "<Delete><Object><Key>free</Key><VersionId>{v_free}</VersionId></Object><Object><Key>gov</Key><VersionId>{v_gov}</VersionId></Object><Object><Key>comp</Key><VersionId>{v_comp}</VersionId></Object><Object><Key>hold</Key><VersionId>{v_hold}</VersionId></Object></Delete>"
     );
 
-    let bypass_batch = post_xml(&svc, "/bulk?delete", &body, &[("x-amz-bypass-governance-retention", "true")]).await;
-    assert_eq!(bypass_batch.status(), 501, "{}", text(&bypass_batch));
-    assert_eq!(
-        exchange(&svc, signed(http::Method::HEAD, &format!("/bulk/free?versionId={v_free}"), Bytes::new()))
-            .await
-            .status(),
-        200
-    );
-
     let batch = post_xml(&svc, "/bulk?delete", &body, &[]).await;
     assert_eq!(batch.status(), 200, "{}", text(&batch));
     let xml = text(&batch);
@@ -548,13 +539,24 @@ async fn n_bulk_delete_reports_protected_per_key_errors_and_refuses_batch_bypass
             .status(),
         404
     );
-    for (k, v) in [("gov", v_gov), ("comp", v_comp), ("hold", v_hold)] {
+    for (k, v) in [("gov", &v_gov), ("comp", &v_comp), ("hold", &v_hold)] {
         assert_eq!(
             exchange(&svc, signed(http::Method::HEAD, &format!("/bulk/{k}?versionId={v}"), Bytes::new()))
                 .await
                 .status(),
             200,
             "{k} must survive batch delete"
+        );
+    }
+    let bypass_batch = post_xml(&svc, "/bulk?delete", &body, &[("x-amz-bypass-governance-retention", "true")]).await;
+    assert_eq!(bypass_batch.status(), 200, "{}", text(&bypass_batch));
+    let xml = text(&bypass_batch);
+    assert!(xml.contains("<Deleted><Key>gov</Key>"), "{xml}");
+    assert_eq!(xml.matches("<Code>AccessDenied</Code>").count(), 2, "{xml}");
+    for (key, version, expected) in [("gov", &v_gov, 404), ("comp", &v_comp, 200), ("hold", &v_hold, 200)] {
+        assert_eq!(
+            status_of(&svc, http::Method::HEAD, &format!("/bulk/{key}?versionId={version}")).await,
+            expected
         );
     }
 }
@@ -786,3 +788,6 @@ async fn n_concurrent_lock_update_and_delete_race_never_deletes_protected_versio
         }
     }
 }
+
+#[path = "object_lock_enforcement/batch_bypass.rs"]
+mod batch_bypass;

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Family: multipart upload. CreateMultipartUpload, UploadPart, CompleteMultipartUpload,
-# AbortMultipartUpload, ListParts, ListMultipartUploads.
+# AbortMultipartUpload, GetPart, ListParts, ListMultipartUploads.
 #
 # The family owns three things no other family has to answer:
 #
@@ -33,6 +33,7 @@ include = [
   "AbortMultipartUpload",
   "CompleteMultipartUpload",
   "CreateMultipartUpload",
+  "GetPart",
   "ListMultipartUploads",
   "ListParts",
   "UploadPart",
@@ -46,6 +47,8 @@ include = [
 #   410  UploadPart             PUT + Object + partNumber + uploadId — the narrowest of the six.
 #   420  CompleteMultipartUpload
 #   430  AbortMultipartUpload
+#   435  GetPart                GET + Object + part + partNumber + uploadId — a part read, so it
+#                               must be tried before the ListParts listing that shares uploadId.
 #   440  ListParts
 #   450  CreateMultipartUpload  POST + Object + uploads
 #   460  ListMultipartUploads   GET + Bucket + uploads
@@ -530,6 +533,48 @@ name = "IfMatchInitiatedTime"
 quirks = ["q-timestamp-0011"]
 
 # =============================================================================================
+# GetPart
+#
+# A read of one part of a multipart upload, in progress or completed, selected by the bare `part`
+# key plus `partNumber` and `uploadId`. Without its own row the request is ListParts (uploadId),
+# and with neither it would be GetObject (partNumber) — returning a listing or the committed
+# object's bytes instead of the part. `Range` here addresses bytes within the part, so the
+# GetObject rule that rejects `Range` together with `partNumber` does not apply.
+#
+# Authorization asks for both `s3:GetObject` and `s3:GetIncompleteUpload` (see ops/get_part.rs).
+# =============================================================================================
+[op.GetPart]
+precedence = 435
+auth_action = "s3:GetObject"
+query_present = ["partNumber", "uploadId"]
+query_absent = ["acl", "annotation", "attributes", "legal-hold", "retention", "tagging", "torrent"]
+error_codes = [
+  "NoSuchBucket",
+  "NoSuchPart",
+  "NoSuchUpload",
+  "AccessDenied",
+  "InvalidArgument",
+  "InvalidObjectState",
+  "InvalidRange",
+  "InvalidRequest",
+]
+quirk_refs = ["q-mpu-upload-id-0037"]
+input_hot = ["Key", "PartNumber", "UploadId", "Range"]
+output_hot = ["Body", "ContentLength", "ETag", "MultipartUploadStatus"]
+url_encoded_fields = []
+
+[[op.GetPart.field]]
+side = "input"
+name = "PartNumber"
+quirks = ["q-part-number-0072"]
+
+[[op.GetPart.field]]
+side = "input"
+name = "UploadId"
+type = "Capability:upload_id"
+quirks = ["q-mpu-upload-id-0037"]
+
+# =============================================================================================
 # ListParts
 #
 # `Part` repeats with no wrapper, and `NextPartNumberMarker` is the cursor the next page is asked
@@ -537,7 +582,7 @@ quirks = ["q-timestamp-0011"]
 # module has to satisfy.
 # =============================================================================================
 [op.ListParts]
-# The deferred part-data subresource must not return a multipart manifest (#1735).
+# A part read is GetPart's (#1716), never a multipart manifest (#1735).
 query_absent = ["part"]
 precedence = 440
 auth_action = "s3:ListMultipartUploadParts"

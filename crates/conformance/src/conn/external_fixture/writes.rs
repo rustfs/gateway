@@ -89,7 +89,7 @@ pub(super) fn refused(method: &str) -> SutError {
 impl Conn {
     /// Refuses a case with an authored write before any of its traffic, setup included, when the
     /// operator did not allow writes, and a case only the in-process target can judge always.
-    /// A structured PUT or DELETE in a case that declares a versioning-enabled bucket is left to
+    /// A structured object PUT or DELETE in a case that declares a versioning-enabled bucket is left to
     /// exact version ownership, which may still refuse it at exchange time, after setup; that
     /// refusal is reported at the execute phase, this one at the preflight phase.
     pub(in crate::conn) fn validate_external_requests(
@@ -124,8 +124,11 @@ impl Conn {
         for request in requests {
             let wire = self.inner.read_wire(request)?;
             let Some(method) = write_method(&wire) else { continue };
-            let exact =
-                versioned && wire.raw_head.is_none() && wire.h2_frames.is_empty() && matches!(method.as_str(), "PUT" | "DELETE");
+            let exact = versioned
+                && wire.raw_head.is_none()
+                && wire.h2_frames.is_empty()
+                && matches!(method.as_str(), "PUT" | "DELETE")
+                && super::versioned::object_bucket(&wire.target).is_ok();
             if !exact {
                 return Err(refused(&method));
             }

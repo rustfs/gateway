@@ -18,11 +18,11 @@
 //! NOT responsible for: the property itself, or the fixed-seed replay that runs it on stable.
 //! Upstream: libFuzzer bytes; seed from `fuzz/seeds/express_offset/`.
 //! Downstream: `PutObject`, `DeleteObject`, `DeleteObjects`, and `CompleteMultipartUpload` codecs
-//! through `fuzz/support/express_offset.rs`.
+//! through `crates/gateway/tests/s3_express_runtime/properties/express_offset.rs`.
 
 #![no_main]
 
-#[path = "../support/express_offset.rs"]
+#[path = "../../crates/gateway/tests/s3_express_runtime/properties/express_offset.rs"]
 mod express_offset;
 
 use libfuzzer_sys::fuzz_target;

@@ -647,6 +647,12 @@ impl ErrorCode {
         status: StatusCode::NOT_FOUND,
     };
 
+    /// `NoSuchPart`, HTTP `404`.
+    pub const NO_SUCH_PART: Self = Self {
+        name: Cow::Borrowed("NoSuchPart"),
+        status: StatusCode::NOT_FOUND,
+    };
+
     /// `NoSuchPublicAccessBlockConfiguration`, HTTP `404`.
     pub const NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION: Self = Self {
         name: Cow::Borrowed("NoSuchPublicAccessBlockConfiguration"),
@@ -689,10 +695,10 @@ impl ErrorCode {
         status: StatusCode::NOT_FOUND,
     };
 
-    /// `ServerSideEncryptionConfigurationNotFoundError`, HTTP `404`.
+    /// `ServerSideEncryptionConfigurationNotFoundError`, HTTP `400`.
     pub const SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND: Self = Self {
         name: Cow::Borrowed("ServerSideEncryptionConfigurationNotFoundError"),
-        status: StatusCode::NOT_FOUND,
+        status: StatusCode::BAD_REQUEST,
     };
 
     /// `NotFound`, HTTP `404`.
@@ -931,6 +937,7 @@ pub(super) const CODE_TABLE: &[(&str, StatusCode)] = &[
     ("NoSuchKey", StatusCode::NOT_FOUND),
     ("NoSuchLifecycleConfiguration", StatusCode::NOT_FOUND),
     ("NoSuchObjectLockConfiguration", StatusCode::NOT_FOUND),
+    ("NoSuchPart", StatusCode::NOT_FOUND),
     ("NoSuchPublicAccessBlockConfiguration", StatusCode::NOT_FOUND),
     ("NoSuchTagSet", StatusCode::NOT_FOUND),
     ("NoSuchUpload", StatusCode::NOT_FOUND),
@@ -938,7 +945,7 @@ pub(super) const CODE_TABLE: &[(&str, StatusCode)] = &[
     ("NoSuchWebsiteConfiguration", StatusCode::NOT_FOUND),
     ("ObjectLockConfigurationNotFoundError", StatusCode::NOT_FOUND),
     ("ReplicationConfigurationNotFoundError", StatusCode::NOT_FOUND),
-    ("ServerSideEncryptionConfigurationNotFoundError", StatusCode::NOT_FOUND),
+    ("ServerSideEncryptionConfigurationNotFoundError", StatusCode::BAD_REQUEST),
     ("NotFound", StatusCode::NOT_FOUND),
     ("MethodNotAllowed", StatusCode::METHOD_NOT_ALLOWED),
     ("BucketAlreadyExists", StatusCode::CONFLICT),

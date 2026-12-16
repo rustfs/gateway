@@ -28,12 +28,9 @@
 //! whose body is one structure, the attributes answer rooted at `GetObjectAttributesResponse`, and
 //! an entity tag's quotes as they are; the gateway writes the S3 model's order, the order AWS
 //! documents and answers with, AWS's declaration, namespace and root, and `&quot;`. The seam diff
-//! runs the RustFS response layout (`write_responses_as_rustfs`, rustfs/gateway#1078), which
-//! writes all of them as the legacy stack does, so no row's answers differ in any of them: the
-//! register's prolog, entity-tag and order entries (`kd-encode-0005`, `kd-encode-0006`,
-//! `kd-encode-0007` and the order entries after it) hold for the encode matrix's generic profile
-//! alone. A row may still name structures whose children the two answers write in
-//! another order (`orders`), so an order the layout does not reach is a failing row; every other
+//! runs the RustFS preset's response layout. Six configuration reads use the model writer, so
+//! their rows name the prolog, root namespace and any reordered children explicitly. Every other
+//! row still expects the legacy layout. An undeclared order change fails, and every other
 //! difference is held to the register or to [`ANSWER_FINDINGS`].
 
 use crate::request::RawRequest;
@@ -148,9 +145,80 @@ pub(crate) struct AnswerFinding {
     pub(crate) reason: &'static str,
 }
 
-/// Every answer finding, by id. Empty since ListMultipartUploads echoes `EncodingType` under the
-/// RustFS profile (rustfs/gateway#1614), which retired `sa-0001`.
-pub(crate) const ANSWER_FINDINGS: &[AnswerFinding] = &[];
+/// The profile writes the S3 XML declaration, namespace and model order on these reads.
+const fn s3_xml(answer: &'static [&'static str], orders: &'static [&'static str]) -> Written {
+    Written::As {
+        known: &[
+            "kd-encode-0001",
+            "kd-encode-0002",
+            "kd-encode-0003",
+            "kd-encode-0004",
+            "kd-encode-0005",
+        ],
+        answer,
+        orders,
+    }
+}
+
+/// Exact response differences. The register checks the operation, item and both spellings.
+pub(crate) const ANSWER_FINDINGS: &[AnswerFinding] = &[
+    AnswerFinding {
+        id: "sa-0001",
+        operation: "GetBucketEncryption",
+        item: "body ServerSideEncryptionConfiguration",
+        gateway: r#"<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<ServerSideEncryptionConfiguration>",
+        reason: "The S3 model qualifies the ServerSideEncryptionConfiguration root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0002",
+        operation: "GetBucketPolicyStatus",
+        item: "body PolicyStatus",
+        gateway: r#"<PolicyStatus xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<PolicyStatus>",
+        reason: "The S3 model qualifies the PolicyStatus root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0003",
+        operation: "GetObjectLockConfiguration",
+        item: "body ObjectLockConfiguration",
+        gateway: r#"<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<ObjectLockConfiguration>",
+        reason: "The S3 model qualifies the ObjectLockConfiguration root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0004",
+        operation: "GetPublicAccessBlock",
+        item: "body PublicAccessBlockConfiguration",
+        gateway: r#"<PublicAccessBlockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<PublicAccessBlockConfiguration>",
+        reason: "The S3 model qualifies the PublicAccessBlockConfiguration root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0005",
+        operation: "GetObjectLegalHold",
+        item: "body LegalHold",
+        gateway: r#"<LegalHold xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<LegalHold>",
+        reason: "The S3 model qualifies the LegalHold root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0006",
+        operation: "GetObjectRetention",
+        item: "body Retention",
+        gateway: r#"<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        legacy: "<Retention>",
+        reason: "The S3 model qualifies the Retention root while the legacy writer leaves it unqualified.",
+    },
+    AnswerFinding {
+        id: "sa-0007",
+        operation: "GetBucketPolicy",
+        item: "header content-type",
+        gateway: "application/json",
+        legacy: "<absent>",
+        reason: "The RustFS preset preserves the encoder's JSON media type for the policy document. The legacy writer omits it.",
+    },
+];
 
 /// Every output member path no row can set, by operation, with the reason.
 pub(crate) const UNWRITTEN_PATHS: &[(&str, &str, &str)] = &[];

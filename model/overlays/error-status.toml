@@ -598,6 +598,11 @@ constant = "NO_SUCH_OBJECT_LOCK_CONFIGURATION"
 status = 404
 
 [[code]]
+name = "NoSuchPart"
+constant = "NO_SUCH_PART"
+status = 404
+
+[[code]]
 name = "NoSuchPublicAccessBlockConfiguration"
 constant = "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION"
 status = 404
@@ -635,7 +640,7 @@ status = 404
 [[code]]
 name = "ServerSideEncryptionConfigurationNotFoundError"
 constant = "SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND"
-status = 404
+status = 400
 
 
 # The bare code the HEAD operations answer with. Evidence: the HeadObject and HeadBucket

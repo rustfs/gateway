@@ -296,7 +296,7 @@ impl ETag {
 
     /// Renders the tag for exactly one wire position.
     ///
-    /// This is the only way to obtain the wire form. `ETag` implements neither `Display` nor
+    /// Like [`Self::render_into`], this requires a context. `ETag` implements neither `Display` nor
     /// `Into<String>`, so a caller cannot accidentally write an unquoted tag into a header or a
     /// quoted one into `GetObjectAttributes`.
     ///
@@ -306,18 +306,39 @@ impl ETag {
     /// returning `&quot;` here would be escaped a second time into `&amp;quot;`.
     #[must_use]
     pub fn render(&self, ctx: EtagRender) -> Cow<'_, str> {
+        self.render_into(ctx, &mut [])
+    }
+
+    /// Renders like [`Self::render`], borrowing `scratch` when it fits the whole quoted tag.
+    /// A short buffer is left untouched and an owned string is returned instead. Bare tags
+    /// and wildcards never need the buffer.
+    #[must_use]
+    pub fn render_into<'a>(&'a self, ctx: EtagRender, scratch: &'a mut [u8]) -> Cow<'a, str> {
         if self.any {
             return Cow::Borrowed("*");
         }
-        match ctx {
-            EtagRender::HeaderQuoted => {
-                let body = escape_quoted_string(&self.tag);
-                let prefix = if self.weak { "W/" } else { "" };
-                Cow::Owned(format!("{prefix}\"{body}\""))
+        let (prefix, body) = match ctx {
+            EtagRender::HeaderQuoted => (if self.weak { "W/" } else { "" }, escape_quoted_string(&self.tag)),
+            EtagRender::XmlQuoted => ("", Cow::Borrowed(self.tag.as_ref())),
+            EtagRender::XmlBare => return Cow::Borrowed(self.tag.as_ref()),
+        };
+        let len = prefix.len() + body.len() + 2;
+        if let Some(bytes) = scratch.get_mut(..len) {
+            let start = prefix.len();
+            bytes[..start].copy_from_slice(prefix.as_bytes());
+            bytes[start] = b'"';
+            bytes[start + 1..len - 1].copy_from_slice(body.as_bytes());
+            bytes[len - 1] = b'"';
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                return Cow::Borrowed(text);
             }
-            EtagRender::XmlQuoted => Cow::Owned(format!("\"{}\"", self.tag)),
-            EtagRender::XmlBare => Cow::Borrowed(self.tag.as_ref()),
         }
+        let mut quoted = String::with_capacity(len);
+        quoted.push_str(prefix);
+        quoted.push('"');
+        quoted.push_str(&body);
+        quoted.push('"');
+        Cow::Owned(quoted)
     }
 
     /// The normalised opaque tag, without quotes and without the `W/` prefix — or, for a tag built

@@ -262,6 +262,11 @@ impl<'a> HeaderView<'a> {
         self.get_bytes(name).and_then(|bytes| core::str::from_utf8(bytes).ok())
     }
 
+    /// All field values for one name in insertion order, including empty and non-UTF-8 lines.
+    pub fn iter_values(&self, name: &HeaderName) -> impl Iterator<Item = &'a [u8]> + use<'a> {
+        self.map.get_all(name).iter().map(HeaderValue::as_bytes)
+    }
+
     /// How many times a name appears.
     #[must_use]
     pub fn count(&self, name: &HeaderName) -> usize {
@@ -578,6 +583,22 @@ const SINGLE_VALUED_HEADER_NAMES: [(&str, HeaderName); 15] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_values_keep_empty_and_non_utf8_lines_in_wire_order() -> Result<(), http::header::InvalidHeaderValue> {
+        let mut map = HeaderMap::new();
+        map.append("cache-control", HeaderValue::from_static(""));
+        map.append("via", HeaderValue::from_static("unrelated"));
+        map.append("cache-control", HeaderValue::from_bytes(&[0xff])?);
+        map.append("cache-control", HeaderValue::from_static("last"));
+        let view = HeaderView::new(&map);
+        assert!(
+            view.iter_values(&http::header::CACHE_CONTROL)
+                .eq([b"".as_slice(), &[0xff], b"last"])
+        );
+        assert!(view.iter_values(&http::header::AGE).next().is_none());
+        Ok(())
+    }
 
     #[test]
     fn single_valued_header_names_match_public_inventory_verbatim() {

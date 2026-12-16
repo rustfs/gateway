@@ -33,6 +33,7 @@ use super::*;
 use crate::codec::response::{EncodedResponse, ResponseBody};
 use crate::codec::{MetaView, OperationCodec};
 use crate::route::TargetKind;
+use core::fmt::Write as _;
 
 pub(super) type Item = Result<Event, SelectEventError>;
 
@@ -179,7 +180,10 @@ fn absent_payload_and_an_empty_live_producer_remain_distinct() {
         absent.status.as_u16(),
         present.status.as_u16(),
         absent.headers.contains_key(http::header::CONTENT_TYPE),
-        present.headers.contains_key(http::header::CONTENT_TYPE),
+        present
+            .headers
+            .get(http::header::CONTENT_TYPE)
+            .is_some_and(|value| value == "application/vnd.amazon.event-stream"),
         matches!(absent.body, ResponseBody::Empty),
         present.body.is_empty(),
     );
@@ -190,7 +194,7 @@ fn absent_payload_and_an_empty_live_producer_remain_distinct() {
     drop(body);
     assert_eq!(
         (header_facts, first, second, counts.totals()),
-        ((200, 200, false, false, true, false), "eof", "error", [1, 1])
+        ((200, 200, false, true, true, false), "eof", "error", [1, 1])
     );
 }
 

@@ -58,6 +58,12 @@ pub(super) fn crate_steps(package: &str) -> Vec<Vec<String>> {
         ];
     }
     let mut test_step = vec!["test".to_owned(), "-p".to_owned(), package.to_owned()];
+    if package == "rustfs-gateway-goldens" {
+        // Run rustdoc alongside the test binaries under the same deadline (#1798).
+        test_step.push("--tests".to_owned());
+        let docs = ["test", "-p", package, "--doc"].map(str::to_owned).to_vec();
+        return vec![test_step, clippy_step, docs];
+    }
     if package == "rustfs-gateway" {
         test_step.extend(["--lib".to_owned(), "--test".to_owned(), "integration".to_owned()]);
         test_step.extend([

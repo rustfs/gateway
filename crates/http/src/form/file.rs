@@ -23,7 +23,8 @@
 //! Upstream: the form reader, which is the only thing that can construct this type. Downstream:
 //! whatever the caller's sink writes to.
 
-use super::{FormGrammar, FormReject, find};
+use super::{FormGrammar, FormReject};
+use memchr::memmem::Finder;
 
 /// What one [`FileReader::push`] achieved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +80,7 @@ pub struct FileReader {
     ceiling: u64,
     max_whole_stream_bytes: u64,
     /// `\r\n--boundary`, the sequence that ends the file part.
-    closing: Vec<u8>,
+    closing: Finder<'static>,
     /// Bytes already read from the transport that belong to the file part or the delimiter.
     ///
     /// Bounded by the part-header budget on entry and by `closing.len() - 1` thereafter, so it is
@@ -98,7 +99,7 @@ impl core::fmt::Debug for FileReader {
         f.debug_struct("FileReader")
             .field("ceiling", &self.ceiling)
             .field("max_whole_stream_bytes", &self.max_whole_stream_bytes)
-            .field("boundary_bytes", &self.closing.len().saturating_sub(4))
+            .field("boundary_bytes", &self.closing.needle().len().saturating_sub(4))
             .field("carry_bytes", &self.carry.len())
             .field("scratch_bytes", &self.scratch.len())
             .field("file_bytes", &self.file_bytes)
@@ -114,19 +115,16 @@ impl FileReader {
     pub(super) fn new(
         ceiling: u64,
         max_whole_stream_bytes: u64,
-        delimiter: &[u8],
+        closing: &[u8],
         carry: Vec<u8>,
         bytes_seen: u64,
         grammar: FormGrammar,
     ) -> Self {
-        let mut closing = Vec::with_capacity(delimiter.len().saturating_add(2));
-        closing.extend_from_slice(b"\r\n");
-        closing.extend_from_slice(delimiter);
         let scratch = Vec::with_capacity(carry.len().saturating_add(closing.len()).saturating_add(closing.len()));
         Self {
             ceiling,
             max_whole_stream_bytes,
-            closing,
+            closing: Finder::new(closing).into_owned(),
             carry,
             scratch,
             file_bytes: 0,
@@ -265,7 +263,7 @@ impl FileReader {
     /// The contract this upholds, and which [`FileReader::push`] relies on to terminate: when the
     /// tail is still `Content` on return, every byte of `input` was consumed.
     fn scan_content(&mut self, input: &[u8], sink: &mut impl FileSink) -> Result<usize, FormReject> {
-        let closing = self.closing.len();
+        let closing = self.closing.needle().len();
         let hold = closing.saturating_sub(1);
 
         if !self.carry.is_empty() {
@@ -275,7 +273,7 @@ impl FileReader {
                 // past `hold` this way, so a peer sending one byte per frame does not accumulate.
                 self.carry.extend_from_slice(input);
                 let mut carry = core::mem::take(&mut self.carry);
-                let outcome = find(&carry, &self.closing);
+                let outcome = self.closing.find(&carry);
                 let split = match outcome {
                     Some(at) => at,
                     None => carry.len().saturating_sub(hold.min(carry.len())),
@@ -301,7 +299,7 @@ impl FileReader {
             scratch.clear();
             scratch.extend_from_slice(&self.carry);
             scratch.extend_from_slice(input.get(..hold).unwrap_or_default());
-            if let Some(at) = find(&scratch, &self.closing).filter(|at| *at < carried) {
+            if let Some(at) = self.closing.find(&scratch).filter(|at| *at < carried) {
                 let emitted = self.emit_from(&scratch, at, sink);
                 self.tail = Tail::Marker;
                 self.carry.clear();
@@ -321,21 +319,43 @@ impl FileReader {
             emitted?;
         }
 
-        match find(input, &self.closing) {
+        // A file can span thousands of frames. Reuse the same search plan
+        // and skip the multi-byte search entirely for CR-free payloads.
+        let first_cr = memchr::memchr(b'\r', input);
+        let boundary = first_cr.and_then(|start| self.closing.find(input.get(start..)?).map(|at| start.saturating_add(at)));
+        match boundary {
             Some(at) => {
                 self.emit_from(input, at, sink)?;
                 self.tail = Tail::Marker;
                 Ok(at.saturating_add(closing))
             }
             None => {
-                let keep = hold.min(input.len());
-                let split = input.len().saturating_sub(keep);
+                // Retain short fragments and keep the existing lookahead at
+                // the policy ceiling. On a full frame, a split delimiter can
+                // only start with a CR in the final closing.len() - 1 bytes.
+                let split = input.len().saturating_sub(hold);
+                let suffix = input.get(split..).unwrap_or_default();
+                if input.len() >= closing
+                    && input.len() as u64 <= self.ceiling.saturating_sub(self.file_bytes)
+                    && (first_cr.is_none() || !self.has_delimiter_prefix(suffix))
+                {
+                    self.emit(input, sink)?;
+                    return Ok(input.len());
+                }
                 let emitted = self.emit_from(input, split, sink);
-                self.carry.extend_from_slice(input.get(split..).unwrap_or_default());
+                self.carry.extend_from_slice(suffix);
                 emitted?;
                 Ok(input.len())
             }
         }
+    }
+
+    // Both grammars exclude CR from the boundary itself. Only the last CR
+    // can start a split delimiter, even if several records end in the frame.
+    fn has_delimiter_prefix(&self, suffix: &[u8]) -> bool {
+        memchr::memrchr(b'\r', suffix)
+            .and_then(|at| suffix.get(at..))
+            .is_some_and(|candidate| self.closing.needle().starts_with(candidate))
     }
 
     /// Emits `bytes[..end]`.

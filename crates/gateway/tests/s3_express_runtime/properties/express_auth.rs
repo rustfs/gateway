@@ -21,7 +21,7 @@
 //! (`GetObject`), and standard-only operations (`ListBuckets`), then asserting floor admission,
 //! dual-service scope matching, credential lookup isolation, and redaction.
 //! NOT responsible for: libFuzzer entry points (`fuzz/fuzz_targets/express_auth.rs`), host
-//! resolution (`fuzz/support/express_host.rs`), or XML codecs.
+//! resolution (`express_host.rs`), or XML codecs.
 //! Upstream: libFuzzer bytes, committed seeds under `fuzz/seeds/express_auth/`, or the stable
 //! replay suite. Downstream: `fuzz/fuzz_targets/express_auth.rs` and `express_fuzz_replay.rs`.
 

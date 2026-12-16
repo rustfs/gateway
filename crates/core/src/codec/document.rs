@@ -56,6 +56,16 @@ pub enum DocumentReading {
     RustFs,
 }
 
+impl MetaView<'_> {
+    /// Applies the RustFS shape and scalar checks, rejecting unknown root members as well.
+    #[must_use]
+    pub const fn with_strict_rustfs_document(self) -> Self {
+        let mut view = self.with_document_reading(DocumentReading::RustFs);
+        view.strict_document_root = true;
+        view
+    }
+}
+
 /// The message every refused document carries: no part of the request is repeated back.
 const NOT_THE_DOCUMENT: &str = "the request body is not the XML this operation accepts";
 
@@ -95,6 +105,11 @@ pub fn reject_qualified_root_namespace(request: &MetaView<'_>, body: &[u8]) -> R
     }
 }
 
+/// Count matching entries in a bounded prefix. The decoder still visits every element.
+pub(crate) fn entry_capacity(children: &[XmlNode], name: &str) -> usize {
+    children.iter().take(1024).filter(|child| child.name == name).count()
+}
+
 /// DeleteObjects has a single entity-tag slot, the entry's ETag. Codegen verifies that slot
 /// before selecting this reader.
 pub(crate) fn delete_objects_document(
@@ -127,7 +142,12 @@ fn read_document(
                 }
                 _ => rustfs_scalar(kind, raw),
             };
-            let root = bound::read(body, document, limits, &read_scalar).map_err(|refusal| match refusal {
+            let read = if request.strict_document_root {
+                bound::read_strict_root
+            } else {
+                bound::read
+            };
+            let root = read(body, document, limits, &read_scalar).map_err(|refusal| match refusal {
                 BoundRefusal::Uncarriable => {
                     CodecError::invalid_argument("the request body carries a value this gateway cannot carry exactly")
                 }

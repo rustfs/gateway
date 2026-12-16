@@ -218,6 +218,7 @@ core_modules = (
     "express_and_bucket_ops",
     "ext_field_policy",
     "extra_permissions",
+    "get_part",
     "golden",
     "hot_path",
     "legacy_rustfs_refusal",
@@ -781,7 +782,6 @@ gateway_modules = (
     "handler_panic",
     "hardening_auth_and_owner",
     "hardening_post_object",
-    "header_lookup_allocations",
     "header_token",
     "header_token_host",
     "header_token_secrecy",
@@ -855,7 +855,6 @@ gateway_modules = (
     "signing_services",
     "sigv2_runtime",
     "sse_runtime",
-    "static_header_allocations",
     "steady_state_allocations",
     "store_fault_answer",
     "streaming_without_length",
@@ -872,14 +871,15 @@ gateway_modules = (
     "vhost_resolution",
 )
 gateway_tests = gateway_root / "tests"
+gateway_allocation_modules = ("signature_text_allocations", "static_header_allocations", "header_lookup_allocations", "governor_allocations")
 actual_gateway_sources = tuple(
     sorted(path.stem for path in gateway_tests.glob("*.rs") if path.name not in {"integration.rs", "socket_timing.rs"})
 )
-if actual_gateway_sources != tuple(sorted(gateway_modules + gateway_socket_timing_modules + ("signature_text_allocations",))):
+if actual_gateway_sources != tuple(sorted(gateway_modules + gateway_socket_timing_modules + gateway_allocation_modules)):
     fail("gateway test source inventory does not match the consolidated module suite")
 
 resolved_gateway_sources: dict[Path, str] = {}
-for module in gateway_modules + gateway_socket_timing_modules + ("signature_text_allocations",):
+for module in gateway_modules + gateway_socket_timing_modules + gateway_allocation_modules:
     source_path = gateway_tests / f"{module}.rs"
     if source_path.is_symlink():
         fail(f"{source_path.relative_to(root)} may not be a symlink")
@@ -899,9 +899,10 @@ for module in gateway_modules + gateway_socket_timing_modules + ("signature_text
         fail(f"{source_path.relative_to(root)} may not disable its registered module with a file-level cfg")
     if re.search(r"\bmod\s+support\s*;", code_only):
         fail(f"{source_path.relative_to(root)} must use the consolidated crate-root support module")
-    if module == "signature_text_allocations":
+    if module in gateway_allocation_modules:
         if re.search(r"#\s*\[\s*test\s*\]", code_only):
             fail("the standalone signature allocation target may not declare unexecuted libtest tests")
+    if module == "signature_text_allocations":
         mains = list(re.finditer(r"\bfn\s+main\s*\(\s*\)\s*\{", code_only))
         if len(mains) != 1:
             fail("the signature allocation target must have exactly one main entry")
@@ -909,8 +910,19 @@ for module in gateway_modules + gateway_socket_timing_modules + ("signature_text
         end = balanced_end(code_only, opening, source_path)
         body = code_only[opening + 1 : end - 1]
         if re.fullmatch(
-            r"\s*string_to_sign_owns_only_its_final_text\s*\(\s*\)\s*;\s*"
-            r"candidate_storage_owns_only_selected_paths_and_method\s*\(\s*\)\s*;\s*",
+            r"\s*governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory\s*\(\s*\)\s*;\s*"
+            r"string_to_sign_owns_only_its_final_text\s*\(\s*\)\s*;\s*"
+            r"candidate_storage_owns_only_selected_paths_and_method\s*\(\s*\)\s*;\s*"
+            r"static_header_allocations::fixed_names_cost_only_borrowed_lookup\s*\(\s*\)\s*;\s*"
+            r"static_header_allocations::other_spellings_and_invalid_inputs_keep_their_meaning\s*\(\s*\)\s*;\s*"
+            r"static_header_allocations::an_empty_fixed_name_obeys_the_selected_policy\s*\(\s*\)\s*;\s*"
+            r"static_header_allocations::repeated_fixed_names_keep_both_lines\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::metadata_lookup_does_not_copy_its_parsed_name\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::invalid_lookup_names_remain_absent\s*\(\s*\)\s*;\s*"
+            r"header_lookup_allocations::repeated_header_values_keep_their_order\s*\(\s*\)\s*;\s*"
+            r"n_fallible_closure_routes_add_no_allocation\s*\(\s*\)\s*;\s*"
+            r"governor_allocations::c_gov_0001_the_synchronous_decision_path_allocates_nothing\s*\(\s*\)\s*;\s*"
+            r"governor_allocations::c_gov_0030_contended_decisions_allocate_nothing\s*\(\s*\)\s*;\s*",
             body,
         ) is None:
             fail("the signature allocation main must execute the complete allocation suite")
@@ -920,7 +932,7 @@ gateway_integration = license_header + """
 //! Consolidated integration-test entry point for `rustfs-gateway`.
 //!
 //! Responsible for: registering every gateway integration-test source in one Cargo target, except
-//! the socket-timing suites and the standalone signature-allocation probe.
+//! the socket-timing suites and the standalone signature/header allocation checks.
 //! NOT responsible for: test behavior or production implementation.
 //! Upstream: the gateway integration-test modules. Downstream: Cargo's test harness.
 

@@ -21,7 +21,7 @@
 //! percent-escapes, `%252F` double-encoding probes, traversal segments, trailing slashes, NULs,
 //! conditional headers, and client tokens.
 //! NOT responsible for: libFuzzer entry points (`fuzz/fuzz_targets/express_rename.rs`), host
-//! routing (`fuzz/support/express_host.rs`), or storage rename execution.
+//! routing (`express_host.rs`), or storage rename execution.
 //! Upstream: libFuzzer bytes, committed seeds under `fuzz/seeds/express_rename/`, or the stable
 //! replay suite. Downstream: `fuzz/fuzz_targets/express_rename.rs` and `express_fuzz_replay.rs`.
 

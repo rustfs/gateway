@@ -74,7 +74,7 @@ fn the_declared_ranges_reach_the_two_members_that_carry_them() {
     let part = bounds::of(&field("PartNumber", Type::Integer, &["q-part-number-0072"]), &values, "UploadPart").expect("resolves");
     assert_eq!(part, Some(Bound::int(1, 10_000)));
     let keys = bounds::of(&field("MaxKeys", Type::Integer, &["q-max-keys-0073"]), &values, "ListObjectsV2").expect("resolves");
-    assert_eq!(keys, Some(Bound::int(0, 2_147_483_647)));
+    assert_eq!(keys, Some(Bound::int(0, 2_147_483_647).with_below_min_refusal(Some("MAX_KEYS_RANGE"))));
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders")
     };
     assert!(decoder("UploadPart").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
-    assert!(decoder("ListObjectsV2").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
+    assert!(decoder("ListObjectsV2").contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_RANGE)?"));
     assert!(decoder("UploadPartCopy").contains("value::integer_in_range(raw, \"PartNumber\", 1, 10000)?"));
     assert!(whole("CompleteMultipartUpload").contains("value::tree_integer_in_range(raw, \"PartNumber\", 1, 10000, reading)?"));
     assert!(
@@ -238,9 +238,14 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
         decoder("HeadObject")
             .contains("value::integer_in_range_as(raw, \"PartNumber\", 1, 10000, ErrorCode::INVALID_PART_NUMBER)?")
     );
-    assert!(decoder("ListObjects").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
-    assert!(decoder("ListObjectVersions").contains("value::integer_in_range(raw, \"MaxKeys\", 0, 2147483647)?"));
-    assert!(decoder("ListMultipartUploads").contains("value::integer_in_range(raw, \"MaxUploads\", 1, 1000)?"));
+    assert!(decoder("ListObjects").contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_RANGE)?"));
+    assert!(
+        decoder("ListObjectVersions")
+            .contains("value::integer_floor(raw, \"MaxKeys\", 0, 2147483647, value::MAX_KEYS_NEGATIVE)?")
+    );
+    assert!(
+        decoder("ListMultipartUploads").contains("value::integer_floor(raw, \"MaxUploads\", 0, 2147483647, value::MAX_UPLOADS)?")
+    );
     assert!(decoder("ListParts").contains("value::integer_in_range(raw, \"MaxParts\", 0, 2147483647)?"));
     assert!(decoder("ListBuckets").contains("value::integer_in_range(raw, \"MaxBuckets\", 1, 10000)?"));
     assert!(decoder("ListDirectoryBuckets").contains("value::integer_in_range(raw, \"MaxDirectoryBuckets\", 1, 1000)?"));
@@ -249,6 +254,44 @@ fn the_two_bounded_members_reach_the_generated_decoders() {
     assert!(decoder("DeleteObject").contains("value::long_in_range(raw, \"IfMatchSize\", 0, 9223372036854775807)?"));
     // An unbounded integer (e.g. RestoreRequest.Days, enforced by contract rather than codec) keeps plain `value::integer`.
     assert!(whole("RestoreObject").contains("value::integer(raw, \"Days\")?"));
+}
+
+#[test]
+fn n_fixed_width_timestamps_do_not_pull_an_unused_format_into_the_codec() {
+    let artifacts = super::codegen_tests::artifacts();
+    for operation in ["ListObjectsV2", "ListObjects", "ListObjectVersions", "GetObject", "PutObject"] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("known operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        if operation == "ListObjectsV2" {
+            assert!(body.contains(r#"writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);"#));
+        }
+        if operation == "GetObject" {
+            assert!(body.contains("value::render_http_date(v, &mut http_date)?"));
+            assert!(!body.contains("value::render_timestamp(v, TimestampFormat::HttpDate)?"));
+        }
+        assert_eq!(
+            body.contains("use rustfs_gateway_types::TimestampFormat;"),
+            body.contains("TimestampFormat::"),
+            "{operation}"
+        );
+    }
+}
+
+#[test]
+fn listing_xml_writes_integers_without_intermediate_strings() {
+    let artifacts = super::codegen_tests::artifacts();
+    let ir = artifacts
+        .operations
+        .iter()
+        .find(|ir| ir.operation == "ListObjectsV2")
+        .expect("ListObjectsV2 is generated");
+    let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+    assert!(body.contains(r#"writer.element_i64("Size", *v);"#));
+    assert!(body.contains(r#"writer.element_i64("KeyCount", i64::from(*v));"#));
 }
 
 #[test]
@@ -264,9 +307,14 @@ fn n_xml_body_omit_when_wires_fetch_owner_only_on_list_objects_v2() {
     };
     let v2 = render("ListObjectsV2");
     assert!(
-        v2.contains("request_query_equals_bool(request, \"fetch-owner\", false, false)"),
+        v2.contains("request_query_equals_bool_true_else_false(request, \"fetch-owner\", false, false)"),
         "ListObjectsV2 Object writer must guard Owner with FetchOwner omit_when:\n{v2}"
     );
+    let owner = v2.find("if let Some(v) = value.owner.as_ref()").expect("Owner is optional");
+    let fetch = v2
+        .find("!value::request_query_equals_bool_true_else_false(")
+        .expect("FetchOwner guard");
+    assert!(owner < fetch, "an absent Owner must short-circuit the query lookup");
     let v1 = render("ListObjects");
     assert!(
         !v1.contains("fetch-owner"),

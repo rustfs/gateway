@@ -23,16 +23,19 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod acl_overlap;
 mod calendar;
 mod census;
 mod controls;
 mod encode_controls;
 mod encoding;
+mod encryption_overlap;
 mod endpoint_replay;
 mod endpoint_replay_xml;
 mod fuzz;
 mod matrix;
 mod register;
+mod retention_overlap;
 mod runner;
 mod rustfs_profile;
 mod rustfs_selection;

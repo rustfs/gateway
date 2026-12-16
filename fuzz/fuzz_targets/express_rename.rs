@@ -17,11 +17,11 @@
 //! Responsible for: the libFuzzer entry point for the `express_rename` property (FUZZ-02).
 //! NOT responsible for: the property itself, or the fixed-seed replay that runs it on stable.
 //! Upstream: libFuzzer bytes; seed from `fuzz/seeds/express_rename/`.
-//! Downstream: `RenameObject` codec and `RenameSource` through `fuzz/support/express_rename.rs`.
+//! Downstream: `RenameObject` codec and `RenameSource` through `crates/gateway/tests/s3_express_runtime/properties/express_rename.rs`.
 
 #![no_main]
 
-#[path = "../support/express_rename.rs"]
+#[path = "../../crates/gateway/tests/s3_express_runtime/properties/express_rename.rs"]
 mod express_rename;
 
 use libfuzzer_sys::fuzz_target;

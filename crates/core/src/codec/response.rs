@@ -106,6 +106,14 @@ impl EncodedResponse {
         let Some(value) = static_header_value(value).or_else(|| HeaderValue::from_str(value).ok()) else {
             return;
         };
+        // Object reads can start with Last-Modified when Accept-Ranges is absent.
+        // Leave room for the other object headers, Date, Server and request IDs.
+        if self.headers.capacity() == 0
+            && (name == http::header::ACCEPT_RANGES
+                || (name == http::header::LAST_MODIFIED && matches!(self.status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)))
+        {
+            self.headers.reserve(10);
+        }
         self.headers.insert(name, value);
     }
 
@@ -488,6 +496,94 @@ mod tests {
             assert_eq!(static_header_value(value), Some(expected), "drift on {value}");
         }
         assert_eq!(static_header_value("custom-value"), None);
+    }
+
+    #[test]
+    fn object_read_headers_fit_the_first_allocation() {
+        let mut response = EncodedResponse::of(200);
+        response.set_header("accept-ranges", "bytes");
+        let first = response.headers.capacity();
+        for (name, value) in [
+            ("content-length", "4096"),
+            ("content-type", "application/octet-stream"),
+            ("last-modified", "Wed, 01 Jan 2025 00:00:00 GMT"),
+            ("etag", "\"example\""),
+            ("server", "RustFS"),
+            ("date", "Wed, 01 Jan 2025 00:00:00 GMT"),
+            ("x-amz-request-id", "id"),
+            ("x-amz-id-2", "extended"),
+            ("x-request-id", "id"),
+        ] {
+            response.set_header(name, value);
+        }
+        assert_eq!(response.headers.len(), 10);
+        assert_eq!(response.headers.capacity(), first);
+    }
+
+    #[test]
+    fn object_headers_fit_the_first_allocation_without_accept_ranges() {
+        use crate::codec::tests::accepted;
+        use crate::codec::{MetaView, OperationCodec};
+        use crate::route::TargetKind;
+        use rustfs_gateway_types::{ETag, Timestamp, dto};
+
+        for (method, status) in [("GET", 200), ("HEAD", 200), ("GET", 206), ("HEAD", 206)] {
+            let request = accepted(method, "/photos/key", &[]);
+            let view = MetaView::of(&request, TargetKind::Object).expect("view");
+            let tag = ETag::new("d41d8cd98f00b204e9800998ecf8427e").expect("tag");
+            let mut response = if method == "GET" {
+                dto::GetObject::encode(
+                    dto::GetObjectOutput {
+                        content_length: Some(65_536),
+                        content_type: Some("application/octet-stream".to_owned()),
+                        e_tag: Some(tag),
+                        last_modified: Some(Timestamp::from_secs(1_767_225_600)),
+                        ..Default::default()
+                    },
+                    &view,
+                    status,
+                )
+            } else {
+                dto::HeadObject::encode(
+                    dto::HeadObjectOutput {
+                        content_length: Some(65_536),
+                        content_type: Some("application/octet-stream".to_owned()),
+                        e_tag: Some(tag),
+                        last_modified: Some(Timestamp::from_secs(1_767_225_600)),
+                        ..Default::default()
+                    },
+                    &view,
+                    status,
+                )
+            }
+            .expect("object");
+            assert_eq!(response.status.as_u16(), status, "{method}");
+            let first = response.headers.capacity();
+            assert_eq!(response.headers.len(), 4);
+            for (name, value) in [
+                ("server", "RustFS"),
+                ("date", "Wed, 01 Jan 2025 00:00:00 GMT"),
+                ("x-amz-request-id", "id"),
+                ("x-amz-id-2", "extended"),
+            ] {
+                response.set_header(name, value);
+            }
+            assert_eq!(response.headers.capacity(), first, "{method} {status}");
+        }
+    }
+
+    #[test]
+    fn empty_and_small_responses_keep_the_default_capacity() {
+        let mut response = EncodedResponse::of(200);
+        let mut ordinary = http::HeaderMap::new();
+        assert_eq!(response.headers.capacity(), ordinary.capacity());
+        response.set_header("content-type", "application/xml");
+        ordinary.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/xml"));
+        assert_eq!(response.headers.capacity(), ordinary.capacity());
+
+        let mut not_modified = EncodedResponse::of(304);
+        not_modified.set_header("last-modified", "Wed, 01 Jan 2025 00:00:00 GMT");
+        assert_eq!(not_modified.headers.capacity(), ordinary.capacity());
     }
 
     #[test]

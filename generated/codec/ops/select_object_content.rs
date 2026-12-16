@@ -107,6 +107,7 @@ impl OperationCodec for dto::SelectObjectContent {
         let mut response = EncodedResponse::of(status);
         response.status = status_code(status)?;
         if let Some(events) = output.payload {
+            response.set_header("content-type", crate::ops::shared::event_stream::EVENT_STREAM_CONTENT_TYPE);
             response.body = ResponseBody::Stream(crate::ops::shared::event_stream::select::encode_stream(events)?);
         }
         // The `response-*` overrides are applied once, after every header this operation

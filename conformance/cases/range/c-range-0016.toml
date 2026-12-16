@@ -28,21 +28,26 @@ summary = "A ranged read returned the whole object's checksum, so client-side ve
 url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html"
 summary = "Describes a returned checksum as covering the bytes it accompanies, which for a partial read is not the whole object."
 
-[clock]
-fixed = "2026-01-02T03:04:05Z"
-
 [connection]
 reuse = true
 
 [[setup.buckets]]
 name = "conf-range"
 
-[[setup.objects]]
-bucket = "conf-range"
-key = "checksummed"
-content_type = "text/plain"
+[[exchanges]]
+name = "write-a-known-crc32"
+
+[exchanges.request]
+method = "PUT"
+target = "/conf-range/checksummed"
+headers = { "content-type" = "text/plain", "x-amz-checksum-crc32" = "poTHxg==" }
 body = { utf8 = "0123456789" }
-metadata = { "conformance-note" = "written with a checksum algorithm by the fixture loader" }
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
 
 [[exchanges]]
 name = "the-ranged-read-carries-no-object-checksum"
@@ -80,7 +85,7 @@ status = 200
 connection_after = "open"
 
 [exchanges.expect.headers_present]
-"x-amz-checksum-crc32" = "*"
+"x-amz-checksum-crc32" = "poTHxg=="
 
 [exchanges.expect.body]
 exact_utf8 = "0123456789"

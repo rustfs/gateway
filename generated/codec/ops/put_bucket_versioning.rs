@@ -106,6 +106,8 @@ fn read_versioning_configuration(node: &rustfs_gateway_xml::XmlNode) -> Result<d
     if let Some(raw) = node.child_text("Status") {
         shape.status = Some(dto::Status::custom(raw.to_owned()));
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "ExcludedPrefixes");
+    shape.excluded_prefixes.reserve_exact(entry_capacity);
     for item in node.children_named("ExcludedPrefixes") {
         shape.excluded_prefixes.push(read_excluded_prefix(item)?);
     }

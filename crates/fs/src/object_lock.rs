@@ -100,23 +100,12 @@ pub(super) fn stage_object_lock_for_new_bucket(staging: &Path) -> Result<(), Han
 /// on `x-amz-bypass-governance-retention: true` (case-insensitive, single occurrence).
 ///
 /// Reading the accepted request context prevents a post-authorization `Req::input_mut` layer from
-/// forging bypass intent that the framework's `GOVERNANCE_BYPASS` authorizer never checked.
+/// forging bypass intent that the framework's header or derived-resource authorization never checked.
 pub(super) fn authorized_governance_bypass(input_flag: Option<bool>, context: &RequestContextView) -> bool {
     if input_flag != Some(true) {
         return false;
     }
     accepted_bypass_header_is_true(context)
-}
-
-/// Rejects governance bypass on batch `DeleteObjects` because per-object
-/// `s3:BypassGovernanceRetention` authorization is not yet wired on `DeleteObjects`.
-pub(super) fn reject_batch_governance_bypass(input_flag: Option<bool>, context: &RequestContextView) -> Result<(), HandlerError> {
-    if input_flag == Some(true) || accepted_bypass_header_is_true(context) {
-        return Err(HandlerError::not_implemented(
-            "the filesystem backend does not support governance bypass on batch DeleteObjects",
-        ));
-    }
-    Ok(())
 }
 
 fn accepted_bypass_header_is_true(context: &RequestContextView) -> bool {

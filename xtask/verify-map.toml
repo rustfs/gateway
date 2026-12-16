@@ -241,6 +241,10 @@ name = "GetObjectTorrent"
 cases = ""
 
 [[operation]]
+name = "GetPart"
+cases = ""
+
+[[operation]]
 name = "GetPublicAccessBlock"
 cases = "c-bucketconfig-0021,c-bucketconfig-0031,c-bucketconfig-0055"
 
@@ -278,7 +282,7 @@ cases = "c-express-0001,c-express-0002,c-express-0003,c-express-0004"
 
 [[operation]]
 name = "ListMultipartUploads"
-cases = "c-mpu-0011,c-mpu-0012,c-mpu-0013,c-mpu-0047,c-mpu-0055"
+cases = "c-mpu-0011,c-mpu-0012,c-mpu-0013,c-mpu-0047,c-mpu-0055,c-mpu-0056"
 
 [[operation]]
 name = "ListObjectAnnotations"
@@ -294,7 +298,7 @@ cases = "c-bkt-0033,c-host-0005,c-list-0002,c-list-0003,c-list-0010,c-list-0011,
 
 [[operation]]
 name = "ListObjectsV2"
-cases = "c-list-0001,c-list-0004,c-list-0005,c-list-0006,c-list-0007,c-list-0008,c-list-0009,c-list-0017,c-list-0020,c-list-0021,c-list-0023,c-list-0024,c-list-0025,c-list-0026,c-list-0027,c-list-0028,c-list-0029,c-list-0030,c-list-0031,c-list-0032,c-list-0035,c-list-0036,c-list-0037,c-list-0038,c-list-0039,c-list-0040,c-list-0041,c-list-0042,c-list-0043,c-list-0047"
+cases = "c-list-0001,c-list-0004,c-list-0005,c-list-0006,c-list-0007,c-list-0008,c-list-0009,c-list-0017,c-list-0020,c-list-0021,c-list-0023,c-list-0024,c-list-0025,c-list-0026,c-list-0027,c-list-0028,c-list-0029,c-list-0030,c-list-0031,c-list-0032,c-list-0035,c-list-0036,c-list-0037,c-list-0038,c-list-0039,c-list-0040,c-list-0041,c-list-0042,c-list-0043,c-list-0047,c-list-0048"
 
 [[operation]]
 name = "ListParts"
@@ -394,7 +398,7 @@ cases = "c-lock-0006,c-lock-0007,c-lock-0022,c-lock-0026,c-lock-0034,c-lock-0041
 
 [[operation]]
 name = "PutObjectLockConfiguration"
-cases = "c-lock-0001,c-lock-0004,c-lock-0010,c-lock-0014,c-lock-0018,c-lock-0019,c-lock-0020,c-lock-0021,c-lock-0033"
+cases = "c-lock-0001,c-lock-0004,c-lock-0010,c-lock-0014,c-lock-0018,c-lock-0019,c-lock-0020,c-lock-0021,c-lock-0033,c-lock-0043,c-lock-0044"
 
 [[operation]]
 name = "PutObjectRetention"

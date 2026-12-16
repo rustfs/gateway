@@ -20,7 +20,7 @@
 //! [`RouteTable`], and directory-bucket/access-point name validators; and asserting endpoint
 //! classification, bucket isolation, and naming invariants.
 //! NOT responsible for: libFuzzer entry points (`fuzz/fuzz_targets/express_host.rs`), authentication
-//! (`fuzz/support/express_auth.rs`), or codec decoding.
+//! (`express_auth.rs`), or codec decoding.
 //! Upstream: libFuzzer bytes, committed seeds under `fuzz/seeds/express_host/`, or the stable
 //! replay suite. Downstream: `fuzz/fuzz_targets/express_host.rs` and `express_fuzz_replay.rs`.
 

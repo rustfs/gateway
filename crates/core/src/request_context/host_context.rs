@@ -26,25 +26,52 @@ use crate::route::{ExpressEndpointKind, HostClass};
 use super::RequestContextView;
 
 impl RequestContextView {
+    /// The effective host `rustfs-gateway-http` decided once at acceptance.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.0.target.text[self.0.target.path_end..self.0.target.host_end]
+    }
+
+    /// The request target's scheme as the transport handed it over: present for an absolute-form
+    /// HTTP/1.1 target and for an HTTP/2 request, absent for an origin-form target and for a
+    /// detached context.
+    ///
+    /// For a handler that must rebuild the target it was sent — the RustFS adapter hands it to the
+    /// legacy request URI (rustfs/gateway#1148). The host the request was routed and authorized by
+    /// is [`Self::host`].
+    #[must_use]
+    pub fn target_scheme(&self) -> Option<&str> {
+        let target = &self.0.target;
+        target.scheme_end.map(|end| &target.text[target.host_end..end])
+    }
+
+    /// The request target's authority as the transport handed it over, for the reason
+    /// [`Self::target_scheme`] is: present for an absolute-form HTTP/1.1 target and for an HTTP/2
+    /// request with `:authority`, which carries no `Host` line.
+    #[must_use]
+    pub fn target_authority(&self) -> Option<&str> {
+        self.0.target.authority_start.map(|start| &self.0.target.text[start..])
+    }
+
     /// Attaches the [`HostClass`] and optional [`ExpressEndpointKind`] decided by the
     /// `HostResolver` for this request.
     #[must_use]
     pub fn with_host_context(mut self, host_class: HostClass, express_endpoint: Option<ExpressEndpointKind>) -> Self {
-        self.host_class = host_class;
-        self.express_endpoint = express_endpoint;
+        self.0.host_class = host_class;
+        self.0.express_endpoint = express_endpoint;
         self
     }
 
     /// Which endpoint family (`Standard`, `S3Express`, etc.) the request arrived on.
     #[must_use]
     pub const fn host_class(&self) -> HostClass {
-        self.host_class
+        self.0.host_class
     }
 
     /// The S3 Express One Zone endpoint kind decided by the `HostResolver`, when the request
     /// arrived on an explicit S3 Express host.
     #[must_use]
     pub const fn express_endpoint(&self) -> Option<&ExpressEndpointKind> {
-        self.express_endpoint.as_ref()
+        self.0.express_endpoint.as_ref()
     }
 }

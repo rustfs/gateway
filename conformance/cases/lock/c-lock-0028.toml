@@ -3,7 +3,7 @@ id = "c-lock-0028"
 schema_version = 1
 title = "A retention read naming a version that does not exist is NoSuchVersion, never the current version's document"
 rationale = """
-The bucket here is not versioned, so the only version doc.txt has is null and the id v1 names nothing. Answering the current version's retention for it would report a protection state for a version that does not exist, which on a compliance surface is a confident wrong answer. The read is refused with the code every other version-scoped read gets for an id that names nothing. c-lock-0040 is the positive twin that reads a version which does exist."""
+Use a well-formed version ID that the fixture never created. A malformed ID can fail parsing before the version lookup. Answering the current version's retention for it would report a protection state for a version that does not exist, which on a compliance surface is a confident wrong answer. The read is refused with the code every other version-scoped read gets for an id that names nothing. c-lock-0040 is the positive twin that reads a version which does exist."""
 polarity = "negative"
 operation = "GetObjectRetention"
 tags = ["object-lock", "versions", "error-shape"]
@@ -26,7 +26,7 @@ body = { utf8 = "payload" }
 
 [request]
 method = "GET"
-target = "/conf-lock/doc.txt?retention&versionId=v1"
+target = "/conf-lock/doc.txt?retention&versionId=497bfe72-51aa-4672-8410-24977663a995"
 sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
 
 [expect]

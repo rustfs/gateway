@@ -69,6 +69,7 @@ pub use self::page_size::PageSizeCeiling;
 pub struct MetaView<'a> {
     method: &'a Method,
     headers: HeaderView<'a>,
+    header_lengths: header_name::Lengths,
     query: QueryView<'a>,
     bucket: Option<BucketName>,
     key: Option<ObjectKey>,
@@ -98,6 +99,7 @@ pub struct MetaView<'a> {
     empty_headers_absent: bool,
     /// How this deployment reads an XML request document.
     document_reading: DocumentReading,
+    pub(super) strict_document_root: bool,
     lifecycle_date_capture: lifecycle_dates::LifecycleDateCapture,
     retention_date_capture: Option<std::sync::Mutex<Option<i32>>>,
     /// Whether response documents are written in legacy RustFS's layout.
@@ -193,6 +195,7 @@ impl<'a> MetaView<'a> {
         Ok(Self {
             method: request.method(),
             headers: request.headers(),
+            header_lengths: header_name::Lengths::of(request.headers()),
             query: request.query(),
             bucket,
             key,
@@ -209,6 +212,7 @@ impl<'a> MetaView<'a> {
             body_literals: false,
             empty_headers_absent: false,
             document_reading: DocumentReading::Tree,
+            strict_document_root: false,
             lifecycle_date_capture: None,
             retention_date_capture: None,
             rustfs_response_layout: false,
@@ -301,11 +305,10 @@ impl<'a> MetaView<'a> {
         self.empty_headers_absent
     }
 
-    /// Whether `name` is present as [`MetaView::header`] reads presence: on the wire, and not one
-    /// empty line this view reads as absent.
+    /// Whether `name` is on the wire, excluding a single empty line when this view treats it as absent.
     #[must_use]
     pub fn has_header(&self, name: &str) -> bool {
-        header_name::parse(name).is_ok_and(|n| {
+        self.header_lengths.lookup(name).is_some_and(|n| {
             self.headers
                 .get_bytes(&n)
                 .is_some_and(|v| !self.empty_headers_absent || !v.is_empty() || self.headers.is_multi(&n))
@@ -390,13 +393,11 @@ impl<'a> MetaView<'a> {
         self.rustfs_listing
     }
 
-    /// This view, with its XML request document read the way `reading` says.
-    ///
-    /// The assembly calls this for a deployment that answers request documents as legacy RustFS
-    /// does ([`DocumentReading::RustFs`]); every other view reads a document as a tree.
+    /// Selects the XML reader and restores its default root member policy.
     #[must_use]
     pub const fn with_document_reading(mut self, reading: DocumentReading) -> Self {
         self.document_reading = reading;
+        self.strict_document_root = false;
         self
     }
 
@@ -479,7 +480,7 @@ impl<'a> MetaView<'a> {
     /// and under [`MetaView::with_empty_headers_absent`] one empty line reads as absent.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<Cow<'a, str>> {
-        let name = header_name::parse(name).ok()?;
+        let name = self.header_lengths.lookup(name)?;
         if let Some(length) = self.framed_content_length
             && name == http::header::CONTENT_LENGTH
         {
@@ -496,23 +497,22 @@ impl<'a> MetaView<'a> {
 
     /// One header as the wire carries it, multi-line values joined with `, `.
     fn header_text(&self, name: &http::HeaderName, empty_absent: bool) -> Option<Cow<'a, str>> {
-        let first = self.headers.get_bytes(name)?;
-        if !self.headers.is_multi(name) {
-            if empty_absent && first.is_empty() {
-                return None;
-            }
-            return core::str::from_utf8(first).ok().map(Cow::Borrowed);
-        }
-        let mut joined = String::new();
-        let mut lines = 0usize;
-        for (_, value) in self.headers.iter_text().filter(|(each, _)| *each == name) {
-            if lines > 0 {
-                joined.push_str(", ");
-            }
+        let mut lines = self.headers.iter_values(name);
+        let first = lines.next()?;
+        let Some(second) = lines.next() else {
+            let value = core::str::from_utf8(first).ok()?;
+            return (!empty_absent || !value.is_empty()).then_some(Cow::Borrowed(value));
+        };
+        let capacity = first.len() + 2 + second.len() + lines.map(|v| v.len() + 2).sum::<usize>();
+        let mut text = self.headers.iter_values(name).filter_map(|v| core::str::from_utf8(v).ok());
+        let first = text.next()?;
+        let mut joined = String::with_capacity(capacity);
+        joined.push_str(first);
+        for value in text {
+            joined.push_str(", ");
             joined.push_str(value);
-            lines = lines.saturating_add(1);
         }
-        (lines > 0).then_some(Cow::Owned(joined))
+        Some(Cow::Owned(joined))
     }
 
     /// Every header under a prefix, as `(suffix, value)` pairs with the prefix stripped.

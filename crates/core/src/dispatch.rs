@@ -51,7 +51,7 @@ use crate::error::PreAuthError;
 use crate::registry::{OperationSpec, Registry, check_required};
 use crate::route::{
     ClaimLookup, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, InstalledFormClaim, LegacySelection, RouteBuildError,
-    RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, generated_entries, legacy_rustfs_selection,
+    RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, generated_entries, legacy_rustfs_selection_with,
 };
 
 /// The message a request that names no operation receives.
@@ -291,7 +291,7 @@ impl Router {
         let entry = if self.selection == Selection::Table || self.signing_service.is_some() {
             Ok(from_table())
         } else {
-            match legacy_rustfs_selection(request) {
+            match legacy_rustfs_selection_with(request, |op| self.registry.get(op).is_some()) {
                 LegacySelection::Table => Ok(from_table()),
                 LegacySelection::Unknown => Ok(None),
                 LegacySelection::Undeclared => Err(PreAuthError::invalid_request(UNDECLARED_OPERATION_MESSAGE)),
@@ -301,7 +301,17 @@ impl Router {
                 },
             }
         }?;
-        Ok(entry.filter(|entry| !unsupported_bucket_configuration_delete(entry, request)))
+        if entry.is_some_and(|entry| unsupported_bucket_configuration_delete(entry, request)) {
+            // A deployment can register configuration-only DELETEs in the RustFS dialect.
+            // On a legacy bucket-delete fallback, only those operations may replace the route.
+            return Ok(from_table().filter(|entry| {
+                matches!(
+                    entry.op_name,
+                    "rustfs:DeleteBucketNotificationConfiguration" | "rustfs:DeleteBucketLogging"
+                )
+            }));
+        }
+        Ok(entry)
     }
 
     const fn is_non_s3_service(&self) -> bool {

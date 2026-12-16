@@ -236,23 +236,22 @@ where
         let body = self.into_body()?;
         let Integrity { claims, codes } = integrity.into();
         let refuse = move |reject| codes.refusal(reject);
-        // Opened here, closed on every path that reaches a caller with bytes in hand.
-        // `crate::payload_header::body_digest_obligation` mints `BodyDigestObligation::Sha256` for
-        // every signed exact digest, header-signed and presigned alike (c-sig-0596, c-sig-0430).
-        let progress = WireProgress::for_body(digest, body.as_ref());
         // Read only by the unframed arm below, and that is the whole of the rule: under framing
         // the bytes arriving here are chunk headers, signatures and CRLFs, and the object's own
         // octets exist only after the decoder has produced them, so the framed path's digests are
         // fed from inside `ChunkIngest::run` instead.
         let fuse_digests = !claims.is_empty();
         let mut digests = claims.begin();
-        let Some(body) = body else {
-            if !progress.digest_matches() {
+        let needs_frames = ingest.is_some() || declared_length.is_some_and(|length| length != 0);
+        let progress = WireProgress::for_buffered(digest, body.as_ref(), needs_frames);
+        let (Some(body), Some(progress)) = (body, progress) else {
+            // For both absent and already complete bodies, verify the empty payload.
+            if let BodyDigestObligation::Sha256(expected) = digest
+                && expected != crate::payload_header::EMPTY_PAYLOAD_SHA256
+            {
                 return Err(content_sha256_mismatch());
             }
-            // An absent body is a zero-length body, and a zero-length body has a digest. A request
-            // that claims the checksum of one byte and sends none must not pass because there was
-            // nothing to compare.
+            // Check independent checksum claims even when there were no frames to read.
             let _verified: ChecksumVerified = digests.verify().map_err(refuse)?;
             return Ok(Bytes::new());
         };
@@ -291,25 +290,33 @@ where
                 }
                 (decoded.into_body(), verified)
             }
-            // Not framed, so these bytes are the object's own and the collector keeps them whole.
-            // Every digest this body owes is fed from the frame while it is still in cache, so the
-            // body is walked once however many claims it carries.
+            // Keep the first frame immutable until another arrives. Converting a shared or
+            // static frame to BytesMut would copy it even if it was the entire body.
             None => {
+                enum Collected {
+                    Single(Bytes),
+                    Joined(BytesMut),
+                }
                 let mut frames = WireFrames::new(body, progress.clone(), ceilings, timeouts);
-                let mut collected = BytesMut::new();
+                let mut collected = Collected::Single(Bytes::new());
                 while let Some(frame) = core::future::poll_fn(|context| frames.poll_next(context)).await? {
                     if fuse_digests {
                         digests.update(&frame);
                     }
-                    // `BytesMut::put` into a collector with no capacity yet takes the frame's own
-                    // allocation instead of copying into a new one, so a body that arrives as one
-                    // frame leaves this function as the memory it arrived in. A mebibyte request
-                    // allocated 1,078,095 bytes before rustfs/gateway#225 and under thirty
-                    // kibibytes since; `tests/request_allocations.rs` is what keeps it there, and
-                    // it is a bound on the shape rather than on the number.
-                    collected.put(frame);
+                    match &mut collected {
+                        Collected::Single(first) if first.is_empty() => *first = frame,
+                        Collected::Single(first) => {
+                            let mut joined = BytesMut::from(core::mem::take(first));
+                            joined.put(frame);
+                            collected = Collected::Joined(joined);
+                        }
+                        Collected::Joined(buffer) => buffer.put(frame),
+                    }
                 }
-                let body = collected.freeze();
+                let body = match collected {
+                    Collected::Single(first) => first,
+                    Collected::Joined(buffer) => buffer.freeze(),
+                };
                 let verified = digests.verify().map_err(refuse)?;
                 (body, verified)
             }

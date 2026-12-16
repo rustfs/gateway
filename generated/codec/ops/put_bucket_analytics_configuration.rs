@@ -85,6 +85,8 @@ fn read_analytics_and_operator(
     if let Some(raw) = node.child_text("Prefix") {
         shape.prefix = Some(raw.to_owned());
     }
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Tag");
+    shape.tags.reserve_exact(entry_capacity);
     for item in node.children_named("Tag") {
         shape.tags.push(read_tag(item, reading)?);
     }

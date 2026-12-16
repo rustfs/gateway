@@ -446,9 +446,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway"
-version = "0.74.0"
+version = "0.77.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-core"
-version = "0.72.0"
+version = "0.75.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-difftest"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "rustfs-gateway-types"
-version = "0.47.0+aws.2026-12-04"
+version = "0.50.0+aws.2026-12-10"
 dependencies = [
  "bytes",
  "crc-fast",

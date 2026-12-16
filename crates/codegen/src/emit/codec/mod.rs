@@ -144,9 +144,7 @@ fn operation(
     if needs_etag(ir) {
         out.push_str("use rustfs_gateway_types::EtagRender;\n");
     }
-    if needs_timestamp(ir) {
-        out.push_str("use rustfs_gateway_types::TimestampFormat;\n");
-    }
+    let timestamp_import = out.len();
     out.push_str("use rustfs_gateway_types::dto;\n");
     let _ = writeln!(out, "use rustfs_gateway_types::ops::{module}::Input;");
     out.push('\n');
@@ -213,7 +211,7 @@ fn operation(
         }
         if reachable_from(ir, name, Side::Output) {
             out.push('\n');
-            out.push_str(&encode::shape_writer(ir, name, shape, carriers)?);
+            out.push_str(&encode::shape_writer(ir, name, shape, carriers, rules)?);
             written.push((name.as_str(), shape));
         }
     }
@@ -222,6 +220,11 @@ fn operation(
     }
     if let Some(module) = encode::order::rustfs_order_module(ir, &written)? {
         out.push_str(&module);
+    }
+    // A nested reader can need the enum even when the top-level body does
+    // not. Fixed-width XML timestamps never reference it.
+    if out.contains("TimestampFormat::") {
+        out.insert_str(timestamp_import, "use rustfs_gateway_types::TimestampFormat;\n");
     }
     Ok(out)
 }
@@ -461,10 +464,6 @@ fn override_guard(overrides: &str) -> &'static str {
      \x20       value::verify_response_overrides(request, Self::RESPONSE_OVERRIDES)?;\n"
 }
 
-fn needs_timestamp(ir: &OperationIr) -> bool {
-    walk_types(ir).any(|ty| matches!(ty, Type::Timestamp(_)))
-}
-
 fn needs_etag(ir: &OperationIr) -> bool {
     // Only the response side renders a tag: the request side parses one, and parsing carries the
     // context in the function name rather than in the enum. A shape reachable only from the
@@ -476,14 +475,6 @@ fn needs_etag(ir: &OperationIr) -> bool {
             .filter(|(name, _)| reachable_from(ir, name, Side::Output))
             .flat_map(|(_, shape)| shape.fields.iter().map(|f| &f.ty))
             .any(|ty| matches!(ty, Type::ETag(_)))
-}
-
-fn walk_types(ir: &OperationIr) -> impl Iterator<Item = &Type> {
-    ir.input
-        .iter()
-        .chain(ir.output.iter())
-        .map(|f| &f.ty)
-        .chain(ir.shapes.values().flat_map(|shape| shape.fields.iter().map(|f| &f.ty)))
 }
 
 /// Renders `generated/codec/ops/mod.rs`.

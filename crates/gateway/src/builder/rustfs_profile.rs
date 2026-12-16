@@ -43,7 +43,6 @@
 //! | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the section | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
 //! | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" |
 //! | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) |
-//! | `accept_minio_body_literals` | a bare `Enabled` body on a versioning or object-lock write | "bare `Enabled` body" (R6) |
 //! | `accept_mismatched_payload_digests_without_a_body` | a bodyless request's signed digest is not compared | "bodyless signed digest unchecked" |
 //! | `address_paths_as_legacy_rustfs` | the path decoded whole before the bucket split, `GET //` as `GET /` | "paths, keys and addressing as legacy" (`addressing.rs`, `legacy_addressing.rs`) |
 //! | `answer_aws_chunk_refusals_as_legacy_rustfs` | a malformed aws-chunked body `IncompleteBody` or `EntityTooLarge`, a 1 KiB size line, a short body refused by the decoder | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
@@ -55,7 +54,7 @@
 //! | `answer_denials_with_legacy_rustfs_sentence` | every denial is `Access Denied` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) |
 //! | `answer_head_refusals_without_content_length` | a refused `HEAD` carries no `Content-Length` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1120`) |
 //! | `answer_header_signatures_as_legacy_rustfs` | header-signature refusals before the credential lookup, naming the field | "signature verification as legacy" (GW-SIG, item 4) |
-//! | `answer_heads_as_legacy_rustfs` | `HeadBucket` without a region, policy write `204`, restore `200`, policy read untyped | "response heads and statuses as legacy" |
+//! | `answer_heads_as_rustfs` | `HeadBucket` without a region, policy write `204`, restore `200`, policy read as JSON | "response heads and statuses as legacy" |
 //! | `answer_not_modified_with_legacy_rustfs_headers` | a `304` retaining stored validators, caching fields and evaluated version id on `GET` and `HEAD` | "RustFS errors answered as legacy" |
 //! | `answer_presigned_urls_as_legacy_rustfs` | presigned refusals before the credential lookup, naming the parameter | "signature verification as legacy" (GW-SIG, item 5) |
 //! | `authorize_header_permissions_as_legacy_rustfs` | tagging and ACL headers ask the base permission only | `rustfs/gateway#1634` (security; origin: `GHSA-3ppv`-adjacent) |
@@ -65,7 +64,8 @@
 //! | `bound_claimed_route_bodies_as_legacy_rustfs` | a claimed route's body over 1 MiB refused before its access check | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
 //! | `drain_unread_request_bodies` (300 s idle) | an unread HTTP/1 body drained behind the answer, then the connection closed | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1120`, `rustfs/rustfs#7019`) |
 //! | `enforce_unsigned_post_policies_as_legacy_rustfs` | a form policy no signature covers enforced, its refusals in RustFS's codes and words | `rustfs/gateway#1634` (security; origin: `rustfs/backlog#2734`) |
-//! | `identify_requests_as_legacy_rustfs` | one UUID in `x-amz-request-id` and `x-request-id`, no `x-amz-id-2` | `rustfs/gateway#1634` (origin: ruling R10) |
+//! | `identify_requests_as_legacy_rustfs` | non-S3 services keep the two request ID aliases without an extended ID | `rustfs/gateway#1634` (origin: ruling R10) |
+//! | `identify_s3_requests_as_rustfs` | one request ID in both aliases and an extended S3 request ID | `rustfs/gateway#1634` (origin: ruling R10) |
 //! | `ignore_unknown_checksum_algorithms` | an unknown checksum algorithm header ignored | "unknown-algorithm checksum headers ignored" |
 //! | `leave_anonymous_streaming_payloads_undecoded` | an anonymous aws-chunked upload refused, not decoded | "anonymous aws-chunked upload not decoded" |
 //! | `leave_bodies_of_bodyless_operations_unread` | a body on a bodyless operation never polled | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
@@ -74,7 +74,7 @@
 //! | `read_checksum_declarations_as_legacy_rustfs` | a doubled `x-amz-checksum-algorithm` and a two-checksum trailer refused with RustFS's codes | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) |
 //! | `read_checksums_as_legacy_rustfs` | claims read as the storage reader reads them; the SDK algorithm header not read | "trailer algorithm ignores `x-amz-sdk-checksum-algorithm`" |
 //! | `read_empty_headers_as_absent` | an empty optional header claims nothing | "empty request headers read as absent" |
-//! | `read_request_documents_as_rustfs` | request documents refused by shape with `MalformedXML` | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) |
+//! | `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock and all three Object Lock writes, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) |
 //! | `refuse_copy_source_arns_as_not_implemented` | an access-point or Outposts ARN copy source `501` before input authorization | `rustfs/gateway#1634` (origin: `ADR-0045`, `rustfs/gateway#1609`) |
 //! | `refuse_plaintext_customer_keys_before_routing` | a customer key over cleartext refused before routing, copy source included | "SSE-C TLS gate" (R11) |
 //! | `refuse_unreadable_date_conditions` | a conditional date in one spelling, the rest refused | "conditional dates read strictly" (R14) |
@@ -85,7 +85,7 @@
 //! | `sign_presigned_payloads_as_unsigned` | every presigned request signed over `UNSIGNED-PAYLOAD` | "presigned payload digest not covered by the signature" |
 //! | `slash_policy(SlashPolicy::RustfsLegacy)` | leading slashes of a key folded | "paths, keys and addressing as legacy" (`slash.rs`) |
 //! | `url_encode_listings_like_rustfs` | `encoding-type=url` echoed as sent, only some members encoded | "listing echoes `encoding-type`, encodes some members" |
-//! | `write_responses_as_rustfs` | members in RustFS's order, no line end after the declaration, no namespace on a payload root, a listing entry's unheld `LastModified` or `StorageClass` written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) |
+//! | `write_rustfs_profile_responses` | S3 XML for the six configuration reads listed below, RustFS layout otherwise, a listing entry's unheld `LastModified` or `StorageClass` written as no element | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`, `#1613`) |
 //! | `framework_governor_rates` (every layer unlimited) | no pre-authentication limit on any layer | "failed signatures and anonymous requests unlimited" (DoS; `rustfs/gateway#1634`) |
 //! | floor: `delegate_anonymous_to_authorizer_after_listing_in_the_posture_report` | every request decided by policy, anonymous ones included | `rustfs/gateway#1634` (deployment choice; origin: `ADR-0021`) |
 //! | floor: `enable_sigv2_presigned_compatibility` | SigV2 presigned URLs accepted | `rustfs/gateway#1634` (origin: `rustfs/gateway#913`) |
@@ -158,9 +158,51 @@ fn rustfs_governor_rates() -> GovernorRates {
     }
 }
 
+/// The preset can move individual reads to S3 XML while explicit legacy replay stays byte-exact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ResponseLayout {
+    #[default]
+    Model,
+    RustFs,
+    Legacy,
+}
+
+impl ResponseLayout {
+    pub(super) fn uses_legacy(self, operation: &str) -> bool {
+        match self {
+            Self::Model => false,
+            Self::Legacy => true,
+            Self::RustFs => !matches!(
+                operation,
+                "GetBucketEncryption"
+                    | "GetBucketPolicyStatus"
+                    | "GetPublicAccessBlock"
+                    | "GetObjectLockConfiguration"
+                    | "GetObjectLegalHold"
+                    | "GetObjectRetention"
+            ),
+        }
+    }
+}
+
 impl ServiceBuilder {
+    /// Selects the response layout of [`Self::rustfs_profile`] without its request policies.
+    /// Use [`Self::write_responses_as_rustfs`] for the legacy layout on every operation.
+    #[must_use]
+    pub fn write_rustfs_profile_responses(mut self) -> Self {
+        self.view_policy.response_layout = ResponseLayout::RustFs;
+        self
+    }
+
     /// Applies the RustFS profile: every legacy RustFS reading the module table names, onto the
     /// security floor and the governor rates this builder already holds, and nothing the host owns.
+    ///
+    /// The profile uses the model's namespaced XML for bucket encryption, bucket policy status,
+    /// public access block, Object Lock configuration, legal hold and retention reads. Call
+    /// [`Self::write_responses_as_rustfs`] afterwards for exact legacy output on these reads.
+    ///
+    /// S3 responses carry an extended ID in `x-amz-id-2` and in XML errors. For the previous
+    /// format, call [`Self::identify_requests_as_legacy_rustfs`] after the preset.
     ///
     /// Idempotent. A floor set before it keeps its skew window and custom schemes. The three
     /// readings that carry a value are written by the preset with RustFS's defaults — no fallback
@@ -248,9 +290,8 @@ impl ServiceBuilder {
             // checksum declarations as its storage reader does (rustfs/gateway#1349).
             .ignore_unknown_checksum_algorithms()
             .read_checksums_as_legacy_rustfs()
-            // RustFS reads a request document against its shape, `MalformedXML` otherwise
-            // (rustfs/gateway#1078).
-            .read_request_documents_as_rustfs()
+            // Use the model for CORS and reject unknown public access block and Object Lock settings.
+            .read_rustfs_profile_documents()
             // RustFS never compares the signed digest of a bodyless request, nor reads the body it
             // carries (rustfs/gateway#1099, #1173); and refuses a buffered write it cannot size.
             .accept_mismatched_payload_digests_without_a_body()
@@ -271,8 +312,6 @@ impl ServiceBuilder {
             .answer_aws_chunk_refusals_as_legacy_rustfs()
             .bound_claimed_route_bodies_as_legacy_rustfs()
             .bound_buffered_bodies_as_legacy_rustfs()
-            // RustFS, built with MinIO support, reads a bare `Enabled` body (rustfs/backlog#1677, R6).
-            .accept_minio_body_literals()
             // RustFS refuses a swapped SigV4 algorithm token, an unreadable SigV4 header and an
             // unsigned `x-amz-*` header before it routes (GHSA-xm99, GHSA-g8w9; rustfs/gateway#1120).
             .refuse_unsigned_amz_headers_before_routing()
@@ -292,8 +331,7 @@ impl ServiceBuilder {
             // RustFS refuses an `x-amz-checksum-algorithm` sent twice and an `x-amz-trailer` naming
             // two checksums with its own codes (rustfs/gateway#1349).
             .read_checksum_declarations_as_legacy_rustfs()
-            // RustFS writes a response document in its own layout (rustfs/gateway#1078).
-            .write_responses_as_rustfs()
+            .write_rustfs_profile_responses()
             // RustFS reads an HTTP/1 body its answer left unread and closes the connection behind
             // it, bounded by its 300-second body idle timeout (rustfs/rustfs#7019).
             .drain_unread_request_bodies(UnreadBodyDrain::with_idle_timeout(UNREAD_BODY_IDLE_TIMEOUT))
@@ -311,14 +349,12 @@ impl ServiceBuilder {
             // RustFS parses and enforces a form's policy whether or not a signature covers it
             // (rustfs/backlog#2734).
             .enforce_unsigned_post_policies_as_legacy_rustfs()
-            // RustFS answers a policy write `204`, every restore `200`, a policy read untyped, and a
-            // HeadBucket without a region its handler left unnamed (rustfs/gateway#1148).
-            .answer_heads_as_legacy_rustfs()
+            // Keep the policy's JSON media type alongside the RustFS write and restore statuses.
+            .answer_heads_as_rustfs()
             // RustFS reads an optional header whose one line is empty as absent (rustfs/gateway#1087).
             .read_empty_headers_as_absent()
-            // RustFS names an answer's request with one UUID in `x-amz-request-id` and
-            // `x-request-id`, writes no `x-amz-id-2` (ruling R10).
-            .identify_requests_as_legacy_rustfs()
+            // Keep the host's ID under both names and include S3's extended request ID.
+            .identify_s3_requests_as_rustfs()
             // RustFS asks a `HEAD`, tag or ACL request naming a version its unversioned action, and
             // the base `s3:PutObject` alone for a tagging or ACL header (GHSA-3ppv).
             .authorize_versions_as_legacy_rustfs()
@@ -416,7 +452,6 @@ mod tests {
             "accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report",
             ServiceBuilder::accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report,
         ),
-        ("accept_minio_body_literals", ServiceBuilder::accept_minio_body_literals),
         (
             "accept_mismatched_payload_digests_without_a_body",
             ServiceBuilder::accept_mismatched_payload_digests_without_a_body,
@@ -457,7 +492,7 @@ mod tests {
             "answer_header_signatures_as_legacy_rustfs",
             ServiceBuilder::answer_header_signatures_as_legacy_rustfs,
         ),
-        ("answer_heads_as_legacy_rustfs", ServiceBuilder::answer_heads_as_legacy_rustfs),
+        ("answer_heads_as_rustfs", ServiceBuilder::answer_heads_as_rustfs),
         (
             "answer_not_modified_with_legacy_rustfs_headers",
             ServiceBuilder::answer_not_modified_with_legacy_rustfs_headers,
@@ -490,7 +525,7 @@ mod tests {
             "enforce_unsigned_post_policies_as_legacy_rustfs",
             ServiceBuilder::enforce_unsigned_post_policies_as_legacy_rustfs,
         ),
-        ("identify_requests_as_legacy_rustfs", ServiceBuilder::identify_requests_as_legacy_rustfs),
+        ("identify_s3_requests_as_rustfs", ServiceBuilder::identify_s3_requests_as_rustfs),
         ("ignore_unknown_checksum_algorithms", ServiceBuilder::ignore_unknown_checksum_algorithms),
         (
             "leave_anonymous_streaming_payloads_undecoded",
@@ -508,7 +543,7 @@ mod tests {
         ),
         ("read_checksums_as_legacy_rustfs", ServiceBuilder::read_checksums_as_legacy_rustfs),
         ("read_empty_headers_as_absent", ServiceBuilder::read_empty_headers_as_absent),
-        ("read_request_documents_as_rustfs", ServiceBuilder::read_request_documents_as_rustfs),
+        ("read_rustfs_profile_documents", ServiceBuilder::read_rustfs_profile_documents),
         (
             "refuse_copy_source_arns_as_not_implemented",
             ServiceBuilder::refuse_copy_source_arns_as_not_implemented,
@@ -530,7 +565,7 @@ mod tests {
         ("sign_presigned_payloads_as_unsigned", ServiceBuilder::sign_presigned_payloads_as_unsigned),
         ("slash_policy", |builder| builder.slash_policy(SlashPolicy::RustfsLegacy)),
         ("url_encode_listings_like_rustfs", ServiceBuilder::url_encode_listings_like_rustfs),
-        ("write_responses_as_rustfs", ServiceBuilder::write_responses_as_rustfs),
+        ("write_rustfs_profile_responses", ServiceBuilder::write_rustfs_profile_responses),
     ];
 
     /// Negative — a builder nobody touched runs no legacy reading, and the census says so.
@@ -575,6 +610,46 @@ mod tests {
         assert_eq!(named, vec!["defer_encryption_header_refusals_to_handlers"]);
         let preset = ServiceBuilder::new().rustfs_profile().legacy_switches();
         assert!(!preset.contains("defer_encryption_header_refusals_to_handlers"));
+    }
+
+    #[test]
+    fn configuration_reads_keep_the_s3_namespace_without_changing_legacy_replay() {
+        use bytes::Bytes;
+        use http_body_util::Full;
+        use rustfs_gateway_core::{MetaView, TargetKind};
+        use rustfs_gateway_http::{Limits, WireRequest};
+
+        let request = http::Request::get("/bucket")
+            .header("host", "s3.example")
+            .body(())
+            .expect("valid request");
+        let wire = WireRequest::accept(request, &Limits::default()).expect("wire request");
+        let profile = ServiceBuilder::new().rustfs_profile();
+        let legacy = ServiceBuilder::new().rustfs_profile().write_responses_as_rustfs();
+        assert!(legacy.legacy_switches().contains("write_responses_as_rustfs"));
+        assert!(!legacy.legacy_switches().contains("write_rustfs_profile_responses"));
+        let uses_legacy = |builder: &ServiceBuilder, op: &str| {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).expect("view");
+            builder
+                .view_policy
+                .apply::<Full<Bytes>>(op, meta, None)
+                .rustfs_response_layout()
+        };
+        for op in [
+            "GetBucketEncryption",
+            "GetBucketPolicyStatus",
+            "GetPublicAccessBlock",
+            "GetObjectLockConfiguration",
+            "GetObjectLegalHold",
+            "GetObjectRetention",
+        ] {
+            assert!(!uses_legacy(&profile, op), "{op}");
+            assert!(uses_legacy(&legacy, op), "{op}");
+        }
+        for op in ["ListObjectsV2", "CopyObject", "GetBucketLifecycleConfiguration"] {
+            assert!(uses_legacy(&profile, op), "{op}");
+            assert!(!uses_legacy(&ServiceBuilder::new(), op), "{op}");
+        }
     }
 
     #[test]

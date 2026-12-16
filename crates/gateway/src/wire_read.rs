@@ -45,13 +45,16 @@
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use futures_timer::Delay;
 use rustfs_gateway_http::crypto::Sha256;
 use rustfs_gateway_stream::{AsyncPayloadRead, PayloadCaps, ReadProgress, StreamError, TrailingHeaders};
 
+use crate::clock::Stopwatch;
 use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::render::S3Error;
 
@@ -153,23 +156,44 @@ pub(crate) const MAX_PAYLOAD_FREE_FRAME_RUN: u32 = 8;
 struct WireProgressState {
     seen: u64,
     reached_eof: bool,
+    notify_on_progress: bool,
     /// The obligation and the hasher opened for it, held together so that the value compared is
     /// necessarily the value the hasher was opened for. Two parameters, one at construction and
     /// one at comparison, is a rule stated in two places and therefore a rule that can drift.
     digest: BodyDigestObligation,
     sha256: Option<Sha256>,
-    refusal: Option<S3Error>,
+    // Keep the full error alive for the request owner only after a read fails.
+    refusal: Option<Box<S3Error>>,
 }
 
 /// Evidence that the transport reader has not observed the end of this request body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RequestBodyUnfinished(());
 
+/// One monitor waits for the latest completed frame. It must never take
+/// the reader's digest lock to decide whether a deadline has expired.
+#[derive(Default)]
+pub(crate) struct ProgressSignal {
+    delivered: AtomicU64,
+    pub(crate) changed: tokio::sync::Notify,
+}
+
+impl ProgressSignal {
+    pub(crate) fn delivered(&self) -> u64 {
+        self.delivered.load(Ordering::Acquire)
+    }
+}
+
 /// Shared accounting retained by the request owner while a framed pipeline owns the reader.
 #[derive(Clone)]
 pub(crate) struct WireProgress {
-    state: Arc<Mutex<WireProgressState>>,
-    observer: Option<tokio::sync::watch::Sender<u64>>,
+    inner: Arc<SharedProgress>,
+}
+
+struct SharedProgress {
+    state: Mutex<WireProgressState>,
+    // The monitor can still read the count while the reader holds the digest lock.
+    signal: ProgressSignal,
 }
 
 impl WireProgress {
@@ -183,18 +207,32 @@ impl WireProgress {
     /// rather than silently skipping it.
     fn new(digest: BodyDigestObligation, reached_eof: bool) -> Self {
         Self {
-            state: Arc::new(Mutex::new(WireProgressState {
-                seen: 0,
-                reached_eof,
-                digest,
-                sha256: match digest {
-                    BodyDigestObligation::None => None,
-                    BodyDigestObligation::Sha256(_) => Some(Sha256::new()),
-                },
-                refusal: None,
-            })),
-            observer: None,
+            inner: Arc::new(SharedProgress {
+                state: Mutex::new(WireProgressState {
+                    seen: 0,
+                    reached_eof,
+                    notify_on_progress: false,
+                    digest,
+                    sha256: match digest {
+                        BodyDigestObligation::None => None,
+                        BodyDigestObligation::Sha256(_) => Some(Sha256::new()),
+                    },
+                    refusal: None,
+                }),
+                signal: ProgressSignal::default(),
+            }),
         }
+    }
+
+    /// A complete, unframed transport needs neither a pinned reader nor shared progress.
+    /// Keep the source when the caller needs to check a declared length or run a decoder.
+    pub(crate) fn for_buffered<B: http_body::Body>(
+        digest: BodyDigestObligation,
+        body: Option<&B>,
+        needs_frames: bool,
+    ) -> Option<Self> {
+        let reached_eof = body?.is_end_stream();
+        (needs_frames || !reached_eof).then(|| Self::new(digest, reached_eof))
     }
 
     /// Opens accounting from the source body's current end-of-stream observation.
@@ -208,15 +246,19 @@ impl WireProgress {
         Self::new(digest, body.is_none_or(http_body::Body::is_end_stream))
     }
 
-    /// Publishes cumulative wire-byte progress to the request owner.
+    /// Wake the single request owner after updating the shared byte count.
     #[must_use]
-    pub(crate) fn with_observer(mut self, observer: tokio::sync::watch::Sender<u64>) -> Self {
-        self.observer = Some(observer);
+    pub(crate) fn with_observer(self) -> Self {
+        self.state().notify_on_progress = true;
         self
     }
 
+    pub(crate) fn signal(&self) -> &ProgressSignal {
+        &self.inner.signal
+    }
+
     fn state(&self) -> MutexGuard<'_, WireProgressState> {
-        match self.state.lock() {
+        match self.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -224,7 +266,7 @@ impl WireProgress {
 
     /// The refusal this read stopped on, when the reader produced one.
     pub(crate) fn take_refusal(&self) -> Option<S3Error> {
-        self.state().refusal.take()
+        self.state().refusal.take().map(|refusal| *refusal)
     }
 
     /// Whether the wire bytes that arrived match the digest the request was signed with.
@@ -258,6 +300,11 @@ impl WireProgress {
         self.state().reached_eof = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_test_frame(&self, bytes: &'static [u8]) {
+        self.record(&Bytes::from_static(bytes));
+    }
+
     fn record(&self, bytes: &Bytes) -> u64 {
         let mut state = self.state();
         state.seen = state.seen.saturating_add(bytes.len() as u64);
@@ -265,17 +312,61 @@ impl WireProgress {
             hasher.update(bytes);
         }
         let seen = state.seen;
-        drop(state);
-        if let Some(observer) = &self.observer {
-            observer.send_replace(seen);
+        if state.notify_on_progress {
+            let observer = self.signal();
+            observer.delivered.store(seen, Ordering::Release);
+            drop(state);
+            observer.changed.notify_one();
         }
         seen
     }
 
     fn refuse(&self, refusal: S3Error) -> StreamError {
         let mut state = self.state();
-        state.refusal.get_or_insert(refusal);
+        state.refusal.get_or_insert_with(|| Box::new(refusal));
         StreamError::incomplete_body().with_bytes_before_error(state.seen)
+    }
+}
+
+/// One idle timer per reader or monitor. Progress moves an unchanged interval forward,
+/// so the existing wake is early enough. Only reschedule it if that wake actually arrives.
+pub(crate) struct IdleDeadline {
+    delay: Delay,
+    interval: Duration,
+    renewed: Option<Stopwatch>,
+}
+
+impl IdleDeadline {
+    pub(crate) fn new(interval: Duration) -> Option<Self> {
+        crate::request_deadline::armed(interval).map(|delay| Self {
+            delay,
+            interval,
+            renewed: None,
+        })
+    }
+
+    pub(crate) fn restart(slot: &mut Option<Self>, interval: Duration) {
+        if let Some(timer) = slot
+            && timer.interval == interval
+        {
+            timer.renewed = Some(Stopwatch::start());
+        } else {
+            // The first-byte and between-read budgets can differ or be lifted independently.
+            *slot = Self::new(interval);
+        }
+    }
+
+    pub(crate) fn expired(&mut self, cx: &mut Context<'_>) -> bool {
+        if Pin::new(&mut self.delay).poll(cx).is_pending() {
+            return false;
+        }
+        let Some(start) = self.renewed.take() else { return true };
+        let remaining = self.interval.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return true;
+        }
+        self.delay.reset(remaining);
+        Pin::new(&mut self.delay).poll(cx).is_ready()
     }
 }
 
@@ -290,8 +381,9 @@ pub(crate) struct WireFrames<B: http_body::Body> {
     progress: WireProgress,
     ceilings: BodyCeilings,
     timeouts: BodyTimeouts,
-    /// The deadline for the frame currently being waited on; `None` before the first poll of one.
-    delay: Option<Delay>,
+    /// A timer can outlive its frame. Only an outstanding frame wait can expire.
+    delay: Option<IdleDeadline>,
+    waiting: bool,
     /// How many frames carrying no payload have arrived since the last one that carried some.
     /// Bounded by [`MAX_PAYLOAD_FREE_FRAME_RUN`], which is where the reason lives.
     payload_free_run: u32,
@@ -319,6 +411,7 @@ where
             ceilings,
             timeouts,
             delay: None,
+            waiting: false,
             payload_free_run: 0,
             ended: false,
         }
@@ -431,35 +524,26 @@ where
     /// The first poll of a frame asks the transport before it arms the deadline, so a frame that
     /// is already available is never charged for waiting; every poll after that checks the
     /// deadline first, so an expiry is not lost to a transport that keeps answering `Pending`.
-    /// The deadline is dropped with the frame it belonged to, which is what makes it a
-    /// *between-frame* idle bound rather than a bound on the whole body.
     fn poll_frame(&mut self, context: &mut Context<'_>) -> Poll<Result<Option<http_body::Frame<B::Data>>, S3Error>> {
-        match self.delay.as_mut() {
-            None => {
-                if let Poll::Ready(frame) = self.body.as_mut().poll_frame(context) {
-                    return Poll::Ready(self.settle(frame));
+        if self.waiting && self.delay.as_mut().is_some_and(|timer| timer.expired(context)) {
+            return Poll::Ready(Err(self.body_idle_refusal()));
+        }
+        match self.body.as_mut().poll_frame(context) {
+            Poll::Ready(frame) => {
+                self.waiting = false;
+                if !matches!(frame, Some(Ok(_))) {
+                    self.delay = None;
                 }
-                // A lifted idle deadline arms nothing: the frame's own wake-up is the only one.
-                let Some(mut delay) = crate::request_deadline::armed(self.timeouts.waiting_for(self.progress.seen() != 0)) else {
-                    return Poll::Pending;
-                };
-                if Pin::new(&mut delay).poll(context).is_ready() {
-                    return Poll::Ready(Err(self.body_idle_refusal()));
-                }
-                self.delay = Some(delay);
-                Poll::Pending
+                Poll::Ready(self.settle(frame))
             }
-            Some(delay) => {
-                if Pin::new(delay).poll(context).is_ready() {
+            Poll::Pending if self.waiting => Poll::Pending,
+            Poll::Pending => {
+                self.waiting = true;
+                IdleDeadline::restart(&mut self.delay, self.timeouts.waiting_for(self.progress.seen() != 0));
+                if self.delay.as_mut().is_some_and(|timer| timer.expired(context)) {
                     return Poll::Ready(Err(self.body_idle_refusal()));
                 }
-                match self.body.as_mut().poll_frame(context) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(frame) => {
-                        self.delay = None;
-                        Poll::Ready(self.settle(frame))
-                    }
-                }
+                Poll::Pending
             }
         }
     }
@@ -559,6 +643,66 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_successful_read_reserves_at_most_one_word_for_a_failure() {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let reserved = size_of_val(&progress.state().refusal);
+        assert!(reserved <= size_of::<usize>(), "unused refusal reserved {reserved} bytes");
+        assert!(progress.take_refusal().is_none());
+    }
+
+    #[test]
+    fn a_later_read_error_cannot_replace_the_first_or_consume_its_eof_evidence() -> Result<(), &'static str> {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let reader = progress.clone();
+        reader.record_test_frame(b"part");
+        let first = crate::gate::body_idle_timeout(reader.request_body_unfinished());
+        let message = first.message.clone();
+        assert_eq!(reader.refuse(first).bytes_before_error(), 4);
+        assert_eq!(reader.refuse(crate::gate::incomplete()).bytes_before_error(), 4);
+        drop(reader);
+
+        let refusal = progress.take_refusal().ok_or("first failure did not survive the reader")?;
+        assert_eq!(refusal.message, message);
+        assert!(refusal.body_unfinished.is_some());
+        assert!(progress.take_refusal().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn each_frame_reader_keeps_only_one_handle_to_the_body_state() {
+        let progress = WireProgress::new(BodyDigestObligation::None, false);
+        let handle = size_of_val(&progress);
+        assert_eq!(handle, size_of::<usize>(), "body state should share one allocation");
+        progress.record_test_frame(b"data");
+        assert_eq!(progress.signal().delivered(), 0, "unmonitored reads have no listener");
+    }
+
+    #[test]
+    fn a_ready_verdict_does_not_wait_for_the_frame_digest_lock() -> Result<(), &'static str> {
+        use crate::request_body::{BodyEvent, BodyMonitor, BodyTerminal};
+        use std::sync::mpsc;
+        use std::task::Waker;
+
+        let (mut monitor, terminal, progress) = BodyMonitor::pending_for_test(BodyTimeouts::S3);
+        terminal.send(BodyTerminal::Quota).map_err(|_| "monitor closed")?;
+        let (tx, rx) = mpsc::channel();
+        // The reader may still be hashing on a different task. A poll must
+        // be able to observe the terminal channel independently.
+        let hashing = progress.state();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut cx = Context::from_waker(Waker::noop());
+                let mut event = core::pin::pin!(monitor.next_event());
+                let _ = tx.send(matches!(event.as_mut().poll(&mut cx), Poll::Ready(BodyEvent::Quota(_))));
+            });
+            let ready = rx.recv_timeout(Duration::from_secs(5));
+            drop(hashing);
+            assert_eq!(ready, Ok(true), "the monitor blocked on the reader");
+        });
+        Ok(())
+    }
+
     /// A body whose next frame never arrives.
     struct Stalled;
 
@@ -610,5 +754,34 @@ mod tests {
             assert!(lifted.poll_frame(&mut context).is_pending());
             assert!(lifted.delay.is_none(), "a lifted idle deadline armed a timer");
         }
+    }
+
+    /// A previous frame's wake may arrive while the next frame still has time left.
+    #[tokio::test]
+    async fn n_previous_wake_cannot_expire_a_fresh_wait() {
+        let budget = Duration::from_secs(60);
+        let mut delay = Delay::new(Duration::ZERO);
+        (&mut delay).await;
+        let mut timer = Some(IdleDeadline {
+            delay,
+            interval: budget,
+            renewed: None,
+        });
+        IdleDeadline::restart(&mut timer, budget);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(timer.as_mut().is_some_and(|active| !active.expired(&mut cx)));
+    }
+
+    /// Switching from first-byte to read-idle may lift the deadline or shorten the budget.
+    #[test]
+    fn n_idle_wait_does_not_inherit_a_different_first_byte_budget() {
+        let mut timer = IdleDeadline::new(Duration::from_secs(60));
+        let shorter = Duration::from_secs(1);
+        IdleDeadline::restart(&mut timer, shorter);
+        assert!(timer.as_ref().is_some_and(|t| t.interval == shorter && t.renewed.is_none()));
+        IdleDeadline::restart(&mut timer, crate::NO_DEADLINE);
+        assert!(timer.is_none());
+        IdleDeadline::restart(&mut timer, shorter);
+        assert!(timer.is_some());
     }
 }

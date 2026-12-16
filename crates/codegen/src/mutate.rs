@@ -224,6 +224,7 @@ pub fn plan_codec(quirk: &str, rule: &CodecRule) -> std::result::Result<Mutation
             let to = boolean_spelling_source(match value {
                 BooleanSpellingValue::AsciiCaseInsensitive => BooleanSpellingValue::LowercaseOnly,
                 BooleanSpellingValue::LowercaseOnly => BooleanSpellingValue::AsciiCaseInsensitive,
+                BooleanSpellingValue::TrueElseFalse => BooleanSpellingValue::AsciiCaseInsensitive,
             });
             (format!("{CODEC_PATH_PREFIX}{quirk}"), from, to, MutationDimension::BooleanSpellingPolicy)
         }
@@ -354,6 +355,7 @@ fn boolean_spelling_source(value: BooleanSpellingValue) -> SourceValue {
         match value {
             BooleanSpellingValue::AsciiCaseInsensitive => "ascii_case_insensitive",
             BooleanSpellingValue::LowercaseOnly => "lowercase_only",
+            BooleanSpellingValue::TrueElseFalse => "true_else_false",
         }
         .to_owned(),
     )
@@ -363,6 +365,7 @@ fn parse_boolean_spelling(value: &str) -> std::result::Result<BooleanSpellingVal
     match value {
         "ascii_case_insensitive" => Ok(BooleanSpellingValue::AsciiCaseInsensitive),
         "lowercase_only" => Ok(BooleanSpellingValue::LowercaseOnly),
+        "true_else_false" => Ok(BooleanSpellingValue::TrueElseFalse),
         _ => Err(format!("unknown codec boolean spelling `{value}`")),
     }
 }

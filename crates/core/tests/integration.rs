@@ -86,14 +86,14 @@ mod event_stream_frame_replay;
 #[path = "express_and_bucket_ops.rs"]
 mod express_and_bucket_ops;
 
-#[path = "express_session_floor.rs"]
-mod express_session_floor;
-
 #[path = "ext_field_policy.rs"]
 mod ext_field_policy;
 
 #[path = "extra_permissions.rs"]
 mod extra_permissions;
+
+#[path = "get_part.rs"]
+mod get_part;
 
 #[path = "golden.rs"]
 mod golden;

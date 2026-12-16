@@ -62,19 +62,11 @@
 //!
 //! # Where the RustFS profile answers otherwise than legacy RustFS
 //!
-//! In one place, by ruling: an S3 error document names its request in `<RequestId>`, the value the
-//! head carries (rustfs/backlog#1677, ruling R10: "RustFS's id is canonical; the gateway must accept
-//! a host-provided id so header and error body agree"). Legacy RustFS's documents name none, so a
-//! client reading the element finds the request the header already named; the Ceph s3-tests case
-//! `test_object_requestid_matches_header_on_error` holds exactly that, and legacy RustFS fails it
-//! (rustfs/rustfs `e870a6d25b`, `scripts/s3-tests/excluded_tests.txt:220`). The divergence is
-//! registered as `rd-err-0001`'s RustFS-profile half. Nothing else the ruling does not cover moves
-//! from legacy RustFS's answer.
-//!
-//! Legacy-compat (rustfs/backlog#2684): legacy RustFS answers without `x-amz-id-2` and without a
-//! `<HostId>`, where AWS answers with both on every response, so SDK diagnostics show an empty
-//! extended request id. Kept so RustFS clients read what they read today; the intended future
-//! behaviour is the AWS answer ([`Answer::Aws`]) with the host's request identifier.
+//! The RustFS preset keeps the host's request ID in both response aliases and in the error
+//! document (rustfs/backlog#1677, R10). For S3 it also sends the opaque extended request ID
+//! in `x-amz-id-2` and in the matching error document's `HostId`, so SDK diagnostics have both.
+//! See <https://docs.aws.amazon.com/AmazonS3/latest/developerguide/get-request-ids.html>.
+//! The explicit legacy override keeps the request ID alone.
 
 use rustfs_gateway_core::Router;
 use rustfs_gateway_sig::SigService;
@@ -88,6 +80,8 @@ pub(crate) enum Answer {
     /// error document: AWS's answer, and every assembly's default.
     #[default]
     Aws,
+    /// S3 identifiers plus the RustFS request ID alias.
+    Rustfs,
     /// Non-S3 AWS service answer: `x-amz-request-id` in the head, never the S3-only `x-amz-id-2`.
     RequestIdOnly,
     /// Legacy RustFS's S3 answer: the request identifier in `x-amz-request-id` and in
@@ -105,6 +99,8 @@ pub(crate) enum Identification {
     /// AWS's answer on every request.
     #[default]
     Aws,
+    /// The RustFS preset adds the extended identifier on S3 responses only.
+    Rustfs,
     /// Legacy RustFS's answer (`ServiceBuilder::identify_requests_as_legacy_rustfs`).
     LegacyRustfs,
 }
@@ -119,8 +115,9 @@ impl Identification {
         let answer = match self {
             Self::Aws if non_s3 => Answer::RequestIdOnly,
             Self::Aws => Answer::Aws,
-            Self::LegacyRustfs if !non_s3 && claimed(request, router) => Answer::HostWritten,
-            Self::LegacyRustfs => Answer::LegacyRustfs,
+            Self::Rustfs | Self::LegacyRustfs if !non_s3 && claimed(request, router) => Answer::HostWritten,
+            Self::Rustfs if !non_s3 => Answer::Rustfs,
+            Self::Rustfs | Self::LegacyRustfs => Answer::LegacyRustfs,
         };
         minted.identified(host, answer)
     }

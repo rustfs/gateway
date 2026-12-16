@@ -67,6 +67,7 @@ command -v python3 >/dev/null 2>&1 || {
 python3 - "$ROOT" "${#cases[@]}" "$(printf '%s\n' "${plural_ids[@]}")" "${cases[@]}" <<'PYEOF'
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -203,11 +204,22 @@ def check_case(identifier, fields):
     if not path.is_file():
         fail(f"{identifier} names a missing conformance case: {case_path}")
         return
-    text = path.read_text()
-    required = ('id = "c-range-0016"', "headers_absent", '"x-amz-checksum-crc32" = "*"')
-    for token in required:
-        if token not in text:
-            fail(f"{identifier} conformance backlink lost {token!r}")
+    case = tomllib.loads(path.read_text())
+    if case.get("case", {}).get("id") != "c-range-0016":
+        fail(f"{identifier} conformance backlink lost c-range-0016")
+    exchanges = {exchange.get("name"): exchange for exchange in case.get("exchanges", [])}
+    upload = exchanges.get("write-a-known-crc32", {}).get("request", {})
+    ranged = exchanges.get("the-ranged-read-carries-no-object-checksum", {}).get("expect", {})
+    full = exchanges.get("the-full-read-still-does", {})
+    checksum = "x-amz-checksum-crc32"
+    if upload.get("headers", {}).get(checksum) != "poTHxg==":
+        fail(f"{identifier} conformance backlink lost its explicit upload CRC32")
+    if checksum not in ranged.get("headers_absent", []):
+        fail(f"{identifier} conformance backlink lost its range checksum omission")
+    if full.get("expect", {}).get("headers_present", {}).get(checksum) != "poTHxg==":
+        fail(f"{identifier} conformance backlink lost its exact full-read CRC32")
+    if "range" in full.get("request", {}).get("headers", {}):
+        fail(f"{identifier} conformance backlink's full-read control is a range")
     live_test(identifier, runner_path, runner)
 
 

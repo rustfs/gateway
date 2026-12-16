@@ -23,7 +23,7 @@
 
 use core::future::{Future, poll_fn};
 use core::panic::AssertUnwindSafe;
-use core::pin::Pin;
+use core::pin::{Pin, pin};
 use core::task::{Context, Poll};
 use std::panic::catch_unwind;
 
@@ -32,15 +32,16 @@ use rustfs_gateway_http::{BodyDigests, IngestPipeline};
 use rustfs_gateway_stream::{
     AsyncPayloadRead, ByteStream, PayloadCaps, PayloadRead, PayloadStream, ReadProgress, StreamError, TrailingHeaders,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 use crate::chunked::ChunkIngest;
+use crate::clock::Stopwatch;
 use crate::ext::{BodyQuota, VerifiedBodyProgress};
 use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts};
 use crate::integrity::{Integrity, IntegrityCodes};
 use crate::render::S3Error;
-use crate::request_deadline::armed;
-use crate::wire_read::{WireFrames, WireProgress, WireReader, transport_refusal};
+use crate::request_deadline::{armed, is_incomplete_body};
+use crate::wire_read::{IdleDeadline, WireFrames, WireProgress, WireReader, transport_refusal};
 
 const DELIVERY_BYTES: usize = 64 * 1024;
 
@@ -98,8 +99,7 @@ impl StreamingRead {
     {
         let (ceilings, timeouts, body_quota) = body_plan;
         let Integrity { claims, codes } = integrity.into();
-        let (progress_tx, progress_rx) = watch::channel(0_u64);
-        let progress = WireProgress::for_body(digest, body.as_ref()).with_observer(progress_tx);
+        let progress = WireProgress::for_body(digest, body.as_ref()).with_observer();
         if let Some(cap) = ceilings.declared
             && declared_length.is_some_and(|length| length > cap)
         {
@@ -127,8 +127,7 @@ impl StreamingRead {
                 stream: ByteStream::from_bytes(Bytes::new()),
                 terminal: BodyMonitor {
                     terminal: terminal_rx,
-                    progress: progress_rx,
-                    wire_progress: progress,
+                    progress,
                     timeouts,
                 },
             });
@@ -160,8 +159,7 @@ impl StreamingRead {
             stream,
             terminal: BodyMonitor {
                 terminal: terminal_rx,
-                progress: progress_rx,
-                wire_progress: progress,
+                progress,
                 timeouts,
             },
         })
@@ -175,8 +173,9 @@ impl StreamingRead {
 /// The exact terminal body verdict retained outside the protocol-neutral stream.
 pub struct BodyMonitor {
     terminal: oneshot::Receiver<BodyTerminal>,
-    pub(crate) progress: watch::Receiver<u64>,
-    wire_progress: WireProgress,
+    // A single permit is enough for any burst of completed frames. Each
+    // wake observes a cumulative count, even when it precedes the wait.
+    progress: WireProgress,
     pub(crate) timeouts: BodyTimeouts,
 }
 
@@ -202,84 +201,150 @@ pub(crate) enum BodyTerminal {
 }
 
 impl BodyMonitor {
-    pub(crate) async fn next_event(&mut self) -> BodyEvent {
+    /// A handler reply can arrive first, but cannot be returned until the body is accounted for.
+    pub(crate) async fn watch_handler<F: Future>(
+        &mut self,
+        mut handler: Pin<&mut F>,
+        output: &mut Option<F::Output>,
+    ) -> BodyEvent {
         enum Wake {
-            Terminal(Result<BodyTerminal, oneshot::error::RecvError>),
-            Progress(Result<(), watch::error::RecvError>),
+            Terminal(Option<BodyTerminal>),
+            Progress,
             Idle,
             Throughput,
         }
 
-        let mut body_started = *self.progress.borrow() != 0;
-        // A lifted deadline arms nothing, so its slot stays `None` and never wakes (ADR-0034).
-        let mut idle_deadline = armed(self.timeouts.waiting_for(body_started));
+        let mut body_started = self.progress.signal().delivered() != 0;
+        // Charge the first poll, but only register a timer if we have to wait.
+        let interval = self.timeouts.waiting_for(body_started);
+        let mut first_wait = (!body_started && !interval.is_zero() && interval != crate::NO_DEADLINE).then(Stopwatch::start);
+        let mut idle_deadline = if first_wait.is_none() {
+            IdleDeadline::new(interval)
+        } else {
+            None
+        };
         let mut throughput_deadline = if body_started {
             armed(self.timeouts.throughput_window())
         } else {
             None
         };
+        let mut handler_was_pending = false;
         let mut window_start_bytes = 0_u64;
+        let mut try_inline = first_wait.is_some() && output.is_none();
         loop {
             let wake = {
-                let mut changed = Box::pin(self.progress.changed());
+                let mut changed = pin!(self.progress.signal().changed.notified());
                 poll_fn(|context| {
-                    if let Poll::Ready(verdict) = Pin::new(&mut self.terminal).poll(context) {
-                        return Poll::Ready(Wake::Terminal(verdict));
+                    // The first poll often produces both progress and a terminal
+                    // verdict. Check for an earlier verdict before starting work,
+                    // then register for both channels before returning Pending.
+                    let polled_inline = core::mem::take(&mut try_inline);
+                    if polled_inline {
+                        match self.terminal.try_recv() {
+                            Ok(verdict) => return Poll::Ready(Wake::Terminal(Some(verdict))),
+                            Err(oneshot::error::TryRecvError::Closed) => return Poll::Ready(Wake::Terminal(None)),
+                            Err(oneshot::error::TryRecvError::Empty) => {}
+                        }
+                        match handler.as_mut().poll(context) {
+                            Poll::Ready(value) => *output = Some(value),
+                            Poll::Pending => handler_was_pending = true,
+                        }
                     }
-                    if let Poll::Ready(progress) = changed.as_mut().poll(context) {
-                        return Poll::Ready(Wake::Progress(progress));
+                    let mut first_idle_expired = false;
+                    loop {
+                        // A terminal verdict wins a shared wake, including a verdict
+                        // the handler just produced while draining the whole body.
+                        if let Poll::Ready(verdict) = Pin::new(&mut self.terminal).poll(context) {
+                            // A pending handler may have finished a retryable refusal on this
+                            // same wake. Never start or wait for one after a short body.
+                            if handler_was_pending
+                                && output.is_none()
+                                && let Ok(BodyTerminal::Complete(Err(error))) = &verdict
+                                && is_incomplete_body(error)
+                                && let Poll::Ready(value) = handler.as_mut().poll(context)
+                            {
+                                *output = Some(value);
+                            }
+                            return Poll::Ready(Wake::Terminal(verdict.ok()));
+                        }
+                        if changed.as_mut().poll(context).is_ready() {
+                            return Poll::Ready(Wake::Progress);
+                        }
+                        if throughput_deadline
+                            .as_mut()
+                            .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
+                        {
+                            return Poll::Ready(Wake::Throughput);
+                        }
+                        if first_idle_expired || idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
+                            return Poll::Ready(Wake::Idle);
+                        }
+                        if !polled_inline && output.is_none() {
+                            if let Poll::Ready(value) = handler.as_mut().poll(context) {
+                                *output = Some(value);
+                                continue;
+                            }
+                            handler_was_pending = true;
+                        }
+                        if let Some(started) = first_wait.take() {
+                            // A handler can drain the body and then yield. The
+                            // terminal poll above registered our waker already.
+                            if !self.terminal.is_empty() {
+                                return Poll::Pending;
+                            }
+                            let remaining = interval.saturating_sub(started.elapsed());
+                            idle_deadline = IdleDeadline::new(remaining);
+                            if remaining.is_zero() || idle_deadline.as_mut().is_some_and(|timer| timer.expired(context)) {
+                                first_idle_expired = true;
+                                continue;
+                            }
+                        }
+                        return Poll::Pending;
                     }
-                    if throughput_deadline
-                        .as_mut()
-                        .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
-                    {
-                        return Poll::Ready(Wake::Throughput);
-                    }
-                    if idle_deadline
-                        .as_mut()
-                        .is_some_and(|deadline| Pin::new(deadline).poll(context).is_ready())
-                    {
-                        return Poll::Ready(Wake::Idle);
-                    }
-                    Poll::Pending
                 })
                 .await
             };
             match wake {
-                Wake::Terminal(Ok(BodyTerminal::Complete(verdict))) => return BodyEvent::Complete(verdict),
-                Wake::Terminal(Ok(BodyTerminal::Dropped { partially_read })) => {
+                Wake::Terminal(Some(BodyTerminal::Complete(verdict))) => return BodyEvent::Complete(verdict),
+                Wake::Terminal(Some(BodyTerminal::Dropped { partially_read })) => {
                     return BodyEvent::Dropped {
-                        progress: self.wire_progress.clone(),
+                        progress: self.progress.clone(),
                         partially_read,
                     };
                 }
-                Wake::Terminal(Ok(BodyTerminal::Quota)) => return BodyEvent::Quota(self.wire_progress.clone()),
-                Wake::Terminal(Err(_)) | Wake::Progress(Err(_)) => {
+                Wake::Terminal(Some(BodyTerminal::Quota)) => return BodyEvent::Quota(self.progress.clone()),
+                Wake::Terminal(None) => {
                     return BodyEvent::Complete(Err(crate::gate::incomplete()));
                 }
-                Wake::Progress(Ok(())) => {
-                    let delivered = *self.progress.borrow();
+                Wake::Progress => {
+                    let delivered = self.progress.signal().delivered();
                     if delivered != 0 {
+                        first_wait = None;
                         if !body_started {
                             body_started = true;
                             throughput_deadline = armed(self.timeouts.throughput_window());
                         }
-                        idle_deadline = armed(self.timeouts.waiting_for(true));
+                        IdleDeadline::restart(&mut idle_deadline, self.timeouts.waiting_for(true));
                     }
                 }
                 Wake::Idle => {
-                    return BodyEvent::Idle(self.wire_progress.clone());
+                    return BodyEvent::Idle(self.progress.clone());
                 }
                 Wake::Throughput => {
-                    let delivered = *self.progress.borrow();
+                    let delivered = self.progress.signal().delivered();
                     if delivered.saturating_sub(window_start_bytes) < self.timeouts.minimum_throughput_bytes() {
-                        return BodyEvent::Throughput(self.wire_progress.clone());
+                        return BodyEvent::Throughput(self.progress.clone());
                     }
                     window_start_bytes = delivered;
                     throughput_deadline = armed(self.timeouts.throughput_window());
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn next_event(&mut self) -> BodyEvent {
+        self.watch_handler(pin!(core::future::pending::<()>()), &mut None).await
     }
 
     #[cfg(test)]
@@ -294,7 +359,7 @@ impl BodyMonitor {
     }
 
     #[cfg(test)]
-    pub(crate) fn pending_for_test(timeouts: BodyTimeouts) -> (Self, oneshot::Sender<BodyTerminal>, watch::Sender<u64>) {
+    pub(crate) fn pending_for_test(timeouts: BodyTimeouts) -> (Self, oneshot::Sender<BodyTerminal>, WireProgress) {
         struct PendingBody;
 
         impl http_body::Body for PendingBody {
@@ -318,18 +383,17 @@ impl BodyMonitor {
     pub(crate) fn pending_with_wire_progress_for_test(
         timeouts: BodyTimeouts,
         wire_progress: WireProgress,
-    ) -> (Self, oneshot::Sender<BodyTerminal>, watch::Sender<u64>) {
+    ) -> (Self, oneshot::Sender<BodyTerminal>, WireProgress) {
         let (terminal_tx, terminal) = oneshot::channel();
-        let (progress_tx, progress) = watch::channel(0);
+        let wire_progress = wire_progress.with_observer();
         (
             Self {
                 terminal,
-                progress,
-                wire_progress,
+                progress: wire_progress.clone(),
                 timeouts,
             },
             terminal_tx,
-            progress_tx,
+            wire_progress,
         )
     }
 }

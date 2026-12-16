@@ -37,7 +37,7 @@
 //! spoken for, so an unhandled encryption read is refused with
 //! `crate::dispatch::NOT_REGISTERED_MESSAGE` rather than answered by its neighbour.
 //!
-//! A bucket that never had an encryption document is a **404
+//! A bucket that never had an encryption document is a **400
 //! `ServerSideEncryptionConfigurationNotFoundError`** — the longest code in the error table, and
 //! the operation-specific one: not a generic not-found, and not a `200` with an empty document.
 //! That is what [`OperationSpec::not_configured_error`] carries for this operation and what

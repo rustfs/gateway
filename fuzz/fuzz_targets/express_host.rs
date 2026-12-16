@@ -18,11 +18,11 @@
 //! NOT responsible for: the property itself, or the fixed-seed replay that runs it on stable.
 //! Upstream: libFuzzer bytes; seed from `fuzz/seeds/express_host/`.
 //! Downstream: `VirtualHostStyle`, `LegacyRustfsVirtualHosts`, `RouteTable`, and naming validators
-//! through `fuzz/support/express_host.rs`.
+//! through `crates/gateway/tests/s3_express_runtime/properties/express_host.rs`.
 
 #![no_main]
 
-#[path = "../support/express_host.rs"]
+#[path = "../../crates/gateway/tests/s3_express_runtime/properties/express_host.rs"]
 mod express_host;
 
 use libfuzzer_sys::fuzz_target;

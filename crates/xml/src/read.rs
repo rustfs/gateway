@@ -210,6 +210,16 @@ pub struct XmlNode {
 }
 
 impl XmlNode {
+    fn push_child(&mut self, child: Self, remaining: &[u8]) {
+        // Compact lists often have one child per entry. A following end tag is
+        // only a capacity hint. The reader still consumes and checks every tag.
+        if self.children.is_empty() && remaining.starts_with(b"</") {
+            self.children = vec![child];
+        } else {
+            self.children.push(child);
+        }
+    }
+
     /// The value of the unprefixed attribute with this name.
     ///
     /// Deliberately does not match a prefixed attribute of the same local name: an unprefixed
@@ -408,7 +418,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                     ..XmlNode::default()
                 };
                 match stack.last_mut() {
-                    Some(parent) => parent.children.push(node),
+                    Some(parent) => parent.push_child(node, reader.get_ref()),
                     None => {
                         if root.is_some() {
                             return Err(XmlError::Malformed);
@@ -423,7 +433,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                     return Err(XmlError::Malformed);
                 };
                 match stack.last_mut() {
-                    Some(parent) => parent.children.push(node),
+                    Some(parent) => parent.push_child(node, reader.get_ref()),
                     None => {
                         if root.is_some() {
                             return Err(XmlError::Malformed);
@@ -633,11 +643,26 @@ fn predefined_entity(name: &str) -> Option<char> {
     }
 }
 
+// The unprefixed ASCII subset of XML Name is already representable.
+// Leave colons and non-ASCII characters to the full qualified name check.
+fn simple_element_name(raw: &str) -> bool {
+    let Some((&first, rest)) = raw.as_bytes().split_first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && rest
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
 /// The local part of an element name, with any namespace prefix dropped.
 ///
 /// S3 clients send both the prefixed and the unprefixed spelling of the same body, and a decoder
 /// that matched on the full name would accept one and refuse the other.
 fn local_name(raw: &str) -> Result<String, XmlError> {
+    if simple_element_name(raw) {
+        return Ok(raw.to_owned());
+    }
     let name = qualified_name(raw)?;
     Ok(name.rsplit(':').next().unwrap_or(name).to_owned())
 }
@@ -664,5 +689,59 @@ fn representable(text: &str) -> Result<&str, XmlError> {
         Ok(text)
     } else {
         Err(XmlError::ForbiddenCharacter)
+    }
+}
+
+#[test]
+fn simple_element_names_match_unprefixed_ascii_xml_names() {
+    for tag in [
+        "Object",
+        "Key",
+        "VersionId",
+        "ETag",
+        "PartNumber",
+        "K",
+        "_a-b.2",
+        "ChecksumCRC32C",
+    ] {
+        assert!(simple_element_name(tag), "{tag}");
+        assert_eq!(local_name(tag).as_deref(), Ok(tag));
+    }
+    for first in 0u8..=127 {
+        for second in 0u8..=127 {
+            let first = char::from(first);
+            let second = char::from(second);
+            for raw in [
+                format!("{first}{second}"),
+                format!("K{first}{second}ey"),
+                format!("Key{first}{second}"),
+            ] {
+                assert_eq!(simple_element_name(&raw), !raw.contains(':') && is_xml_name(&raw), "{raw:?}");
+                let expected = qualified_name(&raw).map(|name| name.rsplit(':').next().unwrap_or(name));
+                assert_eq!(local_name(&raw).as_deref(), expected.as_ref().copied(), "{raw:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn n_simple_element_names_leave_empty_prefixes_and_invalid_parts_to_the_reader() {
+    for name in [
+        "", ":", ":Key", "Key:", "s::Key", "s:2", "a:b:-c", "Key?", "0Key", ".Key", "-Key",
+    ] {
+        assert!(!simple_element_name(name));
+        assert_eq!(local_name(name), Err(XmlError::InvalidName), "{name:?}");
+    }
+}
+
+#[test]
+fn n_simple_element_names_keep_unicode_errors_and_prefixed_local_parts() {
+    for name in ["Key\u{1}", "s:\u{ffff}", "\u{fffe}Key"] {
+        assert!(!simple_element_name(name));
+        assert_eq!(local_name(name), Err(XmlError::ForbiddenCharacter));
+    }
+    for (name, local) in [("s:Key", "Key"), ("s:a:\u{952e}", "\u{952e}"), ("\u{540d}", "\u{540d}")] {
+        assert!(!simple_element_name(name));
+        assert_eq!(local_name(name).as_deref(), Ok(local));
     }
 }

@@ -64,15 +64,18 @@ const BODY: &[u8] = b"a small object body, sixty-four bytes long, for both direc
 /// names, cached `Date` stamping, stack `OnceLock<PolicySnapshot>`, and inline SigV4
 /// metadata/canonicalization remove 60 blocks from GET and 58 from PUT (`e55096c8`: 99/104 →
 /// 39/46) while reclaiming five blocks of ceiling headroom.
+/// Sharing the response IDs and consuming the header map save four more blocks on both paths.
+/// Pinning the upload progress wait in place saves a further block on the warm PUT.
+/// Storing the path and host together saves one block on each origin-form request.
 /// The plan's 3 / 4 figures are no longer a binding acceptance criterion (decided on #1012): this
 /// ceiling is a ratchet that only moves down, and every further reduction carries its own issue.
 #[cfg(target_os = "linux")]
-const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((39, 46));
+const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((34, 40));
 /// macOS's standard library and runtime allocate a few more blocks per request, and not the same
-/// number every window. The combined repairs retain the previous block of room for runtime
-/// drift, so they refuse two new allocations per request but not reliably one; Linux is exact.
+/// number every window. Borrowing the CORS slot saves one mutex allocation per request.
+/// Keep one block for runtime drift. Two extra allocations reliably trip the macOS ceiling.
 #[cfg(target_os = "macos")]
-const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((51, 69));
+const BLOCKS_PER_REQUEST: Option<(u64, u64)> = Some((36, 53));
 /// No platform other than the two above has been measured, so there is no ceiling to hold it to.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const BLOCKS_PER_REQUEST: Option<(u64, u64)> = None;
@@ -229,4 +232,43 @@ fn a_warm_request_allocates_at_most_its_committed_budget() {
             blocks as f64 / MEASURED as f64
         );
     }
+}
+
+/// Count stamping and collection separately so a cheaper collector cannot mask a
+/// regression on the live response path. Allocate the map and dynamic values first.
+#[test]
+fn response_ids_and_collection_each_need_one_block() {
+    const ENV: &str = "RUSTFS_GATEWAY_RESPONSE_ALLOCATION_PROBE";
+    const TEST: &str = "steady_state_allocations::response_ids_and_collection_each_need_one_block";
+    if support::allocations::requested_sizes(ENV).is_some() {
+        let trace = rustfs_gateway::RequestTrace::from_bits(1, 2);
+        let mut response = http::Response::new(rustfs_gateway::Body::empty());
+        response.headers_mut().reserve(8);
+        // A dynamic *name* needs its own shared storage on the first repeat.
+        // Use a static name to isolate the cost of moving owned values.
+        for value in [b"one", b"two"] {
+            response.headers_mut().append(
+                http::HeaderName::from_static("x-extra"),
+                http::HeaderValue::from_bytes(value).expect("valid field"),
+            );
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        rt.block_on(async {
+            let profiler = dhat::Profiler::builder().testing().build();
+            trace.apply(response.headers_mut());
+            let stamped = dhat::HeapStats::get();
+            let collected = rustfs_gateway::collect(response).await.expect("empty body");
+            let total = dhat::HeapStats::get().total_blocks;
+            drop(profiler);
+            std::hint::black_box(collected);
+            support::allocations::report(
+                PROBE_SENTINEL,
+                &[stamped.total_blocks, total - stamped.total_blocks, stamped.total_bytes],
+            );
+        });
+        return;
+    }
+    let rows = support::allocations::measure(TEST, ENV, PROBE_SENTINEL, &[0], 3);
+    assert_eq!(rows[0][..2], [1, 1], "one ID buffer and one ordered header vector");
+    assert!(rows[0][2] <= 64, "short IDs reserved {} bytes", rows[0][2]);
 }

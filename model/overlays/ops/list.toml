@@ -82,7 +82,7 @@ quirks = ["q-max-keys-0073"]
 side = "input"
 name = "FetchOwner"
 default_bool = false
-quirks = ["q-owner-0017"]
+quirks = ["q-owner-0017", "q-fetch-owner-0160"]
 
 [[op.ListObjectsV2.field]]
 side = "input"

@@ -241,13 +241,17 @@ fi
     --require-hashes --no-deps -r "$LOCK" ||
     sut_die "cannot install the hash-locked suite dependencies from ${LOCK}"
 SUITE_PYTHON="${VENV}/bin/python"
+# The pinned fixture otherwise reuses one namespace after a failed cleanup. The plugin gives
+# each case a fresh prefix from the same {random} template; setup/teardown still run and fail.
+export PYTHONPATH="${ROOT_DIR}/ci/s3tests${PYTHONPATH:+:${PYTHONPATH}}"
+PYTEST=("$SUITE_PYTHON" -m pytest -p case_namespace)
 
 # Collection is reported separately so the summary can state how many cases the filter
 # actually selected. A filter that silently selects nothing is the failure mode that makes
 # an all-green report meaningless.
 (
     cd "$SUITE_DIR"
-    S3TEST_CONF="$CONF" S3_USE_SIGV4=1 "$SUITE_PYTHON" -m pytest --collect-only -q -m "$FILTER"
+    S3TEST_CONF="$CONF" S3_USE_SIGV4=1 "${PYTEST[@]}" --collect-only -q -m "$FILTER"
 ) >"$COLLECT_LOG" 2>&1 || true
 # Two independent readings of the same number: pytest's own trailing "N tests collected"
 # line, and a count of the collected node ids. If the first is absent the format changed,
@@ -275,7 +279,7 @@ fi
 set +e
 (
     cd "$SUITE_DIR"
-    S3TEST_CONF="$CONF" S3_USE_SIGV4=1 "$SUITE_PYTHON" -m pytest -m "$FILTER" --junitxml="$JUNIT"
+    S3TEST_CONF="$CONF" S3_USE_SIGV4=1 "${PYTEST[@]}" -m "$FILTER" --junitxml="$JUNIT"
 )
 SUITE_STATUS="$?"
 set -e

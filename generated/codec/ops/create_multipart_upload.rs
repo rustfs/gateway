@@ -209,7 +209,8 @@ impl OperationCodec for dto::CreateMultipartUpload {
         response.status = status_code(status)?;
         // AbortDate — header `x-amz-abort-date`.
         if let Some(v) = output.abort_date.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("x-amz-abort-date", rendered);
         }
         // AbortRuleId — header `x-amz-abort-rule-id`.

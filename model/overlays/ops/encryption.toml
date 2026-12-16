@@ -61,7 +61,7 @@ auth_action = "s3:GetEncryptionConfiguration"
 # the CORS family already uses, so the same ceiling bounds it, and the write below.
 response_max_bytes = 65536
 # The unconfigured read is the family's defining error: a bucket that never had an encryption
-# document answers the operation-specific 404 with the longest code in the error table, not a
+# document answers the operation-specific 400 with the longest code in the error table, not a
 # generic not-found and not an empty 200.
 not_configured = "ServerSideEncryptionConfigurationNotFoundError"
 error_codes = ["NoSuchBucket", "AccessDenied", "ServerSideEncryptionConfigurationNotFoundError"]

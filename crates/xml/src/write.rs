@@ -44,6 +44,7 @@
 //! both quotes escaped, as legacy RustFS escapes them.
 
 use core::fmt::Write as _;
+use core::ops::Range;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -67,11 +68,23 @@ pub const S3_XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 #[derive(Debug, Default)]
 pub struct XmlWriter {
     out: String,
-    open: Vec<String>,
+    // The opening name precedes its children, so reordering those children cannot
+    // invalidate its byte range. Ancestors are reordered only after it closes.
+    open: Vec<Range<usize>>,
     /// Whether this document is written in legacy RustFS's layout ([`XmlWriter::legacy_layout`]).
     legacy: bool,
+    // Only a legacy document that requests child ordering needs scratch space.
+    ordering: Option<Box<ChildOrdering>>,
+}
+
+#[derive(Debug, Default)]
+struct ChildOrdering {
     /// The open elements whose children are written in a declared order, innermost last.
     orders: Vec<ChildOrder>,
+    // Each open order owns a suffix while it is innermost. Closing it releases
+    // that suffix and keeps both buffers for the next sibling.
+    children: Vec<(usize, Range<usize>)>,
+    arranged: String,
 }
 
 /// One open element whose children are rearranged into a declared order when it closes.
@@ -81,8 +94,8 @@ struct ChildOrder {
     depth: usize,
     /// The child element names, in the order they are written.
     names: &'static [&'static str],
-    /// Where each child written so far starts, and its rank in `names`.
-    children: Vec<(usize, usize)>,
+    /// First entry in the writer's child buffer belonging to this order.
+    first_child: usize,
 }
 
 impl XmlWriter {
@@ -122,22 +135,31 @@ impl XmlWriter {
         if !self.legacy || self.open.is_empty() {
             return;
         }
+        let ordering = self.ordering.get_or_insert_default();
         let depth = self.open.len();
-        if self.orders.last().is_some_and(|order| order.depth == depth) {
-            self.orders.pop();
+        if let Some(order) = ordering.orders.last_mut()
+            && order.depth == depth
+        {
+            ordering.children.truncate(order.first_child);
+            order.names = names;
+            return;
         }
-        self.orders.push(ChildOrder {
+        ordering.orders.push(ChildOrder {
             depth,
             names,
-            children: Vec::new(),
+            first_child: ordering.children.len(),
         });
     }
 
     /// Records that a child named `name` starts here, when the element open now orders its children.
+    #[inline]
     fn child_starts(&mut self, name: &str) {
         let depth = self.open.len();
+        let Some(ordering) = self.ordering.as_mut() else {
+            return;
+        };
         let start = self.out.len();
-        if let Some(order) = self.orders.last_mut()
+        if let Some(order) = ordering.orders.last()
             && order.depth == depth
         {
             let rank = order
@@ -145,39 +167,68 @@ impl XmlWriter {
                 .iter()
                 .position(|listed| *listed == name)
                 .unwrap_or(order.names.len());
-            order.children.push((start, rank));
+            // Adjacent children of equal rank move together, including unranked
+            // siblings. Never fold the first child into its parent's last run.
+            if ordering.children.len() > order.first_child && ordering.children.last().is_some_and(|(last, _)| *last == rank) {
+                return;
+            }
+            ordering.children.push((rank, start..start));
         }
     }
 
     /// Rearranges the children of the element about to close, when it orders them.
     fn arrange_children(&mut self) {
         let depth = self.open.len();
-        if !self.orders.last().is_some_and(|order| order.depth == depth) {
-            return;
-        }
-        let Some(order) = self.orders.pop() else {
+        let Some(ordering) = self.ordering.as_mut() else {
             return;
         };
-        let Some(&(first, _)) = order.children.first() else {
+        let Some(order) = ordering.orders.pop_if(|order| order.depth == depth) else {
             return;
         };
-        let end = self.out.len();
-        let mut segments: Vec<(usize, usize, usize)> = order
-            .children
-            .iter()
-            .enumerate()
-            .map(|(index, &(start, rank))| {
-                let stop = order.children.get(index + 1).map_or(end, |&(next, _)| next);
-                (rank, start, stop)
-            })
-            .collect();
-        segments.sort_by_key(|&(rank, _, _)| rank);
-        let mut arranged = String::with_capacity(end - first);
-        for (_, start, stop) in segments {
-            arranged.push_str(self.out.get(start..stop).unwrap_or_default());
+        let children = &mut ordering.children[order.first_child..];
+        if !children.is_sorted_by_key(|(rank, _)| *rank) {
+            // Every start was recorded at the end of the UTF-8 output. Nested
+            // reordering preserves the length, so these are still byte boundaries.
+            let mut first = self.out.len();
+            for (_, range) in children.iter_mut().rev() {
+                range.end = first;
+                first = range.start;
+            }
+            // The original offset breaks ties so repeated children stay in wire order.
+            children.sort_unstable_by_key(|(rank, range)| (*rank, range.start));
+            let scratch = &mut ordering.arranged;
+            scratch.clear();
+            let len = self.out.len() - first;
+            // Keep small rows on the reusable scratch path. Otherwise a long
+            // key can trigger a separate search and shift for every row.
+            // For a large page, move the dominant run of rows just once by
+            // replacing its prefix instead of buffering the entire page.
+            if len > 4096
+                && len > scratch.capacity()
+                && let Some((_, rows)) = children.iter().find(|(_, range)| range.len() > len / 2)
+            {
+                scratch.reserve(len - rows.len());
+                let mut split = 0;
+                for (_, range) in children.iter() {
+                    if range == rows {
+                        split = scratch.len();
+                    } else {
+                        scratch.push_str(&self.out[range.clone()]);
+                    }
+                }
+                self.out.truncate(rows.end);
+                self.out.replace_range(first..rows.start, &scratch[..split]);
+                self.out.push_str(&scratch[split..]);
+            } else {
+                scratch.reserve(len);
+                for (_, range) in children {
+                    scratch.push_str(&self.out[range.clone()]);
+                }
+                self.out.truncate(first);
+                self.out.push_str(scratch);
+            }
         }
-        self.out.truncate(first);
-        self.out.push_str(&arranged);
+        ordering.children.truncate(order.first_child);
     }
 
     /// Whether this document is written in legacy RustFS's layout ([`Self::legacy_layout`]): an
@@ -193,20 +244,11 @@ impl XmlWriter {
     /// as element text; otherwise it is [`Self::element`], quotes escaped as in every other text
     /// node.
     pub fn entity_tag_element(&mut self, name: &str, text: &str) {
-        if !self.legacy {
-            self.element(name, text);
-            return;
-        }
         self.child_starts(name);
         self.out.push('<');
         self.out.push_str(name);
         self.out.push('>');
-        for (index, part) in text.split('"').enumerate() {
-            if index > 0 {
-                self.out.push('"');
-            }
-            escape_text(part, &mut self.out);
-        }
+        escape_entity_tag(text, self.legacy, &mut self.out);
         self.out.push_str("</");
         self.out.push_str(name);
         self.out.push('>');
@@ -227,23 +269,18 @@ impl XmlWriter {
 
     /// Opens an element, optionally carrying the S3 namespace.
     pub fn open(&mut self, name: &str, xmlns: Option<&str>) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         if let Some(namespace) = xmlns {
             self.out.push_str(" xmlns=\"");
             escape_attribute(namespace, &mut self.out);
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
     }
 
     /// Opens an element with attributes.
     pub fn open_with(&mut self, name: &str, attributes: &[(&str, &str)]) {
-        self.child_starts(name);
-        self.out.push('<');
-        self.out.push_str(name);
+        self.start_element(name);
         for (attribute, value) in attributes {
             self.out.push(' ');
             self.out.push_str(attribute);
@@ -252,7 +289,14 @@ impl XmlWriter {
             self.out.push('"');
         }
         self.out.push('>');
-        self.open.push(name.to_owned());
+    }
+
+    fn start_element(&mut self, name: &str) {
+        self.child_starts(name);
+        self.out.push('<');
+        let start = self.out.len();
+        self.out.push_str(name);
+        self.open.push(start..self.out.len());
     }
 
     /// Closes the most recently opened element. A close with nothing open writes nothing.
@@ -262,17 +306,21 @@ impl XmlWriter {
             return;
         };
         self.out.push_str("</");
-        self.out.push_str(&name);
+        self.out.extend_from_within(name);
         self.out.push('>');
     }
 
     /// Writes a complete element with text content, escaped.
     pub fn element(&mut self, name: &str, text: &str) {
+        self.write_element(name, |out| escape_text(text, out));
+    }
+
+    fn write_element(&mut self, name: &str, content: impl FnOnce(&mut String)) {
         self.child_starts(name);
         self.out.push('<');
         self.out.push_str(name);
         self.out.push('>');
-        escape_text(text, &mut self.out);
+        content(&mut self.out);
         self.out.push_str("</");
         self.out.push_str(name);
         self.out.push('>');
@@ -319,9 +367,9 @@ impl XmlWriter {
 
     /// Writes an element holding a decimal integer.
     pub fn element_i64(&mut self, name: &str, value: i64) {
-        let mut buffer = String::new();
-        let _ = write!(buffer, "{value}");
-        self.element(name, &buffer);
+        self.write_element(name, |out| {
+            let _ = write!(out, "{value}");
+        });
     }
 
     /// Writes an element holding `true` or `false`.
@@ -426,6 +474,126 @@ pub fn strip_compact_declaration(document: &[u8]) -> &[u8] {
 /// would not survive a round trip — and object keys and user metadata do contain them. Both quotes
 /// are escaped because S3 escapes them in every text node; see the module documentation.
 pub fn escape_text(text: &str, out: &mut String) {
+    let run = plain_text_run(text);
+    if run == text.len() {
+        out.push_str(text);
+    } else {
+        escape_text_runs(text, run, out);
+    }
+}
+
+fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
+    loop {
+        let (plain, rest) = text.split_at(run);
+        out.push_str(plain);
+        if rest.len() <= 8 {
+            escape_text_chars(rest, out);
+            return;
+        }
+        let Some(ch) = rest.chars().next() else {
+            return;
+        };
+        let (edit, tail) = rest.split_at(ch.len_utf8());
+        escape_text_chars(edit, out);
+        text = tail;
+        run = plain_text_run(text);
+        if run == text.len() {
+            out.push_str(text);
+            return;
+        }
+        // Closely spaced escapes cost less in one character pass.
+        if run < 8 {
+            escape_text_chars(text, out);
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+fn can_copy_text(text: &str) -> bool {
+    plain_text_run(text) == text.len()
+}
+
+fn plain_text_run(text: &str) -> usize {
+    // A Rust string cannot contain surrogates. Of the scalars starting with
+    // 0xEF only U+FFFE and U+FFFF need replacing. Keep fullwidth punctuation
+    // on the bulk copy path without searching ordinary keys for either one.
+    const EDIT: u8 = 1;
+    const CHECK_NONCHARACTERS: u8 = 2;
+    const FLAGS: [u8; 256] = {
+        let mut table = [0; 256];
+        let mut b = 0;
+        while b <= b'>' {
+            if b < b' ' || matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'') {
+                table[b as usize] = EDIT;
+            }
+            b += 1;
+        }
+        table[0xef] = CHECK_NONCHARACTERS;
+        table
+    };
+    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+    let mut flags = 0;
+    let mut start = 0;
+    for chunk in chunks {
+        flags |= chunk.iter().fold(0, |mask, &b| mask | FLAGS[usize::from(b)]);
+        if flags & EDIT != 0 {
+            break;
+        }
+        start += chunk.len();
+    }
+    if flags & EDIT == 0 {
+        for &b in tail {
+            flags |= FLAGS[usize::from(b)];
+        }
+    }
+    // EDIT only marks ASCII bytes, so the first one always starts a character.
+    if flags == 0 {
+        return text.len();
+    }
+    let end = if flags & EDIT == 0 {
+        text.len()
+    } else {
+        start
+            + text.as_bytes()[start..]
+                .iter()
+                .take_while(|&&b| FLAGS[usize::from(b)] & EDIT == 0)
+                .count()
+    };
+    if flags & CHECK_NONCHARACTERS != 0 && (text[..end].contains('\u{fffe}') || text[..end].contains('\u{ffff}')) {
+        return 0;
+    }
+    end
+}
+
+fn plain_quoted_tag(text: &str) -> bool {
+    text.strip_prefix('"')
+        .and_then(|tag| tag.strip_suffix('"'))
+        .is_some_and(|tag| plain_text_run(tag) == tag.len())
+}
+
+// A quoted digest starts with a character that forces the generic text writer
+// onto its slow path. Escape the quotes separately so the digest stays a slice.
+fn escape_entity_tag(text: &str, legacy: bool, out: &mut String) {
+    if legacy && plain_quoted_tag(text) {
+        out.push_str(text);
+    } else if legacy {
+        for (index, part) in text.split('"').enumerate() {
+            if index > 0 {
+                out.push('"');
+            }
+            escape_text(part, out);
+        }
+    } else if let Some(tag) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        out.push_str("&quot;");
+        escape_text(tag, out);
+        out.push_str("&quot;");
+    } else {
+        escape_text(text, out);
+    }
+}
+
+fn escape_text_chars(text: &str, out: &mut String) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),
@@ -472,4 +640,157 @@ pub fn escape_attribute(value: &str, out: &mut String) {
 /// percent-encoded before it is escaped (`ObjectKey::needs_url_encoding`, `c-list-0035`).
 fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
+}
+
+#[test]
+fn a_late_edit_keeps_the_plain_prefix_in_one_run() {
+    for padding in 0..16 {
+        let prefix = format!("photos/\u{ff0c}/\u{1f980}/{}", "a".repeat(padding));
+        for edit in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}'] {
+            for tail in ["", "more-text-and-another&edit"] {
+                let text = format!("{prefix}{edit}{tail}");
+                assert_eq!(plain_text_run(&text), prefix.len(), "{text:?}");
+                let mut expected = String::from("<Key>");
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::from("<Key>");
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected, "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn runs_never_copy_a_noncharacter_before_or_after_an_edit() {
+    for ch in ['\u{fffe}', '\u{ffff}'] {
+        for text in [
+            format!("photos/long/{ch}name&tail"),
+            format!("photos/long/&another/long/{ch}name"),
+        ] {
+            let mut expected = String::new();
+            escape_text_chars(&text, &mut expected);
+            let mut actual = String::new();
+            escape_text(&text, &mut actual);
+            assert_eq!(actual, expected, "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn plain_multilingual_keys_can_be_copied_without_skipping_xml_edits() {
+    for key in ["\u{e9}/2026", "\u{56fe}\u{7247}/2026", "archive/\u{1f980}.xml"] {
+        assert!(can_copy_text(key), "plain key should stay a slice: {key:?}");
+    }
+    for ch in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+        let key = format!("\u{56fe}\u{7247}/{ch}archive");
+        assert!(!can_copy_text(&key), "must escape or replace {ch:?}");
+    }
+}
+
+#[test]
+fn fullwidth_keys_do_not_need_a_character_at_a_time() {
+    for ch in (0xf000..=0xffff).filter_map(char::from_u32) {
+        let key = format!("archive/{ch}/photo");
+        assert_eq!(can_copy_text(&key), is_xml_char(ch), "character {ch:?}");
+    }
+}
+
+#[test]
+fn fullwidth_punctuation_cannot_hide_an_edit_in_another_chunk_or_the_tail() {
+    for offset in 0..16 {
+        let prefix = "a".repeat(offset);
+        for edit in ['&', '"', '\r', '\0', '\u{fffe}', '\u{ffff}'] {
+            for text in [format!("{prefix}\u{ff0c}{edit}"), format!("{edit}{prefix}\u{ff0c}")] {
+                assert!(!can_copy_text(&text), "must edit {text:?}");
+                let mut expected = String::new();
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::new();
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn plain_text_fast_path_never_skips_an_escape_or_replacement() {
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
+        let text = format!("photos/2026/{ch}.jpg");
+        let mut actual = String::from("<Key>");
+        escape_text(&text, &mut actual);
+        let mut expected = String::from("<Key>");
+        escape_text_chars(&text, &mut expected);
+        assert_eq!(actual, expected, "character {ch:?}");
+    }
+}
+
+#[test]
+fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
+    let check = |tag: &str| {
+        let mut escaped = String::new();
+        escape_text_chars(tag, &mut escaped);
+        let mut actual = String::new();
+        escape_entity_tag(tag, false, &mut actual);
+        assert_eq!(actual, escaped, "default tag {tag:?}");
+        actual.clear();
+        escape_entity_tag(tag, true, &mut actual);
+        assert_eq!(actual, escaped.replace("&quot;", "\""), "legacy tag {tag:?}");
+    };
+    for tag in ["", "bare", "\"", "\"\"", "\"left", "right\"", "W/\"weak\""] {
+        check(tag);
+    }
+    for ch in (0..=127)
+        .map(char::from)
+        .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+    {
+        check(&format!("\"a{ch}b\""));
+    }
+}
+
+#[test]
+fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
+    for position in 0..24 {
+        let prefix = "x".repeat(position);
+        for ch in (0..=127)
+            .map(char::from)
+            .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
+        {
+            // Check both a trailing byte and the same byte inside a full chunk.
+            for suffix in ["", "abcdefgh"] {
+                let text = format!("{prefix}{ch}{suffix}");
+                let mut expected = String::from("<Key>");
+                escape_text_chars(&text, &mut expected);
+                let mut actual = String::from("<Key>");
+                escape_text(&text, &mut actual);
+                assert_eq!(actual, expected, "character {ch:?} at {position}");
+            }
+        }
+    }
+}
+
+mod object_rows;
+
+#[cfg(test)]
+mod order_tests;
+
+#[test]
+fn only_plain_quoted_entity_tags_can_be_copied_whole() {
+    for tag in [r#""""#, r#""0123456789abcdef0123456789abcdef-2""#, "\"\u{5546}\u{54c1}\""] {
+        assert!(plain_quoted_tag(tag), "{tag:?}");
+    }
+    for tag in [
+        "",
+        "bare",
+        "\"",
+        "W/\"tag\"",
+        "\"a&b\"",
+        "\"a\rb\"",
+        "\"a\u{ffff}b\"",
+        "\"a\"b\"",
+    ] {
+        assert!(!plain_quoted_tag(tag), "{tag:?}");
+    }
 }

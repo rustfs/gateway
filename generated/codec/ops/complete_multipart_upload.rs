@@ -190,7 +190,7 @@ impl OperationCodec for dto::CompleteMultipartUpload {
             writer.element("Key", v.as_str());
         }
         if let Some(v) = output.e_tag.as_ref() {
-            writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+            writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
         }
         if let Some(v) = output.checksum_crc32.as_ref() {
             writer.element("ChecksumCRC32", v.as_str());
@@ -264,6 +264,8 @@ fn read_completed_multipart_upload(
     reading: crate::codec::DocumentReading,
 ) -> Result<dto::CompletedMultipartUpload, CodecError> {
     let mut shape = dto::CompletedMultipartUpload { ..Default::default() };
+    let entry_capacity = crate::codec::document::entry_capacity(&node.children, "Part");
+    shape.parts.reserve_exact(entry_capacity);
     for item in node.children_named("Part") {
         shape.parts.push(read_completed_part(item, reading)?);
     }

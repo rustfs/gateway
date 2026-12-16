@@ -185,7 +185,8 @@ impl OperationCodec for dto::HeadObject {
         }
         // LastModified — header `last-modified`.
         if let Some(v) = output.last_modified.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("last-modified", rendered);
         }
         // ContentLength — header `content-length`.
@@ -250,7 +251,8 @@ impl OperationCodec for dto::HeadObject {
         }
         // ETag — header `etag`.
         if let Some(v) = output.e_tag.as_ref() {
-            let rendered = &value::render_etag(v, EtagRender::HeaderQuoted);
+            let mut tag = [0; 64];
+            let rendered = &v.render_into(EtagRender::HeaderQuoted, &mut tag);
             response.set_header("etag", rendered);
         }
         // MissingMeta — header `x-amz-missing-meta`.

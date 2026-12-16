@@ -135,7 +135,7 @@ pub(crate) struct GatewaySeam {
 }
 
 impl GatewaySeam {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new(builder: ServiceBuilder) -> Result<Self, String> {
         let credentials =
             Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).map_err(|error| format!("credential: {error:?}"))?;
         let regions = RegionSet::new([REGION]).map_err(|error| format!("regions: {error:?}"))?;
@@ -160,7 +160,7 @@ impl GatewaySeam {
             answer: Arc::clone(&answer),
         });
         let unbounded = Rate::new(u32::MAX, u32::MAX);
-        let builder = ServiceBuilder::new()
+        let builder = builder
             .framework_governor_rates(GovernorRates {
                 aggregate: unbounded,
                 per_ip: unbounded,
@@ -187,7 +187,6 @@ impl GatewaySeam {
             // answers this diff replaces by design; `tests/seam.rs` holds this chain to the preset
             // (rustfs/backlog#2751).
             .accept_all_checksum_omissions()
-            .accept_minio_body_literals()
             .refuse_unsigned_amz_headers_before_routing()
             .leave_anonymous_streaming_payloads_undecoded()
             .sign_presigned_payloads_as_unsigned()
@@ -224,7 +223,7 @@ impl GatewaySeam {
             .url_encode_listings_like_rustfs()
             .legacy_rustfs_post_forms()
             .enforce_unsigned_post_policies_as_legacy_rustfs()
-            .answer_heads_as_legacy_rustfs()
+            .answer_heads_as_rustfs()
             .read_empty_headers_as_absent()
             .authorize_versions_as_legacy_rustfs()
             .authorize_header_permissions_as_legacy_rustfs()
@@ -239,8 +238,8 @@ impl GatewaySeam {
             ))
             .refuse_plaintext_customer_keys_before_routing()
             .answer_customer_key_refusals_as_legacy_rustfs()
-            .read_request_documents_as_rustfs()
-            .write_responses_as_rustfs()
+            .read_rustfs_profile_documents()
+            .write_rustfs_profile_responses()
             .host_resolver(Resolver::new(false))
             .observer(RouteObserver {
                 routed: Arc::clone(&routed),

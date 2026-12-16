@@ -81,7 +81,8 @@ impl Handler<DeleteObjects> for FsBackend {
             .ok_or_else(|| HandlerError::internal_error("the delete authorization proof did not match"))?
             .cloned()
             .collect::<Vec<_>>();
-        super::object_lock::reject_batch_governance_bypass(request.input().bypass_governance_retention, request.context())?;
+        let bypass =
+            super::object_lock::authorized_governance_bypass(request.input().bypass_governance_retention, request.context());
         let input = request.into_input();
         let bucket = input.bucket.as_str();
         // A missing bucket fails the whole request rather than every entry: there is no key in it
@@ -111,7 +112,7 @@ impl Handler<DeleteObjects> for FsBackend {
             };
             let tag = entry.e_tag.as_ref().and_then(|condition| condition.etag());
             match self
-                .delete_batch_entry(bucket, key.as_str(), version_id.as_deref(), tag)
+                .delete_batch_entry(bucket, key.as_str(), version_id.as_deref(), tag, bypass)
                 .await
             {
                 // Quiet mode reports only the keys that failed; a success is the absence of an

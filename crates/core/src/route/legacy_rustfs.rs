@@ -265,6 +265,8 @@ const GET_OBJECT: Partition = Partition {
         when("GetObjectRetention", &[Key("retention")]),
         when("GetObjectTagging", &[Key("tagging")]),
         when("GetObjectTorrent", &[Key("torrent")]),
+        // Opt-in (OPT_IN): legacy RustFS predates GetPart (rustfs/gateway#1716) and lists the parts.
+        when("GetPart", &[Key("part"), Key("partNumber"), Key("uploadId")]),
         when("ListObjectAnnotations", &[Key("annotation"), NoKey("annotationName")]),
         when("ListParts", &[Key("uploadId")]),
     ],
@@ -464,6 +466,10 @@ fn is_versioned_plain_put(parts: &RouteRequestParts<'_>) -> bool {
         && !has_header(parts, COPY_SOURCE)
 }
 
+/// Operations legacy RustFS lacks: a candidate only once the backend registers a handler for it,
+/// so a router without one keeps legacy RustFS's own answer (rustfs/gateway#1729).
+const OPT_IN: &[&str] = &["GetPart"];
+
 fn select_operation(op: &'static str, parts: &RouteRequestParts<'_>) -> LegacySelection {
     if op == "PutObject" && is_versioned_plain_put(parts) {
         LegacySelection::Table
@@ -476,6 +482,14 @@ fn select_operation(op: &'static str, parts: &RouteRequestParts<'_>) -> LegacySe
 /// answers instead: see the module documentation for the rules and where they were measured.
 #[must_use]
 pub fn legacy_rustfs_selection(parts: &RouteRequestParts<'_>) -> LegacySelection {
+    legacy_rustfs_selection_with(parts, |_| false)
+}
+
+/// [`legacy_rustfs_selection`], also offering each operation legacy RustFS lacks that `handles`
+/// says the backend registered.
+#[must_use]
+pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl Fn(&str) -> bool) -> LegacySelection {
+    let offered = |op: &&'static str| !OPT_IN.contains(op) || handles(op);
     if let Some(extension) = EXTENSIONS.iter().find(|extension| {
         *parts.method == extension.method
             && parts.target == extension.target
@@ -501,6 +515,7 @@ pub fn legacy_rustfs_selection(parts: &RouteRequestParts<'_>) -> LegacySelection
                     .candidates
                     .iter()
                     .map(|candidate| candidate.op)
+                    .filter(offered)
                     .chain(partition.otherwise)
                     .find(|op| *op == name)
                     .map_or(LegacySelection::Undeclared, |op| select_operation(op, parts)),
@@ -515,6 +530,7 @@ pub fn legacy_rustfs_selection(parts: &RouteRequestParts<'_>) -> LegacySelection
     partition
         .candidates
         .iter()
+        .filter(|candidate| offered(&candidate.op))
         .find(|candidate| candidate.when.iter().all(|cond| holds(*cond, parts)))
         .map(|candidate| candidate.op)
         .or(partition.otherwise)

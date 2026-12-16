@@ -1595,7 +1595,7 @@ fn guard_read(
 
 /// The unconfigured answer for a bucket subresource read, taken from the operation's declaration.
 ///
-/// `model/overlays/ops/**` is the one authority for which `404` an unconfigured subresource owes;
+/// `model/overlays/ops/**` is the one authority for which error an unconfigured subresource owes;
 /// `OperationSpec::not_configured_error` is that value lowered into Rust through
 /// `generated/routes.rs`. A backend that writes the code out again here is a second copy that can
 /// disagree with the overlay without anything noticing, which is what gateway#242 recorded: before
@@ -3556,7 +3556,7 @@ impl Stub {
         Ok(Resp::new(dto::DeleteBucketLifecycleOutput::default()))
     }
 
-    /// The stored default-encryption document, or the family's defining 404.
+    /// The stored default-encryption document, or the family's defining 400.
     ///
     /// The bucket is resolved first, so a missing bucket is `NoSuchBucket` and only a bucket
     /// that exists without a document is `ServerSideEncryptionConfigurationNotFoundError` — two
@@ -3981,16 +3981,8 @@ impl Stub {
         }))
     }
 
-    /// The whole lock document, replaced — and, per AWS, how object lock is switched on.
-    ///
-    /// The rules are `rustfs_gateway::validate_lock_configuration`'s, not this file's. What is
-    /// stored is exactly what was sent: the read-back is a byte-level golden, leniencies
-    /// included — an unknown element was already skipped by the decoder, and a configuration
-    /// with no rule is a legal document meaning "locked, no default retention".
-    ///
-    /// Nothing here enforces anything. Enabling object lock on this fixture changes what a
-    /// versioned delete answers (`has_object_lock`, which `DeleteObjects` already consults) and
-    /// nothing else; a default retention is stored and never applied to a write.
+    /// A first lock configuration requires active versioning. The fixture stores the default
+    /// retention for read-back but does not apply it to object writes.
     fn put_object_lock_configuration(
         &self,
         input: &dto::PutObjectLockConfigurationInput,
@@ -4000,7 +3992,15 @@ impl Stub {
         let configuration = &input.object_lock_configuration;
         validate_lock_configuration(configuration)
             .map_err(|rejection| HandlerError::new(rejection.code(), rejection.reason()))?;
-        fixture.set_lock_configuration(input.bucket.as_str(), configuration.clone());
+        let bucket = input.bucket.as_str();
+        let versioned = fixture.versioning(bucket).map_or_else(
+            || fixture.is_versioned(bucket),
+            |state| state.status.as_ref() == Some(&dto::Status::ENABLED),
+        );
+        if !fixture.has_object_lock(bucket) && !versioned {
+            return Err(HandlerError::new(ErrorCode::INVALID_BUCKET_STATE, "Object Lock requires versioning"));
+        }
+        fixture.set_lock_configuration(bucket, configuration.clone());
         Ok(Resp::new(dto::PutObjectLockConfigurationOutput::default()))
     }
 
@@ -4462,7 +4462,8 @@ impl Stub {
             }
         }
 
-        let max_uploads = input.max_uploads.unwrap_or(1000);
+        // Live S3 accepts zero and clamps a larger request to 1000, echoing the clamped value.
+        let max_uploads = input.max_uploads.unwrap_or(1000).min(1000);
         let truncated = truncate_to(&mut entries, max_uploads);
         let (mut next_key, mut next_upload) = (None, None);
         if truncated {

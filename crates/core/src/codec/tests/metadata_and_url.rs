@@ -19,6 +19,7 @@
 //! Upstream: the parent codec test helpers. Downstream: nothing; this is a leaf test module.
 
 use super::*;
+use crate::codec::value::{UrlEncoding, url_encoded, url_encoded_key};
 
 #[test]
 fn n_encodes_a_key_xml_cannot_carry_even_though_nothing_asked() {
@@ -34,9 +35,45 @@ fn n_encodes_a_key_xml_cannot_carry_even_though_nothing_asked() {
     let body = body_text(&response.body);
     assert!(!body.contains('\u{1}'), "{body}");
     assert!(body.contains("<Key>ctrl%01key.txt</Key>"), "{body}");
-    assert!(body.contains("<Key>with%20space.txt</Key>"), "{body}");
+    assert!(body.contains("<Key>with+space.txt</Key>"), "{body}");
     assert!(body.contains("<EncodingType>url</EncodingType>"), "{body}");
     assert!(body.contains("<Name>conf-list</Name>"), "unrelated members must remain present: {body}");
+}
+
+#[test]
+fn n_form_encoding_spells_a_space_as_plus_only_when_the_request_asked() {
+    assert_eq!(url_encoded("a b+c", UrlEncoding::Requested).as_ref(), "a+b%2Bc");
+    assert_eq!(
+        url_encoded("a b\u{1}", UrlEncoding::Absent).as_ref(),
+        "a%20b%01",
+        "the forced fallback is not the requested encoding"
+    );
+}
+
+#[test]
+fn n_requested_listing_encoding_does_not_copy_unreserved_members() {
+    use std::borrow::Cow;
+
+    let text = "Photos-09_01.jpg~";
+    let key = ObjectKey::new(text).expect("a key");
+    assert!(matches!(url_encoded(text, UrlEncoding::Requested), Cow::Borrowed(v) if v == text));
+    assert!(matches!(url_encoded_key(&key, UrlEncoding::Requested), Cow::Borrowed(v) if v == text));
+}
+
+#[test]
+fn n_requested_listing_encoding_never_confuses_spaces_with_literal_escapes() {
+    for (text, expected) in [(" a  b ", "+a++b+"), ("a +%20//\u{6d4b}", "a+%2B%2520%2F%2F%E6%B5%8B")] {
+        let key = ObjectKey::new(text).expect("a key");
+        assert_eq!(url_encoded(text, UrlEncoding::Requested), expected);
+        assert_eq!(url_encoded_key(&key, UrlEncoding::Requested), expected);
+    }
+}
+
+#[test]
+fn requested_listing_encoding_matches_the_reference_for_every_ascii_byte() {
+    let text: String = (0..=127).map(char::from).collect();
+    let expected = rustfs_gateway_sig::percent_encode(text.as_bytes()).replace("%20", "+");
+    assert_eq!(url_encoded(&text, UrlEncoding::Requested), expected);
 }
 
 #[test]

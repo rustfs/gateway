@@ -25,9 +25,9 @@
 
 use std::collections::BTreeSet;
 
-use rustfs_gateway_core::DocumentReading;
-
+use super::super::rustfs_profile::ResponseLayout;
 use super::ViewPolicy;
+use super::documents::RequestDocuments;
 use super::header_signatures::HeaderRefusals;
 use super::presigned_urls::PresignedRefusals;
 use crate::builder::bodyless_bodies::BodylessBodies;
@@ -49,7 +49,7 @@ use crate::trace::Identification;
 impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
-        let readings: [(bool, &'static str); 44] = [
+        let readings: [(bool, &'static str); 48] = [
             (self.checksum_waiver.waives_every_operation(), "accept_all_checksum_omissions"),
             (
                 self.chunk_reading.empty_line_before_trailers,
@@ -83,6 +83,7 @@ impl ViewPolicy {
                 "answer_header_signatures_as_legacy_rustfs",
             ),
             (self.answer_heads == AnswerHeads::LegacyRustfs, "answer_heads_as_legacy_rustfs"),
+            (self.answer_heads == AnswerHeads::RustFsProfile, "answer_heads_as_rustfs"),
             (
                 self.not_modified_headers == NotModifiedHeaders::LegacyRustfs,
                 "answer_not_modified_with_legacy_rustfs_headers",
@@ -111,6 +112,7 @@ impl ViewPolicy {
                 self.post_forms.enforces_unsigned_policies(),
                 "enforce_unsigned_post_policies_as_legacy_rustfs",
             ),
+            (self.identification == Identification::Rustfs, "identify_s3_requests_as_rustfs"),
             (self.identification == Identification::LegacyRustfs, "identify_requests_as_legacy_rustfs"),
             (self.sse_refusals.deferred_to_handlers(), "defer_encryption_header_refusals_to_handlers"),
             (self.unknown_checksum_algorithms_ignored, "ignore_unknown_checksum_algorithms"),
@@ -123,7 +125,8 @@ impl ViewPolicy {
             (self.legacy_checksum_declarations, "read_checksum_declarations_as_legacy_rustfs"),
             (self.legacy_checksums, "read_checksums_as_legacy_rustfs"),
             (self.empty_headers_absent, "read_empty_headers_as_absent"),
-            (self.document_reading == DocumentReading::RustFs, "read_request_documents_as_rustfs"),
+            (self.document_reading == RequestDocuments::RustFsProfile, "read_rustfs_profile_documents"),
+            (self.document_reading == RequestDocuments::Legacy, "read_request_documents_as_rustfs"),
             (
                 self.plaintext_customer_keys == PlaintextCustomerKeys::BeforeRouting,
                 "refuse_plaintext_customer_keys_before_routing",
@@ -141,7 +144,8 @@ impl ViewPolicy {
             (self.base64_digests_as_hex, "sign_base64_payload_digests_as_hex"),
             (self.presigned_payload_unsigned, "sign_presigned_payloads_as_unsigned"),
             (self.rustfs_listings, "url_encode_listings_like_rustfs"),
-            (self.rustfs_response_layout, "write_responses_as_rustfs"),
+            (self.response_layout == ResponseLayout::Legacy, "write_responses_as_rustfs"),
+            (self.response_layout == ResponseLayout::RustFs, "write_rustfs_profile_responses"),
         ];
         into.extend(readings.into_iter().filter_map(|(on, name)| on.then_some(name)));
     }

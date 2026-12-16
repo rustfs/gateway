@@ -42,9 +42,17 @@ fn n_default_storage_write_is_not_bucket_creation() {
     refused("PUT /bucket?default-storage-class");
 }
 
+/// A part read is GetPart's own row now (rustfs/gateway#1716): never an object read or a part
+/// listing, and still refused while no backend registers GetPart.
 #[test]
 fn n_part_read_is_not_an_object_read() {
-    refused("GET /bucket/key?part&partNumber=1&uploadId=example");
+    let router = RouterBuilder::new().build().expect("standard router");
+    let request = Req::new("GET /bucket/key?part&partNumber=1&uploadId=example");
+    let parts = request.parts();
+    assert_eq!(router.resolve(&parts).map(|entry| entry.op_name), Some("GetPart"));
+    assert_eq!(router.resolve_readable(&parts).map(|entry| entry.op_name), Some("GetPart"));
+    let error = router.dispatch(&parts).expect_err("an unregistered GetPart must be refused");
+    assert_eq!(error.code().as_str(), "NotImplemented");
 }
 
 #[test]

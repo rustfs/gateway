@@ -16,7 +16,7 @@
 //!
 //! Responsible for: `ServiceBuilder::accept_minio_body_literals` handing PutBucketVersioning and
 //! PutObjectLockConfiguration handlers the `Enabled` document for a body that is the bare word,
-//! while the default assembly answers it `400 MalformedXML` before any handler, and the switch
+//! while the default and RustFS assemblies answer it `400 MalformedXML` before any handler, and the switch
 //! reaches no other operation and no other spelling.
 //! NOT responsible for: the expansion itself (`rustfs-gateway-core`'s codec tests), the stored
 //! configuration (`compat-sut` and the seam diff), or the digest rules (checked over the bytes that
@@ -76,13 +76,9 @@ impl Handler<dto::PutBucketAccelerateConfiguration> for Backend {
     }
 }
 
-fn service(accept_literals: bool) -> (S3Service, Arc<Recorded>) {
+fn service(builder: ServiceBuilder) -> (S3Service, Arc<Recorded>) {
     let recorded = Arc::new(Recorded::default());
     let backend = Arc::new(Backend(Arc::clone(&recorded)));
-    let mut builder: ServiceBuilder = support::wired_at_signed_time();
-    if accept_literals {
-        builder = builder.accept_minio_body_literals();
-    }
     let service = builder
         .register::<dto::PutBucketVersioning, _>(Arc::clone(&backend))
         .register::<dto::PutObjectLockConfiguration, _>(Arc::clone(&backend))
@@ -119,7 +115,7 @@ fn the_switch_covers_exactly_the_two_literal_operations() {
 /// padded with ASCII whitespace or not.
 #[tokio::test]
 async fn under_the_switch_the_literal_reaches_both_handlers_as_enabled() {
-    let (service, recorded) = service(true);
+    let (service, recorded) = service(support::wired_at_signed_time().accept_minio_body_literals());
     for body in [b"Enabled".as_slice(), b" Enabled\r\n"] {
         for target in ["/bucket?versioning", "/bucket?object-lock"] {
             let (status, answer) = put(&service, target, body).await;
@@ -138,10 +134,26 @@ async fn under_the_switch_the_literal_reaches_both_handlers_as_enabled() {
     );
 }
 
+/// The preset rejects the bare word before dispatch, including the padded legacy spelling.
+#[tokio::test]
+async fn the_rustfs_profile_requires_configuration_documents() {
+    let (service, recorded) = service(support::wired_at_signed_time().rustfs_profile());
+    for target in ["/bucket?versioning", "/bucket?object-lock"] {
+        for body in [b"Enabled".as_slice(), b" Enabled\r\n", b"\tEnabled "] {
+            let (status, answer) = put(&service, target, body).await;
+            assert_eq!(
+                (status, support::element_text(&answer, "Code"), handed(&recorded)),
+                (http::StatusCode::BAD_REQUEST, Some("MalformedXML"), Vec::new()),
+                "{target} {body:?}: {answer}"
+            );
+        }
+    }
+}
+
 /// Negative — the default assembly answers the literal `400 MalformedXML` before any handler.
 #[tokio::test]
 async fn n_by_default_the_literal_is_malformed_and_reaches_no_handler() {
-    let (service, recorded) = service(false);
+    let (service, recorded) = service(support::wired_at_signed_time());
     for target in ["/bucket?versioning", "/bucket?object-lock"] {
         let (status, answer) = put(&service, target, b"Enabled").await;
         assert_eq!(status, http::StatusCode::BAD_REQUEST, "{target}: {answer}");
@@ -154,7 +166,7 @@ async fn n_by_default_the_literal_is_malformed_and_reaches_no_handler() {
 /// operation whose document has no literal.
 #[tokio::test]
 async fn n_under_the_switch_no_other_spelling_or_operation_is_read_as_the_literal() {
-    let (service, recorded) = service(true);
+    let (service, recorded) = service(support::wired_at_signed_time().accept_minio_body_literals());
     for body in [b"enabled".as_slice(), b"Suspended", b"EnabledX", b"Enabled\0"] {
         for target in ["/bucket?versioning", "/bucket?object-lock"] {
             let (status, answer) = put(&service, target, body).await;

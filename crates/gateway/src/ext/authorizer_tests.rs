@@ -376,3 +376,18 @@ async fn the_dangerous_authorizer_requires_acknowledgement_and_allows_both_stage
     assert_eq!(decisions.stage(), Decision::Allow);
     assert!(decisions.as_slice().is_empty());
 }
+
+/// Taking the answer must not copy, reorder or drop denials.
+#[test]
+fn taking_input_decisions_preserves_the_existing_rows_and_denials() {
+    let rows = vec![Decision::Deny, Decision::Allow, Decision::Deny];
+    let address = rows.as_ptr();
+    let answer = InputDecisions {
+        stage: Decision::Deny,
+        decisions: rows,
+        visibility: Some(Decision::Deny),
+    };
+    let taken = answer.into_decisions();
+    assert_eq!(taken.as_ptr(), address);
+    assert_eq!(taken, [Decision::Deny, Decision::Allow, Decision::Deny]);
+}

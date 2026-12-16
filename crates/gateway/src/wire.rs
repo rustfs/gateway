@@ -123,18 +123,27 @@ pub async fn collect(response: Response<Body>) -> Result<WireResponse, StreamErr
     let (bytes, trailers) = drain(body).await?;
     Ok(WireResponse {
         status: parts.status,
-        headers: ordered(&parts.headers),
+        headers: ordered(parts.headers),
         body: bytes,
-        trailers: ordered(trailers.as_header_map()),
+        trailers: ordered(trailers.into_header_map()),
     })
 }
 
 /// A `HeaderMap` flattened into pairs.
 ///
-/// `HeaderMap::iter` visits a repeated name once per value, which is what makes this a faithful
-/// rendering of the wire rather than a rendering of the map's key set.
-fn ordered(map: &HeaderMap) -> OrderedHeaders {
-    map.iter().map(|(name, value)| (name.clone(), value.clone())).collect()
+/// The consuming iterator moves each value out and omits the name for repeats.
+/// Only a repeated name needs a clone, even for dynamically allocated values.
+fn ordered(map: HeaderMap) -> OrderedHeaders {
+    let mut pairs = OrderedHeaders::with_capacity(map.len());
+    for (name, value) in map {
+        let name = match (name, pairs.last()) {
+            (Some(name), _) => name,
+            (None, Some((previous, _))) => previous.clone(),
+            (None, None) => unreachable!("HeaderMap always yields the first name"),
+        };
+        pairs.push((name, value));
+    }
+    pairs
 }
 
 /// Reads a body to its end, in whichever shape it arrived.
@@ -197,6 +206,20 @@ mod tests {
         let collected = collect(response(Body::empty())).await.expect("an in-memory body");
         let names: Vec<&str> = collected.headers().iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["x-amz-request-id", "content-type"]);
+    }
+
+    #[tokio::test]
+    async fn repeated_fields_keep_their_names_order_and_opaque_values() {
+        let mut reply = response(Body::empty());
+        for (name, value) in [("x-first", "a"), ("x-next", "b"), ("x-first", "c"), ("x-next", "d")] {
+            reply.headers_mut().append(name, HeaderValue::from_static(value));
+        }
+        reply
+            .headers_mut()
+            .append("x-next", HeaderValue::from_bytes(&[0xff]).expect("opaque value"));
+        let expected: OrderedHeaders = reply.headers().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let collected = collect(reply).await.expect("empty body");
+        assert_eq!(collected.headers(), expected);
     }
 
     /// Negative — a header that is absent is `None`, and a lookup does not fall back to a

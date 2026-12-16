@@ -360,7 +360,7 @@ fn a_complete_stream_reads_back_frame_by_frame() {
     assert!(frames[1].payload.is_empty(), "a keep-alive carries nothing");
     assert_eq!(
         String::from_utf8_lossy(&frames[2].payload),
-        "<Stats><Details><BytesScanned>8</BytesScanned><BytesProcessed>8</BytesProcessed><BytesReturned>8</BytesReturned></Details></Stats>"
+        r#"<?xml version="1.0" encoding="UTF-8"?><Stats><BytesProcessed>8</BytesProcessed><BytesReturned>8</BytesReturned><BytesScanned>8</BytesScanned></Stats>"#
     );
     assert!(frames[3].payload.is_empty(), "the terminator carries nothing");
 }

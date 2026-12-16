@@ -18,11 +18,11 @@
 //! NOT responsible for: the property itself, or the fixed-seed replay that runs it on stable.
 //! Upstream: libFuzzer bytes; seed from `fuzz/seeds/express_auth/`.
 //! Downstream: `SecurityFloor`, `OperationFloor`, `CredentialLookupContext`, and
-//! `SigV4Authenticator` through `fuzz/support/express_auth.rs`.
+//! `SigV4Authenticator` through `crates/gateway/tests/s3_express_runtime/properties/express_auth.rs`.
 
 #![no_main]
 
-#[path = "../support/express_auth.rs"]
+#[path = "../../crates/gateway/tests/s3_express_runtime/properties/express_auth.rs"]
 mod express_auth;
 
 use libfuzzer_sys::fuzz_target;

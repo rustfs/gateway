@@ -265,13 +265,35 @@ impl FormReader {
         let mut offset = 0usize;
         loop {
             match self.state {
-                State::FileReached => return Ok(FormStep::FileReached { consumed: offset }),
+                State::FileReached => {
+                    // When the caller already has a file slice to forward, extend it to
+                    // include this frame's lookahead. FileReader charges those bytes on
+                    // push. Keep the carry if the entire frame fit in the header buffer.
+                    if offset < input.len() {
+                        let tail = self.buffer.len().min(offset);
+                        self.buffer.truncate(self.buffer.len().saturating_sub(tail));
+                        self.bytes_seen = self.bytes_seen.saturating_sub(tail as u64);
+                        offset = offset.saturating_sub(tail);
+                    }
+                    return Ok(FormStep::FileReached { consumed: offset });
+                }
                 State::Ended => return Err(FormReject::MissingFile),
                 _ => {}
             }
 
             let room = self.state_budget().saturating_sub(self.buffer.len());
-            let take = room.min(input.len().saturating_sub(offset));
+            let remaining = input.len().saturating_sub(offset);
+            // Try a small window before filling a part's entire budget with file
+            // bytes. Keep the original read size for frames crossing the stream
+            // ceiling so a smaller window cannot change which refusal wins.
+            let take = if room < remaining
+                && self.buffer.len() < PREAMBLE_WINDOW
+                && self.bytes_seen.saturating_add(remaining as u64) <= self.limits.max_whole_stream_bytes()
+            {
+                room.min(PREAMBLE_WINDOW.saturating_sub(self.buffer.len()))
+            } else {
+                room.min(remaining)
+            };
             if take > 0 {
                 let Some(slice) = input.get(offset..offset.saturating_add(take)) else {
                     return Err(FormReject::MalformedPart);
@@ -335,7 +357,7 @@ impl FormReader {
         Ok(FileReader::new(
             ceiling.min(self.limits.max_file_bytes()),
             self.limits.max_whole_stream_bytes(),
-            &self.delimiter,
+            &self.terminator,
             self.buffer,
             self.bytes_seen,
             self.grammar,
@@ -639,4 +661,22 @@ impl FormReader {
             _ => FormReject::FieldTooLarge,
         }
     }
+}
+
+#[test]
+fn large_frames_keep_a_small_header_window_and_leave_the_rest_in_the_frame() -> Result<(), FormReject> {
+    let front = concat!(
+        "--browser\r\nContent-Disposition: form-data; name=\"key\"\r\n\r\nphoto.jpg\r\n",
+        "--browser\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n\r\n",
+    );
+    let body = format!("{front}{}\r\n--browser--\r\n", "x".repeat(64 * 1024));
+    for grammar in [FormGrammar::Gateway, FormGrammar::LegacyRustfs { declared_length: true }] {
+        let mut reader = FormReader::with_grammar("multipart/form-data; boundary=browser", FormLimits::default(), grammar)?;
+        assert_eq!(reader.push(body.as_bytes()), Ok(FormStep::FileReached { consumed: front.len() }));
+        assert!(
+            reader.buffer.capacity() <= PREAMBLE_WINDOW,
+            "a short prelude should not fill the part header budget"
+        );
+    }
+    Ok(())
 }

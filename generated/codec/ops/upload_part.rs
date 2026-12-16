@@ -117,7 +117,8 @@ impl OperationCodec for dto::UploadPart {
         // ETag — header `etag`.
         {
             let v = &output.e_tag;
-            let rendered = &value::render_etag(v, EtagRender::HeaderQuoted);
+            let mut tag = [0; 64];
+            let rendered = &v.render_into(EtagRender::HeaderQuoted, &mut tag);
             response.set_header("etag", rendered);
         }
         // ChecksumSpec — the algorithm decides the header name.

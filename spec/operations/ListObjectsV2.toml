@@ -127,7 +127,7 @@ type = "Boolean"
 required = false
 hot = false
 default = false
-quirks = ["q-owner-0017"]
+quirks = ["q-owner-0017", "q-fetch-owner-0160"]
 
 [[input]]
 name = "StartAfter"

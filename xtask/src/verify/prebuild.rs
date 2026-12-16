@@ -63,7 +63,13 @@ pub(super) fn prebuild_commands(step_batches: &[Vec<Vec<String>>], conformance_c
         let selection = step.iter().skip(1).take_while(|argument| *argument != "--").cloned();
         let command: Vec<String> = match step.first().map(String::as_str) {
             Some("test") => std::iter::once("test".to_owned())
-                .chain(selection.filter(|argument| argument != "--no-run"))
+                // Cargo rejects --doc with --no-run. Share the companion test build
+                // and leave the actual rustdoc invocation inside the timed batch.
+                .chain(
+                    selection
+                        .filter(|argument| argument != "--no-run")
+                        .map(|argument| if argument == "--doc" { "--tests".to_owned() } else { argument }),
+                )
                 .chain(std::iter::once("--no-run".to_owned()))
                 .collect(),
             Some("clippy") => step.clone(),
@@ -129,6 +135,34 @@ mod tests {
     use super::*;
     fn owned(arguments: &[&str]) -> Vec<String> {
         arguments.iter().map(|argument| (*argument).to_owned()).collect()
+    }
+
+    #[test]
+    fn goldens_runs_tests_docs_and_clippy_in_one_batch() {
+        let package = "rustfs-gateway-goldens";
+        let batches = crate_step_batches(package);
+        let lint = owned(&["clippy", "-p", package, "--all-targets", "--", "-D", "warnings"]);
+        assert_eq!(
+            batches,
+            vec![vec![
+                owned(&["test", "-p", package, "--tests"]),
+                lint.clone(),
+                owned(&["test", "-p", package, "--doc"]),
+            ]]
+        );
+        assert_eq!(
+            prebuild_commands(&batches, None),
+            vec![owned(&["test", "-p", package, "--tests", "--no-run"]), lint]
+        );
+    }
+
+    #[test]
+    fn n_doc_tests_are_never_prebuilt_with_cargos_incompatible_no_run_flag() {
+        let steps = vec![vec![owned(&["test", "-p", "rustfs-gateway-goldens", "--doc"])]];
+        assert_eq!(
+            prebuild_commands(&steps, None),
+            vec![owned(&["test", "-p", "rustfs-gateway-goldens", "--tests", "--no-run"])]
+        );
     }
 
     #[test]

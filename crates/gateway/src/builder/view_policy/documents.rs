@@ -1,0 +1,174 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Selects the XML request reader for a routed operation.
+//!
+//! Responsible for: the RustFS preset and explicit legacy replay.
+//! NOT responsible for: rule validation or persistence, which belong to the handler.
+//! Upstream: ServiceBuilder. Downstream: ViewPolicy and the core document decoder.
+
+use rustfs_gateway_core::{DocumentReading, MetaView};
+
+use super::ServiceBuilder;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum RequestDocuments {
+    #[default]
+    Model,
+    RustFsProfile,
+    Legacy,
+}
+
+impl RequestDocuments {
+    pub(super) fn apply<'a>(self, operation: &str, meta: MetaView<'a>) -> MetaView<'a> {
+        match (self, operation) {
+            (Self::Model, _) | (Self::RustFsProfile, "PutBucketCors") => meta.with_document_reading(DocumentReading::Tree),
+            (
+                Self::RustFsProfile,
+                "PutPublicAccessBlock" | "PutObjectLockConfiguration" | "PutObjectRetention" | "PutObjectLegalHold",
+            ) => meta.with_strict_rustfs_document(),
+            (Self::RustFsProfile | Self::Legacy, _) => meta.with_document_reading(DocumentReading::RustFs),
+        }
+    }
+}
+
+impl ServiceBuilder {
+    /// Read PutBucketCors with the S3 model and other request documents with the RustFS reader.
+    ///
+    /// Public access block and all three Object Lock writes reject unknown root elements
+    /// while keeping the RustFS scalar and duplicate checks.
+    /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
+    /// before storing rules. This does not change CORS preflight handling.
+    /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
+    #[must_use]
+    pub fn read_rustfs_profile_documents(mut self) -> Self {
+        self.view_policy.document_reading = RequestDocuments::RustFsProfile;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use rustfs_gateway_core::TargetKind;
+
+    use crate::{ErrorCode, OperationCodec, RequestBody, dto};
+    use rustfs_gateway_http::{Limits, WireRequest};
+
+    use super::*;
+
+    #[test]
+    fn the_explicit_reader_replaces_the_preset_in_the_report() {
+        let switches = ServiceBuilder::new()
+            .rustfs_profile()
+            .read_request_documents_as_rustfs()
+            .legacy_switches();
+        assert!(switches.contains("read_request_documents_as_rustfs"));
+        assert!(!switches.contains("read_rustfs_profile_documents"));
+    }
+
+    #[test]
+    fn n_public_access_block_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(
+            b"<PublicAccessBlockConfiguration><FutureSetting>true</FutureSetting></PublicAccessBlockConfiguration>",
+        );
+        check_root_policy::<dto::PutPublicAccessBlock>(
+            TargetKind::Bucket,
+            "/bucket?publicAccessBlock",
+            body,
+            "c+20IcjRULEBsojgTR51FA==",
+        )
+    }
+
+    #[test]
+    fn n_object_lock_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(b"<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><FutureSetting>true</FutureSetting></ObjectLockConfiguration>");
+        check_root_policy::<dto::PutObjectLockConfiguration>(
+            TargetKind::Bucket,
+            "/bucket?object-lock",
+            body,
+            "SoKYcitkqjMHoGtMfYlatg==",
+        )
+    }
+
+    #[test]
+    fn n_retention_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(b"<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>2030-01-01T00:00:00.000Z</RetainUntilDate><FutureSetting>true</FutureSetting></Retention>");
+        check_root_policy::<dto::PutObjectRetention>(
+            TargetKind::Object,
+            "/bucket/key?retention",
+            body,
+            "8dz14NucC9LSfIl8DcYGtg==",
+        )
+    }
+
+    #[test]
+    fn n_legal_hold_keeps_its_root_policy_after_framing() -> Result<(), String> {
+        let body = Bytes::from_static(b"<LegalHold><Status>ON</Status><FutureSetting>true</FutureSetting></LegalHold>");
+        check_root_policy::<dto::PutObjectLegalHold>(
+            TargetKind::Object,
+            "/bucket/key?legal-hold",
+            body,
+            "ibFR+KexrdlGcofHgLDsyw==",
+        )
+    }
+
+    fn check_root_policy<O: OperationCodec>(kind: TargetKind, target: &str, body: Bytes, md5: &str) -> Result<(), String> {
+        let request = http::Request::put(target)
+            .header("host", "s3.example")
+            .header("content-md5", md5)
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let decode = |builder: ServiceBuilder| -> Result<_, String> {
+            let meta = MetaView::of(&wire, kind).map_err(|e| format!("{e:?}"))?;
+            let meta = builder.view_policy.apply::<Full<Bytes>>(O::NAME, meta, None);
+            let framed = meta.with_framed_content_length(body.len() as u64);
+            Ok(O::decode(&framed, RequestBody::Buffered(body.clone()))
+                .err()
+                .map(|error| error.code().clone()))
+        };
+        let preset = ServiceBuilder::new().rustfs_profile();
+        let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        assert_eq!(decode(preset)?, Some(ErrorCode::MALFORMED_XML));
+        assert_eq!(decode(replay)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn only_cors_switches_to_the_tree_reader() -> Result<(), String> {
+        let request = http::Request::put("/bucket?cors")
+            .header("host", "s3.example")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let reading = |builder: &ServiceBuilder, operation| -> Result<_, String> {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+            Ok(builder
+                .view_policy
+                .apply::<Full<Bytes>>(operation, meta, None)
+                .document_reading())
+        };
+        let preset = ServiceBuilder::new().rustfs_profile();
+        let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        assert_eq!(reading(&preset, "PutBucketCors")?, DocumentReading::Tree);
+        assert_eq!(reading(&replay, "PutBucketCors")?, DocumentReading::RustFs);
+        for operation in ["PutBucketVersioning", "PutBucketLifecycleConfiguration"] {
+            assert_eq!(reading(&preset, operation)?, DocumentReading::RustFs);
+            assert_eq!(reading(&ServiceBuilder::new(), operation)?, DocumentReading::Tree);
+        }
+        Ok(())
+    }
+}

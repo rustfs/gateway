@@ -12,12 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MinIO's bare `Enabled` versioning body as the RustFS-profile launcher serves it
-//! (rustfs/backlog#1677, ruling R6).
+//! Versioning request bodies through the RustFS preset and its legacy opt-in.
 //!
-//! Responsible for: a PutBucketVersioning body that is the bare word `Enabled`, ASCII-padded or
-//! not, turning versioning on and reading back exactly as the document form does; every other
-//! spelling answered `400 MalformedXML` with versioning left as it was.
+//! Responsible for: refusing bare words without changing versioning, and reading the exact
+//! legacy literal as the XML document only when the host explicitly enables it.
 //! NOT responsible for: PutObjectLockConfiguration, which the reference backend does not register
 //! (`crates/gateway/tests/body_literals.rs` and the seam diff cover it), or the core default
 //! (`c-bucketconfig-0060`).
@@ -54,7 +52,13 @@ async fn read_versioning(service: &S3Service, name: &str) -> String {
 #[tokio::test]
 async fn the_bare_literal_is_stored_as_its_document_is() {
     let root = TestRoot::new();
-    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    let options = two_identity_options(&root, &[]);
+    let backend = Arc::new(open_backend(&options).expect("a usable data root"));
+    let profile = rustfs_gateway::ServiceBuilder::new()
+        .rustfs_profile()
+        .accept_minio_body_literals();
+    let service = super::super::build_with_profile(&options, &backend, &Arc::new(BucketOwners::default()), profile)
+        .expect("an explicit legacy assembly");
     bucket(&service, "by-document").await;
     let written = put_versioning(&service, "by-document", DOCUMENT).await;
     assert_eq!(written.status(), 200, "{}", body_of(&written));
@@ -73,14 +77,23 @@ async fn the_bare_literal_is_stored_as_its_document_is() {
     }
 }
 
-/// Negative — every other spelling is `400 MalformedXML`, and versioning is left as it was.
+/// The preset refuses non-XML bodies without changing the stored versioning state.
 #[tokio::test]
-async fn n_no_other_spelling_is_read_as_the_literal() {
+async fn n_the_preset_refuses_bare_words_without_enabling_versioning() {
     let root = TestRoot::new();
     let (_backend, service) = assembled(&two_identity_options(&root, &[]));
     bucket(&service, "near-miss").await;
     let before = read_versioning(&service, "near-miss").await;
-    for body in [b"enabled".as_slice(), b"ENABLED", b"Suspended", b"EnabledX", b"Enabled\0"] {
+    for body in [
+        b"Enabled".as_slice(),
+        b" Enabled\r\n",
+        b"\tEnabled ",
+        b"enabled",
+        b"ENABLED",
+        b"Suspended",
+        b"EnabledX",
+        b"Enabled\0",
+    ] {
         let refused = put_versioning(&service, "near-miss", body).await;
         assert_eq!(refused.status(), 400, "{body:?}: {}", body_of(&refused));
         assert!(body_of(&refused).contains("<Code>MalformedXML</Code>"), "{body:?}: {}", body_of(&refused));

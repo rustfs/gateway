@@ -14,19 +14,19 @@ authors = ["RustFS Team"]
 [workspace.dependencies]
 # Internal crates. Path only: nothing here is published, so the version double-write
 # that crates.io would require is just another thing to keep in sync.
-rustfs-gateway = { path = "crates/gateway", version = "0.74.0", default-features = false }
-rustfs-gateway-codegen = { path = "crates/codegen", version = "0.27.0" }
+rustfs-gateway = { path = "crates/gateway", version = "0.77.0", default-features = false }
+rustfs-gateway-codegen = { path = "crates/codegen", version = "0.28.0" }
 rustfs-gateway-conformance = { path = "crates/conformance", version = "0.21.0", default-features = false }
 rustfs-gateway-corpus = { path = "crates/corpus", version = "0.3.0" }
 rustfs-gateway-corpus-recorder = { path = "crates/corpus-recorder", version = "0.2.0" }
-rustfs-gateway-core = { path = "crates/core", version = "0.72.0" }
+rustfs-gateway-core = { path = "crates/core", version = "0.75.0" }
 rustfs-gateway-http = { path = "crates/http", version = "0.2.0" }
 rustfs-gateway-macros = { path = "crates/macros", version = "0.2.0" }
 rustfs-gateway-model = { path = "crates/model", version = "0.19.0" }
 rustfs-gateway-sig = { path = "crates/sig", version = "0.19.0" }
 rustfs-gateway-server = { path = "crates/server", version = "0.4.0" }
 rustfs-gateway-stream = { path = "crates/stream", version = "0.3.0" }
-rustfs-gateway-types = { path = "crates/types", version = "0.47.0" }
+rustfs-gateway-types = { path = "crates/types", version = "0.50.0" }
 rustfs-gateway-xml = { path = "crates/xml", version = "0.5.0" }
 
 # Third-party dependencies are tested with the compiler pinned in rust-toolchain.toml.
@@ -56,7 +56,7 @@ http-body-util = "0.1"                              # `Limited` and `collect`; t
 httparse = "1.10"
 # default-features off: the facade only implements `hyper::service::Service`. It listens on
 # nothing and speaks no protocol version itself, so http1/http2/client/server belong to P7-02.
-hyper = { version = "1.12", default-features = false }
+hyper = { version = "1.13", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
 jsonschema = { version = "0.64.0", default-features = false }

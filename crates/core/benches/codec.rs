@@ -15,8 +15,9 @@
 //! Allocation ceilings and reviewable timing records for the generated wire codecs.
 //!
 //! Responsible for: rustfs/backlog#1766's `xml/serialize_list_objects_1000`,
-//! `xml/deserialize_delete_objects_1000` and `encode/get_object_response_head` rows — how many
-//! heap blocks one encode or decode costs, held to a committed ceiling, and how long it takes,
+//! `xml/serialize_legacy_list_objects_1000`, `xml/deserialize_delete_objects_1000` and
+//! `encode/get_object_response_head` rows — how many heap blocks one encode or decode costs,
+//! held to a committed ceiling, and how long it takes,
 //! printed and never asserted.
 //! NOT responsible for: codec correctness, which the roundtrip suites own, or a time threshold.
 //! Upstream: the generated codecs through `OperationCodec`. Downstream: `perf-evidence.yml`.
@@ -159,6 +160,27 @@ fn main() {
             black_box(ListObjectsV2::encode(output, &list_view, 200).expect("the listing encodes"));
         }),
     );
+    let legacy_view = MetaView::of(&list_request, TargetKind::Bucket)
+        .expect("a bucket view")
+        .with_rustfs_response_layout();
+    // The cheaper default layout would also pass this ceiling. Check that the
+    // benchmark actually orders each row with ETag first.
+    let rustfs_gateway_core::ResponseBody::Complete(xml) = ListObjectsV2::encode(listing(), &legacy_view, 200)
+        .expect("the legacy listing encodes")
+        .body
+    else {
+        panic!("expected a buffered listing");
+    };
+    let xml = std::str::from_utf8(&xml).expect("XML is UTF-8");
+    assert_eq!(xml.matches("<Contents><ETag>").count(), KEYS);
+    let output = listing();
+    gate(
+        "xml/serialize_legacy_list_objects_1000",
+        LEGACY_LIST_ENCODE_CEILING,
+        allocations(|| {
+            black_box(ListObjectsV2::encode(output, &legacy_view, 200).expect("the legacy listing encodes"));
+        }),
+    );
     let body = document.clone();
     gate(
         "xml/deserialize_delete_objects_1000",
@@ -179,6 +201,9 @@ fn main() {
     record_time("xml/serialize_list_objects_1000", 200, || {
         black_box(ListObjectsV2::encode(listing(), &list_view, 200).expect("the listing encodes"));
     });
+    record_time("xml/serialize_legacy_list_objects_1000", 200, || {
+        black_box(ListObjectsV2::encode(listing(), &legacy_view, 200).expect("the legacy listing encodes"));
+    });
     record_time("xml/deserialize_delete_objects_1000", 200, || {
         black_box(DeleteObjects::decode(&delete_view, RequestBody::Buffered(document.clone())).expect("decodes"));
     });
@@ -188,6 +213,7 @@ fn main() {
 }
 
 /// Committed ceilings, measured on this revision; they may only be lowered.
-const LIST_ENCODE_CEILING: u64 = 6_021;
+const LIST_ENCODE_CEILING: u64 = 3_020;
+const LEGACY_LIST_ENCODE_CEILING: u64 = 3_050;
 const DELETE_DECODE_CEILING: u64 = 5_045;
-const GET_HEAD_CEILING: u64 = 11;
+const GET_HEAD_CEILING: u64 = 9;

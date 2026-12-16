@@ -2345,22 +2345,22 @@ expect_fail check_xtask_codegen_surface.sh \
     'the gateway fast scope rerunning its million-key workspace stress contract' \
     mut_xtask_gateway_fast_scope_runs_rss_stress
 
-mut_xtask_gateway_fast_scope_runs_address_table_stress() {
+mut_xtask_gateway_allocation_scope_drops_address_table_probe() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path("xtask/src/verify.rs")
+path = Path("crates/gateway/tests/signature_text_allocations.rs")
 text = path.read_text()
-old = '            "--skip".to_owned(),\n            GATEWAY_ADDRESS_TABLE_TEST.to_owned(),\n'
+old = '    governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory();\n'
 new = ""
 if text.count(old) != 1:
-    raise SystemExit("governor address-table fast-scope exclusion is missing")
+    raise SystemExit("standalone governor address-table call is missing")
 path.write_text(text.replace(old, new, 1))
 PYEOF
 }
 expect_fail check_xtask_codegen_surface.sh \
-    'the gateway fast scope rerunning its million-address governor contract' \
-    mut_xtask_gateway_fast_scope_runs_address_table_stress
+    'the standalone allocation suite dropping its million-address governor call' \
+    mut_xtask_gateway_allocation_scope_drops_address_table_probe
 
 # rustfs/gateway#1496: keep the facade's worker count bounded without changing its checks.
 mut_xtask_gateway_fast_scope_loses_worker_limit() {
@@ -2502,7 +2502,7 @@ mut_xtask_governor_address_table_contract_disappears() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-path = Path("crates/gateway/src/ext/governor/allocation_tests.rs")
+path = Path("crates/gateway/tests/governor_allocations.rs")
 text = path.read_text()
 old = "fn c_gov_0013_a_million_addresses_do_not_grow_memory() {"
 new = "fn c_gov_0013_a_million_addresses_do_not_grow_memory_removed() {"
@@ -2514,6 +2514,20 @@ PYEOF
 expect_fail check_xtask_codegen_surface.sh \
     'the workspace gate dropping the governor million-address contract' \
     mut_xtask_governor_address_table_contract_disappears
+
+mut_xtask_goldens_serial_doc_selection() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("xtask/src/verify/selection.rs")
+source = path.read_text()
+start = source.index('    if package == "rustfs-gateway-goldens" {')
+end = source.index('    if package == "rustfs-gateway" {', start)
+path.write_text(source[:start] + source[end:])
+PYEOF
+}
+expect_fail check_xtask_codegen_surface.sh \
+    'the goldens loop returning to serial rustdoc selection' \
+    mut_xtask_goldens_serial_doc_selection
 
 mut_xtask_sig_fast_scope_loses_exact_matching() {
     python3 - <<'PYEOF'
@@ -6255,21 +6269,49 @@ PYEOF
 expect_fail check_checksum_case_coverage.sh \
     'the checksum timing fixture no longer being run by trybuild' mut_checksum_ledger_trybuild_unbound
 
-mut_checksum_ledger_range_backlink_weakened() {
-    python3 - <<'PYEOF'
+mut_checksum_ledger_range_control() {
+    python3 - "$1" <<'PYEOF'
 from pathlib import Path
+import sys
 
 path = Path("conformance/cases/range/c-range-0016.toml")
 text = path.read_text()
-needle = '"x-amz-checksum-crc32" = "*"'
+controls = {
+    "full": ('\n"x-amz-checksum-crc32" = "poTHxg=="\n', '\n"x-amz-request-id" = "poTHxg=="\n'),
+    "upload": ('"content-type" = "text/plain", "x-amz-checksum-crc32" = "poTHxg=="', '"content-type" = "text/plain"'),
+    "range": ('headers_absent = ["x-amz-checksum-crc32", ', 'headers_absent = ['),
+    "full-range": ('headers = { "x-amz-checksum-mode" = "ENABLED" }', 'headers = { "x-amz-checksum-mode" = "ENABLED", "range" = "bytes=0-4" }'),
+}
+needle, replacement = controls[sys.argv[1]]
 if text.count(needle) != 1:
     raise SystemExit("range checksum backlink mutation anchor is not unique")
-path.write_text(text.replace(needle, '"x-amz-request-id" = "*"', 1))
+path.write_text(text.replace(needle, replacement, 1))
 PYEOF
+}
+mut_checksum_ledger_range_backlink_weakened() {
+    mut_checksum_ledger_range_control full
 }
 expect_fail check_checksum_case_coverage.sh \
     'the checksum range backlink losing its full-object positive control' \
     mut_checksum_ledger_range_backlink_weakened
+mut_checksum_ledger_range_upload_missing() {
+    mut_checksum_ledger_range_control upload
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum range backlink no longer uploading its checksum' \
+    mut_checksum_ledger_range_upload_missing
+mut_checksum_ledger_range_absence_missing() {
+    mut_checksum_ledger_range_control range
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum range backlink no longer requiring checksum omission' \
+    mut_checksum_ledger_range_absence_missing
+mut_checksum_ledger_full_read_is_a_range() {
+    mut_checksum_ledger_range_control full-range
+}
+expect_fail check_checksum_case_coverage.sh \
+    'the checksum full-read control becoming another ranged request' \
+    mut_checksum_ledger_full_read_is_a_range
 
 mut_stream_rwlock_trailer_slot() {
     printf '\nstruct SharedTrailers(std::sync::RwLock<Option<crate::TrailingHeaders>>);\n' \
@@ -14938,7 +14980,7 @@ import pathlib
 
 path = pathlib.Path("ci/s3tests/run.sh")
 text = path.read_text()
-needle = '"$SUITE_PYTHON" -m pytest -m "$FILTER" --junitxml="$JUNIT"'
+needle = '"${PYTEST[@]}" -m "$FILTER" --junitxml="$JUNIT"'
 if needle not in text:
     raise SystemExit("tox mutation subject is missing")
 path.write_text(text.replace(needle, 'tox -- -m "$FILTER" --junitxml="$JUNIT"', 1))
@@ -25267,6 +25309,40 @@ expect_fail_with_diagnostic check_handler_deadline_class.sh \
     'request cancellation does not report bounded cleanup completion' \
     mut_handler_request_abort_cleanup_mapping_removed
 
+mut_handler_deadline_poll_removed() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+path = Path("crates/gateway/src/request_deadline.rs")
+text = path.read_text()
+subject = "Pin::new(delay).poll(context).is_ready()"
+if text.count(subject) != 1:
+    raise SystemExit("missing unique handler deadline poll mutation subject")
+path.write_text(text.replace(subject, "false", 1))
+PYEOF
+}
+expect_fail_with_diagnostic check_handler_deadline_class.sh \
+    'a pending handler no longer checking its armed deadline' \
+    'handler deadline race is missing a required poll or cancellation signal' \
+    mut_handler_deadline_poll_removed
+
+mut_handler_deadline_budget_removed() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+path = Path("crates/gateway/src/request_deadline.rs")
+text = path.read_text()
+subject = "deadline.saturating_sub(start.elapsed())"
+if text.count(subject) != 1:
+    raise SystemExit("missing unique handler deadline budget mutation subject")
+path.write_text(text.replace(subject, "deadline", 1))
+PYEOF
+}
+expect_fail_with_diagnostic check_handler_deadline_class.sh \
+    'a pending handler getting its first poll for free' \
+    'handler deadline is not armed from the remaining first-poll budget' \
+    mut_handler_deadline_budget_removed
+
 mut_handler_deadline_signal_removed() {
     python3 - <<'PYEOF'
 from pathlib import Path
@@ -26175,7 +26251,7 @@ shard_case 'compatibility verdicts bind cell identities and successful driver ex
 shard_case "an external endpoint's Server header is read as one bounded printable line" \
     python3 "${SCRIPT_DIR}/test_sut_server_header.py"
 
-shard_case 'S3Tests workflow preserves failed suite receipts under inherited errexit' \
+shard_case 'S3Tests preserve failure receipts and isolate case cleanup namespaces' \
     python3 "${SCRIPT_DIR}/test_s3tests_workflow_receipts.py"
 
 shard_case 'DTO path scans preserve mount checks with bounded process growth' \

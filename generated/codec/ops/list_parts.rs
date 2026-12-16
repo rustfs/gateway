@@ -27,7 +27,6 @@
 
 use rustfs_gateway_types::ErrorCode;
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_parts::Input;
 
@@ -97,7 +96,8 @@ impl OperationCodec for dto::ListParts {
         response.status = status_code(status)?;
         // AbortDate — header `x-amz-abort-date`.
         if let Some(v) = output.abort_date.as_ref() {
-            let rendered = &value::render_timestamp(v, TimestampFormat::HttpDate)?;
+            let mut http_date = [0; 29];
+            let rendered = value::render_http_date(v, &mut http_date)?;
             response.set_header("x-amz-abort-date", rendered);
         }
         // AbortRuleId — header `x-amz-abort-rule-id`.
@@ -142,7 +142,7 @@ impl OperationCodec for dto::ListParts {
         }
         {
             let v = &output.max_parts;
-            writer.element("MaxParts", &v.to_string());
+            writer.element_i64("MaxParts", i64::from(*v));
         }
         {
             let v = &output.is_truncated;
@@ -212,18 +212,18 @@ fn write_part(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto::Part) -> 
     writer.order_children(rustfs_order::PART);
     {
         let v = &value.part_number;
-        writer.element("PartNumber", &v.to_string());
+        writer.element_i64("PartNumber", i64::from(*v));
     }
     if let Some(v) = value.last_modified.as_ref() {
-        writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
     }
     {
         let v = &value.e_tag;
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     if let Some(v) = value.checksum_crc32.as_ref() {
         writer.element("ChecksumCRC32", v.as_str());

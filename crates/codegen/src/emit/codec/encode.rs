@@ -60,7 +60,7 @@ pub fn body(ir: &OperationIr, rules: &CodecRules) -> Result<String, String> {
     for field in &ir.output {
         out.push_str(&one_field(ir, field, rules)?);
     }
-    out.push_str(&xml_body(ir)?);
+    out.push_str(&xml_body(ir, rules)?);
 
     out.push_str(
         "        // The `response-*` overrides are applied once, after every header this operation\n\
@@ -82,7 +82,6 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
 
     match &field.binding {
         Binding::Header => {
-            let rendered = expr::to_wire(&field.ty, member, op)?;
             let _ = writeln!(out, "        // {member} — header `{wire}`.");
             if field.required {
                 let _ = writeln!(out, "        {{");
@@ -90,7 +89,7 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
             } else {
                 let _ = writeln!(out, "        if let Some(v) = {source}.as_ref() {{");
             }
-            let _ = writeln!(out, "            let rendered = {rendered};");
+            out.push_str(&layout::header_value(&field.ty, member, op)?);
             out.push_str(&omit::header_suppression(field, &format!("response.set_header(\"{wire}\", rendered);"))?);
             out.push_str(&header_default(field, &wire)?);
             out.push_str("        }\n");
@@ -120,6 +119,7 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
         Binding::Payload => match &field.ty {
             Type::Union(_) if super::super::dto::registry::select_event_stream_field(ir).is_some() => {
                 let _ = writeln!(out, "        if let Some(events) = {source} {{");
+                out.push_str("            response.set_header(\"content-type\", crate::ops::shared::event_stream::EVENT_STREAM_CONTENT_TYPE);\n");
                 out.push_str("            response.body = ResponseBody::Stream(crate::ops::shared::event_stream::select::encode_stream(events)?);\n        }\n");
             }
             Type::Blob { streaming: true } => {
@@ -151,7 +151,7 @@ fn one_field(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Stri
                     // the day something does, this fails loudly instead of emitting an unencoded body.
                     return Err(expr::unsupported(op, member, "a payload structure whose members url-encode"));
                 }
-                let omit_plan = omit::Plan::for_operation(ir)?;
+                let omit_plan = omit::Plan::for_operation(ir, rules)?;
                 let argument = shape_writer_argument(&url_plan, &omit_plan, shape);
                 // Same reasoning for XML attributes: the root is opened with the S3 namespace and
                 // nothing else, so a payload shape that declared attributes would lose them
@@ -242,7 +242,7 @@ fn header_default(field: &Field, wire: &str) -> Result<String, String> {
 }
 
 /// Renders the XML response body, when the operation has one.
-fn xml_body(ir: &OperationIr) -> Result<String, String> {
+fn xml_body(ir: &OperationIr, rules: &CodecRules) -> Result<String, String> {
     let members: Vec<&Field> = ir.output.iter().filter(|f| f.binding == Binding::BodyXml).collect();
     if members.is_empty() {
         return Ok(String::new());
@@ -256,7 +256,7 @@ fn xml_body(ir: &OperationIr) -> Result<String, String> {
     };
 
     let plan = url::plan(ir)?;
-    let omit_plan = omit::Plan::for_operation(ir)?;
+    let omit_plan = omit::Plan::for_operation(ir, rules)?;
     let mut out = String::new();
     if !plan.is_empty() {
         // Read once, before a byte is written: `encoding-type` covers the whole document, and a
@@ -330,7 +330,7 @@ fn xml_body(ir: &OperationIr) -> Result<String, String> {
         }
     } else {
         order::open_root(&mut out, ir, &members, root, xmlns)?;
-        order::write_members(&mut out, ir, &members, &plan, &omit_plan)?;
+        order::write_members(&mut out, ir, &members, &plan, &omit_plan, rules)?;
         out.push_str("        writer.close();\n");
     }
 
@@ -353,6 +353,7 @@ fn ordered_members(ir: &OperationIr, members: &[&Field]) -> Vec<String> {
 /// Renders one XML body member: a scalar element, a repeated structure, or a nested one.
 fn body_member(
     ir: &OperationIr,
+    rules: &CodecRules,
     plan: &url::Plan,
     omit_plan: &omit::Plan,
     field: &Field,
@@ -372,7 +373,7 @@ fn body_member(
             flattened,
             member_name,
         } if !matches!(inner.as_ref(), Type::Structure(_)) => {
-            let allow = omit::non_scalar_allow_expr(ir, field, source, presence)?;
+            let allow = omit::non_scalar_allow_expr(ir, field, source, presence, rules)?;
             let rendered = wire_expr(inner, member, &ir.operation, encoded)?;
             let names = super::list_elements(*flattened, member_name.as_deref(), &wire)?;
             if let Some(name) = &names.wrapper {
@@ -400,7 +401,7 @@ fn body_member(
                     "a response body list carries structures in the supported surface",
                 ));
             };
-            let allow = omit::non_scalar_allow_expr(ir, field, source, presence)?;
+            let allow = omit::non_scalar_allow_expr(ir, field, source, presence, rules)?;
             let writer_fn = format!("write_{}", naming::module_name(inner_name));
             let argument = shape_writer_argument(plan, omit_plan, inner_name);
             let names = super::list_elements(*flattened, member_name.as_deref(), &wire)?;
@@ -408,10 +409,21 @@ fn body_member(
             if let Some(wrapper) = &names.wrapper {
                 let _ = writeln!(out, "{pad}writer.open(\"{wrapper}\", None);");
             }
-            out.push_str(&layout::for_items(&pad, "item", source, presence));
+            let objects = !presence && matches!(inner_name.as_str(), "Object" | "DeletedObject");
+            if objects {
+                let _ = writeln!(out, "{pad}let start = writer.len();");
+                let _ = writeln!(out, "{pad}for (index, item) in {source}.iter().enumerate() {{");
+            } else {
+                out.push_str(&layout::for_items(&pad, "item", source, presence));
+            }
             let _ = writeln!(out, "{pad}    {open}");
             let _ = writeln!(out, "{pad}    {writer_fn}(&mut writer, item{argument})?;");
             let _ = writeln!(out, "{pad}    writer.close();");
+            if objects {
+                let _ = writeln!(out, "{pad}    if index == 0 {{");
+                let _ = writeln!(out, "{pad}        writer.reserve_object_rows(start, {source}.len());");
+                let _ = writeln!(out, "{pad}    }}");
+            }
             let _ = writeln!(out, "{pad}}}");
             if names.wrapper.is_some() {
                 let _ = writeln!(out, "{pad}writer.close();");
@@ -424,7 +436,7 @@ fn body_member(
         // good half of the failure; the bad half is that it would turn a member the overlay
         // declared unconditional into one the encoder is free to skip.
         Type::Structure(inner_name) | Type::Union(inner_name) => {
-            let allow = omit::non_scalar_allow_expr(ir, field, source, false)?;
+            let allow = omit::non_scalar_allow_expr(ir, field, source, false, rules)?;
             let writer_fn = format!("write_{}", naming::module_name(inner_name));
             let argument = shape_writer_argument(plan, omit_plan, inner_name);
             let open = open_structure(ir, inner_name, &wire, "v", "&mut writer")?;
@@ -439,11 +451,11 @@ fn body_member(
             let _ = writeln!(out, "{pad}}}");
         }
         other => {
-            let req_allow = omit::request_field_allow_expr(ir, field)?;
+            let req_allow = omit::request_field_allow_expr(ir, field, rules)?;
             let val_allow = omit::scalar_value_allow_expr(field);
             let rendered = layout::echoed_cursor_wire(field, encoded)
                 .map_or_else(|| wire_expr(other, member, &ir.operation, encoded), Ok)?;
-            let call = layout::element_call(other, policy);
+            let (call, rendered) = layout::scalar_element(other, policy, rendered, val_allow.as_deref());
             let narrowed = url::member_binding(&format!("{pad}    "), member, encoded);
             if field.required {
                 out.push_str(&omit::open_required(&pad, source, req_allow.as_deref()));
@@ -559,12 +571,13 @@ pub(crate) fn shape_writer(
     name: &str,
     shape: &Shape,
     carriers: &crate::emit::carriers::Carriers,
+    rules: &CodecRules,
 ) -> Result<String, String> {
     if shape.kind == ShapeKind::Union {
-        return union_writer(ir, name, shape);
+        return union_writer(ir, name, shape, rules);
     }
     let plan = url::plan(ir)?;
-    let omit_plan = omit::Plan::for_operation(ir)?;
+    let omit_plan = omit::Plan::for_operation(ir, rules)?;
     let type_name = naming::type_name(name);
     let order = if shape.xml.element_order.is_empty() {
         shape.fields.iter().map(|f| f.name.clone()).collect()
@@ -610,10 +623,10 @@ pub(crate) fn shape_writer(
         let encoded = plan.encodes_shape_member(name, &field.name);
         match &field.ty {
             Type::Structure(_) | Type::Union(_) | Type::List { .. } => {
-                out.push_str(&shape_child(ir, &plan, &omit_plan, (name, field), &source, &wire)?);
+                out.push_str(&shape_child(ir, &plan, &omit_plan, rules, (name, field), &source, &wire)?);
             }
             other => {
-                let req_allow = omit::request_field_allow_expr(ir, field)?;
+                let req_allow = omit::request_field_allow_expr(ir, field, rules)?;
                 let val_allow = omit::scalar_value_allow_expr(field);
                 let rendered = match carriers.get(name, &field.name) {
                     Some(rustfs_gateway_model::overlay::FieldCarrier::DeleteKeyEcho) => {
@@ -622,7 +635,7 @@ pub(crate) fn shape_writer(
                     Some(carrier) => return Err(format!("request carrier {carrier:?} cannot be written as a response field")),
                     None => wire_expr(other, &field.name, &ir.operation, encoded)?,
                 };
-                let call = layout::element_call(other, policy);
+                let (call, rendered) = layout::scalar_element(other, policy, rendered, val_allow.as_deref());
                 let narrowed = url::member_binding("        ", &format!("{name}.{}", field.name), encoded);
                 let unheld = layout::absent_when_unheld(name, &field.name);
                 if unheld && !Registry::is_bare(name, field) {
@@ -652,13 +665,14 @@ fn shape_child(
     ir: &OperationIr,
     plan: &url::Plan,
     omit_plan: &omit::Plan,
+    rules: &CodecRules,
     (owner, field): (&str, &Field),
     source: &str,
     wire: &str,
 ) -> Result<String, String> {
     let mut out = String::new();
     let presence = crate::emit::dto::presence::carries_presence(owner, field);
-    let allow = omit::non_scalar_allow_expr(ir, field, source, presence)?;
+    let allow = omit::non_scalar_allow_expr(ir, field, source, presence, rules)?;
     match &field.ty {
         Type::Structure(inner) | Type::Union(inner) => {
             let writer_fn = format!("write_{}", naming::module_name(inner));
@@ -721,9 +735,9 @@ fn shape_child(
 }
 
 /// Renders one response-side structural union by matching the selected modeled variant.
-fn union_writer(ir: &OperationIr, name: &str, shape: &Shape) -> Result<String, String> {
+fn union_writer(ir: &OperationIr, name: &str, shape: &Shape, rules: &CodecRules) -> Result<String, String> {
     let plan = url::plan(ir)?;
-    let omit_plan = omit::Plan::for_operation(ir)?;
+    let omit_plan = omit::Plan::for_operation(ir, rules)?;
     let module = naming::module_name(name);
     let type_name = naming::type_name(name);
     let mut out = String::new();
@@ -759,7 +773,8 @@ fn union_writer(ir: &OperationIr, name: &str, shape: &Shape) -> Result<String, S
             }
             scalar => {
                 let rendered = wire_expr(scalar, &field.name, &ir.operation, encoded)?;
-                let call = layout::element_call(scalar, empty_policy(&shape.xml.empty_value_policy, &field.name, true));
+                let policy = empty_policy(&shape.xml.empty_value_policy, &field.name, true);
+                let (call, rendered) = layout::scalar_element(scalar, policy, rendered, None);
                 if encoded {
                     let _ = writeln!(out, "        dto::{type_name}::{variant}(v) => {{");
                     out.push_str(&url::member_binding("            ", &format!("{name}.{}", field.name), encoded));

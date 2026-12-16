@@ -69,7 +69,7 @@ pub use self::explain::{Explained, Explanation};
 pub use self::form_claim::{FormClaim, FormClaimRejection};
 pub use self::generated::{ROUTES, RoutePredicate, RouteRow, RowError, generated_entries, row_of};
 pub use self::lattice::{Contradiction, OverlapError};
-pub use self::legacy_rustfs::{LegacySelection, Selection, legacy_rustfs_selection};
+pub use self::legacy_rustfs::{LegacySelection, Selection, legacy_rustfs_selection, legacy_rustfs_selection_with};
 pub use self::mask::{CompileError, MAX_SUBRESOURCE_KEYS, SubresourceBits};
 pub use self::selector::{
     ArnForm, ExpressEndpointKind, HostClass, Predicate, RouteEntry, RouteRequestParts, RouteSelector, TargetKind,

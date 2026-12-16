@@ -11,7 +11,7 @@ it, and `cargo xtask spec verify` fails when either has drifted from it.
 There is no fallback row. A code with no entry here has no constant and no status, and
 reaches the wire only through `ErrorCode::custom`, which makes its caller name the status.
 
-121 codes: 3 redirect, 114 client, 4 server.
+122 codes: 3 redirect, 115 client, 4 server.
 
 ## The 5xx allowlist
 
@@ -37,9 +37,9 @@ The other direction: what a status can mean when a client sees it.
 | 301 | redirect | `PermanentRedirect` |
 | 304 | redirect | `NotModified` |
 | 307 | redirect | `TemporaryRedirect` |
-| 400 | client | `AmbiguousGrantByEmailAddress`, `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `AuthorizationHeaderMalformed`, `AuthorizationQueryParametersError`, `BadDigest`, `BadRequest`, `CSVParsingError`, `CredentialsNotSupported`, `EncryptionTypeMismatch`, `EntityTooLarge`, `EntityTooSmall`, `ExpiredToken`, `ExpressionTooLong`, `IdempotencyParameterMismatch`, `IllegalVersioningConfigurationException`, `IncompleteBody`, `IncorrectNumberOfFilesInPostRequest`, `InlineDataTooLarge`, `InvalidAnnotationName`, `InvalidArgument`, `InvalidBucketName`, `InvalidChunkSizeError`, `InvalidColumnIndex`, `InvalidCompressionFormat`, `InvalidDataType`, `InvalidDigest`, `InvalidEncryptionAlgorithmError`, `InvalidExpressionType`, `InvalidLocationConstraint`, `InvalidPart`, `InvalidPartNumber`, `InvalidPartOrder`, `InvalidPolicyDocument`, `InvalidPrefix`, `InvalidRequest`, `InvalidRetentionPeriod`, `InvalidSOAPRequest`, `InvalidStorageClass`, `InvalidTag`, `InvalidTargetBucketForLogging`, `InvalidTextEncoding`, `InvalidToken`, `InvalidURI`, `InvalidWriteOffset`, `JSONParsingError`, `KeyTooLongError`, `MalformedACLError`, `MalformedPOSTRequest`, `MalformedPolicy`, `MalformedXML`, `MaxMessageLengthExceeded`, `MaxPostPreDataLengthExceededError`, `MetadataTooLarge`, `MissingRequestBodyError`, `MissingSecurityElement`, `MissingSecurityHeader`, `NoLoggingStatusForKey`, `ObjectSerializationConflict`, `OverMaxRecordSize`, `ParseUnexpectedToken`, `RequestIsNotMultiPartContent`, `RequestTimeout`, `TokenRefreshRequired`, `TooManyBuckets`, `TooManyParts`, `UnexpectedContent`, `UnresolvableGrantByEmailAddress`, `UnsupportedFunction`, `UserKeyMustBeSpecified`, `XAmzContentChecksumMismatch`, `XAmzContentSHA256Mismatch` |
+| 400 | client | `AmbiguousGrantByEmailAddress`, `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `AuthorizationHeaderMalformed`, `AuthorizationQueryParametersError`, `BadDigest`, `BadRequest`, `CSVParsingError`, `CredentialsNotSupported`, `EncryptionTypeMismatch`, `EntityTooLarge`, `EntityTooSmall`, `ExpiredToken`, `ExpressionTooLong`, `IdempotencyParameterMismatch`, `IllegalVersioningConfigurationException`, `IncompleteBody`, `IncorrectNumberOfFilesInPostRequest`, `InlineDataTooLarge`, `InvalidAnnotationName`, `InvalidArgument`, `InvalidBucketName`, `InvalidChunkSizeError`, `InvalidColumnIndex`, `InvalidCompressionFormat`, `InvalidDataType`, `InvalidDigest`, `InvalidEncryptionAlgorithmError`, `InvalidExpressionType`, `InvalidLocationConstraint`, `InvalidPart`, `InvalidPartNumber`, `InvalidPartOrder`, `InvalidPolicyDocument`, `InvalidPrefix`, `InvalidRequest`, `InvalidRetentionPeriod`, `InvalidSOAPRequest`, `InvalidStorageClass`, `InvalidTag`, `InvalidTargetBucketForLogging`, `InvalidTextEncoding`, `InvalidToken`, `InvalidURI`, `InvalidWriteOffset`, `JSONParsingError`, `KeyTooLongError`, `MalformedACLError`, `MalformedPOSTRequest`, `MalformedPolicy`, `MalformedXML`, `MaxMessageLengthExceeded`, `MaxPostPreDataLengthExceededError`, `MetadataTooLarge`, `MissingRequestBodyError`, `MissingSecurityElement`, `MissingSecurityHeader`, `NoLoggingStatusForKey`, `ObjectSerializationConflict`, `OverMaxRecordSize`, `ParseUnexpectedToken`, `RequestIsNotMultiPartContent`, `RequestTimeout`, `ServerSideEncryptionConfigurationNotFoundError`, `TokenRefreshRequired`, `TooManyBuckets`, `TooManyParts`, `UnexpectedContent`, `UnresolvableGrantByEmailAddress`, `UnsupportedFunction`, `UserKeyMustBeSpecified`, `XAmzContentChecksumMismatch`, `XAmzContentSHA256Mismatch` |
 | 403 | client | `AccessDenied`, `AccessForbidden`, `AccountProblem`, `AllAccessDisabled`, `CrossLocationLoggingProhibited`, `InvalidAccessKeyId`, `InvalidObjectState`, `InvalidPayer`, `InvalidSecurity`, `NotSignedUp`, `ObjectAlreadyInActiveTierError`, `ObjectNotInActiveTierError`, `RequestTimeTooSkewed`, `SignatureDoesNotMatch` |
-| 404 | client | `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchBucketPolicy`, `NoSuchCORSConfiguration`, `NoSuchKey`, `NoSuchLifecycleConfiguration`, `NoSuchObjectLockConfiguration`, `NoSuchPublicAccessBlockConfiguration`, `NoSuchTagSet`, `NoSuchUpload`, `NoSuchVersion`, `NoSuchWebsiteConfiguration`, `NotFound`, `ObjectLockConfigurationNotFoundError`, `ReplicationConfigurationNotFoundError`, `ServerSideEncryptionConfigurationNotFoundError` |
+| 404 | client | `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchBucketPolicy`, `NoSuchCORSConfiguration`, `NoSuchKey`, `NoSuchLifecycleConfiguration`, `NoSuchObjectLockConfiguration`, `NoSuchPart`, `NoSuchPublicAccessBlockConfiguration`, `NoSuchTagSet`, `NoSuchUpload`, `NoSuchVersion`, `NoSuchWebsiteConfiguration`, `NotFound`, `ObjectLockConfigurationNotFoundError`, `ReplicationConfigurationNotFoundError` |
 | 405 | client | `MethodNotAllowed` |
 | 409 | client | `BucketAlreadyExists`, `BucketAlreadyOwnedByYou`, `BucketNotEmpty`, `ConditionalRequestConflict`, `InvalidBucketState`, `OperationAborted`, `RestoreAlreadyInProgress` |
 | 411 | client | `MissingContentLength` |
@@ -137,6 +137,7 @@ The other direction: what a status can mean when a client sees it.
 | `NoSuchKey` | 404 | `ErrorCode::NO_SUCH_KEY` | Returned only when the caller may list the bucket; without that permission the existence of the key is itself privileged and the answer is `AccessDenied`. |
 | `NoSuchLifecycleConfiguration` | 404 | `ErrorCode::NO_SUCH_LIFECYCLE_CONFIGURATION` | — |
 | `NoSuchObjectLockConfiguration` | 404 | `ErrorCode::NO_SUCH_OBJECT_LOCK_CONFIGURATION` | — |
+| `NoSuchPart` | 404 | `ErrorCode::NO_SUCH_PART` | — |
 | `NoSuchPublicAccessBlockConfiguration` | 404 | `ErrorCode::NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION` | — |
 | `NoSuchTagSet` | 404 | `ErrorCode::NO_SUCH_TAG_SET` | — |
 | `NoSuchUpload` | 404 | `ErrorCode::NO_SUCH_UPLOAD` | — |
@@ -160,7 +161,7 @@ The other direction: what a status can mean when a client sees it.
 | `RequestTimeTooSkewed` | 403 | `ErrorCode::REQUEST_TIME_TOO_SKEWED` | — |
 | `RequestTimeout` | 400 | `ErrorCode::REQUEST_TIMEOUT` | The client stopped sending. A 400 rather than the 408 the name suggests. |
 | `RestoreAlreadyInProgress` | 409 | `ErrorCode::RESTORE_ALREADY_IN_PROGRESS` | A second restore for an object whose retrieval has not finished. A 409 and not a 202: the request was not accepted, and a client that read one would stop polling. |
-| `ServerSideEncryptionConfigurationNotFoundError` | 404 | `ErrorCode::SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND` | — |
+| `ServerSideEncryptionConfigurationNotFoundError` | 400 | `ErrorCode::SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND` | — |
 | `ServiceUnavailable` | 503 | `ErrorCode::SERVICE_UNAVAILABLE` | — |
 | `SignatureDoesNotMatch` | 403 | `ErrorCode::SIGNATURE_DOES_NOT_MATCH` | — |
 | `SlowDown` | 503 | `ErrorCode::SLOW_DOWN` | The throttling signal SDKs treat as retryable with backoff. |

@@ -19,7 +19,7 @@
 //! operation and field quirk references. Downstream: the scalar expression emitter.
 
 use rustfs_gateway_model::ir::{Field, OperationIr, Type};
-use rustfs_gateway_model::{BooleanSpellingValue, CodecValue};
+use rustfs_gateway_model::{BooleanSpellingValue, CodecRule, CodecValue};
 
 use super::CodecRules;
 
@@ -30,6 +30,8 @@ pub enum BooleanSpelling {
     AsciiCaseInsensitive,
     /// Lower-case `true` and `false` only.
     LowercaseOnly,
+    /// True only for exact lower-case `true`; every other value is false.
+    TrueElseFalse,
 }
 
 /// Resolves the typed spelling rule for one field.
@@ -38,30 +40,43 @@ pub enum BooleanSpelling {
 /// input across its top-level fields and nested shapes. That makes the attachment mechanical and
 /// fails code generation if a later model revision makes the target ambiguous.
 pub fn of(ir: &OperationIr, field: &Field, rules: &CodecRules) -> Result<Option<BooleanSpelling>, String> {
-    let direct = field.quirk_refs.iter().filter_map(|id| rules.get(id));
-    let operation = ir.quirks.iter().filter_map(|quirk| rules.get(&quirk.id));
-    let mut found = None;
-    for rule in direct.chain(operation) {
-        let policy = match rule.current {
-            CodecValue::BooleanSpelling(BooleanSpellingValue::AsciiCaseInsensitive) => BooleanSpelling::AsciiCaseInsensitive,
-            CodecValue::BooleanSpelling(BooleanSpellingValue::LowercaseOnly) => BooleanSpelling::LowercaseOnly,
-            _ => continue,
-        };
-        if !matches!(field.ty, Type::Boolean) {
-            continue;
-        }
-        if found.is_some_and(|current| current != policy) {
-            return Err(format!("codec {}.{}: boolean spelling rules disagree", ir.operation, field.name));
-        }
-        found = Some(policy);
+    if !matches!(field.ty, Type::Boolean) {
+        return Ok(None);
     }
-    if found.is_some() && boolean_field_count(ir) != 1 {
+    let mut found = None;
+    for id in &field.quirk_refs {
+        if let Some(policy) = rule_spelling(rules.get(id)) {
+            record(&mut found, policy, ir, field)?;
+        }
+    }
+    let operation: Vec<BooleanSpelling> = ir.quirk_refs.iter().filter_map(|id| rule_spelling(rules.get(id))).collect();
+    if !operation.is_empty() && boolean_field_count(ir) != 1 {
         return Err(format!(
             "codec {}: an operation-level boolean spelling rule requires exactly one boolean field",
             ir.operation
         ));
     }
+    for policy in operation {
+        record(&mut found, policy, ir, field)?;
+    }
     Ok(found)
+}
+
+fn rule_spelling(rule: Option<&CodecRule>) -> Option<BooleanSpelling> {
+    match rule?.current {
+        CodecValue::BooleanSpelling(BooleanSpellingValue::AsciiCaseInsensitive) => Some(BooleanSpelling::AsciiCaseInsensitive),
+        CodecValue::BooleanSpelling(BooleanSpellingValue::LowercaseOnly) => Some(BooleanSpelling::LowercaseOnly),
+        CodecValue::BooleanSpelling(BooleanSpellingValue::TrueElseFalse) => Some(BooleanSpelling::TrueElseFalse),
+        _ => None,
+    }
+}
+
+fn record(found: &mut Option<BooleanSpelling>, policy: BooleanSpelling, ir: &OperationIr, field: &Field) -> Result<(), String> {
+    if found.is_some_and(|current| current != policy) {
+        return Err(format!("codec {}.{}: boolean spelling rules disagree", ir.operation, field.name));
+    }
+    *found = Some(policy);
+    Ok(())
 }
 
 fn boolean_field_count(ir: &OperationIr) -> usize {

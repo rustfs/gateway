@@ -768,3 +768,9 @@ async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_
     assert_eq!(backend.create_session_calls.load(Ordering::SeqCst), 1);
     assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 2);
 }
+
+#[path = "s3_express_runtime/express_fuzz_replay.rs"]
+mod express_fuzz_replay;
+
+#[path = "s3_express_runtime/s3_express_protocol.rs"]
+mod s3_express_protocol;

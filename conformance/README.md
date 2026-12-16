@@ -113,6 +113,12 @@ connection error depends on when its reader sees the offending frame. Each liste
 grant must therefore have been received with exactly that increment, wherever it arrived, and an
 unlisted one is not a mismatch. Stream-level WINDOW_UPDATE frames stay in the exact ordered list.
 
+Some `c-h2-*` cases pin the initial grant of the Gateway Hyper fixture. Its 2 MiB connection
+window gives a grant of 2,031,617 bytes after the initial 65,535 bytes. To reproduce that fixture
+on a disposable RustFS 1.1.0 server, start the server with `RUSTFS_H2_INITIAL_CONN_WINDOW_SIZE=2097152`
+and run the external suite with `--filter c-h2-`. RustFS defaults to 8 MiB. Record the window size
+with the results and keep the default-server run separate. The runner checks the exact grant in both runs.
+
 The list covers RST_STREAM, GOAWAY and WINDOW_UPDATE until the selected exchange ends. It does not claim to
 capture every HTTP/2 frame: DATA and headers keep their existing response representation. Other-stream resets are recorded without terminating
 the selected stream. GOAWAY uses `{ type = "goaway", last_stream_id = 1, error_code = 0 }`;
@@ -585,9 +591,10 @@ OPTIONS whose target or headers hold CR, LF or NUL, that carries body bytes, or 
 rule reads the decoded header blocks, and a DATA payload or a literal `raw` frame is body bytes. Such a case is skipped at the
 `preflight` phase, before any of its requests, setup included, with a reason that starts
 `environment: external writes are disabled` and names the flag. The one exception is the
-exact-version path above: a structured PUT or DELETE in a case that declares a versioning-enabled
-bucket is classified at exchange time, so its refusal comes after setup and is reported at the
-`execute` phase; only a `preflight` or `clock` skip means nothing was sent.
+exact-version path above. A structured PUT or DELETE to a plain object path in a case that
+declares a versioning-enabled bucket still needs an ownership check at exchange time. Bucket
+writes and subresource writes cannot use this path, so preflight rejects them before setup.
+A refusal after setup is reported at the `execute` phase. Only a `preflight` or `clock` skip means nothing was sent.
 
 The flag requires `--endpoint` and declares the endpoint disposable. Before any case it sends one
 signed ListBuckets and refuses the run (exit 3, naming up to five buckets found) unless the
@@ -620,8 +627,8 @@ in its list of cases configured by id that an endpoint can still judge, and ever
 **What can run against an external endpoint at all.** Two gates run before any traffic: the clock
 gate skips, at the `clock` phase, a case that pins `clock.fixed` (or a server `skew_ms`) an
 endpoint on its own wall clock cannot follow — the text report counts these on a `clock:` line —
-and the preflight gate above. Of the 921 cases, 558 (60.5%) pass these gates with
-`--allow-external-writes` and 139 (15.0%) without it, with `--allow-external-fixtures` in both and
+and the preflight gate above. Of the 925 cases, 562 (60.7%) pass these gates with
+`--allow-external-writes` and 137 (14.8%) without it, with `--allow-external-fixtures` in both and
 the endpoint on its own wall clock. `writes_tests::the_readme_states_the_externally_runnable_share_of_this_corpus`
 recomputes both numbers from the corpus with the runner's own gates and fails until this sentence
 matches. Nearly all of the rest pin `clock.fixed`, and run only against an endpoint started on that

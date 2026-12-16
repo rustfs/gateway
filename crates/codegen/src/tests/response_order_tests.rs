@@ -188,10 +188,9 @@ fn n_every_entity_tag_is_written_with_the_entity_tag_call() {
         if !path.to_string_lossy().contains("generated/codec/ops/") {
             continue;
         }
-        for line in text
-            .lines()
-            .filter(|line| line.contains("value::render_etag(") && line.contains("writer."))
-        {
+        for line in text.lines().filter(|line| {
+            (line.contains("value::render_etag(") || line.contains(".render_into(EtagRender::")) && line.contains("writer.")
+        }) {
             assert!(line.contains("writer.entity_tag_element"), "{}: {line}", path.display());
             tags += 1;
         }
@@ -200,4 +199,58 @@ fn n_every_entity_tag_is_written_with_the_entity_tag_call() {
         }
     }
     assert!(tags >= 8, "only {tags} entity tags written");
+}
+
+#[test]
+fn quoted_tags_use_scratch_space_in_listings_and_object_headers() {
+    let artifacts = artifacts();
+    for (operation, context) in [
+        ("GetObject", "HeaderQuoted"),
+        ("PutObject", "HeaderQuoted"),
+        ("ListObjects", "XmlQuoted"),
+        ("ListObjectsV2", "XmlQuoted"),
+        ("ListObjectVersions", "XmlQuoted"),
+    ] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("known operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        assert!(body.contains(&format!("v.render_into(EtagRender::{context}, &mut ")), "{operation}");
+        assert!(!body.contains("value::render_etag(v,"), "{operation}");
+    }
+}
+
+#[test]
+fn object_page_reservation_follows_the_first_encoded_row() {
+    let artifacts = artifacts();
+    for operation in [
+        "ListObjects",
+        "ListObjectsV2",
+        "ListObjectVersions",
+        "DeleteObjects",
+        "ListBuckets",
+    ] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        let count = body.matches("writer.reserve_object_rows(").count();
+        if operation == "ListBuckets" {
+            assert_eq!(count, 0, "{operation}");
+        } else {
+            assert_eq!(count, 1, "{operation}");
+            let (before, _) = body.split_once("writer.reserve_object_rows(").expect("reservation");
+            assert!(before.trim_end().ends_with("if index == 0 {"));
+            let writer = match operation {
+                "DeleteObjects" => "write_deleted_object(",
+                "ListObjectVersions" => "write_object_version(",
+                _ => "write_object(",
+            };
+            assert!(before.contains(writer), "{operation}");
+        }
+    }
 }

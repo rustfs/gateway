@@ -165,6 +165,7 @@
                                                 "status": 404,
                                                 "server_fault": false
                                               },
+             "NoSuchPart": { "constant": "NO_SUCH_PART", "status": 404, "server_fault": false },
              "NoSuchPublicAccessBlockConfiguration": {
                                                        "constant": "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION",
                                                        "status": 404,
@@ -226,7 +227,7 @@
                                          },
              "ServerSideEncryptionConfigurationNotFoundError": {
                                                                  "constant": "SERVER_SIDE_ENCRYPTION_CONFIGURATION_NOT_FOUND",
-                                                                 "status": 404,
+                                                                 "status": 400,
                                                                  "server_fault": false
                                                                },
              "ServiceUnavailable": { "constant": "SERVICE_UNAVAILABLE", "status": 503, "server_fault": true },
@@ -348,6 +349,7 @@
                    "NO_SUCH_KEY": ["NoSuchKey"],
                    "NO_SUCH_LIFECYCLE_CONFIGURATION": ["NoSuchLifecycleConfiguration"],
                    "NO_SUCH_OBJECT_LOCK_CONFIGURATION": ["NoSuchObjectLockConfiguration"],
+                   "NO_SUCH_PART": ["NoSuchPart"],
                    "NO_SUCH_PUBLIC_ACCESS_BLOCK_CONFIGURATION": ["NoSuchPublicAccessBlockConfiguration"],
                    "NO_SUCH_TAG_SET": ["NoSuchTagSet"],
                    "NO_SUCH_UPLOAD": ["NoSuchUpload"],
@@ -451,6 +453,7 @@
                           "ParseUnexpectedToken",
                           "RequestIsNotMultiPartContent",
                           "RequestTimeout",
+                          "ServerSideEncryptionConfigurationNotFoundError",
                           "TokenRefreshRequired",
                           "TooManyBuckets",
                           "TooManyParts",
@@ -485,6 +488,7 @@
                           "NoSuchKey",
                           "NoSuchLifecycleConfiguration",
                           "NoSuchObjectLockConfiguration",
+                          "NoSuchPart",
                           "NoSuchPublicAccessBlockConfiguration",
                           "NoSuchTagSet",
                           "NoSuchUpload",
@@ -492,8 +496,7 @@
                           "NoSuchWebsiteConfiguration",
                           "NotFound",
                           "ObjectLockConfigurationNotFoundError",
-                          "ReplicationConfigurationNotFoundError",
-                          "ServerSideEncryptionConfigurationNotFoundError"
+                          "ReplicationConfigurationNotFoundError"
                         ],
                  "405": ["MethodNotAllowed"],
                  "409": [
@@ -597,6 +600,7 @@
                                   "NoSuchKey",
                                   "NoSuchLifecycleConfiguration",
                                   "NoSuchObjectLockConfiguration",
+                                  "NoSuchPart",
                                   "NoSuchPublicAccessBlockConfiguration",
                                   "NoSuchTagSet",
                                   "NoSuchUpload",

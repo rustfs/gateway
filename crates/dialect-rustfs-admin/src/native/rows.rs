@@ -26,7 +26,7 @@ use crate::record::{FormRouteRecord, PendingGroup, RouteRecord, StayingRoute};
 use rustfs_gateway_core::dialect::{FormRoute, OverlayRow};
 use rustfs_gateway_core::route::FormClaim;
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "d146c8f00fb1e45082f8719f8c21874a8e975c19";
+pub const RUSTFS_SOURCE_COMMIT: &str = "97ccfbe1b7772a5b3591266667f21525fdbde6a0";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -63,8 +63,8 @@ pub static FORM_ROUTES: &[FormRouteRecord] = &[ops::sts_form_post::RECORD];
 
 const STS_CLAIM: FormClaim = FormClaim {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/server/layer.rs",
-        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/admin/router.rs",
+        "https://github.com/rustfs/rustfs/blob/97ccfbe1b7772a5b3591266667f21525fdbde6a0/rustfs/src/server/layer.rs",
+        "https://github.com/rustfs/rustfs/blob/97ccfbe1b7772a5b3591266667f21525fdbde6a0/rustfs/src/admin/router.rs",
     ],
     ..ops::sts_form_post::CLAIM
 };
@@ -74,7 +74,7 @@ pub(super) const STS_ROUTE: FormRoute = FormRoute {
 };
 const STS_ROW: OverlayRow = OverlayRow {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/d146c8f00fb1e45082f8719f8c21874a8e975c19/rustfs/src/admin/handlers/sts.rs",
+        "https://github.com/rustfs/rustfs/blob/97ccfbe1b7772a5b3591266667f21525fdbde6a0/rustfs/src/admin/handlers/sts.rs",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0041-form-claims-and-the-rustfs-sts-endpoint.md",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0044-sts-action-credentials-and-claimed-signing.md",
         crate::record::ISSUE,

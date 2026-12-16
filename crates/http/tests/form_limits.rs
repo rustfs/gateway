@@ -289,6 +289,72 @@ fn a_truncated_form_is_reported_as_incomplete() {
     assert_eq!(outcome.err(), Some(FormReject::IncompleteStream));
 }
 
+/// A CR or a near match inside file data cannot end the file early.
+/// Exercise both a long frame and a closing line that spans several pushes.
+#[test]
+fn only_a_complete_form_delimiter_stops_binary_content() -> Result<(), FormReject> {
+    let mut almost = format!("record\r\n--{BOUNDARY}");
+    almost.pop();
+    almost.push('x');
+    let content = almost.repeat(1024);
+    let body = Form::default().file("records.bin", content.as_bytes()).end();
+    for chunks in [&[body.len()][..], &[1024, 2, 1, 11], &[1, 3, 7]] {
+        let result = drive(&body, chunks, FormLimits::default(), &|_| content.len() as u64)?;
+        assert_eq!(result.file, content.as_bytes());
+        assert_eq!(result.file_bytes, content.len() as u64);
+    }
+    Ok(())
+}
+
+/// A frame with no possible boundary suffix can go straight to the sink.
+/// Splitting the real boundary at any later byte must still end the file.
+#[test]
+fn complete_post_frames_reach_the_sink_as_one_borrowed_slice() -> Result<(), FormReject> {
+    use rustfs_gateway_http::FormGrammar;
+
+    let header = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"binary\"\r\n\r\n");
+    let closing = format!("\r\n--{BOUNDARY}--\r\n");
+    let frame = [0x91; 1024];
+    let mut records = frame;
+    let row = b"\r\nrow\r\n--x";
+    for block in records.chunks_exact_mut(512) {
+        block[512 - row.len()..].copy_from_slice(row);
+    }
+    for grammar in [
+        FormGrammar::Gateway,
+        FormGrammar::LegacyRustfs { declared_length: false },
+        FormGrammar::LegacyRustfs { declared_length: true },
+    ] {
+        for split in 0..=closing.len() {
+            let mut head = FormReader::with_grammar(&content_type(), FormLimits::default(), grammar)?;
+            assert_eq!(head.push(header.as_bytes())?, FormStep::FileReached { consumed: header.len() });
+            // Leave room beyond the file so that the byte ceiling cannot
+            // hide an accidentally emitted boundary.
+            let mut file = head.into_file(3 * frame.len() as u64)?;
+            let mut chunks = 0;
+            for (index, input) in [&frame, &records].into_iter().enumerate() {
+                file.push(input, &mut |bytes: &[u8]| {
+                    assert!(core::ptr::eq(bytes, input.as_slice()), "the whole input frame is still available");
+                    chunks += 1;
+                })?;
+                assert_eq!(chunks, index + 1);
+            }
+            let (first, last) = closing.as_bytes().split_at(split);
+            // The last frame can already contain the start of the
+            // delimiter. Vary how much of it crosses into the next push.
+            let mut tail = records[..512].to_vec();
+            tail.extend_from_slice(first);
+            let mut remaining = Vec::new();
+            for part in [tail.as_slice(), last] {
+                file.push(part, &mut |bytes: &[u8]| remaining.extend_from_slice(bytes))?;
+            }
+            assert_eq!(remaining, records[..512]);
+            assert_eq!(file.finish()?, (2 * frame.len() + 512) as u64);
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // c-lim-0028 — min(policy, deployment)
 // ---------------------------------------------------------------------------------------------

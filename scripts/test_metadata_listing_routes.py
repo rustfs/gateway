@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read RustFS's metadata listing selector, and refuse every shape the reader cannot vouch for."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -109,6 +110,209 @@ class MetadataListingRoutes(unittest.TestCase):
     def test_n_an_action_outside_s3_action_is_refused(self):
         changed = FIXTURE.replace("S3Action::ListBucketAction", "AdminAction::ListBucketAction")
         self.refused(changed, "no authorisation action")
+
+
+class NativeHourlyPermissionTests(unittest.TestCase):
+    def test_requires_exact_bucket_action_and_subject_guards(self):
+        expected = {
+            "get_v4_buckets_by_bucket_lifecycle_hourly": ("GetHourly", ("s3:GetLifecycleConfiguration",), "Bucket", False),
+            "put_v4_buckets_by_bucket_lifecycle_hourly": ("PutHourly", ("s3:PutLifecycleConfiguration",), "Bucket", False),
+        }
+        source = ' '.join('''
+            let lifecycle_action = match request.operation {
+                ops::get_v4_buckets_by_bucket_lifecycle_hourly::NAME => Some("s3:GetLifecycleConfiguration"),
+                ops::put_v4_buckets_by_bucket_lifecycle_hourly::NAME => Some("s3:PutLifecycleConfiguration"),
+                _ => None,
+            };
+            if let Some(action) = lifecycle_action {
+                if request.action != action || request.resource != ResourceShape::Bucket
+                    || request.bucket.is_none() || request.subject.is_some() {
+                    return Err(s3_error!(AccessDenied, "unexpected hourly lifecycle authorization requirement"));
+                }
+                return Ok(Permission::HourlyLifecycle);
+            }
+            remaining_permissions
+        '''.split())
+        remaining, covered = metadata.native_hourly_permissions(source, expected, inventory.fail)
+        self.assertEqual(remaining, "remaining_permissions")
+        self.assertEqual(covered, set(expected))
+
+        for changed, replacement in [
+            ('"s3:GetLifecycleConfiguration"', '"s3:PutLifecycleConfiguration"'),
+            (" || request.bucket.is_none()", ""),
+            (" || request.subject.is_some()", ""),
+            ("ResourceShape::Bucket", "ResourceShape::Service"),
+        ]:
+            with self.subTest(changed=changed):
+                with self.assertRaisesRegex(inventory.InventoryError, "hourly lifecycle"):
+                    metadata.native_hourly_permissions(source.replace(changed, replacement), expected, inventory.fail)
+
+        get_module = "get_v4_buckets_by_bucket_lifecycle_hourly"
+        wrong_dialect = dict(expected)
+        wrong_dialect[get_module] = ("GetHourly", ("s3:ListBucket",), "Bucket", False)
+        with self.assertRaisesRegex(inventory.InventoryError, "hourly lifecycle"):
+            metadata.native_hourly_permissions(source, wrong_dialect, inventory.fail)
+
+
+class NativeStorageUnitsPermissionTests(unittest.TestCase):
+    def test_requires_both_operations_with_exact_dialect_actions(self):
+        units = metadata.storage_units
+        get = ("GetV3StorageUnits", ("rustfs:ReadStorageUnits",), "Service", True)
+        put = ("PutV3StorageUnits", ("admin:ConfigUpdate",), "Service", False)
+        actions = {"ConfigUpdateAdminAction": "admin:ConfigUpdate"}
+        self.assertFalse(units.enabled([], inventory.fail))
+        self.assertTrue(units.enabled(units.OPS, inventory.fail))
+        units.dialect_contract({units.READ: get, units.WRITE: put}, actions, inventory.fail)
+        for module in units.OPS:
+            with self.subTest(module=module), self.assertRaisesRegex(inventory.InventoryError, "requires both"):
+                units.enabled([module], inventory.fail)
+        for wrong in (("admin:ServerInfo",), ("admin:ConfigUpdate", "admin:ServerInfo")):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(inventory.InventoryError, "route requirements"):
+                units.dialect_contract({units.READ: get, units.WRITE: (put[0], wrong, "Service", False)},
+                                       actions, inventory.fail)
+        with self.assertRaisesRegex(inventory.InventoryError, "requires ConfigUpdate"):
+            units.dialect_contract({units.READ: get, units.WRITE: put},
+                                   {"ConfigUpdateAdminAction": "admin:ServerInfo"}, inventory.fail)
+
+    def test_scope_branch_rejects_ambient_authorization_and_fallthrough(self):
+        units = metadata.storage_units
+        read = "if request.operation == ops::get_v3_storage_units::NAME { permission(request)?; return Ok(()); }"
+        read_pattern = re.compile(units.auth_read_branch())
+        self.assertIsNotNone(read_pattern.fullmatch(read))
+        for wrong in (read.replace("permission(request)?;", ""), read.replace("return Ok(());", "")):
+            self.assertIsNone(read_pattern.fullmatch(wrong))
+
+        pattern = re.compile(units.auth_branch())
+        source = """
+            if request.operation == ops::put_v3_storage_units::NAME {
+                permission(request)?;
+                let transport = context.server_extensions();
+                let mut extensions = Extensions::new();
+                extensions.insert(Arc::clone(server_ctx));
+                if let Some(peer) = transport.get::<Option<RemoteAddr>>() {
+                    extensions.insert(*peer);
+                }
+                if let Some(client) = transport.get::<ClientInfo>() {
+                    extensions.insert(client.clone());
+                }
+                let envelope = RequestEnvelope::from_parts(
+                    RequestHead {
+                        method: head.method.clone(),
+                        uri: head.uri.clone(),
+                        headers,
+                        credentials: Some(credentials),
+                        region: None,
+                        service: Some("s3".to_owned()),
+                    },
+                    extensions,
+                );
+                let permit = AuthorizedStorageUnitsUpdate::authorize(&envelope).await?;
+                return head.record_storage_units_update(permit);
+            }
+        """.strip()
+        self.assertIsNotNone(pattern.fullmatch(source))
+        for before, after in [
+            ("Arc::clone(server_ctx)", "ServerContextSlot::new()"),
+            ("AuthorizedStorageUnitsUpdate::authorize(&envelope).await?", "unscoped_update(&envelope).await?"),
+            ("== ops::put_v3_storage_units::NAME", "!= ops::put_v3_storage_units::NAME"),
+            ("return head.record_storage_units_update(permit);", "return Ok(());"),
+            ("extensions.insert(client.clone());", ""),
+        ]:
+            with self.subTest(before=before):
+                self.assertIn(before, source)
+                self.assertIsNone(pattern.fullmatch(source.replace(before, after, 1)))
+
+    def test_handoff_rejects_unauthorized_replay_or_unscoped_execution(self):
+        sources = {
+            "slot": """
+                storage_units_update: (request.method() == Method::PUT
+                    && matches!(request.uri().path(), "/rustfs/admin/v3/storage-units" | "/minio/admin/v3/storage-units"))
+                .then(|| Arc::new(OnceLock::new())),
+            """,
+            "record": """self.storage_units_update.as_deref()
+                .ok_or_else(|| s3_error!(InternalError, "storage units admission was not attached"))?
+                .set(Mutex::new(Some(permit)))
+                .map_err(|_| s3_error!(InternalError, "storage units update was already admitted"))""",
+            "take": """self.storage_units_update.as_deref().and_then(OnceLock::get)
+                .ok_or_else(|| s3_error!(AccessDenied, "storage units update was not admitted"))?
+                .lock().map_err(|_| s3_error!(InternalError, "storage units admission is unavailable"))?
+                .take().ok_or_else(|| s3_error!(AccessDenied, "storage units update was not admitted"))""",
+            "dispatch": """if O::NAME == rustfs_gateway_dialect_rustfs_admin::native::ops::put_v3_storage_units::NAME {
+                let head = request.context().transport_extensions().get::<ClaimedHead>()
+                    .ok_or_else(|| handler_error(s3_error!(InternalError, "storage units request head is unavailable")))?;
+                let update = head.take_storage_units_update().map_err(handler_error)?;
+                let response = update.apply(request.into_input().into_admin_body(), envelope.headers().get("x-request-id"))
+                    .await.map_err(handler_error)?;
+                return respond(response, false);
+            }""",
+            "read": """let (caller, is_owner) = authenticate_envelope_credentials_with_context(credentials, req.envelope()).await?;
+                let can_update = match authorize_authenticated_admin_envelope_with_context_and_scope(
+                    req.envelope(), &caller, is_owner, vec![Action::AdminAction(AdminAction::ConfigUpdateAdminAction)],
+                    AdminResourceScope::bucket_object("", ""),
+                ).await { Ok(_) => true, Err(error) if error.code() == &S3ErrorCode::AccessDenied => false,
+                    Err(error) => return Err(error), };""",
+            "write": """let context = app_context_from_envelope(envelope);
+                authorize_admin_envelope_with_context_and_scope(envelope,
+                    vec![Action::AdminAction(AdminAction::ConfigUpdateAdminAction)],
+                    AdminResourceScope::bucket_object("", ""),
+                ).await?;""",
+        }
+        metadata.storage_units.handoff_contract(sources, inventory.fail)
+        for part, before, after in [
+            ("slot", "Method::PUT", "Method::GET"),
+            ("slot", ' | "/minio/admin/v3/storage-units"', ""),
+            ("record", ".set(Mutex::new(Some(permit)))", ".replace(Mutex::new(Some(permit)))"),
+            ("take", ".take()", ".clone()"),
+            ("dispatch", "head.take_storage_units_update()", "ignore_admission()"),
+            ("dispatch", ".apply(request.into_input().into_admin_body(),", ".apply(unchecked_body(),"),
+            ("dispatch", "return respond(response, false);", ""),
+            ("read", "authenticate_envelope_credentials_with_context", "authenticate_envelope_credentials"),
+            ("read", "authorize_authenticated_admin_envelope_with_context_and_scope", "authorize_admin_envelope_with_context_and_scope"),
+            ("read", "Err(error) => return Err(error)", "Err(_) => false"),
+            ("write", "admin_envelope_with_context_and_scope", "admin_envelope_with_scope"),
+            ("write", "ConfigUpdateAdminAction", "ServerInfoAdminAction"),
+        ]:
+            with self.subTest(part=part, before=before), self.assertRaisesRegex(inventory.InventoryError, part):
+                metadata.storage_units.handoff_contract({**sources, part: sources[part].replace(before, after, 1)}, inventory.fail)
+
+    def test_requires_caller_bound_read_and_service_write_without_a_client_resource(self):
+        units = metadata.storage_units
+        read = """
+            if request.operation == ops::get_v3_storage_units::NAME {
+                if request.action == ops::get_v3_storage_units::AUTH.action
+                    && request.resource == ResourceShape::Service && matches!(request.subject, Some(Subject::Caller))
+                    && request.bucket.is_none() && request.key.is_none() && request.version_id.is_none()
+                    && request.route_bucket.is_none() && request.route_key.is_none() && request.copy_source_identity.is_none()
+                { return Ok(Permission::StorageUnitsRead); }
+                return Err(s3_error!(AccessDenied, "unexpected storage units read authorization requirement"));
+            }
+        """
+        write = """
+            if request.operation == ops::put_v3_storage_units::NAME {
+                if request.action == ops::put_v3_storage_units::AUTH.action
+                    && request.resource == ResourceShape::Service && request.subject.is_none()
+                    && request.bucket.is_none() && request.key.is_none() && request.version_id.is_none()
+                    && request.route_bucket.is_none() && request.route_key.is_none() && request.copy_source_identity.is_none()
+                {
+                    return Ok(Permission::Admin {
+                        action: Action::AdminAction(AdminAction::ConfigUpdateAdminAction), bucket: None,
+                    });
+                }
+                return Err(s3_error!(AccessDenied, "unexpected storage units update authorization requirement"));
+            }
+        """
+        self.assertEqual(units.permissions_prefix((read + write + "tail").strip(), inventory.fail), "tail")
+        for before, after in [
+            ("matches!(request.subject, Some(Subject::Caller))", "request.subject.is_some()"),
+            ("request.subject.is_none()", "request.subject.is_some()"),
+            *((f"request.{field}.is_none()", "true")
+              for field in ("bucket", "key", "version_id", "route_bucket", "route_key", "copy_source_identity")),
+            ("ConfigUpdateAdminAction", "ServerInfoAdminAction"),
+            ("AccessDenied", "InternalError"),
+        ]:
+            candidate = (read + write).strip().replace(before, after, 1)
+            with self.subTest(before=before), self.assertRaisesRegex(inventory.InventoryError, "unsupported storage units"):
+                units.permissions_prefix(candidate, inventory.fail)
 
 
 class NativeMetadataTests(unittest.TestCase):
@@ -1034,6 +1238,130 @@ class NativeMetadataTests(unittest.TestCase):
                 with self.assertRaises(inventory.InventoryError):
                     self._run_extension_inventory({**files, path: files[path].replace(before, after)})
 
+        # A directory-bucket refusal may precede this check, but may not replace it.
+        listing = metadata.NATIVE_HANDLER
+        before = "let authorized = metadata_listing::authorize"
+        refusal = """
+            let app_ctx = self.server_ctx.app_context();
+            if crate::app::express_usecase::ExpressUsecase::resolve_directory_target(app_ctx.as_deref(), &bucket)
+                .await .is_some() {
+                return Err(handler_error(s3_error!(
+                    NotImplemented, "Metadata listing is not supported on S3 Express One Zone directory buckets"
+                )));
+            }
+        """
+        guarded = files[listing].replace(before, refusal + before)
+        self.assertIn("express_usecase::", guarded)
+        self._run_extension_inventory({**files, listing: guarded})
+        with self.assertRaises(inventory.InventoryError):
+            self._run_extension_inventory({**files, listing: guarded.replace(".is_some()", ".is_none()")})
+
+        # The bucket-engine dialect and handler must both be installed, and listings must
+        # refuse an engine bucket after authorization and before reading the object layer.
+        stack = metadata.NATIVE_STACK
+        listing = metadata.NATIVE_HANDLER
+        engine_dialect = (
+            "let engine_operations = bucket_engine::dialect()"
+            ".map_err(GatewayAssemblyError::BucketEngineOperationDialect)?;"
+        )
+        engine_install = ".dialect(&engine_operations)"
+        engine_register = "let builder = bucket_engine::register(builder, &assembly.server_ctx);"
+        engine_guard = "refuse_unrouted(&bucket, O::NAME)?;"
+        files[stack] = (files[stack]
+            .replace("let builder = Self::configured_builder", engine_dialect + " let builder = Self::configured_builder")
+            .replace(".dialect(&listings);", ".dialect(&listings) " + engine_install + ";")
+            .replace(
+                "let builder = metadata_listing::register(register(OPERATIONS, builder, &backend), &assembly.server_ctx);",
+                "let builder = register(OPERATIONS, builder, &backend); " + engine_register
+                + " let builder = metadata_listing::register(builder, &assembly.server_ctx);",
+            )
+        )
+        files[listing] = files[listing].replace(
+            "let body = metadata_listing::answer", engine_guard + " let body = metadata_listing::answer",
+        )
+        self.assertEqual(self._run_extension_inventory(files)[0], inventory_rows)
+        for wrong in ("refuse_unrouted(&bucket, O::NAME);", "refuse_unrouted(&other, O::NAME)?;"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(inventory.InventoryError, "counted listing"):
+                self._run_extension_inventory({**files, metadata.NATIVE_HANDLER: files[listing].replace(engine_guard, wrong)})
+        for path, missing, error in (
+            (stack, engine_dialect, "unsupported S3 service assembly"),
+            (stack, engine_install, "unsupported S3 service assembly"),
+            (stack, engine_register, "unsupported S3 service assembly"),
+            (listing, engine_guard, "unsupported counted listing authorization order"),
+        ):
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(inventory.InventoryError, error):
+                    self._run_extension_inventory({**files, path: files[path].replace(missing, "")})
+
+    def test_http_services_accepts_returned_stateless_stack(self):
+        files = self._host_fixture_files("0" * 40)
+        source = files[metadata.HTTP_HOST]
+        start = source.index("{")
+        edge = " ".join(source[start + 1:inventory.matching_close(source, start, "{", "}")].split())
+        metadata.verify_http_services(edge, inventory.fail, shared_edge=False)
+        stateless = edge.replace("Ok(S3StackService::new(s3)", "let stack = S3StackService::new(s3)").removesuffix(")")
+        stateless += '; #[cfg(not(feature = "corpus-record"))] let stack = stack.with_stateless_ready(); Ok(stack)'
+        metadata.verify_http_services(stateless, inventory.fail, shared_edge=True)
+
+        for old, new in (
+            (".with_control_plane(Some(control_plane))", ".with_control_plane(None)"),
+            ("Ok(stack)", "Ok(S3StackService::new(s3))"),
+        ):
+            with self.subTest(replacement=new), self.assertRaisesRegex(inventory.InventoryError, "installed HTTP services"):
+                metadata.verify_http_services(stateless.replace(old, new), inventory.fail, shared_edge=True)
+
+    def test_shared_edge_keeps_claimed_routes_out_of_s3(self):
+        source = """
+            macro_rules! dispatch_gateway_route {
+                ($self:ident, $req:ident, ($($ref_tok:tt)+), |$svc:ident, $call_req:ident| $invoke:expr) => {{
+                    let claimed = claims_route($req.method(), $req.uri(), $req.headers());
+                    if !claimed {
+                        let $svc = $($ref_tok)+ $self.s3;
+                        let $call_req = Self::attach_s3_request_extensions($req);
+                        return $invoke;
+                    }
+                    match $($ref_tok)+ $self.control_plane {
+                        Some($svc) => { let $call_req = $req; $invoke }
+                        None => bare(http::StatusCode::NOT_IMPLEMENTED),
+                    }
+                }};
+            }
+            fn attach_s3_request_extensions<B>(mut request: Request<B>) -> Request<B> {
+                if let Some(path) = OriginalS3Path::from_uri(request.uri()) {
+                    request.extensions_mut().insert(path);
+                }
+                if let Some(authority) = request.uri().authority().cloned() {
+                    request.extensions_mut().insert(OriginalS3Authority(authority));
+                }
+                request
+            }
+            fn call<B, R, E>(&mut self, request: Request<B>) -> Answer<R, E> {
+                dispatch_gateway_route!(self, request, (&mut), |svc, req| Box::pin(svc.call(req)))
+            }
+            fn call_cloned<B, R, E>(&self, request: Request<B>) -> Answer<R, E> {
+                dispatch_gateway_route!(self, request, (&), |svc, req| {
+                    let mut svc = svc.clone(); Box::pin(svc.call(req))
+                })
+            }
+            fn call(&mut self, request: Request<B>) -> Self::Future {
+                if self.stateless_ready { return self.services.call_cloned(request); }
+                Arc::make_mut(&mut self.services).call(request)
+            }
+        """
+
+        def verify(text):
+            metadata.verify_shared_edge_dispatch(" ".join(text.split()), inventory.matching_close, inventory.fail)
+
+        verify(source)
+        for old, new, label in (
+            ("if !claimed", "if claimed", "shared exclusive edge dispatch"),
+            ("$self.control_plane", "$self.s3", "shared exclusive edge dispatch"),
+            ("let mut svc = svc.clone();", "let mut svc = self.s3.clone();", "cloned gateway dispatch"),
+            ("self.services.call_cloned(request)", "self.services.call(request)", "gateway service entry point"),
+        ):
+            with self.subTest(replacement=new), self.assertRaisesRegex(inventory.InventoryError, label):
+                verify(source.replace(old, new))
+
     def test_pre_native_routes_host_shape_still_passes(self):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
@@ -1285,6 +1613,48 @@ class NativeMetadataTests(unittest.TestCase):
             )
         )
         self._run_extension_inventory(inline_fallback)
+
+    def test_s3_assembly_accepts_the_complete_configuration_delete_dialect(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        files = self._host_fixture_files(pin, with_native_routes=True)
+        stack = files[metadata.NATIVE_STACK].replace(
+            "let builder = Self::configured_builder(&assembly, iam, root, authorizer, std::convert::identity)?",
+            "let config_deletes = bucket_config_delete::dialect().map_err(GatewayAssemblyError::BucketConfigurationDeleteDialect)?;\n"
+            "let builder = Self::configured_builder(&assembly, iam, root, authorizer, std::convert::identity)?",
+        ).replace(
+            ".dialect(&listings);", ".dialect(&listings).dialect(&config_deletes);",
+        ).replace(
+            "let builder = metadata_listing::register(register(OPERATIONS, builder, &backend), &assembly.server_ctx);",
+            "let builder = register(OPERATIONS, builder, &backend);\n"
+            "let builder = bucket_config_delete::register(builder, &backend);\n"
+            "let builder = metadata_listing::register(builder, &assembly.server_ctx);",
+        )
+        files[metadata.NATIVE_STACK] = stack
+        self._run_extension_inventory(files)
+
+        for missing in (".dialect(&config_deletes)", "let builder = bucket_config_delete::register(builder, &backend);"):
+            with self.subTest(missing=missing):
+                files[metadata.NATIVE_STACK] = stack.replace(missing, "")
+                with self.assertRaisesRegex(inventory.InventoryError, "unsupported S3 service assembly"):
+                    self._run_extension_inventory(files)
+
+        engine = "let engine_operations = bucket_engine::dialect().map_err(GatewayAssemblyError::BucketEngineOperationDialect)?;"
+        install = ".dialect(&engine_operations)"
+        register = "let builder = bucket_engine::register(builder, &assembly.server_ctx);"
+        stack = stack.replace("let builder = Self::configured_builder", engine + "\nlet builder = Self::configured_builder")
+        stack = stack.replace(".dialect(&config_deletes);", ".dialect(&config_deletes) " + install + ";")
+        stack = stack.replace("let builder = metadata_listing::register", register + "\nlet builder = metadata_listing::register")
+        files[metadata.NATIVE_STACK] = stack
+        files[metadata.NATIVE_HANDLER] = files[metadata.NATIVE_HANDLER].replace(
+            "let body = metadata_listing::answer", "refuse_unrouted(&bucket, O::NAME)?; let body = metadata_listing::answer",
+        )
+        self._run_extension_inventory(files)
+        for missing in (engine, install, register):
+            with self.subTest(missing=missing):
+                files[metadata.NATIVE_STACK] = stack.replace(missing, "")
+                with self.assertRaisesRegex(inventory.InventoryError, "unsupported S3 service assembly"):
+                    self._run_extension_inventory(files)
 
     def test_get_native_routes_and_object_lambda_fallback_fail_closed(self):
         repo = Path(__file__).resolve().parents[1]

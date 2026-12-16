@@ -22,16 +22,15 @@
 "goldens/c-lifecycle-0031.xml" = "goldens/rustfs/c-lifecycle-0031.xml"
 "goldens/c-lifecycle-0038.xml" = "goldens/rustfs/c-lifecycle-0038.xml"
 
-# R10 identifies a RustFS error with RequestId alone.
-"goldens/c-cors-0012.xml" = "goldens/rustfs/c-cors-0012.xml"
-"goldens/c-cors-0025.xml" = "goldens/rustfs/c-cors-0025.xml"
-
 # RustFS 1.0.5 CORS configuration read after PutBucketCors.
 "goldens/c-cors-0002.xml" = "goldens/rustfs/c-cors-0002.xml"
 "goldens/c-cors-0003.xml" = "goldens/rustfs/c-cors-0003.xml"
 "goldens/c-cors-0004.xml" = "goldens/rustfs/c-cors-0004.xml"
 "goldens/c-cors-0005.xml" = "goldens/rustfs/c-cors-0005.xml"
 "goldens/c-cors-0009.xml" = "goldens/rustfs/c-cors-0009.xml"
+
+# After unknown CORS members are skipped, the profile still uses the compact declaration.
+"goldens/c-cors-0022.xml" = "goldens/rustfs/c-cors-0022.xml"
 
 # Tagging reads use the RustFS XML declaration layout.
 "goldens/c-tagging-0011.xml" = "goldens/rustfs/c-tagging-0011.xml"
@@ -52,3 +51,19 @@
 "goldens/c-copy-0011.xml" = "goldens/rustfs/c-copy-0011.xml"
 "goldens/c-copy-0015.xml" = "goldens/rustfs/c-copy-0015.xml"
 "goldens/c-copy-0016.xml" = "goldens/rustfs/c-copy-0016.xml"
+
+# RustFS 1.1.0 (a56a2a042) uses the declaration and member order
+# documented for write_responses_as_rustfs in docs/rustfs-profile.md.
+"goldens/c-bucketconfig-0005.xml" = "goldens/rustfs/c-bucketconfig-0005.xml"
+"goldens/c-bucketconfig-0007.xml" = "goldens/rustfs/c-bucketconfig-0007.xml"
+"goldens/c-bucketconfig-0013.xml" = "goldens/rustfs/c-bucketconfig-0013.xml"
+"goldens/c-bucketconfig-0058.xml" = "goldens/rustfs/c-bucketconfig-0058.xml"
+"goldens/c-bucketconfig-0059.xml" = "goldens/rustfs/c-bucketconfig-0059.xml"
+"goldens/c-lifecycle-0002.xml" = "goldens/rustfs/c-lifecycle-0002.xml"
+"goldens/c-lifecycle-0003.xml" = "goldens/rustfs/c-lifecycle-0003.xml"
+"goldens/c-lifecycle-0004.xml" = "goldens/rustfs/c-lifecycle-0004.xml"
+"goldens/c-lifecycle-0005.xml" = "goldens/rustfs/c-lifecycle-0005.xml"
+"goldens/c-lifecycle-0007.xml" = "goldens/rustfs/c-lifecycle-0007.xml"
+"goldens/c-lifecycle-0009.xml" = "goldens/rustfs/c-lifecycle-0009.xml"
+"goldens/c-lifecycle-0010.xml" = "goldens/rustfs/c-lifecycle-0010.xml"
+"goldens/c-lifecycle-0039.xml" = "goldens/rustfs/c-lifecycle-0039.xml"

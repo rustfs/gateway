@@ -26,7 +26,6 @@
 //! `crate::codec::ops`.
 
 use rustfs_gateway_types::EtagRender;
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_objects_v2::Input;
 
@@ -53,7 +52,7 @@ impl OperationCodec for dto::ListObjectsV2 {
         // MaxKeys — query `max-keys`, percent-decoded once.
         if let Some(raw) = value::query(request, "max-keys", "MaxKeys")? {
             let raw = raw.as_ref();
-            input.max_keys = Some(value::integer_in_range(raw, "MaxKeys", 0, 2147483647)?);
+            input.max_keys = Some(value::integer_floor(raw, "MaxKeys", 0, 2147483647, value::MAX_KEYS_RANGE)?);
         } else {
             input.max_keys = Some(1000i32);
         }
@@ -70,7 +69,7 @@ impl OperationCodec for dto::ListObjectsV2 {
         // FetchOwner — query `fetch-owner`, percent-decoded once.
         if let Some(raw) = value::query(request, "fetch-owner", "FetchOwner")? {
             let raw = raw.as_ref();
-            input.fetch_owner = Some(value::boolean(raw, "FetchOwner")?);
+            input.fetch_owner = Some(value::boolean_true_else_false(raw));
         } else {
             input.fetch_owner = Some(false);
         }
@@ -143,11 +142,11 @@ impl OperationCodec for dto::ListObjectsV2 {
         }
         {
             let v = &output.key_count;
-            writer.element("KeyCount", &v.to_string());
+            writer.element_i64("KeyCount", i64::from(*v));
         }
         {
             let v = &output.max_keys;
-            writer.element("MaxKeys", &v.to_string());
+            writer.element_i64("MaxKeys", i64::from(*v));
         }
         if let Some(v) = output.delimiter.as_ref() {
             let url_encoding = url_encoding.member("Delimiter");
@@ -157,10 +156,14 @@ impl OperationCodec for dto::ListObjectsV2 {
             let v = &output.is_truncated;
             writer.element("IsTruncated", if *v { "true" } else { "false" });
         }
-        for item in &output.contents {
+        let start = writer.len();
+        for (index, item) in output.contents.iter().enumerate() {
             writer.open("Contents", None);
             write_object(&mut writer, item, url_encoding, request)?;
             writer.close();
+            if index == 0 {
+                writer.reserve_object_rows(start, output.contents.len());
+            }
         }
         for item in &output.common_prefixes {
             writer.open("CommonPrefixes", None);
@@ -221,11 +224,11 @@ fn write_object(
     {
         let v = &value.last_modified;
         if !(writer.writes_legacy_layout() && rustfs_gateway_types::WirePlaceholder::is_wire_placeholder(v)) {
-            writer.element("LastModified", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+            writer.element("LastModified", value::render_iso8601(v, &mut [0; 24])?);
         }
     }
     if let Some(v) = value.e_tag.as_ref() {
-        writer.entity_tag_element("ETag", &value::render_etag(v, EtagRender::XmlQuoted));
+        writer.entity_tag_element("ETag", &v.render_into(EtagRender::XmlQuoted, &mut [0; 64]));
     }
     for v in &value.checksum_algorithm {
         writer.element("ChecksumAlgorithm", v.as_str());
@@ -235,7 +238,7 @@ fn write_object(
     }
     {
         let v = &value.size;
-        writer.element("Size", &v.to_string());
+        writer.element_i64("Size", *v);
     }
     {
         let v = &value.storage_class;
@@ -243,8 +246,8 @@ fn write_object(
             writer.element("StorageClass", v.as_str());
         }
     }
-    if !value::request_query_equals_bool(request, "fetch-owner", false, false)
-        && let Some(v) = value.owner.as_ref()
+    if let Some(v) = value.owner.as_ref()
+        && !value::request_query_equals_bool_true_else_false(request, "fetch-owner", false, false)
     {
         writer.open("Owner", None);
         write_owner(writer, v)?;
@@ -276,7 +279,7 @@ fn write_restore_status(writer: &mut rustfs_gateway_xml::XmlWriter, value: &dto:
         writer.element("IsRestoreInProgress", if *v { "true" } else { "false" });
     }
     if let Some(v) = value.restore_expiry_date.as_ref() {
-        writer.element("RestoreExpiryDate", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("RestoreExpiryDate", value::render_iso8601(v, &mut [0; 24])?);
     }
     Ok(())
 }

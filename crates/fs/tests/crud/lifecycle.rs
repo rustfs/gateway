@@ -34,24 +34,24 @@ const DOCUMENT: &str = concat!(
 );
 const DOCUMENT_MD5: &str = "I2bt5DeWnoSXxCWGk37M8Q==";
 
-fn lifecycle_headers() -> http::HeaderMap {
+async fn put_lifecycle(service: &S3Service, bucket: &str) -> rustfs_gateway::WireResponse {
+    put_with_minimum(service, bucket, "all_storage_classes_128K").await
+}
+
+async fn put_with_minimum(service: &S3Service, bucket: &str, minimum: &'static str) -> rustfs_gateway::WireResponse {
     let mut headers = http::HeaderMap::new();
     headers.insert(http::HeaderName::from_static("content-md5"), http::HeaderValue::from_static(DOCUMENT_MD5));
     headers.insert(
         http::HeaderName::from_static("x-amz-transition-default-minimum-object-size"),
-        http::HeaderValue::from_static("all_storage_classes_128K"),
+        http::HeaderValue::from_static(minimum),
     );
-    headers
-}
-
-async fn put_lifecycle(service: &S3Service, bucket: &str) -> rustfs_gateway::WireResponse {
     exchange(
         service,
         signed_with_headers(
             http::Method::PUT,
             &format!("/{bucket}?lifecycle"),
             Bytes::from_static(DOCUMENT.as_bytes()),
-            lifecycle_headers(),
+            headers,
         ),
     )
     .await
@@ -63,6 +63,28 @@ fn response_body(response: &rustfs_gateway::WireResponse) -> String {
 
 pub(super) fn lifecycle_record(root: &TestRoot, bucket: &str) -> PathBuf {
     root.0.join(format!("b-{}/lifecycle", hex::encode(bucket)))
+}
+
+/// An unknown default must not replace a working configuration or be echoed as if supported.
+#[tokio::test]
+async fn invalid_transition_minimum_preserves_the_stored_configuration() {
+    let root = TestRoot::new();
+    let (_, service) = service(&root);
+    create_bucket(&service, "lc-minimum").await;
+    assert_eq!(
+        put_with_minimum(&service, "lc-minimum", "varies_by_storage_class")
+            .await
+            .status(),
+        200
+    );
+    let path = lifecycle_record(&root, "lc-minimum");
+    let original = std::fs::read(&path).expect("stored lifecycle");
+    for value in ["all_storage_classes_128k", "varies_by_storage_class_extra", "unknown"] {
+        let response = put_with_minimum(&service, "lc-minimum", value).await;
+        assert_eq!(response.status(), 400, "{value}");
+        assert!(response_body(&response).contains("<Code>InvalidArgument</Code>"), "{value}");
+        assert_eq!(std::fs::read(&path).expect("retained lifecycle"), original, "{value}");
+    }
 }
 
 /// Positive — every structured rule member and the transition header survive a backend reopen.

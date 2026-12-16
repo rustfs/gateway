@@ -578,23 +578,36 @@ const TIMER_SHORT: u64 = 16;
 const TIMER_MEASURED: u64 = 256;
 const TIMER_BODY: &[u8] = b"a small object body, sixty-four bytes long, for both directions.";
 
-/// Timers the shipped deadlines arm for one warm in-memory signed `PutObject`: the handler
-/// deadline and the body monitor's first idle deadline. (Its body arrives whole, so no read ever
-/// waits and nothing re-arms.) Lifted, neither is armed.
+/// Waiting before draining the body needs both a handler and a body timer.
 const TIMERS_PER_PUT: u64 = 2;
 
-/// A `PutObject` backend that reads the body and answers at once.
-struct Drain;
+#[derive(Clone, Copy)]
+enum Wait {
+    BeforeBody,
+    AfterBody,
+    Ready,
+}
+
+struct Drain {
+    wait: Wait,
+}
 
 impl Handler<dto::PutObject> for Drain {
     fn call(&self, request: Req<dto::PutObject>) -> impl core::future::Future<Output = HandlerResult<dto::PutObject>> + Send {
         let body = request.into_input().body;
+        let wait = self.wait;
         async move {
             let mut body = body
                 .ok_or_else(|| HandlerError::internal_error("PutObject reached its handler without a body stream"))?
                 .into_body();
+            if matches!(wait, Wait::BeforeBody) {
+                tokio::task::yield_now().await;
+            }
             while let Some(frame) = body.frame().await {
                 frame.map_err(|_| HandlerError::internal_error("the request body stream failed"))?;
+            }
+            if matches!(wait, Wait::AfterBody) {
+                tokio::task::yield_now().await;
             }
             Ok(Resp::new(dto::PutObjectOutput::default()))
         }
@@ -610,14 +623,34 @@ fn timer_probe_put() -> http::Request<Bytes> {
     )
 }
 
+/// Pause once per data frame so that both the wire reader and the body monitor observe progress.
+async fn timer_send(service: &S3Service, request: http::Request<Bytes>, frames: usize) -> WireResponse {
+    if frames == 0 {
+        return send(service, request).await;
+    }
+    let request = request.map(|bytes| {
+        let size = bytes.len() / frames;
+        StreamBody::new(futures_util::stream::iter(0..frames).then(move |index| {
+            let chunk = bytes.slice(index * size..(index + 1) * size);
+            async move {
+                tokio::task::yield_now().await;
+                Ok::<_, Infallible>(Frame::data(chunk))
+            }
+        }))
+    });
+    rustfs_gateway::collect(service.call(request).await)
+        .await
+        .expect("a complete streamed PUT")
+}
+
 /// Heap blocks `count` warm `PutObject` exchanges allocate under `config`.
-fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u64) -> u64 {
+fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u64, frames: usize) -> u64 {
     let requests: Vec<_> = (0..count).map(|_| timer_probe_put()).collect();
     let mut statuses = Vec::with_capacity(requests.len());
     let profiler = dhat::Profiler::builder().testing().build();
     runtime.block_on(async {
         for request in requests {
-            statuses.push(send(service, request).await.status().as_u16());
+            statuses.push(timer_send(service, request, frames).await.status().as_u16());
         }
     });
     let stats = dhat::HeapStats::get();
@@ -628,7 +661,7 @@ fn timer_window(service: &S3Service, runtime: &tokio::runtime::Runtime, count: u
 
 /// What `TIMER_MEASURED` warm `PutObject` exchanges cost under `config`: a long window minus a
 /// short one, so every per-window constant cancels.
-fn timer_cost(config: ServiceConfig) -> u64 {
+fn timer_cost(config: ServiceConfig, wait: Wait, frames: usize) -> u64 {
     // The governor must not refuse a measured request: every one of them is signed, and the
     // shipped credential class would run dry partway through the long window.
     let widest = rustfs_gateway::Rate::new(u32::MAX, u32::MAX);
@@ -641,7 +674,7 @@ fn timer_cost(config: ServiceConfig) -> u64 {
             unauthenticated: widest,
             ..rustfs_gateway::GovernorRates::default()
         })
-        .register::<dto::PutObject, _>(Arc::new(Drain))
+        .register::<dto::PutObject, _>(Arc::new(Drain { wait }))
         .config(config);
     let service = builder.build().expect("a complete assembly");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -649,10 +682,16 @@ fn timer_cost(config: ServiceConfig) -> u64 {
         .build()
         .expect("a current-thread runtime");
     for _ in 0..16 {
-        assert_eq!(runtime.block_on(send(&service, timer_probe_put())).status().as_u16(), 200);
+        assert_eq!(
+            runtime
+                .block_on(timer_send(&service, timer_probe_put(), frames))
+                .status()
+                .as_u16(),
+            200
+        );
     }
-    let short = timer_window(&service, &runtime, TIMER_SHORT);
-    let long = timer_window(&service, &runtime, TIMER_SHORT + TIMER_MEASURED);
+    let short = timer_window(&service, &runtime, TIMER_SHORT, frames);
+    let long = timer_window(&service, &runtime, TIMER_SHORT + TIMER_MEASURED, frames);
     long.saturating_sub(short)
 }
 
@@ -665,20 +704,26 @@ fn timer_cost(config: ServiceConfig) -> u64 {
 fn lifted_deadlines_arm_no_timer() {
     if let Some(configs) = support::allocations::requested_sizes(TIMER_PROBE_ENV) {
         for config in configs {
+            let wait = match config {
+                0..=2 => Wait::BeforeBody,
+                3..=5 => Wait::Ready,
+                _ => Wait::AfterBody,
+            };
             let config = match config {
-                0 => ServiceConfig::new(1 << 20),
-                1 => explicitly_lifted(),
+                0 | 3 | 6 => ServiceConfig::new(1 << 20),
+                1 | 5 | 8 => explicitly_lifted(),
                 _ => ServiceConfig::new(1 << 20).with_handler_deadlines(
                     HandlerDeadlineConfig::default()
                         .without_deadline(rustfs_gateway::HandlerDeadlineClass::Standard)
                         .without_deadline(rustfs_gateway::HandlerDeadlineClass::Extended),
                 ),
             };
-            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config)]);
+            support::allocations::report(TIMER_PROBE_SENTINEL, &[timer_cost(config, wait, 0)]);
         }
         return;
     }
-    let rows = support::allocations::measure(TIMER_PROBE_TEST, TIMER_PROBE_ENV, TIMER_PROBE_SENTINEL, &[0, 1, 2], 1);
+    let rows =
+        support::allocations::measure(TIMER_PROBE_TEST, TIMER_PROBE_ENV, TIMER_PROBE_SENTINEL, &[0, 1, 2, 3, 4, 5, 6, 7, 8], 1);
     let (bounded, lifted, handler_lifted) = (rows[0][0], rows[1][0], rows[2][0]);
     let per_request = |blocks: u64| blocks as f64 / TIMER_MEASURED as f64;
     println!(
@@ -705,11 +750,50 @@ fn lifted_deadlines_arm_no_timer() {
         "lifting the handler deadline saved {:.2} blocks per request, too little to distinguish a timer from measurement noise",
         per_request(one_timer)
     );
+    // Hold handler scheduling constant for both controls. A complete body
+    // and an immediate reply leave neither handler nor body wait to time.
+    let (ready, ready_no_handler, ready_lifted) = (rows[3][0], rows[4][0], rows[5][0]);
+    assert!(
+        ready.abs_diff(ready_no_handler) <= slack,
+        "ready handler allocated {ready} blocks, expected the same timer cost as a lifted handler ({ready_no_handler})"
+    );
+    assert!(
+        ready.abs_diff(ready_lifted) <= slack,
+        "ready PUT allocated {ready} blocks, expected no timer like a fully lifted PUT ({ready_lifted})"
+    );
+    // After the last frame only the pending handler needs a timer.
+    let (after, after_no_handler, after_lifted) = (rows[6][0], rows[7][0], rows[8][0]);
+    assert!(after_no_handler.abs_diff(after_lifted) <= slack, "drained body armed an idle timer");
+    assert!(
+        after.saturating_sub(after_lifted).abs_diff(one_timer) <= slack,
+        "missing handler timer after EOF"
+    );
     let saved = bounded.saturating_sub(lifted);
     assert!(
         saved.abs_diff(TIMERS_PER_PUT * one_timer) <= slack,
         "lifting every deadline saved {:.2} blocks per request, not {TIMERS_PER_PUT} timers of {:.2}",
         per_request(saved),
         per_request(one_timer)
+    );
+}
+
+/// Splitting a fixed PUT into more frame waits must not allocate fresh timers on each read.
+#[test]
+fn n_streaming_waits_do_not_allocate_timers_per_frame() {
+    const PROBE: &str = "RUSTFS_GATEWAY_STREAMING_WAIT_PROBE";
+    const TEST: &str = "host_deadlines::n_streaming_waits_do_not_allocate_timers_per_frame";
+    if let Some(sizes) = support::allocations::requested_sizes(PROBE) {
+        for frames in sizes {
+            let count = timer_cost(ServiceConfig::new(1 << 20), Wait::Ready, frames);
+            support::allocations::report(TIMER_PROBE_SENTINEL, &[count]);
+        }
+        return;
+    }
+    let rows = support::allocations::measure(TEST, PROBE, TIMER_PROBE_SENTINEL, &[4, 32], 1);
+    let (short, long) = (rows[0][0], rows[1][0]);
+    assert!(short >= TIMER_MEASURED, "allocator did not observe the streaming requests");
+    assert!(
+        long <= short + TIMER_MEASURED,
+        "more frame waits allocated more timers: {short} blocks at four frames, {long} at 32"
     );
 }

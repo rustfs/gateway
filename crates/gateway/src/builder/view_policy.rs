@@ -92,14 +92,16 @@ use super::sigv4_header_guard::SigV4HeaderGuard;
 use crate::integrity::IntegrityCodes;
 use crate::render::{S3Error, from_wire_reject};
 use crate::trace::Identification;
+use documents::RequestDocuments;
 use rustfs_gateway_core::codec::value::RustFsListing;
-use rustfs_gateway_core::{DocumentReading, EncodedResponse, HandlerError, MetaView, PageSizeCeiling};
+use rustfs_gateway_core::{EncodedResponse, HandlerError, MetaView, PageSizeCeiling};
 use rustfs_gateway_http::{HeaderView, WireReject};
 use rustfs_gateway_sig::PayloadMode;
 
 mod checksum_declarations;
 mod copy_source_arns;
 mod date_conditions;
+mod documents;
 pub(crate) mod header_signatures;
 mod legacy_checksums;
 pub(crate) mod presigned_urls;
@@ -122,8 +124,8 @@ const MAX_KEYS: PageSizeCeiling = PageSizeCeiling::new("max-keys", RUSTFS_MAX_KE
 /// The uploads whose absent `Content-Length` the RustFS profile reads as `0` when the transport
 /// already ended the body empty, and no others: the two that require the header.
 pub const EMPTY_UPLOAD_OPERATIONS: [&str; 2] = ["PutObject", "UploadPart"];
-/// The operations whose MinIO body literal the RustFS profile reads, and no others: the two whose
-/// IR says `xml.body_literal`, as legacy RustFS reads them (rustfs/backlog#1677, R6).
+/// The operations covered by the optional MinIO body literal switch. Both have an
+/// `xml.body_literal` entry in the IR (rustfs/backlog#1677, R6).
 pub const BODY_LITERAL_OPERATIONS: [&str; 2] = ["PutBucketVersioning", "PutObjectLockConfiguration"];
 
 /// Legacy RustFS's `encoding-type=url` rule, per listing: the members it percent-encodes (a root
@@ -223,8 +225,8 @@ pub(crate) struct ViewPolicy {
     pub(super) identification: Identification,
     clamp_max_keys: bool,
     integrity_codes: IntegrityCodes,
-    document_reading: DocumentReading,
-    rustfs_response_layout: bool,
+    document_reading: RequestDocuments,
+    pub(super) response_layout: super::rustfs_profile::ResponseLayout,
     /// Whether and how an unread HTTP/1 request body is read after its answer
     /// (`crate::unread_body`).
     pub(super) unread_body_drain: Option<crate::unread_body::UnreadBodyDrain>,
@@ -311,10 +313,8 @@ impl ViewPolicy {
     /// `body` is the request body before anything reads it, consulted only for the length the
     /// transport already knows it has.
     pub(crate) fn apply<'a, B: http_body::Body>(self, operation: &str, meta: MetaView<'a>, body: Option<&B>) -> MetaView<'a> {
-        let meta = self
-            .checksum_waiver
-            .apply(operation, meta)
-            .with_document_reading(self.document_reading);
+        let meta = self.checksum_waiver.apply(operation, meta);
+        let meta = self.document_reading.apply(operation, meta);
         let meta = self.buffered_ceiling.apply(meta);
         // The core classifies the source of the Copy operations only, so the mark is inert elsewhere.
         let meta = if self.copy_source_arns_unsupported {
@@ -361,7 +361,7 @@ impl ViewPolicy {
         // an entity tag's quotes unescaped, where AWS answers in the model's order, under the
         // element it documents and with `&quot;`. Kept so a RustFS client reads the bytes it reads
         // today; the intended future behaviour is the core default, the model's layout.
-        let meta = if self.rustfs_response_layout {
+        let meta = if self.response_layout.uses_legacy(operation) {
             meta.with_rustfs_response_layout()
         } else {
             meta
@@ -534,7 +534,7 @@ impl ServiceBuilder {
     /// with `400 InvalidArgument` rather than handed over differently.
     #[must_use]
     pub fn read_request_documents_as_rustfs(mut self) -> Self {
-        self.view_policy.document_reading = DocumentReading::RustFs;
+        self.view_policy.document_reading = RequestDocuments::Legacy;
         self
     }
 
@@ -554,7 +554,7 @@ impl ServiceBuilder {
     /// keeps the default declaration its prologue already carries.
     #[must_use]
     pub fn write_responses_as_rustfs(mut self) -> Self {
-        self.view_policy.rustfs_response_layout = true;
+        self.view_policy.response_layout = super::rustfs_profile::ResponseLayout::Legacy;
         self
     }
 
@@ -644,11 +644,9 @@ impl ServiceBuilder {
     /// does: a PutBucketVersioning or PutObjectLockConfiguration body whose ASCII-trimmed bytes are
     /// `Enabled` is the document with that one member set to `Enabled` (rustfs/backlog#1677, R6).
     ///
-    /// Off by default: the core answers the S3 model, `400 MalformedXML` for a body that is not the
-    /// document (`c-bucketconfig-0060`). The RustFS profile turns it on so a client of RustFS's
-    /// MinIO dialect keeps working. Only the literal itself is read so: `enabled`, a bare
-    /// `Suspended` and every other body are still the document or `MalformedXML`, and a
-    /// `Content-MD5` or checksum is still verified over the bytes that arrived.
+    /// The default and [`Self::rustfs_profile`] require XML. Opt in for clients sending the
+    /// bare word `Enabled` with optional ASCII whitespace. Other spellings remain malformed,
+    /// and checksums are still verified against the original body.
     #[must_use]
     pub fn accept_minio_body_literals(mut self) -> Self {
         self.view_policy.body_literals = true;
@@ -726,8 +724,8 @@ mod tests {
         assert_eq!(ViewPolicy::default().bodyless_digest, BodylessDigest::Compared);
         assert!(!ViewPolicy::default().clamp_max_keys);
         assert_eq!(ViewPolicy::default().integrity_codes, IntegrityCodes::Model);
-        assert_eq!(ViewPolicy::default().document_reading, DocumentReading::Tree);
-        assert!(!ViewPolicy::default().rustfs_response_layout);
+        assert_eq!(ViewPolicy::default().document_reading, RequestDocuments::Model);
+        assert_eq!(ViewPolicy::default().response_layout, super::super::rustfs_profile::ResponseLayout::Model);
         assert!(!ViewPolicy::default().presigned_payload_unsigned());
         assert!(!ViewPolicy::default().empty_uploads_without_length);
         assert!(!ViewPolicy::default().rustfs_listings);

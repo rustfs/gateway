@@ -25,7 +25,6 @@
 //! Upstream: `generated/ir/ListMultipartUploads.json`, `spec/operations/ListMultipartUploads.toml`. Downstream:
 //! `crate::codec::ops`.
 
-use rustfs_gateway_types::TimestampFormat;
 use rustfs_gateway_types::dto;
 use rustfs_gateway_types::ops::list_multipart_uploads::Input;
 
@@ -57,7 +56,7 @@ impl OperationCodec for dto::ListMultipartUploads {
         // MaxUploads — query `max-uploads`, percent-decoded once.
         if let Some(raw) = value::query(request, "max-uploads", "MaxUploads")? {
             let raw = raw.as_ref();
-            input.max_uploads = Some(value::integer_in_range(raw, "MaxUploads", 1, 1000)?);
+            input.max_uploads = Some(value::integer_floor(raw, "MaxUploads", 0, 2147483647, value::MAX_UPLOADS)?);
         } else {
             input.max_uploads = Some(1000i32);
         }
@@ -140,7 +139,7 @@ impl OperationCodec for dto::ListMultipartUploads {
         }
         {
             let v = &output.max_uploads;
-            writer.element("MaxUploads", &v.to_string());
+            writer.element_i64("MaxUploads", i64::from(*v));
         }
         {
             let v = &output.is_truncated;
@@ -211,7 +210,7 @@ fn write_multipart_upload(
         writer.element("Key", &value::url_encoded_key(v, url_encoding));
     }
     if let Some(v) = value.initiated.as_ref() {
-        writer.element("Initiated", &value::render_timestamp(v, TimestampFormat::Iso8601)?);
+        writer.element("Initiated", value::render_iso8601(v, &mut [0; 24])?);
     }
     if let Some(v) = value.storage_class.as_ref() {
         writer.element("StorageClass", v.as_str());

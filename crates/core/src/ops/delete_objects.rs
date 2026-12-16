@@ -33,6 +33,11 @@
 //! and refuses a larger body as `MalformedXML` before deleting anything (rustfs/gateway#810). The
 //! cap is enforced where the keys become resources, so it runs before authorization and before any
 //! backend, and no handler holds one deadline over an unbounded batch.
+//!
+//! Batch bypass adds `s3:BypassGovernanceRetention` for each decoded key and version, alongside
+//! its delete action; a route-only question cannot authorize keys still inside the body.
+//! Evidence: <https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html> — bypassing
+//! governance retention on a multi-object delete requires the bypass permission.
 
 use rustfs_gateway_sig::{OperationFloor, SigService};
 use rustfs_gateway_types::ObjectKey;
@@ -47,16 +52,28 @@ pub const MAX_KEYS_PER_DELETE: usize = 1000;
 /// Every key carried by one multi-object delete body.
 struct DeleteObjectResource {
     action: &'static str,
+    bypass_governance: bool,
     object: ObjectIdentifier,
 }
 
 impl DeleteObjectResource {
-    fn as_ref(&self) -> Option<crate::ResourceRef<'_>> {
+    fn as_ref(&self, action: &'static str) -> Option<crate::ResourceRef<'_>> {
         let key = self.object.key.object_key()?;
         Some(match self.object.version_id.as_deref() {
-            Some(version_id) => crate::ResourceRef::object_version(self.action, None, key, version_id),
-            None => crate::ResourceRef::object(self.action, None, key),
+            Some(version_id) => crate::ResourceRef::object_version(action, None, key, version_id),
+            None => crate::ResourceRef::object(action, None, key),
         })
+    }
+
+    fn permissions(&self) -> impl Iterator<Item = crate::ResourceRef<'_>> {
+        [
+            self.as_ref(self.action),
+            self.bypass_governance
+                .then(|| self.as_ref("s3:BypassGovernanceRetention"))
+                .flatten(),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -89,17 +106,15 @@ impl DeleteObjectResources {
         &'a self,
         proof: &crate::AuthorizedRead,
     ) -> Option<impl ExactSizeIterator<Item = &'a ObjectIdentifier> + 'a> {
-        self.0
-            .iter()
-            .filter_map(DeleteObjectResource::as_ref)
-            .all(|resource| proof.permits(resource))
+        proof
+            .permits_all(self.0.iter().flat_map(DeleteObjectResource::permissions))
             .then(|| self.0.iter().map(|resource| &resource.object))
     }
 }
 
 impl crate::DerivedResourceSet for DeleteObjectResources {
     fn visit(&self, visitor: &mut dyn FnMut(crate::ResourceRef<'_>)) {
-        for resource in self.0.iter().filter_map(DeleteObjectResource::as_ref) {
+        for resource in self.0.iter().flat_map(DeleteObjectResource::permissions) {
             visitor(resource);
         }
     }
@@ -140,6 +155,7 @@ impl Operation for DeleteObjects {
                     } else {
                         "s3:DeleteObject"
                     },
+                    bypass_governance: input.bypass_governance_retention == Some(true),
                     object: object.clone(),
                 })
                 .collect(),
@@ -221,6 +237,31 @@ mod tests {
             .resolve_objects(authorized.read_proof())
             .expect("proof covers all original entries");
         assert_eq!(resolved.map(fields).collect::<Vec<_>>(), expected.iter().map(fields).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn resolving_the_original_batch_needs_at_most_one_comparison_per_permission() {
+        let batch = authorize_objects((0..64).map(|n| conditioned_object(&format!("docs/{n}"))).collect());
+        crate::authz::RESOURCE_MATCHES.set(0);
+        let objects = batch.resources().resolve_objects(batch.read_proof()).expect("original proof");
+        let comparisons = crate::authz::RESOURCE_MATCHES.get();
+        assert!(comparisons <= objects.len(), "{comparisons} comparisons for {} objects", objects.len());
+    }
+
+    #[test]
+    fn a_different_proof_order_still_checks_every_required_version() {
+        let first = conditioned_object("a");
+        let last = conditioned_object("b");
+        let batch = authorize_objects(vec![first.clone(), last.clone(), first.clone()]);
+        let other_order = authorize_objects(vec![last.clone(), first.clone()]);
+        assert!(batch.resources().resolve_objects(other_order.read_proof()).is_some());
+
+        let wrong_version = ObjectIdentifier {
+            version_id: Some("old".into()),
+            ..last
+        };
+        let unrelated = authorize_objects(vec![wrong_version, first]);
+        assert!(batch.resources().resolve_objects(unrelated.read_proof()).is_none());
     }
 
     #[test]
@@ -308,6 +349,79 @@ mod tests {
         assert_eq!(refused.message(), "a multi-object delete names at most 1000 keys");
         let derived = DeleteObjects::derive_resources(&body(1000)).map(|derived| derived.0.len());
         assert_eq!((derived.ok(), MAX_KEYS_PER_DELETE), (Some(1000), 1000));
+    }
+
+    #[test]
+    fn batch_bypass_authorizes_every_key_and_exact_version() {
+        let mut input = DeleteObjectsInput {
+            bypass_governance_retention: Some(true),
+            ..Default::default()
+        };
+        input.delete.objects = vec![
+            conditioned_object("versioned"),
+            ObjectIdentifier {
+                key: ObjectKey::new("current").expect("key").into(),
+                ..Default::default()
+            },
+        ];
+        let mut seen = Vec::new();
+        let allowed = authorize_input(prepare_input::<DeleteObjects>(input).expect("prepared"), |resource| {
+            seen.push((
+                resource.action(),
+                resource.key().expect("key").as_str().to_owned(),
+                resource.version_id().map(ToOwned::to_owned),
+            ));
+            Decision::Allow
+        })
+        .expect("authorized");
+        assert_eq!(
+            seen,
+            [
+                ("s3:DeleteObjectVersion", "versioned".to_owned(), Some("version".to_owned())),
+                ("s3:BypassGovernanceRetention", "versioned".to_owned(), Some("version".to_owned())),
+                ("s3:DeleteObject", "current".to_owned(), None),
+                ("s3:BypassGovernanceRetention", "current".to_owned(), None),
+            ]
+        );
+        assert_eq!(
+            allowed
+                .resources()
+                .resolve_objects(allowed.read_proof())
+                .expect("covered")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn n_batch_bypass_requires_both_permissions_and_a_matching_proof() {
+        for denied in ["s3:DeleteObjectVersion", "s3:BypassGovernanceRetention"] {
+            let mut input = DeleteObjectsInput {
+                bypass_governance_retention: Some(true),
+                ..Default::default()
+            };
+            input.delete.objects = vec![conditioned_object("kept")];
+            assert!(
+                authorize_input(prepare_input::<DeleteObjects>(input).expect("prepared"), |resource| {
+                    if resource.action() == denied {
+                        Decision::Deny
+                    } else {
+                        Decision::Allow
+                    }
+                })
+                .is_err(),
+                "denied {denied}"
+            );
+        }
+        let object = conditioned_object("kept");
+        let ordinary = authorize_objects(vec![object.clone()]);
+        let mut input = DeleteObjectsInput {
+            bypass_governance_retention: Some(true),
+            ..Default::default()
+        };
+        input.delete.objects = vec![object];
+        let bypass = DeleteObjects::derive_resources(&input).expect("derived");
+        assert!(bypass.resolve_objects(ordinary.read_proof()).is_none());
     }
 
     fn rejected_key(key: &str) -> DeleteObjectKey {

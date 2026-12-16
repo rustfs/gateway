@@ -29,6 +29,12 @@ use rustfs_gateway_sig::{
 
 use super::*;
 
+/// Routing and dispatch should move a handle even before the handler owns its request.
+#[test]
+fn the_request_view_is_one_word_before_dispatch() {
+    assert_eq!(size_of::<RequestContextView>(), size_of::<usize>());
+}
+
 fn wire(target: &str, headers: &[(&str, &[u8])]) -> WireRequest<Bytes> {
     let mut builder = http::Request::builder()
         .method(Method::HEAD)
@@ -243,6 +249,37 @@ fn the_context_holds_the_target_as_the_transport_handed_it_over() {
     );
 }
 
+#[test]
+fn n_cloning_a_context_keeps_raw_authority_distinct_from_the_normalized_host() {
+    let request = http::Request::builder()
+        .method(Method::HEAD)
+        .version(Version::HTTP_2)
+        .uri("https://S3.Example.COM:9000/photos/a%2Fb.jpg?partNumber=2")
+        .body(Bytes::new())
+        .expect("a fixture request");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("an accepted fixture");
+    let context = RequestContextView::from_pipeline("HeadObject", &wire, path_style(), &anonymous_verdict(&wire), None)
+        .expect("an anonymous context");
+    let copy = context.clone_without_caller_secret();
+    drop(context);
+    drop(wire);
+    assert_eq!(copy.raw_path(), "/photos/a%2Fb.jpg");
+    assert_eq!(copy.raw_query(), "partNumber=2");
+    assert_eq!(copy.host(), "s3.example.com:9000");
+    assert_eq!(copy.target_scheme(), Some("https"));
+    assert_eq!(copy.target_authority(), Some("S3.Example.COM:9000"));
+}
+
+#[test]
+fn n_a_path_cannot_run_into_the_host_when_the_target_has_no_authority() {
+    let wire = wire("/s3.example.com//?x=y", &[]);
+    let context = RequestContextView::from_pipeline("HeadObject", &wire, path_style(), &anonymous_verdict(&wire), None)
+        .expect("an anonymous context");
+    assert_eq!(context.raw_path(), "/s3.example.com//");
+    assert_eq!(context.host(), "s3.example.com");
+    assert_eq!((context.target_scheme(), context.target_authority()), (None, None));
+}
+
 /// Negative — a detached context names no target, and `Debug` states whether a target authority
 /// was carried rather than printing a second copy of the host.
 #[test]
@@ -310,7 +347,7 @@ fn external_context_copy_preserves_request_facts_without_copying_the_caller_secr
     let verdict = anonymous_verdict(&wire);
     let mut context =
         RequestContextView::from_pipeline("HeadObject", &wire, path_style(), &verdict, None).expect("valid context fixture");
-    context.principal = Some(RequestPrincipal {
+    context.0.principal = Some(RequestPrincipal {
         identity: Identity::new("fixture-access-key").expect("valid context fixture"),
         scheme: AuthenticatedScheme {
             family: SigFamily::V4,

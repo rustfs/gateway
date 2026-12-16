@@ -23,7 +23,7 @@ name: Fuzz nightly
 #
 # WHY NOT THE PR GATE
 #
-#   Twenty-three targets for five minutes each plus a live RustFS candidate
+#   All registered targets for five minutes each plus a live RustFS candidate
 #   build is well past the ten-minute PR budget, and libFuzzer's coverage
 #   search is not reproducible run to run. The PR gate replays the committed
 #   seeds instead.
@@ -93,6 +93,11 @@ jobs:
           - self_held_http1
           - dialect_admin_routes
           - s3vectors_auth
+          - express_auth
+          - express_host
+          - express_offset
+          - express_rename
+          - express_xml
           - sig_token_and_sts
           - server_http_conn
           - http_metadata_query

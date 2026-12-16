@@ -48,6 +48,12 @@ pub(crate) enum BodyMonitoredOutcome<T> {
         body_unfinished: Option<RequestBodyUnfinished>,
         partially_read: bool,
     },
+    /// The handler completed alongside a short body. Only a retryable service refusal
+    /// takes precedence over the framing error.
+    Incomplete {
+        output: T,
+        error: S3Error,
+    },
     Failed(S3Error),
 }
 
@@ -62,7 +68,8 @@ pub(crate) fn response_kind_of(method: &http::Method) -> ResponseKind {
 
 /// Settles the handler's answer after it drops an unverified body. An unread body may
 /// linger as in rustfs/gateway#794. A partially read body always closes the connection
-/// and only an explicit refusal can stand. An unverified body cannot produce success.
+/// and preserves the same retryable storage refusal as a short read, or a handler's
+/// explicit refusal. An unverified body cannot produce success.
 pub(crate) fn dropped_body_answer<X>(
     answer: Result<X, HandlerError>,
     response: ResponseKind,
@@ -70,7 +77,11 @@ pub(crate) fn dropped_body_answer<X>(
     partially_read: bool,
 ) -> S3Error {
     match answer {
-        Err(refusal) if !partially_read || refusal.preserves_partial_body_refusal() => {
+        Err(refusal)
+            if !partially_read
+                || refusal.preserves_partial_body_refusal()
+                || refusal.code() == &rustfs_gateway_types::ErrorCode::SERVICE_UNAVAILABLE =>
+        {
             let connection = if partially_read {
                 ConnectionIntent::Close
             } else {
@@ -97,22 +108,12 @@ pub(crate) async fn handler_with_body_monitor<T>(
         return BodyMonitoredOutcome::Completed(handler.await);
     };
     let mut handler = pin!(handler);
-    let mut body_event = pin!(monitor.next_event());
-    let raced = poll_fn(|context| {
-        // A terminal body verdict wins a shared wake. A drop has no verdict on its own:
-        // a handler that stopped reading may still return an intentional refusal.
-        if let Poll::Ready(event) = body_event.as_mut().poll(context) {
-            return Poll::Ready(Err(event));
-        }
-        if let Poll::Ready(output) = handler.as_mut().poll(context) {
-            return Poll::Ready(Ok(output));
-        }
-        Poll::Pending
-    })
-    .await;
-    match raced {
-        Ok(output) => match body_event.await {
+    let mut output = None;
+    let event = monitor.watch_handler(handler.as_mut(), &mut output).await;
+    match (output, event) {
+        (Some(output), event) => match event {
             BodyEvent::Complete(Ok(_)) => BodyMonitoredOutcome::Completed(output),
+            BodyEvent::Complete(Err(error)) if is_incomplete_body(&error) => BodyMonitoredOutcome::Incomplete { output, error },
             BodyEvent::Complete(Err(error)) => BodyMonitoredOutcome::Failed(error),
             BodyEvent::Dropped {
                 progress,
@@ -133,17 +134,20 @@ pub(crate) async fn handler_with_body_monitor<T>(
                 BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
             }
         },
-        Err(BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
-        Err(BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
-        Err(BodyEvent::Dropped {
-            progress,
-            partially_read,
-        }) => BodyMonitoredOutcome::Dropped {
+        (None, BodyEvent::Complete(Ok(_))) => BodyMonitoredOutcome::Completed(handler.await),
+        (None, BodyEvent::Complete(Err(error))) => BodyMonitoredOutcome::Failed(error),
+        (
+            None,
+            BodyEvent::Dropped {
+                progress,
+                partially_read,
+            },
+        ) => BodyMonitoredOutcome::Dropped {
             output: handler.await,
             body_unfinished: progress.request_body_unfinished(),
             partially_read,
         },
-        Err(BodyEvent::Quota(progress)) => {
+        (None, BodyEvent::Quota(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyQuota);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -159,7 +163,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_quota_refusal(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Idle(progress)) => {
+        (None, BodyEvent::Idle(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyIdle);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -175,7 +179,7 @@ pub(crate) async fn handler_with_body_monitor<T>(
             let _ = cleanup_completed;
             BodyMonitoredOutcome::Failed(crate::gate::body_idle_timeout(progress.request_body_unfinished()))
         }
-        Err(BodyEvent::Throughput(progress)) => {
+        (None, BodyEvent::Throughput(progress)) => {
             cancellation.cancel(HandlerCancellation::BodyThroughput);
             let mut grace = Box::pin(futures_timer::Delay::new(cleanup_grace));
             let cleanup_completed = poll_fn(|context| {
@@ -192,6 +196,10 @@ pub(crate) async fn handler_with_body_monitor<T>(
             BodyMonitoredOutcome::Failed(crate::gate::body_throughput_timeout(progress.request_body_unfinished()))
         }
     }
+}
+
+pub(crate) fn is_incomplete_body(error: &S3Error) -> bool {
+    error.code() == Some(&rustfs_gateway_types::ErrorCode::INCOMPLETE_BODY)
 }
 
 /// Races `future` against a deadline built lazily by `make_deadline`.
@@ -247,10 +255,7 @@ pub(crate) fn armed(deadline: Duration) -> Option<futures_timer::Delay> {
 
 /// [`armed`] as the future a deadline race polls: one that never completes when nothing is armed.
 ///
-/// Constructing the timer inside the async function defers registration until this future is first
-/// polled, so `commit_with_progress_deadline` (which polls work first) skips timer creation on
-/// immediate completions. `handler_with_request_cancellation` polls expiry first and still arms
-/// immediately when a finite deadline is configured.
+/// Committed work polls first, so immediate completions skip timer registration.
 async fn expiry(deadline: Duration) {
     match armed(deadline) {
         Some(delay) => delay.await,
@@ -265,11 +270,12 @@ pub(crate) async fn handler_with_request_cancellation<T>(
     cleanup_grace: Duration,
     request_cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> HandlerCancellationOutcome<T> {
+    // Both paths poll the same slot, even for a large backend future.
+    let mut handler = pin!(handler);
     if deadline == crate::NO_DEADLINE && request_cancellation.is_none() {
         return HandlerCancellationOutcome::Completed(handler.await);
     }
-    let mut handler = pin!(handler);
-    let mut deadline = pin!(expiry(deadline));
+    let mut timer: Option<futures_timer::Delay> = None;
     let mut request_cancellation = request_cancellation.map(|mut cancellation| {
         Box::pin(async move {
             while !*cancellation.borrow() {
@@ -279,8 +285,12 @@ pub(crate) async fn handler_with_request_cancellation<T>(
             }
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     });
-    let stopped = poll_fn(|context| {
-        if deadline.as_mut().poll(context).is_ready() {
+    // Count the first poll against the budget, but register a wake only if the handler yields.
+    // On every later poll the deadline still wins ties with disconnects and handler results.
+    let mut started = (deadline != crate::NO_DEADLINE).then(Stopwatch::start);
+    // Finish matching the output before cleanup can suspend. Only the reason survives.
+    let reason = match poll_fn(|context| {
+        if deadline.is_zero() || timer.as_mut().is_some_and(|delay| Pin::new(delay).poll(context).is_ready()) {
             return Poll::Ready(Err(HandlerCancellation::Deadline));
         }
         if request_cancellation
@@ -292,10 +302,20 @@ pub(crate) async fn handler_with_request_cancellation<T>(
         if let Poll::Ready(output) = handler.as_mut().poll(context) {
             return Poll::Ready(Ok(output));
         }
+        if let Some(start) = started.take() {
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero()
+                || Pin::new(timer.insert(futures_timer::Delay::new(remaining)))
+                    .poll(context)
+                    .is_ready()
+            {
+                return Poll::Ready(Err(HandlerCancellation::Deadline));
+            }
+        }
         Poll::Pending
     })
-    .await;
-    let reason = match stopped {
+    .await
+    {
         Ok(output) => return HandlerCancellationOutcome::Completed(output),
         Err(reason) => reason,
     };
@@ -446,6 +466,8 @@ mod resource_tests;
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
+    mod body_verdict_tests;
+
     use super::*;
     use rustfs_gateway_core::HandlerError;
     use rustfs_gateway_types::ErrorCode;
@@ -482,83 +504,6 @@ mod tests {
         assert_eq!(*observed.lock().expect("the observation lock"), Some(HandlerCancellation::BodyIdle));
     }
 
-    #[tokio::test]
-    async fn terminal_body_quota_and_digest_refusals_take_precedence_over_handler_opt_in() {
-        use crate::request_body::BodyTerminal;
-
-        let bad_digest = crate::render::from_handler(
-            HandlerError::new(ErrorCode::BAD_DIGEST, "the body digest did not match"),
-            ResponseKind::Other,
-            ConnectionIntent::Close,
-        );
-        for (verdict, expected) in [
-            (BodyTerminal::Quota, ErrorCode::SLOW_DOWN),
-            (BodyTerminal::Complete(Err(bad_digest)), ErrorCode::BAD_DIGEST),
-        ] {
-            let timeouts =
-                crate::gate::BodyTimeouts::new(Duration::from_secs(1), Duration::from_secs(1)).expect("non-zero body deadlines");
-            let (monitor, terminal, _progress) = BodyMonitor::pending_for_test(timeouts);
-            let (cancellation, _) = HandlerCancellationSource::pair();
-            let handler = Box::pin(async move {
-                assert!(terminal.send(verdict).is_ok());
-                Err::<(), _>(HandlerError::internal_error("the handler abandoned the body").with_partial_body_refusal())
-            });
-            let outcome = handler_with_body_monitor(handler, cancellation, Duration::from_millis(100), Some(monitor)).await;
-            let BodyMonitoredOutcome::Failed(error) = outcome else {
-                panic!("the terminal verdict must take precedence");
-            };
-            assert_eq!(error.code(), Some(&expected));
-        }
-    }
-
-    /// Negative — cleanup can consume the final wire frame after the idle event fired, so the
-    /// response must consult the shared EOF observation instead of retaining the event's snapshot.
-    #[tokio::test]
-    async fn cleanup_rechecks_body_completion_before_marking_the_refusal() {
-        struct FinalFrameBody(Option<bytes::Bytes>);
-
-        impl http_body::Body for FinalFrameBody {
-            type Data = bytes::Bytes;
-            type Error = core::convert::Infallible;
-
-            fn poll_frame(
-                self: Pin<&mut Self>,
-                _context: &mut core::task::Context<'_>,
-            ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-                Poll::Ready(self.get_mut().0.take().map(http_body::Frame::data).map(Ok))
-            }
-
-            fn is_end_stream(&self) -> bool {
-                self.0.is_none()
-            }
-        }
-
-        let timeouts = crate::gate::BodyTimeouts::new(Duration::from_millis(20), Duration::from_millis(20))
-            .expect("non-zero body deadlines");
-        let body = FinalFrameBody(Some(bytes::Bytes::from_static(b"last")));
-        let wire_progress = crate::wire_read::WireProgress::for_body(crate::gate::BodyDigestObligation::None, Some(&body));
-        let mut frames = crate::wire_read::WireFrames::new(
-            body,
-            wire_progress.clone(),
-            crate::gate::BodyCeilings::of("PutObject", 1024),
-            timeouts,
-        );
-        let (monitor, _terminal, _progress) =
-            crate::request_body::BodyMonitor::pending_with_wire_progress_for_test(timeouts, wire_progress);
-        let (cancellation, context) = HandlerCancellationSource::pair();
-        let handler = Box::pin(async move {
-            assert_eq!(context.cancelled().await, HandlerCancellation::BodyIdle);
-            let frame = poll_fn(|poll_context| frames.poll_next(poll_context)).await;
-            assert!(matches!(frame, Ok(Some(_))), "cleanup consumes the final frame");
-        });
-
-        let outcome = handler_with_body_monitor(handler, cancellation, Duration::from_millis(100), Some(monitor)).await;
-        let BodyMonitoredOutcome::Failed(error) = outcome else {
-            panic!("the idle policy must still refuse the request");
-        };
-        assert!(error.body_unfinished.is_none(), "cleanup reached EOF before the response was rendered");
-    }
-
     /// Negative — byte-at-a-time progress cannot rearm the body deadline forever when one
     /// throughput window receives less than its configured floor.
     #[tokio::test]
@@ -569,8 +514,8 @@ mod tests {
             .expect("a non-zero throughput floor");
         let (monitor, _terminal, progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
         let feeder = tokio::spawn(async move {
-            for delivered in 1..=6 {
-                progress.send_replace(delivered);
+            for _ in 1..=6 {
+                progress.record_test_frame(b"x");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
@@ -597,7 +542,7 @@ mod tests {
             .try_with_throughput_floor(1, Duration::from_millis(100))
             .expect("a non-zero throughput floor");
         let (mut monitor, _terminal, progress) = crate::request_body::BodyMonitor::pending_for_test(timeouts);
-        progress.send_replace(1);
+        progress.record_test_frame(b"x");
 
         let event = monitor.next_event().await;
 

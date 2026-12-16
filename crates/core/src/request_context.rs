@@ -300,6 +300,33 @@ impl fmt::Debug for BearerContext {
     }
 }
 
+/// Own the immutable target strings in one allocation. Each offset is a UTF-8 boundary
+/// between complete input strings. The query stays separate because it can be replaced.
+#[derive(Clone)]
+struct TargetText {
+    text: Box<str>,
+    path_end: usize,
+    host_end: usize,
+    scheme_end: Option<usize>,
+    authority_start: Option<usize>,
+}
+
+impl TargetText {
+    fn new(path: &str, host: &str, scheme: Option<&str>, authority: Option<&str>) -> Self {
+        let host_end = path.len() + host.len();
+        let scheme_end = scheme.map(|value| host_end + value.len());
+        Self {
+            text: [path, host, scheme.unwrap_or_default(), authority.unwrap_or_default()]
+                .concat()
+                .into_boxed_str(),
+            path_end: path.len(),
+            host_end,
+            scheme_end,
+            authority_start: authority.map(|_| scheme_end.unwrap_or(host_end)),
+        }
+    }
+}
+
 /// The parsed pre-storage success-control verdict for one PostObject form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostObjectSuccessCheck {
@@ -313,8 +340,7 @@ pub enum PostObjectSuccessCheck {
 
 /// What the pipeline verified and routed about one request, as its handler may read it.
 ///
-/// Read-only. The header lines are reachable only as a borrowed [`HeaderView`], so a value cannot
-/// be rewritten through it:
+/// A borrowed [`HeaderView`] gives the handler read-only access to header lines.
 ///
 /// ```compile_fail,E0594
 /// use http::HeaderValue;
@@ -335,15 +361,14 @@ pub enum PostObjectSuccessCheck {
 ///     let _ = request.context_mut();
 /// }
 /// ```
-pub struct RequestContextView {
+pub struct RequestContextView(Box<RequestFacts>);
+
+struct RequestFacts {
     operation: &'static str,
     method: Method,
     version: Version,
-    raw_path: Box<str>,
+    target: TargetText,
     raw_query: Box<str>,
-    host: Box<str>,
-    target_scheme: Option<Box<str>>,
-    target_authority: Option<Box<str>>,
     addressed: Addressed,
     host_class: HostClass,
     express_endpoint: Option<ExpressEndpointKind>,
@@ -369,39 +394,36 @@ impl RequestContextView {
     /// secondary data consumer that needs the already-authorized request without another credential lookup.
     #[must_use]
     pub fn clone_without_caller_secret(&self) -> Self {
-        Self {
-            operation: self.operation,
-            method: self.method.clone(),
-            version: self.version,
-            raw_path: self.raw_path.clone(),
-            raw_query: self.raw_query.clone(),
-            host: self.host.clone(),
-            target_scheme: self.target_scheme.clone(),
-            target_authority: self.target_authority.clone(),
-            addressed: self.addressed.clone(),
-            host_class: self.host_class,
-            express_endpoint: self.express_endpoint.clone(),
-            headers: self.headers.clone(),
-            transport_extensions: self.transport_extensions.clone(),
-            principal: self.principal.as_ref().map(|principal| RequestPrincipal {
+        Self(Box::new(RequestFacts {
+            operation: self.0.operation,
+            method: self.0.method.clone(),
+            version: self.0.version,
+            target: self.0.target.clone(),
+            raw_query: self.0.raw_query.clone(),
+            addressed: self.0.addressed.clone(),
+            host_class: self.0.host_class,
+            express_endpoint: self.0.express_endpoint.clone(),
+            headers: self.0.headers.clone(),
+            transport_extensions: self.0.transport_extensions.clone(),
+            principal: self.0.principal.as_ref().map(|principal| RequestPrincipal {
                 identity: principal.identity.clone(),
                 scheme: principal.scheme,
                 scope: principal.scope.clone(),
                 secret: None,
                 verified_form_session_token: None,
             }),
-            bearer: self.bearer.as_ref().map(|bearer| BearerContext {
+            bearer: self.0.bearer.as_ref().map(|bearer| BearerContext {
                 identity: bearer.identity.clone(),
                 state: bearer.state.clone(),
             }),
-            header_token: self.header_token.clone(),
-            path_params: self.path_params.clone(),
-            subjects: self.subjects.clone(),
-            lifecycle_request_dates: self.lifecycle_request_dates.clone(),
-            object_lock_retain_until_offset_seconds: self.object_lock_retain_until_offset_seconds,
-            post_object_success_check: self.post_object_success_check,
-            post_object_key_constraints: self.post_object_key_constraints.clone(),
-        }
+            header_token: self.0.header_token.clone(),
+            path_params: self.0.path_params.clone(),
+            subjects: self.0.subjects.clone(),
+            lifecycle_request_dates: self.0.lifecycle_request_dates.clone(),
+            object_lock_retain_until_offset_seconds: self.0.object_lock_retain_until_offset_seconds,
+            post_object_success_check: self.0.post_object_success_check,
+            post_object_key_constraints: self.0.post_object_key_constraints.clone(),
+        }))
     }
 
     /// Builds the context of one request the pipeline has accepted, routed and authenticated.
@@ -471,15 +493,17 @@ impl RequestContextView {
             });
             h
         });
-        Some(Self {
+        Some(Self(Box::new(RequestFacts {
             operation: op,
             method: wire.method().clone(),
             version: wire.version(),
-            raw_path: Box::from(wire.raw_path().as_str()),
+            target: TargetText::new(
+                wire.raw_path().as_str(),
+                wire.host().as_str(),
+                wire.target_scheme(),
+                wire.target_authority(),
+            ),
             raw_query,
-            host: Box::from(wire.host().as_str()),
-            target_scheme: wire.target_scheme().map(Box::from),
-            target_authority: wire.target_authority().map(Box::from),
             addressed,
             host_class: HostClass::Standard,
             express_endpoint: None,
@@ -494,7 +518,7 @@ impl RequestContextView {
             object_lock_retain_until_offset_seconds: None,
             post_object_success_check: None,
             post_object_key_constraints: None,
-        })
+        })))
     }
 
     /// This context, with the values the routed claimed row's template extracted (ADR-0024).
@@ -503,7 +527,7 @@ impl RequestContextView {
     /// accepted the request; a context outside a claim keeps [`PathParams::none`].
     #[must_use]
     pub fn with_path_params(mut self, path_params: PathParams) -> Self {
-        self.path_params = path_params;
+        self.0.path_params = path_params;
         self
     }
 
@@ -512,17 +536,17 @@ impl RequestContextView {
     /// internal bridge. Rejects detached, anonymous, duplicate-bearer, cross-operation, and
     /// cross-principal attachments fail-closed.
     pub(crate) fn attach_signed_bearer_receipt_inner(mut self, receipt: &BearerReceipt) -> Self {
-        let Some(principal) = self.principal.as_ref() else {
+        let Some(principal) = self.0.principal.as_ref() else {
             return self;
         };
-        if self.bearer.is_some()
-            || receipt.operation() != self.operation
+        if self.0.bearer.is_some()
+            || receipt.operation() != self.0.operation
             || receipt.identity().access_key_id() != principal.access_key_id()
         {
             return self;
         }
-        self.bearer = Some(BearerContext::of(receipt));
-        self.raw_query = Box::from(receipt.claim().strip_from(&self.raw_query));
+        self.0.bearer = Some(BearerContext::of(receipt));
+        self.0.raw_query = Box::from(receipt.claim().strip_from(&self.0.raw_query));
         self
     }
 
@@ -530,7 +554,7 @@ impl RequestContextView {
     /// facade calls it once, for an operation whose requirement declares a subject rule.
     #[must_use]
     pub fn with_subjects(mut self, subjects: Option<Subjects>) -> Self {
-        self.subjects = subjects;
+        self.0.subjects = subjects;
         self
     }
 
@@ -541,15 +565,12 @@ impl RequestContextView {
     /// `/` only because a context has to name some; nothing about a real request is known.
     #[must_use]
     pub fn detached(operation: &'static str) -> Self {
-        Self {
+        Self(Box::new(RequestFacts {
             operation,
             method: Method::GET,
             version: Version::HTTP_11,
-            raw_path: Box::from("/"),
+            target: TargetText::new("/", "", None, None),
             raw_query: Box::from(""),
-            host: Box::from(""),
-            target_scheme: None,
-            target_authority: None,
             addressed: Addressed {
                 style: AddressingStyle::Path,
                 bucket: None,
@@ -568,20 +589,20 @@ impl RequestContextView {
             object_lock_retain_until_offset_seconds: None,
             post_object_success_check: None,
             post_object_key_constraints: None,
-        }
+        }))
     }
 
     /// Installs the form success-control verdict when the facade defers its enforcement.
     #[must_use]
     pub fn with_post_object_success_check(mut self, check: Option<PostObjectSuccessCheck>) -> Self {
-        self.post_object_success_check = check;
+        self.0.post_object_success_check = check;
         self
     }
 
     /// The POST form's deferred success-control verdict, when one was installed by the facade.
     #[must_use]
     pub const fn post_object_success_check(&self) -> Option<PostObjectSuccessCheck> {
-        self.post_object_success_check
+        self.0.post_object_success_check
     }
 
     /// The source dates preserved from this RustFS-profile lifecycle request, if captured.
@@ -589,15 +610,15 @@ impl RequestContextView {
     /// The shared reference may be cloned to retain the facts when taking ownership of the DTO.
     #[must_use]
     pub const fn lifecycle_request_dates(&self) -> Option<&Arc<LifecycleRequestDates>> {
-        self.lifecycle_request_dates.as_ref()
+        self.0.lifecycle_request_dates.as_ref()
     }
 
     /// Installs the source retention date offset already decoded by the POST form parser.
     #[doc(hidden)]
     #[must_use]
     pub fn with_post_object_retain_until_offset_seconds(mut self, offset_seconds: Option<i32>) -> Self {
-        if self.operation == "PostObject" {
-            self.object_lock_retain_until_offset_seconds = offset_seconds;
+        if self.0.operation == "PostObject" {
+            self.0.object_lock_retain_until_offset_seconds = offset_seconds;
         }
         self
     }
@@ -607,10 +628,10 @@ impl RequestContextView {
         dates: Option<Arc<LifecycleRequestDates>>,
         retention_offset_seconds: Option<i32>,
     ) -> Self {
-        self.lifecycle_request_dates = dates;
+        self.0.lifecycle_request_dates = dates;
         // POST forms are decoded by the facade before core attaches its request dates.
-        if self.operation != "PostObject" {
-            self.object_lock_retain_until_offset_seconds = retention_offset_seconds;
+        if self.0.operation != "PostObject" {
+            self.0.object_lock_retain_until_offset_seconds = retention_offset_seconds;
         }
         self
     }
@@ -622,88 +643,62 @@ impl RequestContextView {
     /// and its precision. `None` means the date is absent or the operation or profile is different.
     #[must_use]
     pub const fn object_lock_retain_until_offset_seconds(&self) -> Option<i32> {
-        self.object_lock_retain_until_offset_seconds
+        self.0.object_lock_retain_until_offset_seconds
     }
 
     /// The routed operation's name.
     #[must_use]
     pub const fn operation(&self) -> &'static str {
-        self.operation
+        self.0.operation
     }
 
     /// The request method.
     #[must_use]
     pub const fn method(&self) -> &Method {
-        &self.method
+        &self.0.method
     }
 
     /// The request path exactly as it arrived, still percent-encoded.
     #[must_use]
     pub fn raw_path(&self) -> &str {
-        &self.raw_path
+        &self.0.target.text[..self.0.target.path_end]
     }
 
     /// The query exactly as it arrived, without its `?`; empty when there is none.
     #[must_use]
     pub fn raw_query(&self) -> &str {
-        &self.raw_query
-    }
-
-    /// The effective host `rustfs-gateway-http` decided once at acceptance.
-    #[must_use]
-    pub fn host(&self) -> &str {
-        &self.host
+        &self.0.raw_query
     }
 
     /// The HTTP version the request arrived on; `HTTP/1.1` for a detached context.
     #[must_use]
     pub const fn version(&self) -> Version {
-        self.version
-    }
-
-    /// The request target's scheme as the transport handed it over: present for an absolute-form
-    /// HTTP/1.1 target and for an HTTP/2 request, absent for an origin-form target and for a
-    /// detached context.
-    ///
-    /// For a handler that must rebuild the target it was sent — the RustFS adapter hands it to the
-    /// legacy request URI (rustfs/gateway#1148). The host the request was routed and authorized by
-    /// is [`Self::host`].
-    #[must_use]
-    pub fn target_scheme(&self) -> Option<&str> {
-        self.target_scheme.as_deref()
-    }
-
-    /// The request target's authority as the transport handed it over, for the reason
-    /// [`Self::target_scheme`] is: present for an absolute-form HTTP/1.1 target and for an HTTP/2
-    /// request with `:authority`, which carries no `Host` line.
-    #[must_use]
-    pub fn target_authority(&self) -> Option<&str> {
-        self.target_authority.as_deref()
+        self.0.version
     }
 
     /// How the request named its bucket.
     #[must_use]
     pub const fn addressing(&self) -> &AddressingStyle {
-        &self.addressed.style
+        &self.0.addressed.style
     }
 
     /// The bucket the pipeline routed and authorized, when there is one.
     #[must_use]
     pub const fn bucket(&self) -> Option<&BucketName> {
-        self.addressed.bucket.as_ref()
+        self.0.addressed.bucket.as_ref()
     }
 
     /// The object key the pipeline routed and authorized, when there is one.
     #[must_use]
     pub const fn key(&self) -> Option<&ObjectKey> {
-        self.addressed.key.as_ref()
+        self.0.addressed.key.as_ref()
     }
 
     /// Every accepted header line, read-only: [`HeaderView::iter_raw`] yields each one in map
     /// order with its value exactly as it arrived, unreadable unrelated values included.
     #[must_use]
     pub fn headers(&self) -> HeaderView<'_> {
-        HeaderView::new(&self.headers)
+        HeaderView::new(&self.0.headers)
     }
 
     /// Transport-installed values, shared with the accepted wire request without exposing bag mutation.
@@ -712,27 +707,27 @@ impl RequestContextView {
     /// has no transport values. The values are never formatted by this context's `Debug`.
     #[must_use]
     pub fn transport_extensions(&self) -> &TransportExtensions {
-        &self.transport_extensions
+        &self.0.transport_extensions
     }
 
     /// The authenticated principal. `None` for an anonymous request.
     #[must_use]
     pub const fn principal(&self) -> Option<&RequestPrincipal> {
-        self.principal.as_ref()
+        self.0.principal.as_ref()
     }
 
     /// The credential scope the signature was verified under. `None` for an anonymous request and
     /// for an authenticated scheme that has no scope; an anonymous request cannot have one.
     #[must_use]
     pub fn verified_scope(&self) -> Option<&VerifiedScope> {
-        self.principal.as_ref().and_then(RequestPrincipal::verified_scope)
+        self.0.principal.as_ref().and_then(RequestPrincipal::verified_scope)
     }
 
     /// What a host bearer verifier established, when the request was admitted by a query bearer
     /// token: alone, with [`Self::principal`] `None`, or beside a verified signature (ADR-0042).
     #[must_use]
     pub const fn bearer(&self) -> Option<&BearerContext> {
-        self.bearer.as_ref()
+        self.0.bearer.as_ref()
     }
 
     /// The principal the host's verifier reported for a request admitted by the floor's header
@@ -741,20 +736,20 @@ impl RequestContextView {
     /// the context never holds the token or its header.
     #[must_use]
     pub const fn header_token_principal(&self) -> Option<&Identity> {
-        self.header_token.as_ref()
+        self.0.header_token.as_ref()
     }
 
     /// Whether the request presented no credentials and was confirmed anonymous.
     #[must_use]
     pub const fn is_anonymous(&self) -> bool {
-        self.principal.is_none() && self.bearer.is_none() && self.header_token.is_none()
+        self.0.principal.is_none() && self.0.bearer.is_none() && self.0.header_token.is_none()
     }
 
     /// The path parameters of the claimed row that accepted the request, decoded once and
     /// readable as typed values through [`PathParams::parse`]. Empty outside a claim (ADR-0024).
     #[must_use]
     pub const fn path_params(&self) -> &PathParams {
-        &self.path_params
+        &self.0.path_params
     }
 
     /// The one account the request acts on, exactly as both authorizer stages were asked about
@@ -763,7 +758,7 @@ impl RequestContextView {
     /// parses the query for it a second time.
     #[must_use]
     pub const fn subject(&self) -> Option<&Subject> {
-        match &self.subjects {
+        match &self.0.subjects {
             Some(subjects) => subjects.one(),
             None => None,
         }
@@ -775,7 +770,7 @@ impl RequestContextView {
     /// never parses the query for them a second time.
     #[must_use]
     pub const fn subjects(&self) -> Option<&Subjects> {
-        self.subjects.as_ref()
+        self.0.subjects.as_ref()
     }
 }
 

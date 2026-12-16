@@ -41,8 +41,11 @@ mod body_literals;
 mod content_type_default;
 mod copy_object;
 mod empty_headers_absent;
+mod entry_capacity;
+mod fetch_owner;
 mod header_lists;
 mod metadata_and_url;
+mod negative_max_keys;
 mod page_size_ceiling;
 mod rustfs_listing;
 mod transport_ended_empty;
@@ -591,7 +594,7 @@ fn percent_encodes_every_declared_member_when_the_request_asks_for_it() {
 
     let body = body_text(&response.body);
     for expected in [
-        "<Key>with%20space.txt</Key>",
+        "<Key>with+space.txt</Key>",
         "<Delimiter>%2F</Delimiter>",
         "<Prefix>a%26b%2F</Prefix>",
         "<Prefix>caf%C3%A9%2F</Prefix>",

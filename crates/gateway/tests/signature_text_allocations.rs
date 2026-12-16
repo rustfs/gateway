@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SigV4 candidate storage, string-to-sign output and allocation controls.
+//! Signature, header lookup and governor allocation controls.
 //!
 //! Responsible for: rejecting temporary output allocations and altered client scope bytes across
 //! ordinary, empty, boundary and extended scopes, with two independently hashed request fixtures
 //! and both matching and deliberately different output observations; and rejecting redundant
 //! canonical candidate path or method copies across single, dual, double-encoded and extension
 //! fixtures against independent clones.
+//! Authorizer probes compare closure routes. Governor probes count allocations and bound address-table storage.
 //! NOT responsible for: HMAC verification, scope authorization, request-wide costs or time.
 //! Upstream: the signature crate. Downstream: Cargo's standalone allocation-test target and the
 //! resource ratchet. This process has no libtest monitor thread: even an exact, single-test
 //! libtest child can allocate monitor bookkeeping inside a process-wide profiling window.
+//! Fixed and dynamic header lookup checks share this process for the same reason.
+//! The governor request constructor stays private, so this target imports the production module.
+//! Its million-address RSS probe runs first, before other fixtures can warm allocator pages.
 
 use http::{HeaderMap, HeaderValue, Method};
 use rustfs_gateway_sig::{
@@ -33,6 +37,23 @@ use rustfs_gateway_sig::{
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+
+mod clock {
+    pub(crate) use rustfs_gateway::{ManualMonotonic, MonotonicClock, MonotonicNow, SystemMonotonic};
+}
+
+#[allow(dead_code, unreachable_pub, unused_imports)] // Production API stays public in the library; this private import exercises only its decision path.
+#[path = "../src/ext/governor.rs"]
+mod governor;
+
+#[path = "support/authorizer_request.rs"]
+mod authorizer_request;
+#[path = "governor_allocations.rs"]
+mod governor_allocations;
+#[path = "header_lookup_allocations.rs"]
+mod header_lookup_allocations;
+#[path = "static_header_allocations.rs"]
+mod static_header_allocations;
 
 const CALLS: u64 = 256;
 const CASES: usize = 6;
@@ -399,7 +420,71 @@ fn candidate_storage_owns_only_selected_paths_and_method() {
     owned_candidate_clones_keep_the_remaining_outputs();
 }
 
+/// Compare both routes outside libtest so its worker and monitor cannot affect the process-wide counts.
+fn n_fallible_closure_routes_add_no_allocation() {
+    use authorizer_request::request;
+    use futures_util::FutureExt;
+    use rustfs_gateway::{Authorizer, Decision, PolicySnapshot, RequestContext, ResourceShape, decide_with};
+
+    const SHORT: usize = 16;
+    const LONG: usize = 144;
+    let authorizer = decide_with(|request| match request.resource {
+        ResourceShape::Service => Decision::Allow,
+        ResourceShape::Bucket => Decision::Deny,
+        ResourceShape::Object => Decision::Indeterminate,
+    });
+    let snapshot = PolicySnapshot::empty();
+    let context = RequestContext::new(rustfs_gateway::RequestNow::from_unix_seconds(0), &snapshot);
+    let rows = [SHORT, LONG].map(|count| {
+        let mut blocks = [0; 2];
+        for (fallible, total) in [false, true].into_iter().zip(&mut blocks) {
+            let profiler = dhat::Profiler::builder().testing().build();
+            for _ in 0..count {
+                for (shape, expected) in [
+                    (ResourceShape::Service, Decision::Allow),
+                    (ResourceShape::Bucket, Decision::Deny),
+                    (ResourceShape::Object, Decision::Indeterminate),
+                ] {
+                    let question = request(None, shape);
+                    let decision = if fallible {
+                        authorizer
+                            .authorize_route_result(&context, &question)
+                            .now_or_never()
+                            .expect("a synchronous decision")
+                            .expect("a closure decision succeeds")
+                    } else {
+                        authorizer
+                            .authorize_route(&context, &question)
+                            .now_or_never()
+                            .expect("a synchronous decision")
+                    };
+                    assert_eq!(decision, expected);
+                }
+            }
+            *total = dhat::HeapStats::get().total_blocks;
+            drop(profiler);
+        }
+        blocks
+    });
+    let legacy = rows[1][0] - rows[0][0];
+    let fallible = rows[1][1] - rows[0][1];
+    assert!(legacy >= (LONG - SHORT) as u64, "the allocator must observe the legacy route futures");
+    assert_eq!(fallible, legacy, "fallible closure routes must keep one future per decision");
+}
+
 fn main() {
+    // Keep the resident-memory probe ahead of fixtures that could warm allocator pages.
+    governor_allocations::c_gov_0013_a_million_addresses_do_not_grow_memory();
     string_to_sign_owns_only_its_final_text();
     candidate_storage_owns_only_selected_paths_and_method();
+    static_header_allocations::fixed_names_cost_only_borrowed_lookup();
+    static_header_allocations::other_spellings_and_invalid_inputs_keep_their_meaning();
+    static_header_allocations::an_empty_fixed_name_obeys_the_selected_policy();
+    static_header_allocations::repeated_fixed_names_keep_both_lines();
+    header_lookup_allocations::metadata_lookup_does_not_copy_its_parsed_name();
+    header_lookup_allocations::invalid_lookup_names_remain_absent();
+    header_lookup_allocations::repeated_header_values_keep_their_order();
+    n_fallible_closure_routes_add_no_allocation();
+    governor_allocations::c_gov_0001_the_synchronous_decision_path_allocates_nothing();
+    governor_allocations::c_gov_0030_contended_decisions_allocate_nothing();
 }

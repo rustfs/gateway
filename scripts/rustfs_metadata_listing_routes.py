@@ -17,6 +17,7 @@ import subprocess
 import tomllib
 
 import rustfs_listing_handler as listing_handler
+import rustfs_storage_units_authority as storage_units
 
 METADATA_ROUTE = "rustfs/src/app/metadata_route.rs"
 SELECTOR = "metadata_operation"
@@ -264,6 +265,35 @@ def top_block(text, pattern, label, close, fail):
     return " ".join(text[opening + 1:close(text, opening, "{", "}")].split())
 
 
+def native_hourly_permissions(permissions, op_specs, fail):
+    operations = {
+        "get_v4_buckets_by_bucket_lifecycle_hourly": "s3:GetLifecycleConfiguration",
+        "put_v4_buckets_by_bucket_lifecycle_hourly": "s3:PutLifecycleConfiguration",
+    }
+    if not operations.keys() & op_specs.keys():
+        return permissions, set()
+
+    arms = []
+    for module, action in operations.items():
+        spec = op_specs.get(module)
+        if spec is None or spec[1:] != ((action,), "Bucket", False):
+            fail(f"native authority: hourly lifecycle operation {module} must declare {action} on a bucket")
+        arms.append(f'ops::{module}::NAME => Some("{action}"),')
+    prefix = ' '.join(f'''
+        let lifecycle_action = match request.operation {{ {' '.join(arms)} _ => None, }};
+        if let Some(action) = lifecycle_action {{
+            if request.action != action || request.resource != ResourceShape::Bucket
+                || request.bucket.is_none() || request.subject.is_some() {{
+                return Err(s3_error!(AccessDenied, "unexpected hourly lifecycle authorization requirement"));
+            }}
+            return Ok(Permission::HourlyLifecycle);
+        }}
+    '''.split())
+    if not permissions.startswith(prefix + ' '):
+        fail("native authority: missing or unsupported hourly lifecycle bucket permission check")
+    return permissions[len(prefix):].lstrip(), set(operations)
+
+
 def native_replica_repair_permissions(permissions, op_specs, fail):
     operations = {
         "get_v3_replication_legacy_metadata": ("admin:ReplicationDiff", "Service"),
@@ -414,9 +444,14 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             has_caller_subject = False
         op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
+    scoped = storage_units.enabled(op_specs, fail)
+    if scoped:
+        storage_units.dialect_contract(op_specs, admin_actions, fail)
+    slot_arg = r",\s*server_ctx: &Arc<ServerContextSlot>,?" if scoped else ""
     auth_fn = top_block(
         authority_src,
-        r"\bpub\(super\) async fn authorize\(context: &RequestContext<'_>, request: &AuthzRequest<'_>, head: &ClaimedHead\) -> S3Result<\(\)>\s*\{",
+        r"\bpub\(super\) async fn authorize\(\s*context: &RequestContext<'_>,\s*"
+        r"request: &AuthzRequest<'_>,\s*head: &ClaimedHead" + slot_arg + r"\s*\) -> S3Result<\(\)>\s*\{",
         "native_authority::authorize",
         close,
         fail,
@@ -431,7 +466,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
         r'\.ok_or_else\(\|\| s3_error!\(AccessDenied, "[^"]+"\)\)\?; '
-        r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
+        + (storage_units.auth_read_branch() if scoped else "")
+        + r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
         r"let mut headers = HeaderMap::new\(\); "
         r"for \(name, value\) in accepted\.iter_raw\(\) \{ headers\.append\(name\.clone\(\), value\.clone\(\)\); \} "
         r"if !headers\.contains_key\(header::HOST\) && let Some\(authority\) = head\.uri\.authority\(\) \{ "
@@ -439,7 +475,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'\.map_err\(\|_\| s3_error!\(InternalError, "[^"]+"\)\)\?,? \); \} '
         r"let session = get_session_token\(&head\.uri, &headers\)\.map\(str::to_owned\); "
         r"let credentials = RequestCredentials::without_secret_key\(identity\.access_key_id\(\)\.to_owned\(\), session\); "
-        r"let \(credentials, owner\) = authenticate_envelope_credentials\(&credentials\)\.await\?; "
+        + (storage_units.auth_branch() if scoped else "")
+        + r"let \(credentials, owner\) = authenticate_envelope_credentials\(&credentials\)\.await\?; "
         r"let Permission::Admin \{ action, bucket \} = permission\(request\)\? else \{ return Ok\(\(\)\); \}; "
         r"let extensions = context\.server_extensions\(\); "
         r"let peer = extensions\.get::<Option<RemoteAddr>>\(\)\.copied\(\)\.flatten\(\)\.map\(\|peer\| peer\.0\); "
@@ -462,6 +499,9 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         fail,
     )
     covered = set()
+    if scoped:
+        perm_fn = storage_units.permissions_prefix(perm_fn, fail)
+        covered.update(storage_units.OPS)
     if "post_v4_account_permissions" in op_specs:
         caller_match = re.match(
             r'if request\.operation == ops::post_v4_account_permissions::NAME \{ '
@@ -476,6 +516,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail("native authority: missing caller-subject check for post_v4_account_permissions")
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
+    perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
+    covered.update(hourly_covered)
     perm_fn, replica_covered = native_replica_repair_permissions(perm_fn, op_specs, fail)
     covered.update(replica_covered)
     perm_match = re.fullmatch(
@@ -610,8 +652,8 @@ def gateway_stack_lambda_field(stack, close, split, fail):
     return True
 
 
-def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail):
-    """Verify `GatewayStack::call` selects `object_lambda_fallback` on `object_lambda_target`."""
+def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, *, shared_edge):
+    """Verify `GatewayStack::call` selects `object_lambda_fallback` on the router classifier."""
     impl_match = direct_item(stack, r"\bimpl\s+GatewayStack\s*\{", "GatewayStack impl", close, fail)
     impl_body = stack[impl_match.end():close(stack, impl_match.end() - 1, "{", "}")]
     call_match = direct_item(
@@ -629,17 +671,23 @@ def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail):
     attach = re.search(attach_pattern, call_body)
     if not attach:
         fail("gateway stack: GatewayStack::call must attach control-plane head before dispatch")
+    classifier = (
+        r"(?P<prefix>crate::admin::router::)is_object_lambda_request"
+        if shared_edge
+        else r"(?P<prefix>crate::admin::router::)?object_lambda_target"
+    )
+    has_target = "" if shared_edge else r"\s*\.is_some\(\)"
     dispatch_pattern = (
         r"let\s+service\s*=\s*match\s+self\s*\.object_lambda_fallback\s*\.as_ref\(\)\s*\{\s*"
-        r"Some\(fallback\)\s+if\s+(?P<prefix>crate::admin::router::)?object_lambda_target\(\s*"
-        r"request\s*\.method\(\),\s*request\s*\.uri\(\),?\s*\)\s*\.is_some\(\)\s*=>\s*"
+        r"Some\(fallback\)\s+if\s+" + classifier + r"\(\s*"
+        r"request\s*\.method\(\),\s*request\s*\.uri\(\),?\s*\)" + has_target + r"\s*=>\s*"
         r"(?:\{\s*fallback\s*\.clone\(\)\s*\}\s*,?|fallback\s*\.clone\(\)\s*,)\s*"
         r"_\s*=>\s*(?:\{\s*self\s*\.service\s*\.clone\(\)\s*\}\s*,?|self\s*\.service\s*\.clone\(\)\s*,?)\s*"
         r"\};"
     )
     dispatches = list(re.finditer(dispatch_pattern, call_body))
     if len(dispatches) != 1:
-        fail("gateway stack: GatewayStack::call must select object_lambda_fallback via object_lambda_target")
+        fail("gateway stack: GatewayStack::call must select object_lambda_fallback via the router classifier")
     dispatch = dispatches[0]
     if dispatch.start() < attach.end():
         fail("gateway stack: GatewayStack::call must attach control-plane head before selecting object_lambda_fallback")
@@ -743,7 +791,7 @@ def verify_object_lambda_dialect(control, close, fail):
         fail("control plane: object_lambda_dialect cache bindings disagree")
 
 
-def verify_assemble_object_lambda_fallback(control, registered, close, fail):
+def verify_assemble_object_lambda_fallback(control, registered, close, fail, *, scoped=False):
     """Verify `control_plane::assemble_object_lambda_fallback` builds the fallback service without `native_routes`."""
     match = direct_item(
         control,
@@ -769,7 +817,9 @@ def verify_assemble_object_lambda_fallback(control, registered, close, fail):
         + r"\s*\.build\(\)\s*\.map_err\(GatewayAssemblyError::Service\)"
     )
     pattern = (
-        r"let gate = Admission \{\s*(?:router:\s*Arc::clone\(&router\)|router),?\s*\};\s*"
+        r"let gate = Admission \{\s*(?:router:\s*Arc::clone\(&router\)|router)"
+        + (r",\s*server_ctx: Arc::clone\(&assembly\.server_ctx\)" if scoped else "")
+        + r",?\s*\};\s*"
         r"let authenticator = \|authenticator: SigV4Authenticator\| \{\s*"
         r"authenticator\s*\.hand_caller_secret_to_handlers\(\)\s*"
         r"\.verify_paths_double_encoded_under\(TABLE_CATALOG_PREFIXES\)\s*"
@@ -783,7 +833,7 @@ def verify_assemble_object_lambda_fallback(control, registered, close, fail):
         fail("control plane: unsupported assemble_object_lambda_fallback implementation")
 
 
-def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallback, fail):
+def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallback, fail, *, scoped=False):
     """Verify the control-plane assembly prefix; return True iff `object_lambda_fallback` is bound before `let service`."""
     prefix_part = assembly.split("let service = builder", 1)[0].strip()
     if not has_lambda_fallback:
@@ -798,7 +848,8 @@ def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallb
             fail("control plane: service must install the host admission and handlers")
         return False
 
-    gate_stmt = r"let gate = Admission \{\s*router: Arc::clone\(&router\),?\s*\};"
+    slot_init = r",\s*server_ctx: Arc::clone\(&assembly\.server_ctx\)" if scoped else ""
+    gate_stmt = r"let gate = Admission \{\s*router: Arc::clone\(&router\)" + slot_init + r",?\s*\};"
     auth_stmt = (
         r"let authenticator = \|authenticator: SigV4Authenticator\| \{\s*"
         r"authenticator\s*\.hand_caller_secret_to_handlers\(\)\s*"
@@ -939,6 +990,75 @@ STACK_DISPATCH = "rustfs/src/server/stack.rs"
 ADMIN_ROUTER = "rustfs/src/admin/router.rs"
 
 
+def verify_http_services(edge, fail, *, shared_edge):
+    for assignment in ("let control_plane = GatewayEdgeService(GatewayStack::assemble_control_plane(assembly.clone(), Arc::new(router)).map_err(Error::other)?);",
+                       "let s3 = GatewayEdgeService(GatewayStack::assemble(assembly).map_err(Error::other)?);"):
+        if edge.count(assignment) != 1:
+            fail("native tables: missing HTTP host assembly")
+    installed = r"S3StackService::new\(s3\) [^;{}]*\.with_control_plane\(Some\(control_plane\)\)"
+    if shared_edge:
+        returned = (r"let stack = " + installed + r'; #\[cfg\(not\(feature = "corpus-record"\)\)\] '
+                    r"let stack = stack\.with_stateless_ready\(\); Ok\(stack\)$")
+    else:
+        returned = r"Ok\(" + installed + r"\)$"
+    one(returned, edge, "installed HTTP services", fail)
+
+
+def verify_shared_edge_dispatch(dispatcher, close, fail):
+    """Verify the shared route selection and both callers of the dispatcher."""
+    def literal(source):
+        return re.escape(" ".join(source.split()))
+
+    def body_after(pattern, label):
+        start = one(pattern, dispatcher, label, fail).end()
+        return dispatcher[start:close(dispatcher, start - 1, "{", "}")].strip()
+
+    dispatch = body_after(
+        literal("macro_rules! dispatch_gateway_route { "
+                "($self:ident, $req:ident, ($($ref_tok:tt)+), |$svc:ident, $call_req:ident| $invoke:expr) => {{"),
+        "shared edge dispatcher",
+    )
+    one(r"\blet (?:mut )?claimed\b", dispatch, "edge claim binding", fail)
+    one(literal("let claimed = claims_route($req.method(), $req.uri(), $req.headers());"),
+        dispatch, "edge claim", fail)
+    one(literal("""
+        if !claimed {
+            let $svc = $($ref_tok)+ $self.s3;
+            let $call_req = Self::attach_s3_request_extensions($req);
+            return $invoke;
+        }
+        match $($ref_tok)+ $self.control_plane {
+            Some($svc) => { let $call_req = $req; $invoke }
+            None => bare(http::StatusCode::NOT_IMPLEMENTED),
+        }
+        """) + r"$", dispatch, "shared exclusive edge dispatch", fail)
+    one(literal("""
+        fn attach_s3_request_extensions<B>(mut request: Request<B>) -> Request<B> {
+            if let Some(path) = OriginalS3Path::from_uri(request.uri()) {
+                request.extensions_mut().insert(path);
+            }
+            if let Some(authority) = request.uri().authority().cloned() {
+                request.extensions_mut().insert(OriginalS3Authority(authority));
+            }
+            request
+        }
+        """), dispatcher, "S3 request extensions", fail)
+    for signature, invoke, label in (
+        (r"fn call<B, R, E>\(&mut self, request: Request<B>\)",
+         "dispatch_gateway_route!(self, request, (&mut), |svc, req| Box::pin(svc.call(req)))", "mutable gateway dispatch"),
+        (r"fn call_cloned<B, R, E>\(&self, request: Request<B>\)",
+         "dispatch_gateway_route!(self, request, (&), |svc, req| { "
+         "let mut svc = svc.clone(); Box::pin(svc.call(req)) })", "cloned gateway dispatch"),
+    ):
+        if body_after(signature + r"[^;{}]*\{", label) != invoke:
+            fail(f"metadata listings: unsupported {label}")
+    one(literal(
+        "fn call(&mut self, request: Request<B>) -> Self::Future { "
+        "if self.stateless_ready { return self.services.call_cloned(request); } "
+        "Arc::make_mut(&mut self.services).call(request) }"
+    ), dispatcher, "gateway service entry point", fail)
+
+
 def native_tables(root, repository, actions, strip, close, split, fail, admin_actions=None):
     """Read each table from its host registrations and the dependency its Cargo.lock selects."""
     def read(path):
@@ -986,36 +1106,66 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         if not function(stack, entry).endswith(result):
             fail(f"native tables: unsupported GatewayStack::{entry} return")
     edge = function(read(HTTP_HOST), "assemble_s3_stack")
-    for assignment in ("let control_plane = GatewayEdgeService(GatewayStack::assemble_control_plane(assembly.clone(), Arc::new(router)).map_err(Error::other)?);",
-                       "let s3 = GatewayEdgeService(GatewayStack::assemble(assembly).map_err(Error::other)?);"):
-        if edge.count(assignment) != 1:
-            fail("native tables: missing HTTP host assembly")
-    one(r"Ok\(S3StackService::new\(s3\) [^;{}]*\.with_control_plane\(Some\(control_plane\)\)\)$",
-        edge, "installed HTTP services", fail)
     dispatcher = " ".join(read(STACK_DISPATCH).split())
-    one(r"let claimed = claims_route\(request.method\(\), request.uri\(\), request.headers\(\)\);",
-        dispatcher, "edge claim", fail)
-    one(r"if !claimed \{ let mut request = request; if let Some\(path\) = OriginalS3Path::from_uri\(request.uri\(\)\) \{ "
-        r"request.extensions_mut\(\).insert\(path\); \} "
-        r"(?:if let Some\(authority\) = request\.uri\(\)\.authority\(\)\.cloned\(\) \{ "
-        r"request\.extensions_mut\(\)\.insert\(OriginalS3Authority\(authority\)\); \} )?"
-        r"return Box::pin\(self.s3.call\(request\)\); \} "
-        r"match &mut self.control_plane \{ Some\(control_plane\) => Box::pin\(control_plane.call\(request\)\), "
-        r"None => bare\(http::StatusCode::NOT_IMPLEMENTED\), \}", dispatcher, "exclusive edge dispatch", fail)
+    shared_edge = "macro_rules! dispatch_gateway_route" in dispatcher
+    verify_http_services(edge, fail, shared_edge=shared_edge)
+    if shared_edge:
+        verify_shared_edge_dispatch(dispatcher, close, fail)
+    else:
+        one(r"let claimed = claims_route\(request.method\(\), request.uri\(\), request.headers\(\)\);",
+            dispatcher, "edge claim", fail)
+        one(r"if !claimed \{ let mut request = request; if let Some\(path\) = OriginalS3Path::from_uri\(request.uri\(\)\) \{ "
+            r"request.extensions_mut\(\).insert\(path\); \} "
+            r"(?:if let Some\(authority\) = request\.uri\(\)\.authority\(\)\.cloned\(\) \{ "
+            r"request.extensions_mut\(\).insert\(OriginalS3Authority\(authority\)\); \} )?"
+            r"return Box::pin\(self.s3.call\(request\)\); \} "
+            r"match &mut self.control_plane \{ Some\(control_plane\) => Box::pin\(control_plane.call\(request\)\), "
+            r"None => bare\(http::StatusCode::NOT_IMPLEMENTED\), \}", dispatcher, "exclusive edge dispatch", fail)
     router_src = read(ADMIN_ROUTER)
-    shapes(r"s3_extension::route_key\(method, uri\)\.is_some\(\) \|\| parse_object_lambda_request\(method, uri\)\.is_some\(\) "
-           r"\|\| is_control_plane_route\(method, uri, headers\)", function(router_src, "claims_route"), "edge claims")
+    if shared_edge:
+        shapes(r"method == Method::GET && has_lambda_arn_query_key\(uri\) && has_bucket_and_object_path\(uri.path\(\)\)",
+               function(router_src, "is_object_lambda_request"), "object Lambda edge predicate")
+        lambda_claim = r"is_object_lambda_request\(method, uri\)"
+    else:
+        lambda_claim = r"parse_object_lambda_request\(method, uri\)\.is_some\(\)"
+    shapes(r"s3_extension::route_key\(method, uri\)\.is_some\(\) \|\| " + lambda_claim
+           + r" \|\| is_control_plane_route\(method, uri, headers\)", function(router_src, "claims_route"), "edge claims")
     assemble_with_return = (
         r"Ok\(Self \{ service, keystone_auth: assembly\.keystone_auth, control_plane: false, object_lambda_fallback: None,? \}\)"
         if stack_declares_lambda_fallback
         else r"Ok\(Self \{ service, keystone_auth: assembly\.keystone_auth, control_plane: false, \}\)"
     )
+    dialect_bindings, installed_dialects, extra_handlers = "", "", ""
+    if "bucket_config_delete::" in assembly:
+        dialect_bindings += (
+            r"let config_deletes = bucket_config_delete::dialect\(\)"
+            r"\.map_err\(GatewayAssemblyError::BucketConfigurationDeleteDialect\)\?; "
+        )
+        installed_dialects += r" ?\.dialect\(&config_deletes\)"
+        extra_handlers += r"let builder = bucket_config_delete::register\(builder, &backend\); "
+    with_bucket_engine = "bucket_engine::" in assembly
+    if with_bucket_engine:
+        dialect_bindings += (
+            r"let engine_operations = bucket_engine::dialect\(\)"
+            r"\.map_err\(GatewayAssemblyError::BucketEngineOperationDialect\)\?; "
+        )
+        installed_dialects += r" ?\.dialect\(&engine_operations\)"
+        extra_handlers += r"let builder = bucket_engine::register\(builder, &assembly\.server_ctx\); "
+    if extra_handlers:
+        s3_registration = (
+            r"let builder = register\(OPERATIONS, builder, &backend\); "
+            + extra_handlers
+            + r"let builder = metadata_listing::register\(builder, &assembly.server_ctx\); "
+        )
+    else:
+        s3_registration = r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
     shapes(r"let listings = metadata_listing::dialect\(\)\.map_err\(GatewayAssemblyError::MetadataListingDialect\)\?; "
-           r"let builder = Self::configured_builder\(&assembly, iam, root, authorizer, std::convert::identity\)\? "
-           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\); "
+           + dialect_bindings
+           + r"let builder = Self::configured_builder\(&assembly, iam, root, authorizer, std::convert::identity\)\? "
+           r"\.answer_nul_torrent_keys_as_missing\(\) \.dialect\(&listings\)" + installed_dialects + r"; "
            r"let backend = Arc::new\(GatewayBackend::new\(Arc::clone\(&assembly.server_ctx\)\)\); "
-           r"let builder = metadata_listing::register\(register\(OPERATIONS, builder, &backend\), &assembly.server_ctx\); "
-           r"let service = builder.build\(\).map_err\(GatewayAssemblyError::Service\)\?; "
+           + s3_registration
+           + r"let service = builder.build\(\).map_err\(GatewayAssemblyError::Service\)\?; "
            + assemble_with_return, assembly, "S3 service assembly")
     bindings = re.findall(r"use rustfs_gateway_dialect_rustfs_admin::ops::(\w+)::\{\s*self as (\w+),\s*(\w+),?\s*\};", host)
     if len(bindings) != 2 or any(len({b[i] for b in bindings}) != 2 for i in range(3)):
@@ -1071,7 +1221,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     shapes(r"let listings = Arc::new\(Listings \{ server_ctx: Arc::clone\(server_ctx\), \}\); builder "
            + rf"\.register::<{kinds[0]}, _>\(Arc::clone\(&listings\)\) \.register::<{kinds[1]}, _>\(listings\)",
            function(host, "register"), "registered listing handlers")
-    counted = listing_handler.verify(host, read, function, one, shapes, fail)
+    counted = listing_handler.verify(host, read, function, one, shapes, fail, with_bucket_engine=with_bucket_engine)
     app = read(NATIVE_ACCESS)
     shapes(r"authorize_bucket_listing\(req, bucket, listing.action\(\)\).await", function(app, "authorize"), "listing access")
     arms = re.fullmatch(r"match self \{ (.*?) \}", function(app, "action"))
@@ -1112,14 +1262,16 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     )
     if has_native_routes and control_table is None:
         fail("control plane: native routes require the published control_plane table")
+    routes_src = read(NATIVE_ROUTES) if has_native_routes else ""
+    scoped = storage_units.enabled(re.findall(r"\b([a-z0-9_]+)::[A-Z][A-Za-z0-9]*", routes_src), fail)
     control_dialect = function(control, "dialect")
     control_assemble = function(control, "assemble")
     if stack_declares_lambda_fallback:
         if control_table is None:
             fail("control plane: object_lambda_fallback requires the published control_plane table")
-        verify_gateway_stack_call_lambda_fallback(stack, close, split, fail)
+        verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, shared_edge=shared_edge)
         verify_object_lambda_dialect(control, close, fail)
-        fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail)
+        fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail, scoped=scoped)
         bindings = control_bindings(
             control,
             control_dialect,
@@ -1132,7 +1284,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
             fallback_in_prefix=fallback_in_prefix,
         )
         registered = ["ControlPlane", "PostV3SpeedtestClientDevnull", "StsForm", *[kind for _, kind in bindings]]
-        verify_assemble_object_lambda_fallback(control, registered, close, fail)
+        verify_assemble_object_lambda_fallback(control, registered, close, fail, scoped=scoped)
         has_lambda_fallback = True
     else:
         if re.search(r"\b(?:object_lambda_dialect|assemble_object_lambda_fallback)\b", control):
@@ -1145,11 +1297,21 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     if has_native_routes:
         direct_item(control, r"\bmod\s+native_authority\s*;", "control native_authority module", close, fail)
         direct_item(control, r"\bmod\s+native_routes\s*;", "control native_routes module", close, fail)
-        routes_src = read(NATIVE_ROUTES)
         authority_src = read(NATIVE_AUTHORITY)
         mounted_modules = native_claimed_routes(
             routes_src, authority_src, blob, has_lambda_fallback, admin_actions, strip, close, split, fail
         )
+        if storage_units.enabled(mounted_modules, fail):
+            storage_handler = read("rustfs/src/admin/handlers/storage_units.rs")
+            storage_units.handoff_contract({
+                "slot": function(control, "attach_head"),
+                "record": function(control, "record_storage_units_update"),
+                "take": function(control, "take_storage_units_update"),
+                "dispatch": function(control, "call"),
+                "read": top_block(storage_handler, r"#\[async_trait::async_trait\]\s*impl Operation for GetStorageUnitsHandler\s*\{",
+                                  "storage units read handler", close, fail),
+                "write": function(storage_handler, "authorize"),
+            }, fail)
         if "delete_v3_target_by_target_type_by_target_name" in mounted_modules:
             shapes(
                 r"let key = route_key_canonical\(method, uri\.path\(\)\); "
@@ -1182,7 +1344,9 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 r"if head\.repeated_authorization \{ return Ok\(Decision::Deny\); \} "
                 r"if native_routes::contains\(request\.operation\) \{ "
                 + target_check
-                + r"if let Err\(error\) = native_authority::authorize\(context, request, head\)\.await \{ "
+                + r"if let Err\(error\) = native_authority::authorize\(context, request, head"
+                + (r", &self\.server_ctx" if scoped else "")
+                + r"\)\.await \{ "
                 r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
                 r"return Err\(handler_error\(error\)\); \} \} "
                 r"Ok\(Decision::Allow\)",

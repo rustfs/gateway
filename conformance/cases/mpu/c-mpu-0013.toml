@@ -46,7 +46,7 @@ status = 200
 redact = ["UploadId", "Initiated"]
 contains_utf8 = [
   "<EncodingType>url</EncodingType>",
-  "<Prefix>needs%20encoding%2F</Prefix>",
+  "<Prefix>needs+encoding%2F</Prefix>",
   "<Delimiter>%2F</Delimiter>",
 ]
-not_contains_utf8 = ["<Prefix>needs encoding/</Prefix>", "<Delimiter>/</Delimiter>"]
+not_contains_utf8 = ["<Prefix>needs encoding/</Prefix>", "<Prefix>needs%20encoding%2F</Prefix>", "<Delimiter>/</Delimiter>"]
