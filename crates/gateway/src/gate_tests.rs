@@ -331,7 +331,9 @@ async fn a_declared_length_past_the_operation_cap_is_refused_unread() {
     assert_eq!(read.bytes_read(), 0);
 }
 
-/// Positive — an absent body reads as empty rather than as an error.
+#[path = "gate_empty_tests.rs"]
+mod empty;
+
 #[tokio::test]
 async fn an_absent_body_reads_as_empty() {
     let proof = MetadataAdmission::granted_for_test();

@@ -224,6 +224,17 @@ impl WireProgress {
         }
     }
 
+    /// A complete, unframed transport needs neither a pinned reader nor shared progress.
+    /// Keep the source when the caller needs to check a declared length or run a decoder.
+    pub(crate) fn for_buffered<B: http_body::Body>(
+        digest: BodyDigestObligation,
+        body: Option<&B>,
+        needs_frames: bool,
+    ) -> Option<Self> {
+        let reached_eof = body?.is_end_stream();
+        (needs_frames || !reached_eof).then(|| Self::new(digest, reached_eof))
+    }
+
     /// Opens accounting from the source body's current end-of-stream observation.
     ///
     /// Callers cannot state the observation themselves: the transport body is the authority for
