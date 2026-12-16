@@ -278,7 +278,12 @@ impl AsyncPayloadRead for StreamToReader {
             if !this.leftover.is_empty() {
                 let n = buf.len().min(this.leftover.len());
                 buf[..n].copy_from_slice(&this.leftover[..n]);
-                this.leftover.advance(n);
+                if n == this.leftover.len() {
+                    // Advancing to an empty view would keep the entire chunk alive.
+                    this.leftover = Bytes::new();
+                } else {
+                    this.leftover.advance(n);
+                }
                 this.copied = this.copied.saturating_add(n as u64);
                 return Poll::Ready(Ok(ReadProgress::Filled(n)));
             }
