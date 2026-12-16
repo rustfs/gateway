@@ -644,3 +644,31 @@ fn n_stream_to_reader_empty_buffer_does_not_advance_inner_stream() {
         Poll::Ready(Err(err)) if matches!(err.kind(), StreamErrorKind::PolledAfterEof)
     ));
 }
+
+#[test]
+fn n_stream_to_reader_does_not_pin_consumed_chunks_until_the_next_poll() {
+    use core::task::Poll;
+    use std::sync::Arc;
+
+    for capacity in [1, 3, 4, 8] {
+        let data: Arc<[u8]> = Arc::from(*b"abcd");
+        let owner = Arc::downgrade(&data);
+        let stream = MemoryStream::new([Bytes::from_owner(data)], trailers(&[("x-tail", "done")]));
+        let mut reader: crate::BoxPayloadReader = Box::pin(StreamToReader::new(Box::pin(stream)));
+        let mut buf = [0; 8];
+        let mut delivered = 0;
+        while delivered < 4 {
+            let Poll::Ready(Ok(ReadProgress::Filled(n))) = poll_reader_once(&mut reader, &mut buf[..capacity]) else {
+                panic!("expected more data");
+            };
+            assert_eq!(n, capacity.min(4 - delivered));
+            assert_eq!(&buf[..n], &b"abcd"[delivered..delivered + n]);
+            delivered += n;
+            assert_eq!(owner.upgrade().is_some(), delivered < 4, "capacity {capacity}, delivered {delivered}");
+        }
+        let Poll::Ready(Ok(ReadProgress::Eof { trailers })) = poll_reader_once(&mut reader, &mut buf) else {
+            panic!("expected trailers");
+        };
+        assert_eq!(trailer_value(&trailers, "x-tail").as_deref(), Some("done"));
+    }
+}
