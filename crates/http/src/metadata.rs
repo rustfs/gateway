@@ -412,8 +412,7 @@ fn base64_char(value: u8) -> char {
 // Printable ASCII is already valid UTF-8 and contains no control characters.
 // Only a value containing '=' can include the encoded-word introducer.
 fn is_plain_metadata(bytes: &[u8]) -> bool {
-    let printable = bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte));
-    printable && (!bytes.contains(&b'=') || find(bytes, b"=?").is_none())
+    crate::text::is_printable_ascii(bytes) && (!bytes.contains(&b'=') || find(bytes, b"=?").is_none())
 }
 
 /// Metadata values must be printable before they are stored or encoded.

@@ -111,6 +111,11 @@ pub(crate) const fn is_forbidden_control(byte: u8) -> bool {
     matches!(byte, 0x00..=0x08 | 0x0A..=0x1F | 0x7F)
 }
 
+/// A printable field value is valid UTF-8 and contains no controls.
+pub(crate) fn is_printable_ascii(bytes: &[u8]) -> bool {
+    bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte))
+}
+
 /// Whether every byte is a visible ASCII character, with no space and no control.
 pub(crate) fn is_all_ascii_graphic(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -150,6 +155,21 @@ pub(crate) fn is_token(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn n_printable_ascii_includes_spaces_but_excludes_tabs_and_non_ascii_bytes() {
+        assert!(is_printable_ascii(b""));
+        assert!(is_printable_ascii(b" monthly report "));
+        for byte in 0_u8..=255 {
+            for pos in 0..35 {
+                let mut value = [b'a'; 35];
+                if let Some(slot) = value.get_mut(pos) {
+                    *slot = byte;
+                }
+                assert_eq!(is_printable_ascii(&value), byte.is_ascii_graphic() || byte == b' ');
+            }
+        }
+    }
 
     /// Negative — SWAR byte scanners must agree with scalar byte predicates for all 256 octet
     /// values across every lane `0..=7`, the unaligned tail, and adjacent carry/borrow sentinels.
