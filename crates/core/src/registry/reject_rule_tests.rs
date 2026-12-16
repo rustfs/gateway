@@ -650,3 +650,10 @@ fn n_a_catch_all_is_never_a_bound_bucket() {
     let errors = declare(CATCH_ALL, "bucket").expect_err("no record for this row");
     assert_eq!(bucket_refusal(&errors, "bucket"), None, "{errors:?}");
 }
+
+/// Positive — GetPart's all-of rule over its three actions is registrable: before, the registry
+/// refused every standard operation whose rule was not one action, so no backend could serve it.
+#[test]
+fn get_part_with_its_all_of_rule_is_registrable() {
+    assert_eq!(check_operation::<rustfs_gateway_types::dto::GetPart>(), Ok(()));
+}
