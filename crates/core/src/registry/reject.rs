@@ -259,10 +259,15 @@ pub(crate) fn check_operation<O: Operation>() -> Result<(), RegistryError> {
         if spec.receives_caller_secret() {
             return Err(RegistryError::StandardOperationReceivesCallerSecret { name });
         }
+        // GetPart is the one standard operation AWS authorises under several actions at once, so an
+        // all-of rule is allowed for the operation's own requirement; never any-of, a subject, or
+        // a version requirement of more than one action.
         let one_action = |auth: &AuthRequirement| auth.rule() == ActionRule::One && auth.subject().is_none();
+        let own_rule =
+            |auth: &AuthRequirement| matches!(auth.rule(), ActionRule::One | ActionRule::AllOf(_)) && auth.subject().is_none();
         if spec
             .auth
-            .is_some_and(|auth| !one_action(&auth) || auth.version_requirement().is_some_and(|versioned| !one_action(versioned)))
+            .is_some_and(|auth| !own_rule(&auth) || auth.version_requirement().is_some_and(|versioned| !one_action(versioned)))
         {
             return Err(RegistryError::InvalidAuthRule {
                 name,
