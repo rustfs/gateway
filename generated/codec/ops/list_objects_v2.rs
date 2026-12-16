@@ -156,10 +156,14 @@ impl OperationCodec for dto::ListObjectsV2 {
             let v = &output.is_truncated;
             writer.element("IsTruncated", if *v { "true" } else { "false" });
         }
-        for item in &output.contents {
+        let start = writer.len();
+        for (index, item) in output.contents.iter().enumerate() {
             writer.open("Contents", None);
             write_object(&mut writer, item, url_encoding, request)?;
             writer.close();
+            if index == 0 {
+                writer.reserve_object_rows(start, output.contents.len());
+            }
         }
         for item in &output.common_prefixes {
             writer.open("CommonPrefixes", None);

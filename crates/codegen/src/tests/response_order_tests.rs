@@ -221,3 +221,36 @@ fn quoted_tags_use_scratch_space_in_listings_and_object_headers() {
         assert!(!body.contains("value::render_etag(v,"), "{operation}");
     }
 }
+
+#[test]
+fn object_page_reservation_follows_the_first_encoded_row() {
+    let artifacts = artifacts();
+    for operation in [
+        "ListObjects",
+        "ListObjectsV2",
+        "ListObjectVersions",
+        "DeleteObjects",
+        "ListBuckets",
+    ] {
+        let ir = artifacts
+            .operations
+            .iter()
+            .find(|ir| ir.operation == operation)
+            .expect("operation");
+        let body = crate::emit::codec::operation_for_test(ir, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");
+        let count = body.matches("writer.reserve_object_rows(").count();
+        if operation == "ListBuckets" {
+            assert_eq!(count, 0, "{operation}");
+        } else {
+            assert_eq!(count, 1, "{operation}");
+            let (before, _) = body.split_once("writer.reserve_object_rows(").expect("reservation");
+            assert!(before.trim_end().ends_with("if index == 0 {"));
+            let writer = match operation {
+                "DeleteObjects" => "write_deleted_object(",
+                "ListObjectVersions" => "write_object_version(",
+                _ => "write_object(",
+            };
+            assert!(before.contains(writer), "{operation}");
+        }
+    }
+}
