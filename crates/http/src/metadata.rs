@@ -177,33 +177,50 @@ pub fn decode_metadata_value(value: &str) -> Result<Cow<'_, str>, MetadataReject
 ///
 /// # Errors
 ///
-/// [`MetadataReject::MalformedEncodedWord`] if a word boundary cannot be placed, which a `&str`
-/// never causes.
+/// Retains the fallible codec interface. Every UTF-8 character fits within the word budget.
 pub fn encode_metadata_value(value: &str) -> Result<Cow<'_, str>, MetadataReject> {
-    if value.is_ascii() && !value.chars().any(char::is_control) && find(value.as_bytes(), b"=?").is_none() {
+    // A full byte scan lets the compiler check printable ASCII in parallel.
+    // Only a value containing '=' can include the encoded-word introducer.
+    let bytes = value.as_bytes();
+    let printable = bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte));
+    if printable && (!bytes.contains(&b'=') || find(bytes, b"=?").is_none()) {
         return Ok(Cow::Borrowed(value));
     }
 
-    const MAX_INPUT_BYTES_PER_WORD: usize = 45;
-    let mut output = String::with_capacity(value.len().saturating_mul(2));
-    let mut start = 0usize;
-    while start < value.len() {
-        let mut end = start.saturating_add(MAX_INPUT_BYTES_PER_WORD).min(value.len());
-        while end > start && !value.is_char_boundary(end) {
-            end = end.saturating_sub(1);
-        }
-        if end == start {
-            return Err(MetadataReject::MalformedEncodedWord);
-        }
+    const PREFIX: &str = "=?UTF-8?B?";
+    const SUFFIX: &str = "?=";
+    // A full String buffer can become a header value without separate storage
+    // for spare capacity. Count the separators and per-word padding too.
+    let size = metadata_words(value).fold(0_usize, |total, word| {
+        let encoded = word.len().div_ceil(3).saturating_mul(4);
+        total
+            .saturating_add(PREFIX.len())
+            .saturating_add(SUFFIX.len())
+            .saturating_add(encoded)
+            .saturating_add(usize::from(total != 0))
+    });
+    let mut output = String::with_capacity(size);
+    for word in metadata_words(value) {
         if !output.is_empty() {
             output.push(' ');
         }
-        output.push_str("=?UTF-8?B?");
-        encode_base64(value.get(start..end).ok_or(MetadataReject::MalformedEncodedWord)?.as_bytes(), &mut output);
-        output.push_str("?=");
-        start = end;
+        output.push_str(PREFIX);
+        encode_base64(word.as_bytes(), &mut output);
+        output.push_str(SUFFIX);
     }
     Ok(Cow::Owned(output))
+}
+
+// Each encoded word carries at most 45 bytes of complete UTF-8 characters.
+fn metadata_words(mut rest: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (word, tail) = rest.split_at(rest.floor_char_boundary(45));
+        rest = tail;
+        Some(word)
+    })
 }
 
 /// Decodes one encoded-word starting at `input[0..2] == "=?"`.
@@ -407,4 +424,37 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MetadataReject, decode_metadata_value, encode_metadata_value};
+    use std::borrow::Cow;
+
+    #[test]
+    fn encoded_words_fill_the_header_allocation_at_utf8_boundaries() -> Result<(), MetadataReject> {
+        for pad in [0, 1, 40, 41, 42, 43, 44, 45, 46, 87, 88, 89, 90, 91] {
+            for token in ["=?", "\u{e9}", "\u{20ac}", "\u{1f600}"] {
+                let value = format!("{}{token}tail", "a".repeat(pad));
+                let rendered = encode_metadata_value(&value)?;
+                assert!(matches!(rendered, Cow::Owned(_)));
+                let encoded = rendered.into_owned();
+                assert_eq!(encoded.capacity(), encoded.len(), "pad={pad}, token={token}");
+                assert_eq!(decode_metadata_value(&encoded)?, value);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_printable_ascii_without_a_word_marker_can_be_borrowed() -> Result<(), MetadataReject> {
+        for byte in 0..=127_u8 {
+            let value = format!("a{}z", char::from(byte));
+            let rendered = encode_metadata_value(&value)?;
+            assert_eq!(matches!(rendered, Cow::Borrowed(_)), (32..=126).contains(&byte));
+        }
+        assert!(matches!(encode_metadata_value("a=b?c="), Ok(Cow::Borrowed(_))));
+        assert!(matches!(encode_metadata_value("a=b=?"), Ok(Cow::Owned(_))));
+        Ok(())
+    }
 }
