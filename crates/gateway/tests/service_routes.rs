@@ -477,7 +477,7 @@ async fn n_s3_service_under_rustfs_profile_still_refuses_s3vectors_scope_with_50
     let (status, body) = support::exchange(&s3_service, request).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert!(
-        body.contains("unknown service &apos;s3vectors&apos; in credential scope; expected one of: s3, sts, s3tables"),
+        body.contains("unknown service &apos;s3vectors&apos; in credential scope; expected one of: s3, sts, s3tables, s3express"),
         "{body}"
     );
 }

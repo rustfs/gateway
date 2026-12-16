@@ -37,6 +37,7 @@ mod base64;
 mod checksum;
 mod checksum_legacy;
 mod checksummer;
+mod directory_bucket;
 mod error_code;
 mod etag;
 mod key_floor;
@@ -59,6 +60,10 @@ pub use self::checksum::{
 };
 pub use self::checksum_legacy::legacy_rustfs_request_checksum;
 pub use self::checksummer::Checksummer;
+pub use self::directory_bucket::{
+    DIRECTORY_ACCESS_POINT_SUFFIX, DIRECTORY_BUCKET_SUFFIX, is_valid_directory_access_point_alias,
+    is_valid_directory_bucket_name, parse_directory_access_point_az, parse_directory_bucket_az,
+};
 pub use self::error_code::ErrorCode;
 pub use self::etag::{ETag, EtagRender};
 pub use self::name::{BucketName, ObjectKey, is_xml_representable, validate_bucket_name, validate_object_key};

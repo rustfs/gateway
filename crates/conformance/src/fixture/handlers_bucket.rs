@@ -136,7 +136,7 @@ impl Handler<dto::DeleteBucket> for Stub {
 
 impl Handler<dto::HeadBucket> for Stub {
     fn call(&self, request: Req<dto::HeadBucket>) -> impl core::future::Future<Output = HandlerResult<dto::HeadBucket>> + Send {
-        let outcome = self.head_bucket(request.input());
+        let outcome = self.head_bucket(request.input(), request.context());
         async move { outcome }
     }
 
@@ -145,7 +145,7 @@ impl Handler<dto::HeadBucket> for Stub {
         request: Req<dto::HeadBucket>,
         _context: rustfs_gateway::HandlerContext,
     ) -> impl core::future::Future<Output = HandlerResult<dto::HeadBucket>> + Send {
-        let outcome = self.head_bucket(request.input());
+        let outcome = self.head_bucket(request.input(), request.context());
         async move { outcome }
     }
 }

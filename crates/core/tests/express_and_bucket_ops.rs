@@ -681,4 +681,65 @@ fn ownership_controls_abac_intelligent_tiering_and_inventory_put_decode_valid_xm
             .expect("decodes inventory");
     assert_eq!(inv.id, "inv1");
     assert!(inv.inventory_configuration.is_enabled);
+    assert_eq!(inv.inventory_configuration.destination.s3bucket_destination.bucket, "dest-bucket");
 }
+
+/// Positive — `InventoryS3BucketDestination.bucket` accepts S3 Express and S3 bucket ARNs on both
+/// `PutBucketInventoryConfiguration` decode and `GetBucketInventoryConfiguration` encode.
+#[test]
+fn put_and_get_bucket_inventory_configuration_accept_bucket_arns() {
+    for bucket_arn in [
+        "arn:aws:s3express:us-east-1:123456789012:bucket/dest--use1-az1--x-s3",
+        "arn:aws:s3:::dest-bucket",
+    ] {
+        let put_req = accepted("PUT", "/src--use1-az1--x-s3?inventory&id=inv-arn", &[]);
+        let put_view = MetaView::of(&put_req, TargetKind::Bucket).expect("view");
+        let xml = format!(
+            "<InventoryConfiguration>\
+             <Destination><S3BucketDestination><Bucket>{bucket_arn}</Bucket><Format>CSV</Format></S3BucketDestination></Destination>\
+             <IsEnabled>true</IsEnabled><Id>inv-arn</Id><IncludedObjectVersions>All</IncludedObjectVersions>\
+             <Schedule><Frequency>Daily</Frequency></Schedule>\
+             </InventoryConfiguration>"
+        );
+        let decoded = dto::PutBucketInventoryConfiguration::decode(&put_view, RequestBody::Buffered(Bytes::from(xml)))
+            .expect("decodes inventory ARN");
+        assert_eq!(decoded.id, "inv-arn");
+        assert_eq!(decoded.inventory_configuration.destination.s3bucket_destination.bucket, bucket_arn);
+
+        let get_req = accepted("GET", "/src--use1-az1--x-s3?inventory&id=inv-arn", &[]);
+        let get_view = MetaView::of(&get_req, TargetKind::Bucket).expect("view");
+        let encoded = dto::GetBucketInventoryConfiguration::encode(
+            dto::GetBucketInventoryConfigurationOutput {
+                inventory_configuration: Some(decoded.inventory_configuration),
+            },
+            &get_view,
+            200,
+        )
+        .expect("encodes inventory ARN");
+        let rendered = body_text(encoded);
+        assert!(rendered.contains(&format!("<Bucket>{bucket_arn}</Bucket>")), "{rendered}");
+    }
+}
+
+/// Observes how `RenameObject::decode` reads an empty `x-amz-client-token: ""` header under the
+/// default view (`Some("")`) versus `with_empty_headers_absent` (`None`, used by `rustfs_profile`).
+#[test]
+fn rename_object_empty_client_token_header_follows_empty_header_policy() {
+    let req = accepted(
+        "PUT",
+        "/bkt--use1-az1--x-s3/dst.txt?renameObject",
+        &[("x-amz-rename-source", "src.txt"), ("x-amz-client-token", "")],
+    );
+    let default_view = MetaView::of(&req, TargetKind::Object).expect("default view");
+    let default_decoded = dto::RenameObject::decode(&default_view, RequestBody::None).expect("default decode");
+    assert_eq!(default_decoded.client_token.as_deref(), Some(""));
+
+    let absent_view = MetaView::of(&req, TargetKind::Object)
+        .expect("absent view")
+        .with_empty_headers_absent();
+    let absent_decoded = dto::RenameObject::decode(&absent_view, RequestBody::None).expect("absent decode");
+    assert_eq!(absent_decoded.client_token, None);
+}
+
+#[path = "express_and_bucket_ops/express_session_floor.rs"]
+mod express_session_floor;

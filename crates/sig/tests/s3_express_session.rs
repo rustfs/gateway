@@ -560,3 +560,64 @@ fn signer_mints_and_signs_s3session_token_header_and_presigned_query() {
     };
     assert_eq!(sealed_q.expected_service(), SigService::S3Express);
 }
+
+/// Positive & negative — shared S3/S3Express operations seal `also_accepts_s3_express` when no
+/// session token is present, while session-token requests and strictly `S3Express` operations
+/// never allow fallback to plain `s3`.
+#[test]
+fn shared_s3_express_floor_allows_non_session_dual_service_without_weakening_strict_ops() {
+    let floor = SecurityFloor::new();
+    let shared_op = s3_object_op().allow_s3_express_signing_service();
+    assert!(shared_op.allows_s3_express_signing_service());
+    assert!(shared_op.admits_service(SigService::S3));
+    assert!(shared_op.admits_service(SigService::S3Express));
+    assert!(!shared_op.admits_service(SigService::S3Control));
+
+    // Shared op without session token -> expected S3 + also accepts S3Express.
+    let no_session = signed_headers(SIGNED_AT);
+    let Admission::Sealed(sealed) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &shared_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed.expected_service(), SigService::S3);
+    assert!(sealed.also_accepts_s3_express());
+
+    // Shared op WITH session token -> strictly S3Express (no fallback).
+    let mut with_session = signed_headers(SIGNED_AT);
+    with_session.insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static("express-tok"));
+    let Admission::Sealed(sealed_session) = floor
+        .admit(WireView::new(&with_session, RawQuery::new("")), &shared_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_session.expected_service(), SigService::S3Express);
+    assert!(!sealed_session.also_accepts_s3_express());
+
+    // Non-shared S3 op without session token -> strictly S3.
+    let plain_op = s3_object_op();
+    assert!(!plain_op.admits_service(SigService::S3Express));
+    let Admission::Sealed(sealed_plain) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &plain_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_plain.expected_service(), SigService::S3);
+    assert!(!sealed_plain.also_accepts_s3_express());
+
+    // Strict S3Express op (CreateSession) -> strictly S3Express.
+    let strict_op = create_session_floor();
+    assert!(!strict_op.admits_service(SigService::S3));
+    assert!(strict_op.admits_service(SigService::S3Express));
+    let Admission::Sealed(sealed_strict) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &strict_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_strict.expected_service(), SigService::S3Express);
+    assert!(!sealed_strict.also_accepts_s3_express());
+}

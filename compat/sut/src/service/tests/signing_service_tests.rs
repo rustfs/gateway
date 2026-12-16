@@ -28,7 +28,7 @@ use super::hand_signer::HandSigned;
 use super::*;
 
 /// The services legacy RustFS verifies on every route.
-const VERIFIED: [&str; 3] = ["s3", "sts", "s3tables"];
+const VERIFIED: [&str; 4] = ["s3", "sts", "s3tables", "s3express"];
 
 async fn with_object(root: &TestRoot) -> S3Service {
     let (_backend, service) = assembled(&two_identity_options(root, &[]));
@@ -45,7 +45,7 @@ fn refused_as_legacy(answer: &WireResponse, service: &str) {
     assert_eq!(answer.status(), 501, "{service}: {body}");
     assert!(body.contains("<Code>NotImplemented</Code>"), "{service}: {body}");
     let sentence = format!(
-        "<Message>unknown service &apos;{service}&apos; in credential scope; expected one of: s3, sts, s3tables</Message>"
+        "<Message>unknown service &apos;{service}&apos; in credential scope; expected one of: s3, sts, s3tables, s3express</Message>"
     );
     assert!(body.contains(&sentence), "{service}: {body}");
 }
@@ -100,7 +100,7 @@ async fn an_upload_scoped_to_sts_or_s3tables_is_stored() {
 async fn n_a_scope_naming_another_service_is_refused_as_legacy_refuses_it() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
-    for scoped in ["foo", "s3express", "S3"] {
+    for scoped in ["foo", "s3-outposts", "S3"] {
         let read = HandSigned::new(http::Method::GET, "/services/k", Bytes::new()).in_service(scoped);
         refused_as_legacy(&exchange(&service, read.request()).await, scoped);
         refused_as_legacy(&exchange(&service, read.presigned()).await, scoped);

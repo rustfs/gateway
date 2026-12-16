@@ -1,0 +1,42 @@
+[case]
+id = "c-express-0014"
+schema_version = 3
+title = "PutObject refuses mismatched x-amz-write-offset-bytes with 400 InvalidWriteOffset"
+rationale = """
+Appending at an offset that does not match the current object length must fail with 400
+InvalidWriteOffset rather than creating sparse gaps or silently overwriting."""
+polarity = "negative"
+operation = "PutObject"
+tags = ["validation", "boundary", "conditional"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-objects-append.html"
+summary = "S3 Express returns InvalidWriteOffset when x-amz-write-offset-bytes does not equal the current object size."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "log.txt"
+body = { utf8 = "12345" }
+
+[request]
+method = "PUT"
+target = "/log.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-write-offset-bytes" = "99" }
+body = { utf8 = "gap" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidWriteOffset"
+request_id_present = true

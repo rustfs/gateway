@@ -41,12 +41,48 @@
   "output": {
               "fields": [
                           {
+                            "name": "BucketArn",
+                            "wire_name": "x-amz-bucket-arn",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "BucketLocationType",
+                            "wire_name": "x-amz-bucket-location-type",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "StringEnum", "values": ["AvailabilityZone", "LocalZone"] },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "BucketLocationName",
+                            "wire_name": "x-amz-bucket-location-name",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
+                          },
+                          {
                             "name": "BucketRegion",
                             "wire_name": "x-amz-bucket-region",
                             "required": true,
                             "binding": { "kind": "Header" },
                             "type": { "kind": "String" },
                             "hot": true,
+                            "quirk_refs": []
+                          },
+                          {
+                            "name": "AccessPointAlias",
+                            "wire_name": "x-amz-access-point-alias",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "Boolean" },
+                            "hot": false,
                             "quirk_refs": []
                           }
                         ]

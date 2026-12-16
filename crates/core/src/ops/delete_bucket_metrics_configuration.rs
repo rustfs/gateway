@@ -41,7 +41,9 @@ static SPEC: OperationSpec = OperationSpec::standard("DeleteBucketMetricsConfigu
     .auth(AuthRequirement::new("s3:PutMetricsConfiguration", ResourceShape::Bucket))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("DeleteBucketMetricsConfiguration", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("DeleteBucketMetricsConfiguration", SigService::S3)
+    .allow_s3_express_signing_service()
+    .refuse_s3_express_session_auth();
 
 impl Operation for DeleteBucketMetricsConfiguration {
     const NAME: &'static str = "DeleteBucketMetricsConfiguration";

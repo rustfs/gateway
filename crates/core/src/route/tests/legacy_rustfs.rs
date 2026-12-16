@@ -696,6 +696,47 @@ fn n_legacy_router_without_replica_dialect_keeps_versioned_put_as_put_object() {
     );
 }
 
+/// Positive & negative — `GET /` on `HostClass::S3Express` routes to `ListDirectoryBuckets`
+/// without requiring `x-id`, while `HostClass::Standard` stays `ListBuckets` and explicit `x-id`
+/// or extension queries (`?events`) retain precedence.
+#[test]
+fn s3_express_get_service_selects_list_directory_buckets_without_x_id() {
+    let select_on = |host_class: HostClass, query: &str| {
+        let shape = RequestShape {
+            method: Method::GET,
+            path: "/".to_owned(),
+            target: TargetKind::Service,
+            host_class,
+            arn_form: None,
+            query: query
+                .split('&')
+                .filter(|pair| !pair.is_empty())
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, value)) => (key.to_owned(), value.to_owned()),
+                    None => (pair.to_owned(), String::new()),
+                })
+                .collect(),
+            headers: Vec::new(),
+        };
+        #[allow(clippy::expect_used, reason = "every fixture here is a request the wire accepts")]
+        let materialised = shape.materialise().expect("an acceptable request");
+        legacy_rustfs_selection(&materialised.parts())
+    };
+
+    assert_eq!(select_on(HostClass::S3Express, ""), op("ListDirectoryBuckets"));
+    assert_eq!(
+        select_on(HostClass::S3Express, "max-directory-buckets=10&continuation-token=tok"),
+        op("ListDirectoryBuckets")
+    );
+    assert_eq!(select_on(HostClass::S3Express, "x-id=ListBuckets"), op("ListBuckets"));
+    assert_eq!(
+        select_on(HostClass::S3Express, "events=s3:ObjectCreated:*"),
+        op("rustfs:ListenNotification")
+    );
+    assert_eq!(select_on(HostClass::Standard, ""), op("ListBuckets"));
+    assert_eq!(select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"), op("ListDirectoryBuckets"));
+}
+
 #[test]
 fn legacy_bucket_deletes_use_only_opted_in_configuration_routes() -> Result<(), Box<dyn std::error::Error>> {
     use crate::route::{Predicate, RouteEntry, RouteSelector, RouteTable, ShadowingDecls};

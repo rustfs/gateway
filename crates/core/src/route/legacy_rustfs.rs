@@ -48,8 +48,8 @@
 use http::Method;
 use rustfs_gateway_types::decode_once;
 
-use super::selector::{RouteRequestParts, TargetKind};
-use Cond::{First, Header, Key, NoHeader, NoKey, Value};
+use super::selector::{HostClass, RouteRequestParts, TargetKind};
+use Cond::{First, Header, Host, Key, NoHeader, NoKey, Value};
 
 /// How a router chooses the operation a request outside every dialect claim names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +110,8 @@ enum Cond {
     Header(&'static str),
     /// The header is absent.
     NoHeader(&'static str),
+    /// The host resolver classified the request into this endpoint family.
+    Host(HostClass),
 }
 
 /// An operation and every condition it needs.
@@ -208,7 +210,10 @@ const EXTENSIONS: &[Extension] = &[
 const COPY_SOURCE: &str = "x-amz-copy-source";
 
 const GET_SERVICE: Partition = Partition {
-    candidates: &[when("ListDirectoryBuckets", &[Value("x-id", "ListDirectoryBuckets")])],
+    candidates: &[
+        when("ListDirectoryBuckets", &[Value("x-id", "ListDirectoryBuckets")]),
+        when("ListDirectoryBuckets", &[Host(HostClass::S3Express)]),
+    ],
     otherwise: Some("ListBuckets"),
 };
 
@@ -405,6 +410,7 @@ fn holds(cond: Cond, parts: &RouteRequestParts<'_>) -> bool {
         First(key, expected) => parts.query.get(key) == Some(expected),
         Header(name) => has_header(parts, name),
         NoHeader(name) => !has_header(parts, name),
+        Host(class) => parts.host_class == class,
     }
 }
 

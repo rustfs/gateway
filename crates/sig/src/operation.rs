@@ -186,6 +186,8 @@ pub struct OperationFloor {
     sigv2_refused: bool,
     /// Set by [`OperationFloor::refuse_s3_express_session_auth`].
     s3_express_session_auth_refused: bool,
+    /// Set by [`OperationFloor::allow_s3_express_signing_service`].
+    s3_express_service_allowed: bool,
     bearer: Option<QueryBearerClaim>,
     pub(crate) signed_event_list: bool,
 }
@@ -202,6 +204,7 @@ impl OperationFloor {
             sigv4_required: false,
             sigv2_refused: false,
             s3_express_session_auth_refused: false,
+            s3_express_service_allowed: false,
             bearer: None,
             signed_event_list: false,
         }
@@ -223,6 +226,7 @@ impl OperationFloor {
             sigv4_required: false,
             sigv2_refused: false,
             s3_express_session_auth_refused: false,
+            s3_express_service_allowed: false,
             bearer: None,
             signed_event_list: false,
         }
@@ -239,6 +243,7 @@ impl OperationFloor {
             sigv4_required: false,
             sigv2_refused: false,
             s3_express_session_auth_refused: false,
+            s3_express_service_allowed: false,
             bearer: None,
             signed_event_list: false,
         }
@@ -315,6 +320,18 @@ impl OperationFloor {
     #[must_use]
     pub const fn refuse_s3_express_session_auth(mut self) -> Self {
         self.s3_express_session_auth_refused = true;
+        self
+    }
+
+    /// Admits [`SigService::S3Express`] alongside this operation's primary signing service.
+    ///
+    /// Used by shared S3 / S3 Express One Zone directory-bucket operations that accept both
+    /// standard `s3`-signed requests and `s3express`-signed requests (whether carrying an
+    /// `x-amz-s3session-token` or signed directly with caller IAM credentials when session
+    /// authentication is disabled).
+    #[must_use]
+    pub const fn allow_s3_express_signing_service(mut self) -> Self {
+        self.s3_express_service_allowed = true;
         self
     }
 
@@ -426,6 +443,29 @@ impl OperationFloor {
     #[must_use]
     pub const fn refuses_s3_express_session_auth(&self) -> bool {
         self.s3_express_session_auth_refused
+    }
+
+    /// Whether this operation accepts [`SigService::S3Express`] alongside its primary signing
+    /// service ([`OperationFloor::allow_s3_express_signing_service`]).
+    #[must_use]
+    pub const fn allows_s3_express_signing_service(&self) -> bool {
+        self.s3_express_service_allowed
+    }
+
+    /// Whether this operation admits credential-scope `service` on its own floor.
+    #[must_use]
+    pub const fn admits_service(&self, service: SigService) -> bool {
+        matches!(
+            (self.service, service),
+            (SigService::S3, SigService::S3)
+                | (SigService::Sts, SigService::Sts)
+                | (SigService::S3Express, SigService::S3Express)
+                | (SigService::S3Control, SigService::S3Control)
+                | (SigService::S3ObjectLambda, SigService::S3ObjectLambda)
+                | (SigService::S3Outposts, SigService::S3Outposts)
+                | (SigService::S3Vectors, SigService::S3Vectors)
+                | (SigService::S3Tables, SigService::S3Tables)
+        ) || (self.s3_express_service_allowed && matches!(service, SigService::S3Express))
     }
 
     /// Whether this operation admits a request that presented nothing, under `policy`.

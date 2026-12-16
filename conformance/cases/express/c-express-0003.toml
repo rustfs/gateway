@@ -1,0 +1,32 @@
+[case]
+id = "c-express-0003"
+schema_version = 3
+title = "ListDirectoryBuckets refuses max-directory-buckets=0 as InvalidArgument"
+rationale = """
+The max-directory-buckets query parameter is bounded to 1..=1000. Zero is below the lower bound and
+must be rejected during request decoding before reaching the backend handler."""
+polarity = "negative"
+operation = "ListDirectoryBuckets"
+tags = ["list", "pagination", "validation", "boundary"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListDirectoryBuckets.html"
+summary = "max-directory-buckets accepts values from 1 to 1000."
+kind = "aws-doc"
+
+[request]
+method = "GET"
+target = "/?max-directory-buckets=0"
+host = "s3express-control.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidArgument"
+request_id_present = true

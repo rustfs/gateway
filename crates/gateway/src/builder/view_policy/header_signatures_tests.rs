@@ -170,7 +170,7 @@ fn n_each_rule_alone_is_answered_as_legacy_rustfs_answers_it() {
             answer(
                 501,
                 "NotImplemented",
-                "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables",
+                "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables, s3express",
             ),
         ),
         (
@@ -527,7 +527,7 @@ fn n_s3vectors_scope_still_refuses_malformed_date_and_payload_under_legacy_profi
         answer(
             501,
             "NotImplemented",
-            "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables",
+            "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables, s3express",
         )
     );
 }

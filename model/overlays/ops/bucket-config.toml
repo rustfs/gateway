@@ -256,3 +256,11 @@ error_codes = ["NoSuchBucket", "AccessDenied"]
 url_encoded_fields = []
 input_hot = ["Id"]
 output_hot = []
+
+# `InventoryS3BucketDestination.Bucket` is typed `BucketName` in Smithy's model, but carries a
+# bucket ARN on the wire (`arn:aws:s3:::dest-bucket` or
+# `arn:aws:s3express:<region>:<account>:bucket/<name>`), matching `Destination.Bucket` in
+# `replication.toml`. Carry it as a plain string so ARNs and plain names both decode and encode.
+[[shape.InventoryS3BucketDestination.field]]
+name = "Bucket"
+type = "String"

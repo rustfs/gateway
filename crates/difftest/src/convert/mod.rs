@@ -60,17 +60,6 @@ pub(crate) fn required<T>(member: &'static str, value: Option<T>) -> Converted<T
     })
 }
 
-/// A member only the s3s output has: carried only while unset.
-pub(crate) fn absent<T>(member: &'static str, value: Option<&T>) -> Converted<()> {
-    match value {
-        None => Ok(()),
-        Some(_) => Err(Unconvertible {
-            member,
-            reason: "the gateway output has no such member",
-        }),
-    }
-}
-
 /// A gateway enumeration built from its wire text.
 pub(crate) trait FromWire: Sized {
     fn from_wire(text: &str) -> Self;
@@ -88,6 +77,7 @@ macro_rules! from_wire {
 
 from_wire!(
     dto::ArchiveStatus,
+    dto::BucketLocationType,
     dto::ChecksumAlgorithm,
     dto::ChecksumType,
     dto::EncodingType,
@@ -124,6 +114,7 @@ wire_text!(
     oracle::ChecksumAlgorithm,
     oracle::ChecksumType,
     oracle::EncodingType,
+    oracle::LocationType,
     oracle::MFADeleteStatus,
     oracle::ObjectLockLegalHoldStatus,
     oracle::ObjectLockMode,

@@ -96,11 +96,9 @@ pub fn output_from_s3s(output: s3s::dto::CreateBucketOutput) -> Result<crate::op
         bucket_arn,
         location,
     } = output;
-    if bucket_arn.is_some() {
-        return Err(ConversionError { field: "bucket_arn", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
     Ok(crate::ops::create_bucket::Output {
         location,
+        bucket_arn,
     })
 }
 
@@ -113,7 +111,7 @@ pub fn output_from_s3s(output: s3s::dto::CreateBucketOutput) -> Result<crate::op
 #[allow(clippy::too_many_lines, clippy::needless_question_mark, clippy::redundant_closure_call)]
 pub fn output_to_s3s(output: crate::ops::create_bucket::Output) -> Result<s3s::dto::CreateBucketOutput, ConversionError> {
     Ok(s3s::dto::CreateBucketOutput {
-        bucket_arn: Default::default(),
+        bucket_arn: output.bucket_arn,
         location: output.location,
     })
 }
@@ -130,5 +128,6 @@ pub fn output_to_s3s(output: crate::ops::create_bucket::Output) -> Result<s3s::d
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 pub fn answer_from_legacy(mut output: s3s::dto::CreateBucketOutput, headers: http::HeaderMap) -> Result<(crate::ops::create_bucket::Output, http::HeaderMap), ConversionError> {
     if headers.contains_key("location") { output.location = None; }
+    if headers.contains_key("x-amz-bucket-arn") { output.bucket_arn = None; }
     Ok((output_from_s3s(output)?, headers))
 }

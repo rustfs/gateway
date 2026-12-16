@@ -118,6 +118,7 @@ const GATES: &[(&str, Wiring)] = &[
     ("cred", Wiring::Runs(&[])),
     ("encryption", Wiring::Runs(&[])),
     ("etag", Wiring::Runs(&[])),
+    ("express", Wiring::Runs(&[])),
     // InProcess receives parsed HTTP requests and cannot execute literal HTTP/2 frame scripts.
     // The production Hyper gate in `src/conn/h2/tests/h2_corpus_tests.rs` executes every named
     // case and requires a pass; this row records only the in-process transport limitation.
