@@ -278,3 +278,96 @@ fn a_zero_progress_pull_producer_is_rejected_by_the_adapter() {
             if matches!(err.kind(), crate::error::StreamErrorKind::PolledAfterEof)
     ));
 }
+
+struct FillProbe {
+    remaining: u64,
+    overreport: bool,
+    unknown: bool,
+}
+
+impl crate::read::AsyncPayloadRead for FillProbe {
+    fn poll_fill(
+        mut self: core::pin::Pin<&mut Self>,
+        _cx: &mut core::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> core::task::Poll<Result<crate::read::ReadProgress, crate::error::StreamError>> {
+        use crate::read::ReadProgress;
+        let result = if self.remaining > 0 {
+            buf[..3].copy_from_slice(b"abc");
+            self.remaining = 0;
+            ReadProgress::Filled(3)
+        } else if self.overreport {
+            ReadProgress::Filled(buf.len() + 1)
+        } else {
+            assert_eq!(buf.len(), 1);
+            ReadProgress::Eof {
+                trailers: crate::tests::support::trailers(&[("x-tail", "done")]),
+            }
+        };
+        core::task::Poll::Ready(Ok(result))
+    }
+
+    fn caps(&self) -> PayloadCaps {
+        let mut caps = PayloadCaps::PULL;
+        caps.set(PayloadCaps::KNOWN_LENGTH, !self.unknown);
+        caps
+    }
+
+    fn len_hint(&self) -> Option<u64> {
+        (!self.unknown).then_some(self.remaining)
+    }
+}
+
+#[test]
+fn a_zero_hint_still_probes_for_eof_with_one_byte() {
+    for remaining in [0, 3] {
+        let reader = FillProbe {
+            remaining,
+            overreport: false,
+            unknown: false,
+        };
+        let (chunks, trailers) = drain_stream(Box::pin(ReaderToStream::new(Box::pin(reader)))).unwrap();
+        assert_eq!(joined(&chunks).len() as u64, remaining);
+        assert_eq!(crate::tests::support::trailer_value(&trailers, "x-tail").as_deref(), Some("done"));
+    }
+}
+
+#[test]
+fn n_an_overreported_fill_is_terminal_and_counts_only_delivered_bytes() {
+    use crate::error::StreamErrorKind;
+    use crate::tests::support::poll_stream_once;
+    use core::task::Poll;
+
+    for (remaining, unknown) in [(0, true), (0, false), (3, false)] {
+        let reader = FillProbe {
+            remaining,
+            overreport: true,
+            unknown,
+        };
+        let mut stream: crate::stream::BoxPayloadStream = Box::pin(ReaderToStream::new(Box::pin(reader)));
+        if remaining > 0 {
+            assert!(matches!(
+                poll_stream_once(&mut stream),
+                Poll::Ready(Ok(crate::stream::PayloadRead::Chunk(_)))
+            ));
+        }
+        let Poll::Ready(Err(error)) = poll_stream_once(&mut stream) else {
+            panic!("the adapter accepted a fill larger than its buffer");
+        };
+        assert!(matches!(error.kind(), StreamErrorKind::Upstream(_)));
+        assert_eq!(error.bytes_before_error(), remaining);
+        assert!(matches!(
+            poll_stream_once(&mut stream),
+            Poll::Ready(Err(err)) if matches!(err.kind(), StreamErrorKind::PolledAfterEof)
+        ));
+    }
+}
+
+#[test]
+fn n_a_zero_hint_does_not_hide_extra_bytes() {
+    let reader = ScriptedReader::new([Step::Chunk("extra"), Step::Eof(TrailingHeaders::empty())])
+        .with_len_hint(Some(0))
+        .boxed();
+    let (chunks, _) = drain_stream(Box::pin(ReaderToStream::new(reader))).unwrap();
+    assert_eq!(joined(&chunks), b"extra");
+}
