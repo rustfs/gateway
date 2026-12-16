@@ -367,10 +367,8 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
     config.check_end_names = true;
 
     let mut stack: Vec<XmlNode> = Vec::new();
-    // One frame per *open* element, holding the `xmlns` bindings that element declared. An
-    // element's own declarations are in scope for its own attributes — AWS declares `xmlns:xsi`
-    // on the same `<Grantee>` that carries `xsi:type` — so a frame is pushed before that
-    // element's attributes are resolved, and popped when the element closes.
+    // A namespace frame is indexed by the depth of the declaring element.
+    // The stack can end early when the innermost elements add no bindings.
     let mut scopes: Vec<Vec<(String, Arc<str>)>> = Vec::new();
     let mut root: Option<XmlNode> = None;
     let mut elements = 0usize;
@@ -388,8 +386,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 if stack.len() >= limits.max_depth {
                     return Err(XmlError::TooDeep);
                 }
-                scopes.push(declarations(&start, limits)?);
-                let attributes = read_attributes(&start, limits, &scopes)?;
+                let attributes = open_attributes(&start, limits, &mut scopes, stack.len())?;
                 stack.push(XmlNode {
                     name: local_name(start.name().as_ref())?,
                     attributes,
@@ -409,9 +406,8 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 }
                 // An empty element declares and closes in one event, so its frame lives exactly as
                 // long as the resolution of its own attributes.
-                scopes.push(declarations(&empty, limits)?);
-                let attributes = read_attributes(&empty, limits, &scopes)?;
-                scopes.pop();
+                let attributes = open_attributes(&empty, limits, &mut scopes, stack.len())?;
+                scopes.truncate(stack.len());
                 let node = XmlNode {
                     name: local_name(empty.name().as_ref())?,
                     attributes,
@@ -428,10 +424,10 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 }
             }
             Ok(Event::End(_)) => {
-                scopes.pop();
                 let Some(node) = stack.pop() else {
                     return Err(XmlError::Malformed);
                 };
+                scopes.truncate(stack.len());
                 match stack.last_mut() {
                     Some(parent) => parent.push_child(node, reader.get_ref()),
                     None => {
@@ -503,6 +499,24 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
         return Err(XmlError::Malformed);
     }
     root.ok_or(XmlError::Empty)
+}
+
+/// A declaration applies to the attributes of its own element and all descendants.
+fn open_attributes(
+    start: &BytesStart<'_>,
+    limits: XmlLimits,
+    scopes: &mut Vec<Vec<(String, Arc<str>)>>,
+    depth: usize,
+) -> Result<Vec<XmlAttribute>, XmlError> {
+    if start.attributes_raw().is_empty() {
+        return Ok(Vec::new());
+    }
+    let bindings = declarations(start, limits)?;
+    if !bindings.is_empty() {
+        scopes.resize_with(depth, Vec::new);
+        scopes.push(bindings);
+    }
+    read_attributes(start, limits, scopes)
 }
 
 /// The `xmlns` bindings one element declares, and the ceilings every attribute is held to.
