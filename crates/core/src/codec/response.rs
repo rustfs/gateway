@@ -37,12 +37,26 @@
 //! on its own, over a method and a status and nothing else; both call sites enforce the same
 //! answer over their own response type, and neither can disagree about what the answer is.
 
+use std::borrow::Cow;
+
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use rustfs_gateway_http::encode_metadata_value;
 use rustfs_gateway_stream::ByteStream;
 
 use crate::codec::error::CodecError;
 use crate::codec::view::MetaView;
+
+// HeaderName copies dynamic names. Assemble short names on the stack so that
+// assembling the prefix and suffix does not allocate a second copy.
+fn prefixed_name<'a>(prefix: &str, suffix: &str, scratch: &'a mut [u8]) -> Cow<'a, [u8]> {
+    let Some(name) = scratch.get_mut(..prefix.len().saturating_add(suffix.len())) else {
+        return Cow::Owned([prefix.as_bytes(), suffix.as_bytes()].concat());
+    };
+    let (head, tail) = name.split_at_mut(prefix.len());
+    head.copy_from_slice(prefix.as_bytes());
+    tail.copy_from_slice(suffix.as_bytes());
+    Cow::Borrowed(name)
+}
 
 /// What an encoder produced, before it reaches a transport.
 #[derive(Debug)]
@@ -134,10 +148,9 @@ impl EncodedResponse {
 
     /// Sets a header whose name is only known at run time — the `x-amz-meta-*` family.
     pub fn set_prefixed_header(&mut self, prefix: &str, suffix: &str, value: &str) {
-        let mut name = String::with_capacity(prefix.len().saturating_add(suffix.len()));
-        name.push_str(prefix);
-        name.push_str(suffix);
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let mut scratch = [0_u8; 256];
+        let name = prefixed_name(prefix, suffix, &mut scratch);
+        let Ok(name) = HeaderName::from_bytes(&name) else {
             return;
         };
         let rendered = if prefix == rustfs_gateway_http::METADATA_PREFIX {
@@ -146,9 +159,13 @@ impl EncodedResponse {
             };
             rendered
         } else {
-            std::borrow::Cow::Borrowed(value)
+            Cow::Borrowed(value)
         };
-        let Ok(value) = HeaderValue::from_str(&rendered) else {
+        let value = match rendered {
+            Cow::Borrowed(text) => HeaderValue::from_str(text),
+            Cow::Owned(text) => HeaderValue::try_from(text),
+        };
+        let Ok(value) = value else {
             return;
         };
         self.headers.insert(name, value);
@@ -396,6 +413,34 @@ pub fn status_code(status: u16) -> Result<StatusCode, CodecError> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefixed_header_names_use_scratch_through_the_last_byte() {
+        let mut scratch = [0_u8; 12];
+        for suffix in ["", "abcd", "123456789", "1234567890"] {
+            let name = prefixed_name("x-a", suffix, &mut scratch);
+            assert_eq!(name.as_ref(), format!("x-a{suffix}").as_bytes());
+            assert_eq!(matches!(name, Cow::Borrowed(_)), suffix.len() <= 9);
+        }
+    }
+
+    #[test]
+    fn prefixed_headers_keep_the_original_name_and_value_rules() {
+        let prefix = rustfs_gateway_http::METADATA_PREFIX;
+        let mut response = EncodedResponse::of(200);
+        response.set_prefixed_header(prefix, "Batch", "original");
+        response.set_prefixed_header(prefix, "batch", "price \u{20ac}");
+        let suffix = "Long".repeat(80);
+        response.set_prefixed_header(prefix, &suffix, "plain");
+        response.set_prefixed_header("x-extra-", "tag", "=?literal");
+        response.set_prefixed_header("x-extra-", "Bad Key", "invalid");
+        response.set_prefixed_header("x-extra-", "tag", "invalid\r\n");
+        let encoded = encode_metadata_value("price \u{20ac}").expect("valid metadata");
+        assert_eq!(response.headers.len(), 3);
+        assert_eq!(response.headers.get("x-amz-meta-batch").expect("folded key"), encoded.as_ref());
+        assert_eq!(response.headers.get(format!("{prefix}{suffix}")).expect("long name"), "plain");
+        assert_eq!(response.headers.get("x-extra-tag").expect("other prefix"), "=?literal");
+    }
 
     #[test]
     fn n_reset_content_enforces_zero_content_length_and_no_body_or_transfer_encoding() {
