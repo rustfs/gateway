@@ -60,6 +60,7 @@ fn expiry_updated_at_canonicalizes_zero_three_six_and_nine_fraction_digits_like_
         ("2026-08-30T12:34:56.123456789Z", "2026-08-30T12:34:56.123Z"),
     ] {
         let value = PersistedLifecycleConfiguration {
+            transition_default_minimum_object_size: None,
             expiry_updated_at: Some(timestamp.to_owned()),
             ..minimal()
         };

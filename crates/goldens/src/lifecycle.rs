@@ -88,6 +88,7 @@ fn fields_beside_unknown_subtree() -> PersistedLifecycleConfiguration {
 fn full(timestamp: &str) -> PersistedLifecycleConfiguration {
     use rustfs_gateway_types::persistence::PersistedLifecycleTag;
     PersistedLifecycleConfiguration {
+        transition_default_minimum_object_size: None,
         expiry_updated_at: Some(timestamp.to_owned()),
         rules: vec![PersistedLifecycleRule {
             abort_incomplete_multipart_upload: Some(PersistedAbortIncompleteMultipartUpload {

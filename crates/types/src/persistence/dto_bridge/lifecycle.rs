@@ -35,6 +35,9 @@ use crate::{Timestamp, TimestampFormat};
 /// [`PersistenceBridgeError::UnsupportedPersistedMember`] when an old-only member would be lost.
 pub fn parse_lifecycle_dto(input: &[u8]) -> Result<crate::dto::BucketLifecycleConfiguration, PersistenceBridgeError> {
     let persisted = parse_lifecycle(input)?;
+    if persisted.transition_default_minimum_object_size.is_some() {
+        return Err(PersistenceBridgeError::UnsupportedPersistedMember("TransitionDefaultMinimumObjectSize"));
+    }
     Ok(crate::dto::BucketLifecycleConfiguration {
         expiry_updated_at: persisted.expiry_updated_at.as_deref().map(parse_timestamp).transpose()?,
         rules: persisted.rules.into_iter().map(to_dto_rule).collect::<Result<Vec<_>, _>>()?,
@@ -132,6 +135,7 @@ fn to_dto_transition(value: PersistedTransition) -> Result<crate::dto::Transitio
 /// the value.
 pub fn serialize_lifecycle_dto(value: &crate::dto::BucketLifecycleConfiguration) -> Result<Vec<u8>, PersistenceBridgeError> {
     let persisted = PersistedLifecycleConfiguration {
+        transition_default_minimum_object_size: None,
         expiry_updated_at: value.expiry_updated_at.as_ref().map(render_timestamp).transpose()?,
         rules: value.rules.iter().map(from_dto_rule).collect::<Result<Vec<_>, _>>()?,
     };

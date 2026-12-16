@@ -264,6 +264,8 @@ pub enum PersistenceCodecError {
     InvalidLifecycleBoolean,
     /// A Lifecycle timestamp is not an old-readable DateTime value.
     InvalidLifecycleTimestamp,
+    /// The stored default transition size policy is unknown or empty.
+    InvalidLifecycleTransitionMinimum,
     /// A Replication integer is outside its signed width or has a noncanonical lexeme.
     InvalidReplicationInteger,
     /// A Lifecycle rule omitted its required status.
@@ -309,6 +311,7 @@ impl fmt::Display for PersistenceCodecError {
             Self::InvalidObjectLockDuration => formatter.write_str("persisted Object Lock XML has an invalid retention duration"),
             Self::InvalidLifecycleInteger => formatter.write_str("persisted Lifecycle XML has an invalid integer"),
             Self::InvalidLifecycleBoolean => formatter.write_str("persisted Lifecycle XML has an invalid boolean"),
+            Self::InvalidLifecycleTransitionMinimum => formatter.write_str("invalid Lifecycle transition minimum"),
             Self::InvalidLifecycleTimestamp => formatter.write_str("persisted Lifecycle XML has an invalid timestamp"),
             Self::InvalidReplicationInteger => formatter.write_str("persisted Replication XML has an invalid integer"),
             Self::MissingLifecycleStatus => formatter.write_str("persisted Lifecycle XML has a rule without Status"),

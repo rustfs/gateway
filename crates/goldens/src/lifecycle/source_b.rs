@@ -29,6 +29,7 @@ fn boto3_case() -> AcceptedCorpusCase<PersistedLifecycleConfiguration> {
             kind: ConfigKind::Lifecycle,
             bytes: BOTO3_XML.to_vec(),
             value: PersistedLifecycleConfiguration {
+                transition_default_minimum_object_size: None,
                 expiry_updated_at: Some("2026-08-31T03:18:31.259Z".to_owned()),
                 rules: vec![PersistedLifecycleRule {
                     abort_incomplete_multipart_upload: Some(PersistedAbortIncompleteMultipartUpload {
@@ -70,6 +71,7 @@ fn aws_cli_case() -> AcceptedCorpusCase<PersistedLifecycleConfiguration> {
             kind: ConfigKind::Lifecycle,
             bytes: AWS_CLI_XML.to_vec(),
             value: PersistedLifecycleConfiguration {
+                transition_default_minimum_object_size: None,
                 expiry_updated_at: Some("2026-08-31T03:57:41.836Z".to_owned()),
                 rules: vec![PersistedLifecycleRule {
                     abort_incomplete_multipart_upload: Some(PersistedAbortIncompleteMultipartUpload {
