@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 428 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 431 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        428
+        431
     );
 
     let status = native::ROUTES
@@ -661,6 +661,40 @@ fn native_replica_repair_routes_preserve_body_and_authorization_decisions() {
                 assert_ne!(resolve("GET", &target), Some(row.operation));
                 assert_ne!(resolve(method, &target.replace("/destination", "")), Some(row.operation));
             }
+        }
+    }
+}
+
+#[test]
+fn native_tier_mutations_preserve_permissions_and_compat_aliases() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = super::resolver(Some(&dialect));
+    for (method, path, action, wrong_method) in [
+        ("GET", "/rustfs/admin/v3/tier/{tier}/mutation", "admin:ListTier", "DELETE"),
+        ("GET", "/rustfs/admin/v3/tier/{tier}/mutations/{mutation_id}", "admin:ListTier", "DELETE"),
+        ("DELETE", "/rustfs/admin/v3/tier/{tier}/mutations/{mutation_id}", "admin:SetTier", "GET"),
+    ] {
+        let row = native::ROUTES
+            .iter()
+            .find(|record| record.method == method && record.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        let alias = path.replacen("/rustfs/", "/minio/", 1);
+        assert_eq!(row.alias, Some(alias.as_str()));
+        assert_eq!(row.action, action);
+        assert_eq!(row.request_body, BodyKind::NotRead);
+        assert_eq!(row.response_body, BodyKind::Buffered);
+        assert!(!row.anonymous);
+        assert!(!row.caller_secret);
+        assert_eq!(row.bucket, None);
+        for spelling in [path, &alias] {
+            let target = spelling
+                .replace("{tier}", "COLD%2FTEST")
+                .replace("{mutation_id}", "ea11f9c5-a96d-41ed-aca2-f3860dfb8e48");
+            assert_eq!(resolve(method, &target), Some(row.operation));
+            assert_ne!(resolve(wrong_method, &target), Some(row.operation));
+            assert_ne!(resolve(method, &target.replace("/COLD%2FTEST/", "/")), Some(row.operation));
         }
     }
 }
