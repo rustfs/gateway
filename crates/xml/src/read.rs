@@ -211,9 +211,14 @@ pub struct XmlNode {
 
 impl XmlNode {
     fn push_child(&mut self, child: Self, remaining: &[u8]) {
-        // Compact lists often have one child per entry. A following end tag is
-        // only a capacity hint. The reader still consumes and checks every tag.
-        if self.children.is_empty() && remaining.starts_with(b"</") {
+        // Look past indentation only for the capacity hint. The reader
+        // still consumes the original text and checks the closing tag.
+        if self.children.is_empty()
+            && match remaining.first() {
+                Some(b'<') => remaining.get(1) == Some(&b'/'),
+                _ => remaining.trim_ascii_start().starts_with(b"</"),
+            }
+        {
             self.children = vec![child];
         } else {
             self.children.push(child);

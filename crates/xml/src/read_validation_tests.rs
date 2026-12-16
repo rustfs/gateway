@@ -277,3 +277,24 @@ fn only_declared_prefixes_survive_plain_and_empty_siblings() {
         assert_eq!(node.attribute_ns("default", "key"), None);
     }
 }
+
+#[test]
+fn indented_single_children_use_one_slot_and_keep_the_parent_text() -> Result<(), XmlError> {
+    for leaf in ["<Key/>", "<Key>one</Key>"] {
+        let xml = format!("<Object>\n  {leaf}\n\t </Object>");
+        let object = parse(xml.as_bytes())?;
+        assert_eq!(object.text, "\n  \n\t ");
+        assert_eq!(object.children.capacity(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn n_indent_does_not_hide_the_next_child_or_a_mismatched_end_tag() -> Result<(), XmlError> {
+    let object = parse(b"<Object><Key/>\r\n  <VersionId>v</VersionId></Object>")?;
+    assert_eq!(object.children.len(), 2);
+    assert_eq!(object.child_text("VersionId"), Some("v"));
+    assert_eq!(parse(b"<Object><Key/>\n  </Wrong>"), Err(XmlError::Malformed));
+    assert_eq!(parse(b"<Object><Key>x</Key>\n  "), Err(XmlError::Malformed));
+    Ok(())
+}
