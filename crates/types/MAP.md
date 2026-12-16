@@ -18,6 +18,7 @@ Agent entry point for handwritten protocol scalars and the mounted generated DTO
 | `src/persistence/accelerate_payment.rs` | Production Accelerate and Request Payment persistence codecs and runtime decisions. | Changing those two metadata families or their historical XML compatibility. |
 | `src/persistence/lifecycle.rs` | Full Lifecycle persistence structure, parser, timestamp normalization, and old-order writer. | Changing Lifecycle metadata compatibility or action semantics. |
 | `src/persistence/lifecycle/legacy_dates.rs` | RFC3339 validation, lossless date reads, and local-field historical date formatting for the explicit Lifecycle compatibility entry points. | Preserving stored Lifecycle offsets, fractional precision, or historical date bytes. |
+| `src/persistence/lifecycle/minimum_tests.rs` | Transition size policy persistence tests. | Checking legacy absence, round trips and malformed metadata. |
 | `src/persistence/lifecycle/legacy_date_tests.rs` | Real RustFS s3s-revision date compatibility regressions against the pinned dev dependency. | Checking historical Lifecycle dates against independent expectations and the real old codec. |
 | `../dialect-minio/src/lib.rs` | Clean-room concrete `DelMarkerExpiration` registration consuming the generic lifecycle extension point. | Reviewing the first real runtime extension consumer without putting a vendor type in this crate. |
 | `src/cors_tagging.rs` | Persisted CORS and Tagging codecs plus runtime behavior projections. | Changing stored CORS rules, tag sets, or their migration evidence. |

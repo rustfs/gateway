@@ -60,6 +60,9 @@ pub(crate) fn parse_s3s_lifecycle(input: &[u8]) -> Result<S3sLifecycleObservatio
 ///
 /// Returns [`CompatCodecError`] when a timestamp is not old-readable or s3s cannot render the value.
 pub(crate) fn serialize_s3s_lifecycle(value: &PersistedLifecycleConfiguration) -> Result<Vec<u8>, CompatCodecError> {
+    if value.transition_default_minimum_object_size.is_some() {
+        return Err(CompatCodecError::unwritable("TransitionDefaultMinimumObjectSize"));
+    }
     let old_value = BucketLifecycleConfiguration {
         expiry_updated_at: value.expiry_updated_at.as_deref().map(parse_s3s_timestamp).transpose()?,
         rules: value.rules.iter().map(to_s3s_rule).collect::<Result<_, _>>()?,
@@ -72,6 +75,7 @@ pub(crate) fn serialize_s3s_lifecycle(value: &PersistedLifecycleConfiguration) -
 
 fn from_s3s_lifecycle(value: BucketLifecycleConfiguration) -> Result<PersistedLifecycleConfiguration, CompatCodecError> {
     Ok(PersistedLifecycleConfiguration {
+        transition_default_minimum_object_size: None,
         expiry_updated_at: value.expiry_updated_at.as_ref().map(format_s3s_timestamp).transpose()?,
         rules: value.rules.into_iter().map(from_s3s_rule).collect::<Result<_, _>>()?,
     })

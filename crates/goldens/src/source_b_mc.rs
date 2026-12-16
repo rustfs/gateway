@@ -83,6 +83,7 @@ pub(crate) fn lifecycle_case() -> AcceptedCorpusCase<PersistedLifecycleConfigura
             kind: ConfigKind::Lifecycle,
             bytes: LIFECYCLE_XML.to_vec(),
             value: PersistedLifecycleConfiguration {
+                transition_default_minimum_object_size: None,
                 expiry_updated_at: Some("2026-08-31T05:01:50.823Z".to_owned()),
                 rules: vec![PersistedLifecycleRule {
                     abort_incomplete_multipart_upload: None,

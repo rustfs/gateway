@@ -28,11 +28,58 @@ mod legacy_dates;
 
 type TimestampCodec = fn(&str) -> Result<String, PersistenceCodecError>;
 
-/// The complete Lifecycle configuration persisted by the old RustFS path.
+const TRANSITION_MINIMUM: &str = "TransitionDefaultMinimumObjectSize";
+
+/// Default size policy for lifecycle transitions without an explicit size filter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PersistedTransitionMinimum {
+    /// Require at least 128 KiB for every target class.
+    AllStorageClasses128K,
+    /// Allow smaller objects for Glacier Flexible Retrieval and Deep Archive.
+    VariesByStorageClass,
+}
+
+impl PersistedTransitionMinimum {
+    /// The exact S3 header and stored XML spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AllStorageClasses128K => "all_storage_classes_128K",
+            Self::VariesByStorageClass => "varies_by_storage_class",
+        }
+    }
+}
+
+impl core::str::FromStr for PersistedTransitionMinimum {
+    type Err = PersistenceCodecError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "all_storage_classes_128K" => Ok(Self::AllStorageClasses128K),
+            "varies_by_storage_class" => Ok(Self::VariesByStorageClass),
+            _ => Err(PersistenceCodecError::InvalidLifecycleTransitionMinimum),
+        }
+    }
+}
+
+fn transition_minimum(root: &XmlNode) -> Result<Option<PersistedTransitionMinimum>, PersistenceCodecError> {
+    optional_child(root, TRANSITION_MINIMUM)?
+        .map(|node| {
+            if !node.children.is_empty() {
+                return Err(PersistenceCodecError::UnexpectedScalarElement);
+            }
+            node.text.parse()
+        })
+        .transpose()
+}
+
+/// A persisted Lifecycle configuration, including settings carried outside the HTTP body.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PersistedLifecycleConfiguration {
     /// Server-maintained lifecycle update timestamp in s3s DateTime form.
     pub expiry_updated_at: Option<String>,
+    /// Absent on legacy documents. Preserve absence until the owner selects a policy.
+    pub transition_default_minimum_object_size: Option<PersistedTransitionMinimum>,
     /// Lifecycle rules in their persisted order.
     pub rules: Vec<PersistedLifecycleRule>,
 }
@@ -208,6 +255,7 @@ fn parse_lifecycle_with_dates(
     }
     Ok(PersistedLifecycleConfiguration {
         expiry_updated_at: optional_timestamp_with_dates(&root, "ExpiryUpdatedAt", parse_date)?,
+        transition_default_minimum_object_size: transition_minimum(&root)?,
         rules,
     })
 }
@@ -258,6 +306,7 @@ fn parse_extensible_lifecycle(input: &[u8], policy: &CodecPolicy) -> Result<Exte
     Ok(ExtensibleLifecycleConfiguration {
         configuration: PersistedLifecycleConfiguration {
             expiry_updated_at,
+            transition_default_minimum_object_size: transition_minimum(&root).map_err(|_| ExtError::ParentCodec)?,
             rules,
         },
         rule_extensions,
@@ -493,6 +542,7 @@ fn serialize_lifecycle_with_dates(
     let mut writer = XmlWriter::fragment();
     writer.open("LifecycleConfiguration", None);
     write_timestamp_with_dates(&mut writer, "ExpiryUpdatedAt", value.expiry_updated_at.as_deref(), write_date)?;
+    write_transition_minimum(&mut writer, value.transition_default_minimum_object_size);
     for rule in &value.rules {
         write_rule(&mut writer, rule, write_date)?;
     }
@@ -529,6 +579,7 @@ pub fn serialize_lifecycle_with_policy(
     writer.open("LifecycleConfiguration", None);
     write_timestamp(&mut writer, "ExpiryUpdatedAt", value.configuration.expiry_updated_at.as_deref())
         .map_err(|_| ExtError::ParentCodec)?;
+    write_transition_minimum(&mut writer, value.configuration.transition_default_minimum_object_size);
     for (rule, extensions) in value.configuration.rules.iter().zip(&value.rule_extensions) {
         write_extensible_rule(&mut writer, rule, extensions, policy)?;
     }
@@ -649,6 +700,12 @@ fn write_rule(
     Ok(())
 }
 
+fn write_transition_minimum(writer: &mut XmlWriter, minimum: Option<PersistedTransitionMinimum>) {
+    if let Some(minimum) = minimum {
+        writer.element(TRANSITION_MINIMUM, minimum.as_str());
+    }
+}
+
 fn write_filter(writer: &mut XmlWriter, value: &PersistedLifecycleFilter) {
     writer.open("Filter", None);
     if let Some(and) = value.and.as_ref() {
@@ -715,3 +772,6 @@ fn write_bool(writer: &mut XmlWriter, name: &str, value: Option<bool>) {
 
 #[cfg(test)]
 mod legacy_date_tests;
+
+#[cfg(test)]
+mod minimum_tests;
