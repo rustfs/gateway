@@ -379,6 +379,59 @@ fn a_failure_keeps_its_byte_count_across_an_adaptation() {
     assert_eq!(err.bytes_before_error(), 6);
 }
 
+/// The declaration enforced on the wire must be the same one validated at construction.
+#[test]
+fn byte_stream_enforces_the_length_it_validated() {
+    use core::cell::Cell;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    struct ChangingHint {
+        hint: Cell<Option<u64>>,
+        next: Option<u64>,
+        inner: ScriptedStream,
+    }
+
+    impl PayloadStream for ChangingHint {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<PayloadRead, crate::StreamError>> {
+            Pin::new(&mut self.inner).poll_read(cx)
+        }
+
+        fn caps(&self) -> PayloadCaps {
+            if self.hint.get().is_some() {
+                PayloadCaps::PUSH | PayloadCaps::KNOWN_LENGTH
+            } else {
+                PayloadCaps::PUSH
+            }
+        }
+
+        fn len_hint(&self) -> Option<u64> {
+            self.hint.replace(self.next)
+        }
+    }
+
+    let read = |first, next| {
+        let source = ChangingHint {
+            hint: Cell::new(first),
+            next,
+            inner: ScriptedStream::new([Step::Chunk("ab"), Step::Eof(TrailingHeaders::empty())]),
+        };
+        let stream = crate::ByteStream::new(Box::pin(source)).expect("the initial capabilities agree");
+        drain_stream(Box::pin(stream)).map_err(crate::StreamError::into_kind)
+    };
+
+    assert!(matches!(read(Some(3), None), Err(StreamErrorKind::IncompleteBody)));
+    assert!(matches!(
+        read(Some(1), None),
+        Err(StreamErrorKind::LengthMismatch {
+            declared: 1,
+            observed: 2
+        })
+    ));
+    let (chunks, _) = read(None, Some(1)).expect("an unknown length stays unknown");
+    assert_eq!(joined(&chunks), b"ab");
+}
+
 /// A producer that declares more bytes than it delivers fails as incomplete when wrapped in a
 /// length-checking stream, even though its own end-of-stream event was well formed.
 #[test]

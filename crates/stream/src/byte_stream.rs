@@ -106,8 +106,9 @@ pub struct ByteStream {
 impl ByteStream {
     /// Wraps a producer, taking its declared length from its own length hint.
     pub fn new(inner: BoxPayloadStream) -> Result<Self, CapsInconsistency> {
-        validate_caps(inner.caps(), inner.len_hint())?;
+        let caps = inner.caps();
         let declared = inner.len_hint();
+        validate_caps(caps, declared)?;
         Ok(Self {
             inner: StreamInner::Boxed(inner),
             #[cfg(unix)]
