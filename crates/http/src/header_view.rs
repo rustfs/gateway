@@ -55,7 +55,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use crate::limits::{LimitKind, Limits};
 use crate::metadata::{METADATA_PREFIX, validate_metadata_key, validate_metadata_value};
 use crate::reject::WireReject;
-use crate::text::{contains_forbidden_control, is_token};
+use crate::text::{contains_forbidden_control, is_printable_ascii, is_token};
 
 /// Headers whose S3 semantics are single-valued, and which are therefore refused when repeated.
 ///
@@ -512,15 +512,17 @@ pub(crate) fn validate(headers: &HeaderMap, limits: &Limits) -> Result<(), WireR
         }
 
         let bytes = value.as_bytes();
-        // The `http` crate already refuses CR and LF inside a value it parsed; this repeats the
-        // check because a value can also be constructed in process, and because the rule this
-        // layer promises must not depend on which door the request came through.
-        if contains_forbidden_control(bytes) {
-            return Err(WireReject::MalformedHeaderValue(name.clone()));
-        }
+        if !is_printable_ascii(bytes) {
+            // The `http` crate already refuses CR and LF inside a value it parsed; this repeats the
+            // check because a value can also be constructed in process, and because the rule this
+            // layer promises must not depend on which door the request came through.
+            if contains_forbidden_control(bytes) {
+                return Err(WireReject::MalformedHeaderValue(name.clone()));
+            }
 
-        if is_significant_header(name) && core::str::from_utf8(bytes).is_err() {
-            return Err(WireReject::NonUtf8SignificantHeader(name.clone()));
+            if is_significant_header(name) && core::str::from_utf8(bytes).is_err() {
+                return Err(WireReject::NonUtf8SignificantHeader(name.clone()));
+            }
         }
 
         if name.as_str().starts_with(METADATA_PREFIX) {
