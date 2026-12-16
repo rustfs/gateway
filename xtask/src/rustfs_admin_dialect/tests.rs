@@ -116,8 +116,16 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
     assert_eq!(drift(&root, &files), Vec::<String>::new());
     let native_dir = std::path::Path::new(super::OUTPUT).join("native");
     let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    let storage_units = ["get_v3_storage_units.rs", "put_v3_storage_units.rs"].map(|op| native_dir.join("ops").join(op));
-    assert_eq!((native, storage_units.iter().all(|path| files.contains_key(path))), (36, true));
+    assert_eq!(native, 39);
+    for op in [
+        "get_v3_storage_units.rs",
+        "put_v3_storage_units.rs",
+        "get_v3_tier_by_tier_mutation.rs",
+        "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
+        "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",
+    ] {
+        assert!(files.contains_key(&native_dir.join("ops").join(op)), "missing native operation {op}");
+    }
     assert_eq!(
         files.len() - native,
         354,
