@@ -46,6 +46,8 @@
 //! offending value is named by position in the caller's own document, not repeated into the
 //! response.
 
+use std::collections::HashSet;
+
 use super::rule_filter;
 
 use rustfs_gateway_types::dto::{BucketLifecycleConfiguration, LifecycleRule};
@@ -139,17 +141,25 @@ impl LifecycleRejection {
 ///
 /// [`LifecycleRejection`] naming the first rule the document breaks.
 pub fn validate_lifecycle(configuration: &BucketLifecycleConfiguration) -> Result<(), LifecycleRejection> {
-    if configuration.rules.len() > MAX_LIFECYCLE_RULES {
+    let rules = &configuration.rules;
+    if rules.len() > MAX_LIFECYCLE_RULES {
         return Err(LifecycleRejection::TooManyRules);
     }
-    let mut seen_ids: Vec<&str> = Vec::new();
-    for rule in &configuration.rules {
+    let mut seen_ids = None;
+    for (index, rule) in rules.iter().enumerate() {
         validate_rule(rule)?;
-        if let Some(id) = rule.id.as_deref() {
-            if seen_ids.contains(&id) {
+        if let Some(id) = &rule.id {
+            // Scan short lists in place. For larger ones, borrow the IDs and allocate only
+            // if the document actually names a rule.
+            let duplicate = if rules.len() <= 16 {
+                rules.iter().take(index).any(|prior| prior.id.as_ref() == Some(id))
+            } else {
+                let ids = seen_ids.get_or_insert_with(|| HashSet::with_capacity(rules.iter().filter(|r| r.id.is_some()).count()));
+                !ids.insert(id)
+            };
+            if duplicate {
                 return Err(LifecycleRejection::IdDuplicated);
             }
-            seen_ids.push(id);
         }
     }
     Ok(())
@@ -535,6 +545,22 @@ mod tests {
         second.id = Some("rule-one".to_owned());
         assert_eq!(validate_lifecycle(&config(vec![first, second])), Err(LifecycleRejection::IdDuplicated));
         assert_eq!(LifecycleRejection::IdDuplicated.code(), ErrorCode::INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn duplicate_ids_follow_rule_order_across_anonymous_rules() {
+        for count in [3, MAX_LIFECYCLE_RULES] {
+            let mut document = config(vec![rule("logs/"); count]);
+            document.rules.first_mut().expect("first rule").id = Some("Logs".to_owned());
+            document.rules.last_mut().expect("last rule").id = Some("logs".to_owned());
+            assert_eq!(validate_lifecycle(&document), Ok(()));
+
+            document.rules.last_mut().expect("last rule").id = Some("Logs".to_owned());
+            assert_eq!(validate_lifecycle(&document), Err(LifecycleRejection::IdDuplicated));
+
+            document.rules.last_mut().expect("last rule").prefix = None;
+            assert_eq!(validate_lifecycle(&document), Err(LifecycleRejection::ScopeMissing));
+        }
     }
 
     #[test]
