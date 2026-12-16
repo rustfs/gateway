@@ -195,12 +195,16 @@ fn a_file_region_byte_stream_is_terminal_and_keeps_its_counters() {
     assert_eq!(body.file_region_end_offset(), Some(4096));
     assert!(Arc::ptr_eq(body.stream_metrics(), &metrics));
 
-    let mut polled = Box::pin(ByteStream::from_file_region(file_region(8), Arc::new(StreamMetrics::new())));
+    let mut polled = ByteStream::from_file_region(file_region(8), Arc::new(StreamMetrics::new()));
     let mut context = core::task::Context::from_waker(core::task::Waker::noop());
-    match polled.as_mut().poll_read(&mut context) {
+    match core::pin::Pin::new(&mut polled).poll_read(&mut context) {
         core::task::Poll::Ready(Err(error)) => assert!(error.to_string().contains("i/o driver"), "{error}"),
         other => panic!("a file-region stream polled without an i/o driver answered {other:?}"),
     }
+    assert!(!polled.is_file_region());
+    assert!(!polled.caps().contains(crate::PayloadCaps::FILE_REGION));
+    let body = polled.into_body();
+    assert!(body.into_transport().try_into_file_region_for(sendfile()).is_err());
 }
 
 /// Negative — the copied path records the transport's reason once, except that an outstanding
