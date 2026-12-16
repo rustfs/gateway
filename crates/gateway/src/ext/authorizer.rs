@@ -436,6 +436,10 @@ impl InputDecisions {
         &self.decisions
     }
 
+    pub(crate) fn into_decisions(self) -> Vec<Decision> {
+        self.decisions
+    }
+
     pub(crate) const fn visibility(&self) -> Option<Decision> {
         self.visibility
     }

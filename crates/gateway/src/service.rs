@@ -126,7 +126,7 @@ use crate::close::ConnectionIntent;
 use crate::config::{ConfigSnapshot, ConfigStore};
 use crate::ext::{
     AuthSchemeRef, Authenticator, BucketOwnerSource, CachedCorsSource, ClassKind, ClientAddr, ClientFacts, Governor,
-    GovernorRequest, HostResolver, InputAuthzRequest, RequestContext, RequestEvent, ResponseView, RoutedView,
+    GovernorRequest, HostResolver, RequestContext, RequestEvent, ResponseView, RoutedView,
 };
 use crate::gate::{MetadataAdmission, SealedBody};
 use crate::logging::{Extension, Refused};
@@ -887,7 +887,7 @@ impl S3Service {
             // ADR-0025, ADR-0026: one question per action and per account, all of them asked so the
             // audit record carries each. The first is the request itself; one question allocates
             // nothing.
-            let route_questions = authz_support::RouteQuestions::build(
+            let route_questions = authz_support::AuthzQuestions::build(
                 operation,
                 requirement,
                 route_meta,
@@ -1175,7 +1175,7 @@ impl S3Service {
             let deciding = requirement
                 .question(input_subjects, state.deciding)
                 .ok_or_else(|| internal("the route stage decided no question"))?;
-            let (route_request, input_resources) = authz_support::build_input_authz_requests(
+            let input_questions = authz_support::build_input_authz_requests(
                 operation,
                 requirement,
                 deciding.action,
@@ -1187,7 +1187,7 @@ impl S3Service {
                 target_origin,
                 &resources,
             );
-            let input_request = InputAuthzRequest::new(&route_request, &input_resources);
+            let input_request = input_questions.input_request();
             let authz_context =
                 RequestContext::from_request(now, policy, auth_scheme, input_verdict.verified_scope(), input_wire, input_query);
             let input_started = input_service.inner.authz_clock.monotonic();
@@ -1203,7 +1203,7 @@ impl S3Service {
                         ));
                     }
                 };
-            let decisions = input_decisions.as_slice().to_vec();
+            let decisions = input_decisions.as_slice();
             let visibility = input_decisions.visibility();
             let mut stage = input_decisions.stage();
             let input_allowed = stage == Decision::Allow && decisions.iter().all(|decision| *decision == Decision::Allow);
@@ -1235,15 +1235,14 @@ impl S3Service {
                 requirement,
                 input_meta,
                 input_effective_key,
-                route_request,
-                &input_resources,
+                input_questions.as_slice(),
                 &input_request,
                 auth_scheme,
                 input_verdict.identity(),
                 target_origin,
                 policy.id(),
                 stage,
-                &decisions,
+                decisions,
                 visibility,
                 elapsed_since(input_service.inner.authz_clock.as_ref(), input_started),
             );
@@ -1287,7 +1286,7 @@ impl S3Service {
             };
             #[cfg(feature = "external-payload")]
             crate::external_payload::record_download_context(&context);
-            Ok((decisions, config, sse, context))
+            Ok((input_decisions.into_decisions(), config, sse, context))
         };
         let dispatched = match crate::operation_mode::execute_mode(
             mode,
