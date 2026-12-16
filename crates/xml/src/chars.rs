@@ -163,7 +163,7 @@ fn xml_character_checks_agree_across_block_and_tail_boundaries() {
             ' ',
             '&',
             '\u{7f}',
-            '中',
+            '\u{4e2d}',
             '🦀',
             '\u{ff0c}',
             '\u{fffd}',
@@ -181,7 +181,7 @@ fn xml_character_checks_agree_across_block_and_tail_boundaries() {
 
 #[test]
 fn a_split_scalar_before_a_forbidden_character_cannot_hide_it() {
-    for prefix in ["1234567é", "1234567中", "123456🦀", "1234567，"] {
+    for prefix in ["1234567é", "1234567\u{4e2d}", "123456🦀", "1234567\u{ff0c}"] {
         for ch in ['\0', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
             for suffix in ["", "more text"] {
                 assert!(!is_xml_representable(&format!("{prefix}{ch}{suffix}")));
