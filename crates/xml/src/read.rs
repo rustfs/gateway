@@ -546,11 +546,11 @@ fn declarations(start: &BytesStart<'_>, limits: XmlLimits) -> Result<Vec<(String
         // an unprefixed attribute is in no namespace whatever the default is. Only the first
         // form is a binding this crate can be asked about, but both attribute values must still
         // pass XML 1.0 normalization and representability checks.
-        if prefix.as_deref() == Some("xmlns") {
+        if prefix == Some("xmlns") {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| XmlError::UnsupportedEntity)?;
-            declared.push((local, Arc::from(representable(value.as_ref())?)));
+            declared.push((local.to_owned(), Arc::from(representable(value.as_ref())?)));
         } else if prefix.is_none() && local == "xmlns" {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
@@ -575,7 +575,7 @@ fn read_attributes(
             return Err(XmlError::AttributeTooLong);
         }
         let (prefix, name) = split_name(attribute.key.as_ref())?;
-        if prefix.as_deref() == Some("xmlns") || (prefix.is_none() && name == "xmlns") {
+        if prefix == Some("xmlns") || (prefix.is_none() && name == "xmlns") {
             continue;
         }
         let value = attribute
@@ -586,7 +586,7 @@ fn read_attributes(
             // An undeclared prefix names a namespace the document never bound. Storing it with
             // no namespace would make it indistinguishable from the unprefixed attribute of the
             // same local name, so it is dropped instead — after its value has been validated.
-            Some(prefix) => match resolve(scopes, &prefix) {
+            Some(prefix) => match resolve(scopes, prefix) {
                 Some(namespace) => Some(namespace),
                 None => continue,
             },
@@ -601,7 +601,7 @@ fn read_attributes(
             return Err(XmlError::Malformed);
         }
         out.push(XmlAttribute {
-            name,
+            name: name.to_owned(),
             namespace,
             value: value.into_owned(),
         });
@@ -619,12 +619,12 @@ fn resolve(scopes: &[Vec<(String, Arc<str>)>], prefix: &str) -> Option<Arc<str>>
     })
 }
 
-/// An attribute name split into its prefix, when it has one, and its local part.
-fn split_name(raw: &str) -> Result<(Option<String>, String), XmlError> {
+/// Borrow both parts in each attribute pass. Only stored names need a copy.
+fn split_name(raw: &str) -> Result<(Option<&str>, &str), XmlError> {
     let name = qualified_name(raw)?;
     match name.split_once(':') {
-        Some((prefix, local)) => Ok((Some(prefix.to_owned()), local.to_owned())),
-        None => Ok((None, name.to_owned())),
+        Some((prefix, local)) => Ok((Some(prefix), local)),
+        None => Ok((None, name)),
     }
 }
 
@@ -762,5 +762,34 @@ fn n_simple_element_names_keep_unicode_errors_and_prefixed_local_parts() {
     for (name, local) in [("s:Key", "Key"), ("s:a:\u{952e}", "\u{952e}"), ("\u{540d}", "\u{540d}")] {
         assert!(!simple_element_name(name));
         assert_eq!(local_name(name).as_deref(), Ok(local));
+    }
+}
+
+#[test]
+fn attribute_name_parts_borrow_the_wire_spelling() {
+    for (raw, prefix, local) in [
+        ("id", None, "id"),
+        ("xmlns:xsi", Some("xmlns"), "xsi"),
+        ("xsi:type", Some("xsi"), "type"),
+        ("p:a:b", Some("p"), "a:b"),
+        ("\u{540d}:\u{952e}", Some("\u{540d}"), "\u{952e}"),
+    ] {
+        let (actual, name) = split_name(raw).unwrap();
+        assert_eq!(actual, prefix);
+        assert_eq!(name, local);
+        if let Some(part) = actual {
+            assert_eq!(part.as_ptr(), raw.as_ptr());
+        }
+        assert_eq!(name.as_ptr(), raw[raw.len() - local.len()..].as_ptr());
+    }
+}
+
+#[test]
+fn n_attribute_names_validate_every_part_before_splitting() {
+    for raw in ["", ":id", "p:", "p::id", "p:2", "p:q:-id", "a?:name"] {
+        assert_eq!(split_name(raw), Err(XmlError::InvalidName), "{raw:?}");
+    }
+    for raw in ["\u{1}:id", "p:\u{ffff}", "p:q:\u{fffe}"] {
+        assert_eq!(split_name(raw), Err(XmlError::ForbiddenCharacter), "{raw:?}");
     }
 }
