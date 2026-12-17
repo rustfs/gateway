@@ -61,7 +61,9 @@ pub use self::checksum_legacy::legacy_rustfs_request_checksum;
 pub use self::checksummer::Checksummer;
 pub use self::error_code::ErrorCode;
 pub use self::etag::{ETag, EtagRender};
-pub use self::name::{BucketName, ObjectKey, is_xml_representable, validate_bucket_name, validate_object_key};
+pub use self::name::{
+    BucketName, ObjectKey, PathLabelRejection, is_xml_representable, validate_bucket_name, validate_object_key,
+};
 pub(crate) use self::naming::MAX_KEY_BYTES;
 pub use self::naming::{
     AwsNameValidator, KeyFloor, NamePolicy, NameRejection, NameValidator, PathSplit, SlashPolicy, Stricter, aws_bucket_rules,

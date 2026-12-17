@@ -711,37 +711,29 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-fn buffered_key<'a>(encoded: &str, mut len: usize, buf: &'a mut [u8]) -> Option<&'a [u8]> {
-    let (prefix, mut rest) = encoded.as_bytes().split_at_checked(len)?;
-    buf.get_mut(..len)?.copy_from_slice(prefix);
-    while !rest.is_empty() {
-        let tail = rest.strip_prefix(b"%")?;
-        let (byte, after) = buffer::hex_pair(tail).unwrap_or((b'%', tail));
-        let (slot, out) = buf.get_mut(len..)?.split_first_mut()?;
-        *slot = byte;
-        let (written, next) = buffer::copy_run(after, out)?;
-        len += 1 + written;
-        rest = next;
-    }
-    buf.get(..len)
-}
-
-pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl FnOnce(&str) -> T) -> Result<T, NameRejection> {
+// Keep the scratch space on the escaped path and never lend it beyond this call.
+#[inline]
+pub(super) fn with_decoded_key<T>(encoded: &str, apply: impl FnOnce(Cow<'_, str>) -> T) -> Result<T, NameRejection> {
     let Some(at) = memchr::memchr(b'%', encoded.as_bytes()) else {
-        return normalize_decoded_key(encoded, policy).map(|key| finish(&key));
+        return Ok(apply(Cow::Borrowed(encoded)));
     };
     let strict = DECODED_UTF8_POLICY == DecodedUtf8Policy::Strict && PERCENT_DECODE_PASSES == PercentDecodePassesPolicy::Once;
     let mut scratch = [0; MAX_KEY_BYTES];
     let bounded = strict && encoded.len() <= 3 * MAX_KEY_BYTES;
-    let decoded = if bounded && let Some(key) = buffered_key(encoded, at, &mut scratch) {
+    let decoded = if bounded && let Some(key) = buffer::buffered_key(encoded, at, &mut scratch) {
         Cow::Borrowed(simdutf8::basic::from_utf8(key).map_err(|_| NameRejection::InvalidUtf8)?)
     } else {
         decode_once_cow(encoded)?
     };
+    Ok(apply(decoded))
+}
+
+#[inline]
+pub(super) fn normalize_key<'a>(decoded: Cow<'a, str>, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
     }
-    normalize_decoded_cow(decoded, policy).map(|key| finish(&key))
+    normalize_decoded_cow(decoded, policy)
 }
 
 /// Apply [`SlashPolicy`], the floor, and the validator without decoding again.
