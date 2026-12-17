@@ -345,9 +345,13 @@ async fn n_the_two_client_waivers_alone_leave_every_other_write_required() {
     assert_eq!(reached.load(Ordering::SeqCst), served.len());
 }
 
-async fn config_write(service: &S3Service, target: &str, xml: &str, headers: &[(&str, &str)]) -> (u16, Option<String>) {
-    let request =
-        support::signed_target_with_body_and_headers(http::Method::PUT, target, headers, Bytes::copy_from_slice(xml.as_bytes()));
+async fn config_write(service: &S3Service, target: &str, document: &str, headers: &[(&str, &str)]) -> (u16, Option<String>) {
+    let request = support::signed_target_with_body_and_headers(
+        http::Method::PUT,
+        target,
+        headers,
+        Bytes::copy_from_slice(document.as_bytes()),
+    );
     let (status, body) = support::exchange(service, request).await;
     (status.as_u16(), support::element_text(&body, "Code").map(str::to_owned))
 }
@@ -361,24 +365,26 @@ async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch()
         "PutBucketEncryption",
         "PutBucketLifecycleConfiguration",
         "PutBucketLogging",
+        "PutBucketPolicy",
         "PutBucketReplication",
         "PutBucketRequestPayment",
+        "PutBucketVersioning",
         "PutBucketWebsite",
         "PutObjectLockConfiguration",
         "PutPublicAccessBlock",
     ] {
-        let (_, _, target, _, xml) = configurations.iter().find(|w| w.0 == operation).expect("configuration write");
+        let (_, _, target, _, document) = configurations.iter().find(|w| w.0 == operation).expect("configuration write");
         let before = reached.load(Ordering::SeqCst);
         for (body, headers) in [
-            (xml.as_str(), &[][..]),
-            ("not XML", &[][..]),
-            (xml.as_str(), &[("content-md5", "")][..]),
-            (xml.as_str(), &[("x-amz-checksum-crc32", "")][..]),
-            (xml.as_str(), &[("x-amz-sdk-checksum-algorithm", "CRC32")][..]),
-            (xml.as_str(), &[("x-amz-checksum-algorithm", "CRC32")][..]),
-            (xml.as_str(), &[("x-amz-checksum-type", "FULL_OBJECT")][..]),
-            (xml.as_str(), &[("x-amz-checksum-mode", "ENABLED")][..]),
-            (xml.as_str(), &[("x-amz-checksum-unknown", "unknown")][..]),
+            (document.as_str(), &[][..]),
+            ("not a document", &[][..]),
+            (document.as_str(), &[("content-md5", "")][..]),
+            (document.as_str(), &[("x-amz-checksum-crc32", "")][..]),
+            (document.as_str(), &[("x-amz-sdk-checksum-algorithm", "CRC32")][..]),
+            (document.as_str(), &[("x-amz-checksum-algorithm", "CRC32")][..]),
+            (document.as_str(), &[("x-amz-checksum-type", "FULL_OBJECT")][..]),
+            (document.as_str(), &[("x-amz-checksum-mode", "ENABLED")][..]),
+            (document.as_str(), &[("x-amz-checksum-unknown", "unknown")][..]),
         ] {
             assert_eq!(
                 config_write(&service, target, body, headers).await,
@@ -387,8 +393,55 @@ async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch()
             );
         }
         assert_eq!(reached.load(Ordering::SeqCst), before, "{operation}");
-        let digest = content_md5(xml.as_bytes());
-        assert_eq!(config_write(&service, target, xml, &[("content-md5", &digest)]).await, (200, None));
+        let digest = content_md5(document.as_bytes());
+        let success = if operation == "PutBucketPolicy" { 204 } else { 200 };
+        assert_eq!(
+            config_write(&service, target, document, &[("content-md5", &digest)]).await,
+            (success, None)
+        );
         assert_eq!(reached.load(Ordering::SeqCst), before + 1, "{operation}");
+    }
+}
+
+#[tokio::test]
+async fn rustfs_minio_checksum_opt_in_is_narrow_in_either_order() {
+    for first in [true, false] {
+        let (service, reached) = service(|builder| {
+            if first {
+                builder.accept_minio_client_checksum_omissions().rustfs_profile()
+            } else {
+                builder.rustfs_profile().accept_minio_client_checksum_omissions()
+            }
+        });
+        for (operation, _, target, _, body) in writes() {
+            if !matches!(
+                operation,
+                "PutBucketPolicy" | "PutBucketVersioning" | "PutBucketCors" | "PutBucketLifecycleConfiguration"
+            ) {
+                continue;
+            }
+            let before = reached.load(Ordering::SeqCst);
+            if matches!(operation, "PutBucketPolicy" | "PutBucketVersioning") {
+                for header in [("content-md5", WRONG_MD5), ("x-amz-checksum-crc32", WRONG_CRC32)] {
+                    assert_eq!(
+                        config_write(&service, target, &body, &[header]).await,
+                        (400, Some("BadDigest".into())),
+                        "{operation}"
+                    );
+                }
+                assert_eq!(reached.load(Ordering::SeqCst), before, "{operation}");
+                let success = if operation == "PutBucketPolicy" { 204 } else { 200 };
+                assert_eq!(config_write(&service, target, &body, &[]).await, (success, None), "{operation}");
+                assert_eq!(reached.load(Ordering::SeqCst), before + 1, "{operation}");
+            } else {
+                assert_eq!(
+                    config_write(&service, target, &body, &[]).await,
+                    (400, Some("InvalidRequest".into())),
+                    "{operation}"
+                );
+                assert_eq!(reached.load(Ordering::SeqCst), before, "{operation}");
+            }
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), 2);
     }
 }

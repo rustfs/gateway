@@ -111,7 +111,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?policy",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::bucket/*\"}]}",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketPolicy"),
         ),
         row(
             "omitted-put-bucket-replication",
@@ -147,7 +147,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?versioning",
                 "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketVersioning"),
         ),
         row(
             "omitted-put-bucket-website",

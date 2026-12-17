@@ -76,7 +76,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 
 | Switch | Legacy RustFS behaviour kept | Tracking entry | Exit condition |
 | --- | --- | --- | --- |
-| `accept_rustfs_checksum_omissions` | require checksums on nine configuration writes, verify supplied checksums | rustfs/backlog#2684 | retire remaining waivers as clients adopt checksums |
+| `accept_rustfs_checksum_omissions` | require checksums on eleven configuration writes, verify supplied checksums | rustfs/backlog#2684 | retire remaining waivers as clients adopt checksums |
 | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the trailer section, in both trailer modes | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | enforce the core's trailer section, which that CRLF ends |
 | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" | `411 MissingContentLength` (`q-length-0007`) |
 | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes without a NUL reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) | the AWS key floor; only behind a backend that validates keys itself |
@@ -201,11 +201,12 @@ The S3 preset keeps the host's ID in `x-amz-request-id` and `x-request-id` and s
 
 ## Configuration write checksums
 
-The S3 preset returns `400 InvalidRequest` before decoding XML when any of the
+The S3 preset returns `400 InvalidRequest` before decoding the body when any of the
 following writes lacks an integrity claim.
 
 - `PutBucketCors`, `PutBucketEncryption`, `PutBucketLifecycleConfiguration`
 - `PutBucketLogging`, `PutBucketReplication`, `PutBucketRequestPayment`
+- [`PutBucketPolicy`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketPolicy.html) and [`PutBucketVersioning`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketVersioning.html)
 - `PutBucketWebsite`, `PutObjectLockConfiguration`, `PutPublicAccessBlock`
 
 Send `Content-MD5` or a supported `x-amz-checksum-*` value for the request body.
@@ -213,6 +214,11 @@ For streaming requests, declare and send the checksum in the trailer.
 [The SDK algorithm header](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycleConfiguration.html)
 alone does not carry a checksum.
 
-Hosts that still need checksum-less configuration writes can explicitly call
+For older MinIO clients such as `mc anonymous set` and minio-js 8.0.6, call
+`accept_minio_client_checksum_omissions()` before or after `rustfs_profile()`.
+This lets any client omit the checksum on policy and versioning writes only.
+The preset still verifies supplied checksums.
+
+Hosts that still need checksum-less writes for all configurations can call
 `accept_all_checksum_omissions()` alongside `rustfs_profile()`. This restores the old
 waiver in either order. Supplied checksums are still verified.

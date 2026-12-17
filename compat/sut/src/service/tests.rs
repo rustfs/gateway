@@ -446,6 +446,12 @@ fn content_md5(bytes: &[u8]) -> String {
         .to_owned()
 }
 
+/// Sign a configuration write with a digest so the fixture reaches the document decoder.
+fn put_config_as_main(target: &str, body: Bytes) -> http::Request<Bytes> {
+    let digest = content_md5(&body);
+    signed_legacy_path(MAIN_KEY, MAIN_SECRET, http::Method::PUT, target, body, &[("content-md5", &digest)])
+}
+
 async fn put_lifecycle(service: &S3Service, bucket: &str) {
     let request = signed(
         MAIN_KEY,

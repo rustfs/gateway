@@ -172,9 +172,7 @@ async fn a_version_delete_without_content_length_removes_that_version() {
     let (_root, service) = served().await;
     let enabled = exchange(
         &service,
-        as_main(
-            http::Method::PUT,
-            "/lengthless?versioning",
+        put_config_as_main("/lengthless?versioning",
             Bytes::from_static(
                 b"<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>",
             ),

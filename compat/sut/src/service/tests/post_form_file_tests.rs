@@ -46,11 +46,7 @@ async fn public_bucket() -> (TestRoot, S3Service) {
     assert_eq!(created.status(), 200, "{}", body_of(&created));
     let policy = exchange(
         &service,
-        as_main(
-            http::Method::PUT,
-            &format!("/{BUCKET}?policy"),
-            Bytes::from_static(PUBLIC_WRITE.as_bytes()),
-        ),
+        put_config_as_main(&format!("/{BUCKET}?policy"), Bytes::from_static(PUBLIC_WRITE.as_bytes())),
     )
     .await;
     assert!(policy.status().is_success(), "{}", body_of(&policy));
@@ -146,8 +142,7 @@ async fn n_a_version_id_on_the_request_never_overwrites_that_version() {
     let (_root, service) = public_bucket().await;
     let versioning = exchange(
         &service,
-        as_main(
-            http::Method::PUT,
+        put_config_as_main(
             &format!("/{BUCKET}?versioning"),
             Bytes::from_static(b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
         ),

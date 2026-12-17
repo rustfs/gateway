@@ -171,11 +171,7 @@ async fn n_policy_without_bypass_permission_denies_governance_bypass_delete() {
         200
     );
     let policy = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["s3:DeleteObjectVersion"],"Resource":["arn:aws:s3:::policy-lock/*"]}]}"#;
-    let put_policy = exchange(
-        &service,
-        as_main(http::Method::PUT, "/policy-lock?policy", Bytes::from_static(policy.as_bytes())),
-    )
-    .await;
+    let put_policy = exchange(&service, put_config_as_main("/policy-lock?policy", Bytes::from_static(policy.as_bytes()))).await;
     assert_eq!(put_policy.status(), 204, "{}", body_of(&put_policy));
 
     let put = exchange(

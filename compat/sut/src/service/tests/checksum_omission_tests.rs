@@ -174,7 +174,12 @@ async fn configuration_writes_require_a_checksum_to_store_the_document() {
         let digest;
         if matches!(
             write.target,
-            "/omit?cors" | "/omit?encryption" | "/omit?lifecycle" | "/omit?publicAccessBlock"
+            "/omit?cors"
+                | "/omit?encryption"
+                | "/omit?lifecycle"
+                | "/omit?policy"
+                | "/omit?versioning"
+                | "/omit?publicAccessBlock"
         ) {
             let denied = send(&service, http::Method::PUT, write.target, write.body.clone(), &[]).await;
             assert_eq!(
