@@ -104,6 +104,49 @@ fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once()
 }
 
 #[test]
+fn path_validation_checks_the_last_triplet_even_when_the_buffer_fills() {
+    for len in [63, 64, 65, 1023, 1024, 1025] {
+        let prefix = "%20".repeat(len - 1);
+        for tail in ["%7F", "%25", "%2z", "xFF%20", "%e9%9B%aA"] {
+            assert!(legacy_rustfs_decodable(&format!("/photos/{prefix}{tail}")).is_ok(), "{len}/{tail}");
+        }
+        for tail in [
+            "%FF",
+            "%8c",
+            "%c0",
+            "%F0",
+            "%e9%9b",
+            "%f0%9F%93",
+            "%ed%a0%80",
+            "%FE%2z",
+            "%zz%FF",
+        ] {
+            let path = format!("/photos/{prefix}{tail}");
+            assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{len}/{tail}");
+        }
+    }
+}
+
+#[test]
+fn path_validation_carries_partial_characters_but_rejects_bad_continuations() {
+    for width in [64, 128, 256, 512, 1024, 2048] {
+        for split in 1..=3 {
+            let prefix = format!("/photos/%C3%A9{}", "x".repeat(width - split - 2));
+            let path = format!("{prefix}%F0%9F%93%B7%E9%9B%AA");
+            assert!(legacy_rustfs_decodable(&path).is_ok(), "{width}/{split}");
+            for tail in ["%F0", "%F0%9F", "%F0%9F%93", "%F0%9F%93%FF", "%F4%90%80%80", "%FF%E9%9B%AA"] {
+                let path = format!("{prefix}{tail}");
+                assert_eq!(
+                    legacy_rustfs_decodable(&path).map_err(code),
+                    Err(ErrorCode::INVALID_URI),
+                    "{width}/{split}: {tail}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn path_validation_rejects_invalid_utf8_after_ascii_and_across_buffers() {
     for tail in ["%80", "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%E7%8C", "%F0%9F%93x"] {
         for prefix in ["a%20".repeat(300), "%E7%8C%AB".repeat(42), "%E7%8C%AB".repeat(90)] {

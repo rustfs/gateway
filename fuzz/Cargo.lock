@@ -1480,6 +1480,7 @@ dependencies = [
  "rustfs-gateway-xml",
  "serde",
  "serde_json",
+ "simdutf8",
  "subtle",
  "zeroize",
 ]
