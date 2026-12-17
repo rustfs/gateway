@@ -325,8 +325,14 @@ fn read_document(
 enum Token<'a> {
     Start(BytesStart<'a>),
     End,
-    Text(Cow<'a, str>),
+    Text(Chunk<'a>),
     Eof,
+}
+
+/// Keep a resolved reference inline, including in text the reader will discard.
+enum Chunk<'a> {
+    Raw(Cow<'a, str>),
+    Reference(char),
 }
 
 struct Walker<'a, 'f> {
@@ -369,10 +375,10 @@ impl<'a> Walker<'a, '_> {
                     if !is_xml_representable(&raw) {
                         return Err(XmlError::ForbiddenCharacter.into());
                     }
-                    return Ok(Token::Text(raw));
+                    return Ok(Token::Text(Chunk::Raw(raw)));
                 }
                 Ok(Event::GeneralRef(reference)) => {
-                    return Ok(Token::Text(Cow::Owned(resolve(reference.as_ref())?.to_string())));
+                    return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?)));
                 }
                 Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration.into()),
                 Ok(Event::Eof) => return Ok(Token::Eof),
@@ -666,7 +672,10 @@ impl<'a> Walker<'a, '_> {
             match self.peek()? {
                 Token::Text(_) => {
                     if let Token::Text(chunk) = self.next()? {
-                        text += chunk;
+                        match chunk {
+                            Chunk::Raw(raw) => text += raw,
+                            Chunk::Reference(ch) => self.push_reference(&mut text, ch)?,
+                        }
                     }
                 }
                 Token::End => return Ok(text),
@@ -674,6 +683,22 @@ impl<'a> Walker<'a, '_> {
                 Token::Eof => return refuse(Reason::Truncated),
             }
         }
+    }
+
+    /// On the first reference, reserve space for both surrounding text runs.
+    /// Peeking lets the reader tokenize the suffix just once.
+    fn push_reference(&mut self, text: &mut Cow<'_, str>, ch: char) -> Result<(), BoundRefusal> {
+        if let Cow::Borrowed(prefix) = text {
+            let suffix_len = match self.peek()? {
+                Token::Text(Chunk::Raw(raw)) => raw.len(),
+                _ => 0,
+            };
+            let mut joined = String::with_capacity(prefix.len() + ch.len_utf8() + suffix_len);
+            joined.push_str(prefix);
+            *text = Cow::Owned(joined);
+        }
+        text.to_mut().push(ch);
+        Ok(())
     }
 
     /// Everything inside an element being skipped, up to (not including) its end.
