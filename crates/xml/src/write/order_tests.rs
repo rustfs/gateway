@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Checks child ordering in the legacy writer, including the scratch space used for long runs.
-//! These tests drive the writer directly, without relying on operation-specific XML codecs.
+//! Responsible for: checking legacy child order and scratch space reuse.
+//! NOT responsible for: operation-specific layouts.
+//! Upstream: XmlWriter. Downstream: XML regression tests.
 
 use super::{COMPACT_DECLARATION, XmlWriter};
 

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Checks how CopyObject shares its input resource rows with the audit event.
-//! The parent module covers the decisions and the full event contents.
-//! Uses the public authorizer and audit callbacks on a signed request.
+//! Responsible for: checking how CopyObject shares its input resource rows with the audit event.
+//! NOT responsible for: the authorization decision or the full event, covered by the parent module.
+//! Upstream: signed requests and public callbacks. Downstream: the authorization contract tests.
 
 use super::*;
 

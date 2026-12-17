@@ -14,3 +14,6 @@ crates/core/tests/acl_roundtrip.rs 900 https://github.com/rustfs/backlog/issues/
 crates/model/src/overlay.rs 835 https://github.com/rustfs/backlog/issues/1688 Existing per-operation overlay reader plus manual-operation category provenance, plus the synthesized-shape flag (rustfs/backlog#1752); split in a dedicated behavior-reviewed task.
 crates/codegen/src/emit/codec/decode.rs 918 https://github.com/rustfs/backlog/issues/2123 The fail-closed structural-union reader and required-input construction share decoder state and ordering; split only in a dedicated behavior-reviewed task.
 crates/gateway/tests/authz_contract.rs 803 https://github.com/rustfs/backlog/issues/2734 Registers the independent fallible-route regression module; its implementation remains in authz_contract/route_result.rs rather than growing this parent suite.
+crates/xml/src/tests.rs 819 https://github.com/rustfs/backlog/issues/3513 Existing reader refusal and writer byte fixtures share the same XML helpers.
+crates/gateway/src/dispatch.rs 815 https://github.com/rustfs/backlog/issues/3513 The context forwarding checks cover the layered backend and its cancellation probes together.
+xtask/src/rustfs_admin_dialect/tests.rs 808 https://github.com/rustfs/backlog/issues/3513 The generator drift and route precedence cases share a single inventory fixture.
