@@ -41,6 +41,7 @@ rustfs-gateway-stream = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 percent-encoding = { workspace = true }
+simdutf8 = { workspace = true }
 # The SSE-C key digest. MD5 is not a choice this crate makes: it is the digest
 # `x-amz-server-side-encryption-customer-key-MD5` is defined over.
 md-5 = { workspace = true }

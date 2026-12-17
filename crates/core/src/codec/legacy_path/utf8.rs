@@ -28,10 +28,50 @@ pub(super) fn escaped_span(path: &str) -> Option<&str> {
     Some(rest.get(..end).unwrap_or(rest))
 }
 
+// Fully escaped spans have a known decoded size. A literal or malformed triplet
+// needs the usual decoder, which preserves a percent sign that starts no escape.
+fn valid_triplets(span: &str) -> Option<bool> {
+    const HEX: [u8; 256] = {
+        let mut digits = [u8::MAX; 256];
+        let mut rest = digits.as_mut_slice();
+        while let Some((slot, tail)) = rest.split_first_mut() {
+            let i = 255 - tail.len();
+            if let Some(value) = (i as u8 as char).to_digit(16) {
+                *slot = value as u8;
+            }
+            rest = tail;
+        }
+        digits
+    };
+    let (triplets, rest) = span.as_bytes().as_chunks::<3>();
+    const CAPACITY: usize = 1024;
+    if !rest.is_empty() || triplets.len() > CAPACITY {
+        return None;
+    }
+    let mut buf = [0; CAPACITY];
+    let decoded = buf.get_mut(..triplets.len())?;
+    for (slot, &[marker, a, b]) in decoded.iter_mut().zip(triplets) {
+        let hi = *HEX.get(a as usize)?;
+        let lo = *HEX.get(b as usize)?;
+        if marker != b'%' || (hi | lo) == u8::MAX {
+            return None;
+        }
+        *slot = (hi << 4) | lo;
+    }
+    Some(simdutf8::basic::from_utf8(decoded).is_ok())
+}
+
 pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
     let Some(span) = escaped_span(path) else {
         return Ok(());
     };
+    let invalid = || CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.");
+    // Leave short spans on the streaming path below one 64-byte SIMD block.
+    if span.len() >= 3 * 64
+        && let Some(valid) = valid_triplets(span)
+    {
+        return valid.then_some(()).ok_or_else(invalid);
+    }
     let mut bytes = percent_encoding::percent_decode_str(span);
     let Some(first) = bytes.find(|byte| !byte.is_ascii()) else {
         return Ok(());
@@ -39,7 +79,6 @@ pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
 
     // Validate without materializing the key. Only an incomplete final code point
     // (at most three bytes) can carry over to the next buffer.
-    let invalid = || CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.");
     let mut buf = [0; 128];
     let mut len = 0;
     for byte in std::iter::once(first).chain(bytes) {
