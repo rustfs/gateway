@@ -23,15 +23,6 @@
 
 use super::*;
 
-fn content_md5(bytes: &[u8]) -> String {
-    let mut hasher = rustfs_gateway::ChecksumAlgorithm::Md5.checksummer();
-    hasher.update(bytes);
-    rustfs_gateway::ChecksumSpec::from_digest(rustfs_gateway::ChecksumAlgorithm::Md5, &hasher.finalize())
-        .expect("md5 checksum")
-        .render_base64()
-        .to_owned()
-}
-
 fn version_id(response: &WireResponse) -> String {
     response
         .headers()

@@ -345,44 +345,50 @@ async fn n_the_two_client_waivers_alone_leave_every_other_write_required() {
     assert_eq!(reached.load(Ordering::SeqCst), served.len());
 }
 
-async fn lifecycle(service: &S3Service, xml: &str, headers: &[(&str, &str)]) -> (u16, Option<String>) {
-    let request = support::signed_target_with_body_and_headers(
-        http::Method::PUT,
-        "/bucket?lifecycle",
-        headers,
-        Bytes::copy_from_slice(xml.as_bytes()),
-    );
+async fn config_write(service: &S3Service, target: &str, xml: &str, headers: &[(&str, &str)]) -> (u16, Option<String>) {
+    let request =
+        support::signed_target_with_body_and_headers(http::Method::PUT, target, headers, Bytes::copy_from_slice(xml.as_bytes()));
     let (status, body) = support::exchange(service, request).await;
     (status.as_u16(), support::element_text(&body, "Code").map(str::to_owned))
 }
 
 #[tokio::test]
-async fn n_rustfs_requires_a_lifecycle_checksum_before_decoding_or_dispatch() {
+async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch() {
     let (service, reached) = service(ServiceBuilder::rustfs_profile);
-    let xml = writes()
-        .into_iter()
-        .find(|w| w.0 == "PutBucketLifecycleConfiguration")
-        .expect("lifecycle write")
-        .4;
-    for (body, headers) in [
-        (xml.as_str(), &[][..]),
-        ("not XML", &[][..]),
-        (xml.as_str(), &[("content-md5", "")][..]),
-        (xml.as_str(), &[("x-amz-checksum-crc32", "")][..]),
-        (xml.as_str(), &[("x-amz-sdk-checksum-algorithm", "CRC32")][..]),
-        (xml.as_str(), &[("x-amz-checksum-algorithm", "CRC32")][..]),
-        (xml.as_str(), &[("x-amz-checksum-type", "FULL_OBJECT")][..]),
-        (xml.as_str(), &[("x-amz-checksum-mode", "ENABLED")][..]),
-        (xml.as_str(), &[("x-amz-checksum-unknown", "unknown")][..]),
+    let configurations = writes();
+    for operation in [
+        "PutBucketCors",
+        "PutBucketEncryption",
+        "PutBucketLifecycleConfiguration",
+        "PutBucketLogging",
+        "PutBucketReplication",
+        "PutBucketRequestPayment",
+        "PutBucketWebsite",
+        "PutObjectLockConfiguration",
+        "PutPublicAccessBlock",
     ] {
-        assert_eq!(
-            lifecycle(&service, body, headers).await,
-            (400, Some("InvalidRequest".into())),
-            "{headers:?}"
-        );
+        let (_, _, target, _, xml) = configurations.iter().find(|w| w.0 == operation).expect("configuration write");
+        let before = reached.load(Ordering::SeqCst);
+        for (body, headers) in [
+            (xml.as_str(), &[][..]),
+            ("not XML", &[][..]),
+            (xml.as_str(), &[("content-md5", "")][..]),
+            (xml.as_str(), &[("x-amz-checksum-crc32", "")][..]),
+            (xml.as_str(), &[("x-amz-sdk-checksum-algorithm", "CRC32")][..]),
+            (xml.as_str(), &[("x-amz-checksum-algorithm", "CRC32")][..]),
+            (xml.as_str(), &[("x-amz-checksum-type", "FULL_OBJECT")][..]),
+            (xml.as_str(), &[("x-amz-checksum-mode", "ENABLED")][..]),
+            (xml.as_str(), &[("x-amz-checksum-unknown", "unknown")][..]),
+        ] {
+            assert_eq!(
+                config_write(&service, target, body, headers).await,
+                (400, Some("InvalidRequest".into())),
+                "{operation} {headers:?}"
+            );
+        }
+        assert_eq!(reached.load(Ordering::SeqCst), before, "{operation}");
+        let digest = content_md5(xml.as_bytes());
+        assert_eq!(config_write(&service, target, xml, &[("content-md5", &digest)]).await, (200, None));
+        assert_eq!(reached.load(Ordering::SeqCst), before + 1, "{operation}");
     }
-    assert_eq!(reached.load(Ordering::SeqCst), 0);
-    let digest = content_md5(xml.as_bytes());
-    assert_eq!(lifecycle(&service, &xml, &[("content-md5", &digest)]).await, (200, None));
-    assert_eq!(reached.load(Ordering::SeqCst), 1);
 }

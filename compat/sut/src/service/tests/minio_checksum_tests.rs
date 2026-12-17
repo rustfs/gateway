@@ -17,8 +17,7 @@
 //!
 //! Responsible for: a `PutBucketPolicy` and a `PutBucketVersioning` with no integrity header —
 //! what minio-go, minio-js and `mc anonymous set` send — being stored, while a present
-//! `Content-MD5` is still verified. Lifecycle writes require a checksum while public access
-//! block writes remain compatible with older callers.
+//! `Content-MD5` is still verified. Lifecycle and public access block writes still require a checksum.
 //! NOT responsible for: the default AWS-model requirement, which the conformance corpus pins
 //! (`c-bucketconfig-0039`), the MinIO waiver's own closed set (`rustfs_gateway::client_quirks`
 //! and `crates/gateway/tests/checksum_omissions.rs`), or the other checksum-required writes
@@ -102,25 +101,21 @@ async fn a_present_but_wrong_checksum_is_still_refused() {
     assert_eq!(get(&service, "/minio?policy").await.status(), 404);
 }
 
-/// A lifecycle write needs a checksum. Public access block keeps its existing waiver.
+/// Neither lifecycle nor public access block is covered by the MinIO waiver.
 #[tokio::test]
-async fn lifecycle_requires_a_checksum_but_public_access_block_does_not() {
+async fn lifecycle_and_public_access_block_require_a_checksum() {
     let root = TestRoot::new();
     let service = minio_bucket(&root).await;
 
-    let refused = put(&service, "/minio?lifecycle", LIFECYCLE, &[]).await;
-    assert_eq!(refused.status(), 400);
-    assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"));
-    for (target, body, stored, headers) in [
-        (
-            "/minio?lifecycle",
-            LIFECYCLE,
-            "<ID>r</ID>",
-            &[("content-md5", "2fmldWDaDFI//F1lDifOqA==")][..],
-        ),
-        ("/minio?publicAccessBlock", BLOCK, "<BlockPublicPolicy>true</BlockPublicPolicy>", &[][..]),
+    for (target, body, stored) in [
+        ("/minio?lifecycle", LIFECYCLE, "<ID>r</ID>"),
+        ("/minio?publicAccessBlock", BLOCK, "<BlockPublicPolicy>true</BlockPublicPolicy>"),
     ] {
-        let written = put(&service, target, body, headers).await;
+        let refused = put(&service, target, body, &[]).await;
+        assert_eq!(refused.status(), 400, "{target}");
+        assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"), "{target}");
+        let digest = content_md5(body.as_bytes());
+        let written = put(&service, target, body, &[("content-md5", &digest)]).await;
         assert_eq!(written.status(), 200, "{target}: {}", body_of(&written));
         let read = get(&service, target).await;
         assert!(body_of(&read).contains(stored), "{target}: {}", body_of(&read));

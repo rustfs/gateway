@@ -52,7 +52,7 @@
 //! it today.
 
 //!
-//! # Why the RustFS profile accepts most checksum omissions
+//! # Why the RustFS profile accepts some checksum omissions
 //!
 //! Legacy RustFS requires an integrity claim on no operation. Its request decoding reads
 //! `Content-MD5` and every `x-amz-checksum-*` as optional members, and the only comparisons of a
@@ -66,7 +66,7 @@
 //! legacy RustFS build, all eighteen writes with no integrity header are answered `200`/`204`
 //! and stored (PutBucketReplication's `400` names its replication target, not a checksum).
 //!
-//! The RustFS preset now requires an integrity claim for lifecycle writes. The explicit
+//! The RustFS preset retains the two client waivers above and a small set of legacy writes. The explicit
 //! [`ServiceBuilder::accept_all_checksum_omissions`] switch preserves the old behaviour.
 //! Neither switch waives verification of a supplied checksum.
 
@@ -133,9 +133,20 @@ impl ChecksumWaiver {
                 (self.minio_clients && MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
                     || (self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
             }
-            // Legacy compatibility (rustfs/backlog#2684). Lifecycle writes follow q-lc-0005.
-            Scope::RustFs if operation == "PutBucketLifecycleConfiguration" => false,
-            Scope::RustFs | Scope::All => CHECKSUM_REQUIRED_OPERATIONS.contains(&operation),
+            // Keep the RustFS exceptions closed so new model requirements apply by default.
+            Scope::RustFs => matches!(
+                operation,
+                "DeleteObjects"
+                    | "PutBucketAcl"
+                    | "PutBucketPolicy"
+                    | "PutBucketTagging"
+                    | "PutBucketVersioning"
+                    | "PutObjectAcl"
+                    | "PutObjectLegalHold"
+                    | "PutObjectRetention"
+                    | "PutObjectTagging"
+            ),
+            Scope::All => CHECKSUM_REQUIRED_OPERATIONS.contains(&operation),
         }
     }
 
@@ -177,7 +188,8 @@ impl ServiceBuilder {
         self
     }
 
-    /// Accepts missing checksums on [`CHECKSUM_REQUIRED_OPERATIONS`] except lifecycle writes.
+    /// Accepts missing checksums on bulk deletes, ACLs, policies, tagging, versioning,
+    /// object legal holds and retention. Other modelled checksum requirements still apply.
     /// This is the policy selected by [`Self::rustfs_profile`]. An explicit
     /// [`Self::accept_all_checksum_omissions`] takes precedence in either order.
     #[must_use]
@@ -189,8 +201,8 @@ impl ServiceBuilder {
         self
     }
 
-    /// Restores the legacy waiver for all [`CHECKSUM_REQUIRED_OPERATIONS`], including lifecycle
-    /// writes. Overrides [`Self::rustfs_profile`] in either order. Supplied checksums are
+    /// Restores the legacy waiver for all [`CHECKSUM_REQUIRED_OPERATIONS`], including bucket
+    /// configuration writes. Overrides [`Self::rustfs_profile`] in either order. Supplied checksums are
     /// still verified.
     #[must_use]
     pub fn accept_all_checksum_omissions(mut self) -> Self {
