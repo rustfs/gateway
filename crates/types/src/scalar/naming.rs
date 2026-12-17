@@ -512,16 +512,11 @@ impl std::fmt::Debug for NamePolicy {
     }
 }
 
-/// Percent-decodes a label exactly once.
-///
-/// The single decode is the whole security property: decoding until the value stops changing is
-/// how `%252e%252e` becomes `..`, and there is no accessor anywhere that hands a caller a value
-/// it could feed back in.
+/// Decodes a label exactly once, so `%252e%252e` stays `%2e%2e`.
 ///
 /// # Errors
 ///
-/// [`NameRejection::InvalidUtf8`] when the decoded bytes are not UTF-8. Never lossy: replacing a
-/// bad byte with U+FFFD invents a key the client did not send.
+/// Returns [`NameRejection::InvalidUtf8`] rather than replacing invalid bytes with U+FFFD.
 pub fn decode_once(encoded: &str) -> Result<String, NameRejection> {
     decode_once_cow(encoded).map(std::borrow::Cow::into_owned)
 }
@@ -551,12 +546,8 @@ pub fn decode_once_cow(encoded: &str) -> Result<Cow<'_, str>, NameRejection> {
     Ok(Cow::Owned(decoded))
 }
 
-/// Whether a once-decoded value still spells a separator or a traversal in percent-encoding.
-///
-/// `%252e%252e` decodes once to `%2e%2e`. Accepting that as a literal key would leave a value in
-/// storage which any consumer that decoded one more time would read as `..`, and "one more time"
-/// is one careless helper away. Only the separator spellings are refused: `%25` on its own is an
-/// ordinary key byte and `100%done` stays a legal key.
+/// Refuse separator or traversal spellings that a second decode could expose,
+/// such as `%252e%252e` after one decode. An ordinary literal percent stays legal.
 fn has_encoded_separator(decoded: &str) -> bool {
     if RESIDUAL_ENCODED_DANGER_POLICY == ResidualEncodedDangerPolicy::Allow || !decoded.as_bytes().contains(&b'%') {
         return false;
@@ -718,22 +709,31 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-/// **The single normalisation.** Turns one percent-encoded path label into the key bytes every
-/// stage downstream reads.
-///
-/// Returns the normalised key. The caller keeps the encoded spelling separately, because the
-/// signature covers what arrived and not what this produced.
-///
-/// # Errors
-///
-/// The [`NameRejection`] naming the first rule that refused it, in the order documented at the top
-/// of this module.
-pub(crate) fn normalize_key<'a>(encoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
-    let decoded = decode_once_cow(encoded)?;
+/// Normalize once, borrowing scratch for short wire labels. Longer labels can still decode to legal keys.
+pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl FnOnce(&str) -> T) -> Result<T, NameRejection> {
+    if !encoded.as_bytes().contains(&b'%') {
+        return normalize_decoded_key(encoded, policy).map(|key| finish(&key));
+    }
+    let strict = DECODED_UTF8_POLICY == DecodedUtf8Policy::Strict && PERCENT_DECODE_PASSES == PercentDecodePassesPolicy::Once;
+    let mut scratch;
+    let decoded = if strict && encoded.len() <= MAX_KEY_BYTES {
+        let at = encoded.find('%').unwrap_or(0);
+        scratch = [0; MAX_KEY_BYTES];
+        let (prefix, rest) = scratch.split_at_mut(at);
+        prefix.copy_from_slice(&encoded.as_bytes()[..at]);
+        let mut len = at;
+        for (slot, byte) in rest.iter_mut().zip(percent_decode_str(&encoded[at..])) {
+            *slot = byte;
+            len += 1;
+        }
+        Cow::Borrowed(std::str::from_utf8(&scratch[..len]).map_err(|_| NameRejection::InvalidUtf8)?)
+    } else {
+        decode_once_cow(encoded)?
+    };
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
     }
-    normalize_decoded_cow(decoded, policy)
+    normalize_decoded_cow(decoded, policy).map(|key| finish(&key))
 }
 
 /// Applies [`SlashPolicy`], the floor, and the validator to an already-decoded key without a

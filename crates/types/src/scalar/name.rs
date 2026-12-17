@@ -157,15 +157,9 @@ impl ObjectKey {
     ///
     /// The [`NameRejection`] naming the first rule that refused the label.
     pub fn materialize(encoded: &str, policy: &NamePolicy) -> Result<Self, NameRejection> {
-        let key = normalize_key(encoded, policy)?;
-        let encoded = if key.as_ref() == encoded {
-            None
-        } else {
-            Some(Arc::from(encoded))
-        };
-        Ok(Self {
-            key: SharedText::from_str(key.as_ref()),
-            encoded,
+        normalize_key(encoded, policy, |key| Self {
+            key: SharedText::from_str(key),
+            encoded: (key != encoded).then(|| Arc::from(encoded)),
         })
     }
 
@@ -175,7 +169,7 @@ impl ObjectKey {
     ///
     /// The [`NameRejection`] naming the first rule that refused the label.
     pub fn validate_encoded(encoded: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
-        normalize_key(encoded, policy).map(|_| ())
+        normalize_key(encoded, policy, |_| ())
     }
 
     /// The ingress for a key some other reader has already decoded — a body element or a query

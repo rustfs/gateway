@@ -23,11 +23,12 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use http::{HeaderMap, Method};
-use rustfs_gateway_core::codec::legacy_rustfs_decodable;
+use rustfs_gateway_core::codec::{legacy_rustfs_decodable, legacy_rustfs_target};
 use rustfs_gateway_core::route::{
     CompiledRouter, HostClass, RouteBucket, RouteRequestParts, RouteTable, SHADOWING, TargetKind, generated_entries,
 };
 use rustfs_gateway_http::{HeaderView, Limits, QueryIndex, QueryView};
+use rustfs_gateway_types::{NamePolicy, SlashPolicy};
 
 const ITERATIONS: u32 = 1_000_000;
 
@@ -115,6 +116,14 @@ fn main() {
     });
     assert_zero_allocations("route/rustfs_escaped_path", || {
         legacy_rustfs_decodable(black_box("/photos/a%20b%2Fc%25d")).expect("an escaped key");
+    });
+    let names = NamePolicy::default()
+        .with_legacy_rustfs_key_floor()
+        .with_slash_policy(SlashPolicy::RustfsLegacy)
+        .with_legacy_rustfs_path_split();
+    assert_zero_allocations("route/rustfs_escaped_key_target", || {
+        let path = black_box("/photos/report%20%E9%9B%AA%2F2026.pdf");
+        assert_eq!(legacy_rustfs_target(path, false, &names).expect("valid path"), TargetKind::Object);
     });
     assert_zero_allocations("route/get_object_no_query", || {
         let op = router.resolve(&object.parts()).expect("the object request routes");
