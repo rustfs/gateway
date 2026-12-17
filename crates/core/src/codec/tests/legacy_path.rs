@@ -163,3 +163,32 @@ fn n_a_key_rule_other_than_its_length_is_not_judged_before_routing() {
     assert_eq!(legacy_rustfs_target("/bkt/a%00b", false, &legacy()).map_err(code), Ok(TargetKind::Object));
     assert_eq!(addressed("/bkt/a%00b"), Err(ErrorCode::INVALID_ARGUMENT));
 }
+
+#[test]
+fn the_first_separator_wins_after_an_unrelated_escape() {
+    for separator in ["/", "%2F", "%2f"] {
+        let path = format!("/b%6Bt{separator}a%2Fb/c%2fd");
+        assert_eq!(addressed(&path), object("bkt", "a/b/c/d"), "{path}");
+    }
+}
+
+#[test]
+fn n_near_misses_do_not_split_a_bucket() {
+    for label in ["bkt%", "bkt%2", "bkt%2e", "bkt%252F", "bkt%2Ｆ", "bkt%3F"] {
+        assert!(
+            matches!(super::legacy_split(label), super::LegacySplit::Bucket(name) if name == label),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn n_later_separators_never_replace_the_bucket_boundary() {
+    for separator in ["/", "%2f", "%2F"] {
+        let path = format!("/bkt{separator}a%2Fb/c%2fd");
+        assert!(
+            matches!(super::legacy_split(&path), super::LegacySplit::Object("bkt", "a%2Fb/c%2fd")),
+            "{path}"
+        );
+    }
+}

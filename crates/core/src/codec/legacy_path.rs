@@ -53,10 +53,13 @@ fn legacy_split(path: &str) -> LegacySplit<'_> {
     if rest.is_empty() {
         return LegacySplit::Service;
     }
-    let separator = ["/", "%2F", "%2f"]
-        .into_iter()
-        .filter_map(|spelling| rest.find(spelling).map(|at| (at, spelling.len())))
-        .min_by_key(|&(at, _)| at);
+    // Stop at the first separator. Later slashes belong to the key, which can be
+    // much longer than the bucket. Both spellings start at an ASCII byte boundary.
+    let separator = rest.bytes().enumerate().find_map(|(at, byte)| match byte {
+        b'/' => Some((at, 1)),
+        b'%' if matches!(rest.as_bytes().get(at + 1..), Some([b'2', b'F' | b'f', ..])) => Some((at, 3)),
+        _ => None,
+    });
     match separator {
         None => LegacySplit::Bucket(rest),
         Some((at, len)) if rest[at + len..].is_empty() => LegacySplit::Bucket(&rest[..at]),
