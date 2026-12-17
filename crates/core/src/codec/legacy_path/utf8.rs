@@ -19,12 +19,20 @@
 
 use super::{CodecError, ErrorCode};
 
+pub(super) fn escaped_span(path: &str) -> Option<&str> {
+    // Literal text on either side is already UTF-8. A '%' starts on a character
+    // boundary, and the last escape consumes at most three bytes. Keep the tail
+    // if a malformed escape would leave the cut inside a literal character.
+    let rest = &path[path.find('%')?..];
+    let end = rest.rfind('%')? + 3;
+    Some(rest.get(..end).unwrap_or(rest))
+}
+
 pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
-    // The prefix is already UTF-8, and an ASCII '%' cannot split a code point.
-    let Some(at) = path.find('%') else {
+    let Some(span) = escaped_span(path) else {
         return Ok(());
     };
-    let mut bytes = percent_encoding::percent_decode_str(&path[at..]);
+    let mut bytes = percent_encoding::percent_decode_str(span);
     let Some(first) = bytes.find(|byte| !byte.is_ascii()) else {
         return Ok(());
     };
