@@ -510,3 +510,24 @@ fn n_materialize_decoded_applies_slash_policy_consistently() {
         Ok("a//b".to_owned())
     );
 }
+
+#[test]
+fn escaped_keys_keep_the_wire_spelling_across_the_buffer_boundary() {
+    for size in [1023, 1024, 1025] {
+        let prefix = "x".repeat(size - 9);
+        let wire = format!("{prefix}%E9%9B%AA");
+        let key = ObjectKey::materialize(&wire, &aws()).expect("decoded key fits");
+        assert_eq!(key.as_str(), format!("{prefix}雪"));
+        assert_eq!(key.as_encoded(), wire);
+    }
+}
+
+#[test]
+fn invalid_escapes_and_oversize_keys_are_never_truncated_to_fit() {
+    for size in [1023, 1024, 1025] {
+        let wire = format!("{}%E9%9B", "x".repeat(size - 6));
+        assert_eq!(ObjectKey::validate_encoded(&wire, &aws()), Err(NameRejection::InvalidUtf8));
+    }
+    let long = format!("{}%20", "x".repeat(1024));
+    assert_eq!(ObjectKey::materialize(&long, &aws()), Err(NameRejection::TooLong));
+}
