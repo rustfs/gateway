@@ -64,6 +64,38 @@ fn bucket(name: &str) -> Result<(TargetKind, Option<String>, Option<String>), Er
 }
 
 #[test]
+fn path_validation_skips_the_literal_suffix_after_the_last_escape() {
+    let suffix = "雪".repeat(300);
+    for span in ["%20", "%E9%9B%AA", "%20in%2Fbetween%25"] {
+        let path = format!("/photos/{span}{suffix}");
+        assert_eq!(super::utf8::escaped_span(&path), Some(span));
+    }
+}
+
+#[test]
+fn path_validation_keeps_bad_bytes_and_incomplete_escapes_at_the_boundary() {
+    for tail in [
+        "%FF",
+        "%C3",
+        "%E9%9B",
+        "%F0%9F%93",
+        "%%80",
+        "%2%FF",
+        "%FF%",
+        "%FF%a",
+        "%C0%AF",
+        "%ED%A0%80",
+        "%80%雪",
+    ] {
+        let path = format!("/photos/%20{tail}雪.txt");
+        assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{tail}");
+    }
+    for tail in ["%", "%a", "%雪", "%a雪", "%%", "%%20"] {
+        assert!(legacy_rustfs_decodable(&format!("/photos/{tail}")).is_ok(), "{tail}");
+    }
+}
+
+#[test]
 fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once() {
     for pad in 0..4 {
         let path = format!("/雪/%25FF%20{}{}%F0%9F%93%B7.jpg", "%E7%8C%AB".repeat(42), "a".repeat(pad));
