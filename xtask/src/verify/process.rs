@@ -29,7 +29,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use command_group::{CommandGroup, GroupChild};
+#[cfg(windows)]
+use process_wrap::std::JobObject;
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{ChildWrapper, CommandWrap};
 #[cfg(unix)]
 use signal_hook::consts::{SIGINT, SIGTERM};
 #[cfg(unix)]
@@ -62,7 +66,7 @@ pub(super) struct CancelledStep {
 struct SupervisedChild {
     index: usize,
     step: String,
-    child: GroupChild,
+    child: Box<dyn ChildWrapper>,
     stdout: PathBuf,
     stderr: PathBuf,
     completion: Option<io::Result<ExitStatus>>,
@@ -240,7 +244,12 @@ impl Supervisor<'_> {
             .current_dir(current_dir)
             .stdout(Stdio::from(File::create(&stdout)?))
             .stderr(Stdio::from(File::create(&stderr)?));
-        let child = command.group_spawn()?;
+        let mut command = CommandWrap::from(command);
+        #[cfg(unix)]
+        command.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(JobObject);
+        let child = command.spawn()?;
         self.children.push(SupervisedChild {
             index,
             step: step.to_owned(),
@@ -329,7 +338,7 @@ impl Supervisor<'_> {
                 continue;
             }
             let was_running = child.completion.is_none();
-            let (reaped, termination) = terminate_process_tree(&mut child.child);
+            let (reaped, termination) = terminate_process_tree(child.child.as_mut());
             child.reaped = reaped;
             match termination {
                 Ok(()) => {
@@ -577,8 +586,8 @@ fn ensure_signal_listener() -> io::Result<()> {
     result.as_ref().map(|_| ()).map_err(|error| io::Error::other(error.clone()))
 }
 
-fn terminate_process_tree(child: &mut GroupChild) -> (bool, io::Result<()>) {
-    match child.kill() {
+fn terminate_process_tree(child: &mut dyn ChildWrapper) -> (bool, io::Result<()>) {
+    match child.start_kill() {
         Ok(()) => {
             let waited = child.wait();
             (waited.is_ok(), waited.map(|_| ()))
@@ -587,12 +596,12 @@ fn terminate_process_tree(child: &mut GroupChild) -> (bool, io::Result<()>) {
     }
 }
 
-fn recover_after_group_kill_failure(child: &mut GroupChild, group_error: io::Error) -> (bool, io::Result<()>) {
+fn recover_after_group_kill_failure(child: &mut dyn ChildWrapper, group_error: io::Error) -> (bool, io::Result<()>) {
     if child.try_wait().is_ok_and(|status| status.is_some()) {
         return (true, Ok(()));
     }
-    let _ = child.inner().kill();
-    let waited = child.inner().wait();
+    let _ = child.inner_mut().start_kill();
+    let waited = child.inner_mut().wait();
     let reaped = waited.is_ok();
     (reaped, Err(group_error))
 }

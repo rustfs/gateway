@@ -40,7 +40,6 @@ aws-lc-rs = { version = "1.19", default-features = false }
 base64 = "0.23"
 bitflags = "2.13"
 bytes = "1.12"
-command-group = "5.0.1"
 # default-features off: the crate's default pulls in optional backends we do not use. Declared
 # here rather than per-crate because a member cannot narrow features it inherits.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }   # crc32 / crc32c / crc64nvme, SIMD
@@ -68,6 +67,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "preco
 percent-encoding = "2.3"
 phf = { version = "0.14", features = ["macros"] }
 pin-project-lite = "0.2"
+process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 quick-xml = "0.42"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
