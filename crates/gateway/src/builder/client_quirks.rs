@@ -66,7 +66,7 @@
 //! legacy RustFS build, all eighteen writes with no integrity header are answered `200`/`204`
 //! and stored (PutBucketReplication's `400` names its replication target, not a checksum).
 //!
-//! The RustFS preset retains the two client waivers above and a small set of legacy writes. The explicit
+//! The RustFS preset retains the s3cmd waiver and selected legacy writes. The explicit
 //! [`ServiceBuilder::accept_all_checksum_omissions`] switch preserves the old behaviour.
 //! Neither switch waives verification of a supplied checksum.
 
@@ -128,19 +128,17 @@ impl ChecksumWaiver {
     }
 
     fn waives(self, operation: &str) -> bool {
+        if self.minio_clients && MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation) {
+            return true;
+        }
         match self.scope {
-            Scope::ClientsOnly => {
-                (self.minio_clients && MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
-                    || (self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
-            }
+            Scope::ClientsOnly => self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation),
             // Keep the RustFS exceptions closed so new model requirements apply by default.
             Scope::RustFs => matches!(
                 operation,
                 "DeleteObjects"
                     | "PutBucketAcl"
-                    | "PutBucketPolicy"
                     | "PutBucketTagging"
-                    | "PutBucketVersioning"
                     | "PutObjectAcl"
                     | "PutObjectLegalHold"
                     | "PutObjectRetention"
@@ -165,9 +163,8 @@ impl ServiceBuilder {
     /// exactly [`MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS`] (rustfs/gateway#916).
     ///
     /// Off by default: the core answers the AWS model, `400 InvalidRequest` for a body with no
-    /// integrity claim. The RustFS profile turns it on so that `mc anonymous set` and the MinIO
-    /// SDKs keep working as they do against RustFS today. A `Content-MD5` or `x-amz-checksum-*`
-    /// the request does send is still verified.
+    /// integrity claim. For older MinIO SDKs and `mc anonymous set`, enable this switch before
+    /// or after [`Self::rustfs_profile`]. Supplied checksums are still verified.
     #[must_use]
     pub fn accept_minio_client_checksum_omissions(mut self) -> Self {
         self.view_policy.checksum_waiver.minio_clients = true;
@@ -188,7 +185,7 @@ impl ServiceBuilder {
         self
     }
 
-    /// Accepts missing checksums on bulk deletes, ACLs, policies, tagging, versioning,
+    /// Accepts missing checksums on bulk deletes, ACLs, tagging,
     /// object legal holds and retention. Other modelled checksum requirements still apply.
     /// This is the policy selected by [`Self::rustfs_profile`]. An explicit
     /// [`Self::accept_all_checksum_omissions`] takes precedence in either order.

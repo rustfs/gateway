@@ -43,7 +43,7 @@ async fn allow_alt(service: &S3Service, actions: &[&str]) {
     let document = alt_may(actions);
     let written = exchange(
         service,
-        as_main(http::Method::PUT, &format!("/{BUCKET}?policy"), Bytes::from(document.into_bytes())),
+        put_config_as_main(&format!("/{BUCKET}?policy"), Bytes::from(document.into_bytes())),
     )
     .await;
     assert_eq!(written.status(), 204, "{}", body_of(&written));

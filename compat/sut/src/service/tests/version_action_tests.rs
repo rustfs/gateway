@@ -46,7 +46,7 @@ async fn allow_alt(service: &S3Service, actions: &[&str]) {
     let document = alt_may(actions);
     let written = exchange(
         service,
-        as_main(http::Method::PUT, &format!("/{BUCKET}?policy"), Bytes::from(document.into_bytes())),
+        put_config_as_main(&format!("/{BUCKET}?policy"), Bytes::from(document.into_bytes())),
     )
     .await;
     assert_eq!(written.status(), 204, "{}", body_of(&written));
@@ -56,11 +56,7 @@ async fn allow_alt(service: &S3Service, actions: &[&str]) {
 async fn two_versions(service: &S3Service) -> String {
     let made = exchange(service, as_main(http::Method::PUT, &format!("/{BUCKET}"), Bytes::new())).await;
     assert_eq!(made.status(), 200, "{}", body_of(&made));
-    let enabled = exchange(
-        service,
-        as_main(http::Method::PUT, &format!("/{BUCKET}?versioning"), Bytes::from_static(ENABLED)),
-    )
-    .await;
+    let enabled = exchange(service, put_config_as_main(&format!("/{BUCKET}?versioning"), Bytes::from_static(ENABLED))).await;
     assert_eq!(enabled.status(), 200, "{}", body_of(&enabled));
     let first = exchange(service, as_main(http::Method::PUT, &format!("/{BUCKET}/k"), Bytes::from_static(b"first"))).await;
     assert_eq!(first.status(), 200, "{}", body_of(&first));

@@ -129,13 +129,14 @@ const VERSIONING_MINIO: &str = "<VersioningConfiguration><Status>Enabled</Status
     </VersioningConfiguration>";
 
 pub(super) fn rows() -> Vec<SeamRow> {
+    let versioning = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>";
     let lock = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>";
     vec![
-        // Leave both algorithm headers out of the empty-header probes. Object Lock
-        // needs an independent digest when the probe blanks Content-MD5.
+        // Keep an independent digest for both writes when the probe blanks Content-MD5.
         row(
             "put-bucket-versioning-enabled-xml",
-            document(Method::PUT, "/bucket?versioning", "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
+            document(Method::PUT, "/bucket?versioning", versioning)
+                .header("x-amz-checksum-crc32", &super::checksum_value(ChecksumAlgorithm::Crc32, versioning.as_bytes())),
             Expect::Identical,
         ),
         row(

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The MinIO clients' checksum-less writes as the RustFS-profile launcher serves them
+//! The MinIO clients' checksum-less writes under the explicit MinIO waiver
 //! (rustfs/gateway#916, and rustfs/backlog#1677 ruling R5 for every other write).
 //!
 //! Responsible for: a `PutBucketPolicy` and a `PutBucketVersioning` with no integrity header —
@@ -52,7 +52,12 @@ async fn get(service: &S3Service, target: &str) -> WireResponse {
 
 async fn minio_bucket(root: &TestRoot) -> S3Service {
     let options = two_identity_options(root, &[]);
-    let (_backend, service) = assembled(&options);
+    let backend = Arc::new(open_backend(&options).expect("a usable data root"));
+    let profile = rustfs_gateway::ServiceBuilder::new()
+        .rustfs_profile()
+        .accept_minio_client_checksum_omissions();
+    let service = super::super::build_with_profile(&options, &backend, &Arc::new(BucketOwners::default()), profile)
+        .expect("an explicit MinIO-compatible assembly");
     assert_eq!(
         exchange(&service, as_main(http::Method::PUT, "/minio", Bytes::new()))
             .await
