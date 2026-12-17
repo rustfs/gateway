@@ -34,7 +34,7 @@
 
 mod utf8;
 
-use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey};
+use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey, PathLabelRejection};
 
 use self::utf8::decodable;
 use super::error::CodecError;
@@ -95,18 +95,20 @@ fn legacy_key_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
     }
 }
 
+fn invalid_bucket() -> CodecError {
+    CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket")
+}
+
 /// Validates a bucket label without allocating a [`BucketName`] before routing.
 fn legacy_bucket_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
-    let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
-    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
-    BucketName::validate(&decoded, names).map_err(|_| invalid())
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid_bucket())?;
+    BucketName::validate(&decoded, names).map_err(|_| invalid_bucket())
 }
 
 /// A bucket label, decoded, under the deployment's naming rules.
 fn legacy_bucket(label: &str, names: &NamePolicy) -> Result<BucketName, CodecError> {
-    let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
-    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
-    BucketName::materialize(&decoded, names).map_err(|_| invalid())
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid_bucket())?;
+    BucketName::materialize(&decoded, names).map_err(|_| invalid_bucket())
 }
 
 /// The target a RustFS-profile assembly routes a request under, and every refusal legacy RustFS
@@ -141,15 +143,24 @@ pub fn legacy_rustfs_target(path: &str, host_named_bucket: bool, names: &NamePol
         legacy_key_valid(key, names)?;
         return Ok(TargetKind::Object);
     }
-    // A malformed key must still win over a refused bucket.
-    decodable(path)?;
     match legacy_split(path) {
         LegacySplit::Service => Ok(TargetKind::Service),
-        LegacySplit::Bucket(label) => legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket),
+        LegacySplit::Bucket(label) => {
+            decodable(label)?;
+            legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket)
+        }
         LegacySplit::Object(bucket, key) => {
-            legacy_bucket_valid(bucket, names)?;
-            legacy_key_valid(key, names)?;
-            Ok(TargetKind::Object)
+            // Each label decodes independently. A full escaped key still fits
+            // the key buffer even when the bucket pushes the path past 3072 bytes.
+            if bucket.len() > 3 * 1024 || key.len() > 3 * 1024 {
+                decodable(path)?;
+            }
+            match ObjectKey::validate_encoded_path(bucket, key, names) {
+                Err(PathLabelRejection::InvalidUtf8) => Err(utf8::invalid()),
+                Err(PathLabelRejection::Bucket(_)) => Err(invalid_bucket()),
+                Err(PathLabelRejection::Key(NameRejection::TooLong)) => Err(key_rejected(NameRejection::TooLong)),
+                Ok(()) | Err(PathLabelRejection::Key(_)) => Ok(TargetKind::Object),
+            }
         }
     }
 }

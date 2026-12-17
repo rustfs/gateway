@@ -13,11 +13,11 @@
 // limitations under the License.
 
 //! Byte helpers for the bounded key buffer in the naming module.
-//! The caller handles malformed escapes and UTF-8 validation. These helpers
-//! copy consecutive escapes and literal bytes into the caller's scratch space.
+//! Copy literal runs and escapes into the scratch space provided by the
+//! naming module, which handles UTF-8 validation and oversized inputs.
 
 #[inline]
-pub(super) fn hex_pair(input: &[u8]) -> Option<(u8, &[u8])> {
+fn hex_pair(input: &[u8]) -> Option<(u8, &[u8])> {
     const HEX: [u8; 256] = {
         let mut digits = [u8::MAX; 256];
         let mut rest = digits.as_mut_slice();
@@ -39,7 +39,7 @@ pub(super) fn hex_pair(input: &[u8]) -> Option<(u8, &[u8])> {
 // The caller consumed the first escape. Batch any adjacent triplets, leaving
 // an incomplete or malformed one for the caller's literal-percent handling.
 #[inline]
-pub(super) fn copy_run<'a>(input: &'a [u8], out: &mut [u8]) -> Option<(usize, &'a [u8])> {
+fn copy_run<'a>(input: &'a [u8], out: &mut [u8]) -> Option<(usize, &'a [u8])> {
     if !input.starts_with(b"%") {
         let n = copy_literals(input, out)?;
         return Some((n, input.get(n..)?));
@@ -73,4 +73,19 @@ fn copy_literals(mut input: &[u8], out: &mut [u8]) -> Option<usize> {
     let len = memchr::memchr(b'%', input).unwrap_or(input.len());
     out.get_mut(SHORT..SHORT + len)?.copy_from_slice(input.get(..len)?);
     Some(SHORT + len)
+}
+
+pub(super) fn buffered_key<'a>(encoded: &str, mut len: usize, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    let (prefix, mut rest) = encoded.as_bytes().split_at_checked(len)?;
+    buf.get_mut(..len)?.copy_from_slice(prefix);
+    while !rest.is_empty() {
+        let tail = rest.strip_prefix(b"%")?;
+        let (byte, after) = hex_pair(tail).unwrap_or((b'%', tail));
+        let (slot, out) = buf.get_mut(len..)?.split_first_mut()?;
+        *slot = byte;
+        let (written, next) = copy_run(after, out)?;
+        len += 1 + written;
+        rest = next;
+    }
+    buf.get(..len)
 }

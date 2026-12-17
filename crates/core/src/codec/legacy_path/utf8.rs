@@ -88,11 +88,14 @@ fn valid_escaped_runs(span: &str) -> Option<bool> {
     Some(simdutf8::basic::from_utf8(buf.get(..len)?).is_ok())
 }
 
+pub(super) fn invalid() -> CodecError {
+    CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.")
+}
+
 pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
     let Some(span) = escaped_span(path) else {
         return Ok(());
     };
-    let invalid = || CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.");
     // Leave short spans on the streaming path below one 64-byte SIMD block.
     if (3 * 64..=3 * 1024).contains(&span.len()) {
         if only_ascii_escapes(span) {

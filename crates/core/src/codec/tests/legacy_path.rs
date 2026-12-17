@@ -294,6 +294,53 @@ fn n_a_host_named_bucket_reads_the_whole_path_as_the_key() {
 }
 
 #[test]
+fn path_labels_check_decoding_before_bucket_and_key_policy() {
+    use rustfs_gateway_types::{NameRejection, NameValidator, Stricter};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+    impl Recorder {
+        fn calls(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    }
+
+    impl NameValidator for Recorder {
+        fn check_bucket(&self, bucket: &str) -> Stricter {
+            self.calls().push(bucket.into());
+            if bucket == "refused" {
+                return Stricter::Reject(NameRejection::InvalidUtf8);
+            }
+            Stricter::NoOpinion
+        }
+
+        fn check_key(&self, key: &str) -> Stricter {
+            self.calls().push(key.into());
+            Stricter::Reject(NameRejection::InvalidUtf8)
+        }
+    }
+
+    let log = Arc::new(Recorder::default());
+    let names = legacy().with_validator(log.clone());
+    let classify = |path| {
+        let result = legacy_rustfs_target(path, false, &names).map_err(code);
+        (result, std::mem::take(&mut *log.calls()))
+    };
+    for path in ["/refused/%FF", "/bkt%2F%C3x%A9", "/b%FFt/key", "/bkt/%00%80"] {
+        assert_eq!(classify(path), (Err(ErrorCode::INVALID_URI), vec![]), "{path}");
+    }
+    assert_eq!(
+        classify("/refused/%E9%9B%AA"),
+        (Err(ErrorCode::INVALID_BUCKET_NAME), vec!["refused".into()])
+    );
+    assert_eq!(
+        classify("/b%6Bt%2f%E9%9B%AA%252F"),
+        (Ok(TargetKind::Object), vec!["bkt".into(), "雪%2F".into()])
+    );
+}
+
+#[test]
 fn virtual_host_distinguishes_key_policy_from_malformed_utf8() {
     use rustfs_gateway_types::{NameRejection, NameValidator, Stricter};
 
