@@ -35,8 +35,8 @@ rustfs-gateway-xml = { path = "crates/xml", version = "0.5.0" }
 arc-swap = "1.9"
 # Optional and off by default: the AWS-LC FIPS backend of `rustfs-gateway-http::crypto`, enabled only by
 # the `fips` features (ADR-0057). Default features off so no non-FIPS AWS-LC build is ever pulled in,
-# and `1.19` so a RustFS build resolves the one `aws-lc-rs` it already links.
-aws-lc-rs = { version = "1.19", default-features = false }
+# and `1.20` so a RustFS build resolves the one `aws-lc-rs` it already links.
+aws-lc-rs = { version = "1.20", default-features = false }
 base64 = "0.23"
 bitflags = "2.13"
 bytes = "1.12"
@@ -56,9 +56,9 @@ httparse = "1.10"
 # default-features off: the facade only implements `hyper::service::Service`. It listens on
 # nothing and speaks no protocol version itself, so http1/http2/client/server belong to P7-02.
 hyper = { version = "1.13", default-features = false }
-hyper-util = { version = "0.1.21", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 md-5 = "0.11"                                       # entity tags, single-part and multipart alike
 memchr = "2.8"
 nix = { version = "0.32", default-features = false, features = ["poll", "zerocopy"] }
@@ -71,7 +71,7 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["std"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 quick-xml = "0.42"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
-rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -104,7 +104,7 @@ dhat = "0.3.3"
 insta = "1.49"
 prettyplease = "0.3"                                # renders the macro expansion goldens; no `cargo expand` needed
 proptest = "1.12"
-tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt"] }
 trybuild = "1.0"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 

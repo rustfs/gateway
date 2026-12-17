@@ -66,7 +66,9 @@ fn start(plaintext: bool) -> (RunningServer, Option<CertificateDer<'static>>) {
 async fn tls(addr: SocketAddr, certificate: CertificateDer<'static>, offered: &[&[u8]]) -> TlsStream<TcpStream> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).expect("fixture certificate is a valid trust anchor");
-    let mut client = rustls::ClientConfig::builder()
+    let mut client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     client.alpn_protocols = offered.iter().map(|protocol| protocol.to_vec()).collect();

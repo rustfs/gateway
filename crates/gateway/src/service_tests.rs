@@ -166,7 +166,9 @@ mod server_connection_security {
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certificate).expect("trust anchor");
-        let tls = rustls::ClientConfig::builder()
+        let tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions")
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tcp = TcpStream::connect(running.local_addr).await.expect("TCP connects");
