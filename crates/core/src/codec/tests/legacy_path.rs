@@ -28,7 +28,7 @@ use std::sync::Arc;
 use rustfs_gateway_types::{ErrorCode, LegacyRustfsNameValidator, NamePolicy, SlashPolicy};
 
 use crate::codec::tests::accepted;
-use crate::codec::{CodecError, MetaView, legacy_rustfs_target};
+use crate::codec::{CodecError, MetaView, legacy_rustfs_decodable, legacy_rustfs_target};
 use crate::route::TargetKind;
 
 fn legacy() -> NamePolicy {
@@ -61,6 +61,24 @@ fn object(bucket: &str, key: &str) -> Result<(TargetKind, Option<String>, Option
 
 fn bucket(name: &str) -> Result<(TargetKind, Option<String>, Option<String>), ErrorCode> {
     Ok((TargetKind::Bucket, Some(name.to_owned()), None))
+}
+
+#[test]
+fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once() {
+    for pad in 0..4 {
+        let path = format!("/雪/%25FF%20{}{}%F0%9F%93%B7.jpg", "%E7%8C%AB".repeat(42), "a".repeat(pad));
+        assert!(legacy_rustfs_decodable(&path).is_ok(), "{pad}");
+    }
+}
+
+#[test]
+fn path_validation_rejects_invalid_utf8_after_ascii_and_across_buffers() {
+    for tail in ["%80", "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%E7%8C", "%F0%9F%93x"] {
+        for prefix in ["a%20".repeat(300), "%E7%8C%AB".repeat(42), "%E7%8C%AB".repeat(90)] {
+            let path = format!("/photos/{prefix}{tail}");
+            assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{tail}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
