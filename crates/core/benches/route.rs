@@ -125,6 +125,11 @@ fn main() {
         let path = black_box("/photos/report%20%E9%9B%AA%2F2026.pdf");
         assert_eq!(legacy_rustfs_target(path, false, &names).expect("valid path"), TargetKind::Object);
     });
+    let full_path = format!("/photos/{}", "%20".repeat(1024));
+    assert_zero_allocations("route/rustfs_full_escaped_key_target", || {
+        let path = black_box(full_path.as_str());
+        assert_eq!(legacy_rustfs_target(path, false, &names).expect("valid path"), TargetKind::Object);
+    });
     assert_zero_allocations("route/get_object_no_query", || {
         let op = router.resolve(&object.parts()).expect("the object request routes");
         assert_eq!(router.op_name(op), Some("GetObject"));

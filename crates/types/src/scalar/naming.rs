@@ -709,26 +709,33 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-/// Normalize once, borrowing scratch for short wire labels. Longer labels can still decode to legal keys.
+/// Borrow scratch when the decoded key fits, even if its wire spelling is longer.
 pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl FnOnce(&str) -> T) -> Result<T, NameRejection> {
     if !encoded.as_bytes().contains(&b'%') {
         return normalize_decoded_key(encoded, policy).map(|key| finish(&key));
     }
     let strict = DECODED_UTF8_POLICY == DecodedUtf8Policy::Strict && PERCENT_DECODE_PASSES == PercentDecodePassesPolicy::Once;
     let mut scratch;
-    let decoded = if strict && encoded.len() <= MAX_KEY_BYTES {
-        let at = encoded.find('%').unwrap_or(0);
+    let at = encoded.find('%').unwrap_or(0);
+    let mut buffered = None;
+    if strict && at < MAX_KEY_BYTES && encoded.len() <= 3 * MAX_KEY_BYTES {
         scratch = [0; MAX_KEY_BYTES];
         let (prefix, rest) = scratch.split_at_mut(at);
         prefix.copy_from_slice(&encoded.as_bytes()[..at]);
+        let mut bytes = percent_decode_str(&encoded[at..]);
         let mut len = at;
-        for (slot, byte) in rest.iter_mut().zip(percent_decode_str(&encoded[at..])) {
+        for (slot, byte) in rest.iter_mut().zip(&mut bytes) {
             *slot = byte;
             len += 1;
         }
-        Cow::Borrowed(std::str::from_utf8(&scratch[..len]).map_err(|_| NameRejection::InvalidUtf8)?)
-    } else {
-        decode_once_cow(encoded)?
+        if len < MAX_KEY_BYTES || bytes.next().is_none() {
+            buffered = Some(std::str::from_utf8(&scratch[..len]).map_err(|_| NameRejection::InvalidUtf8)?);
+        }
+    }
+    // Overflow can still fold to a valid key or contain invalid UTF-8.
+    let decoded = match buffered {
+        Some(key) => Cow::Borrowed(key),
+        None => decode_once_cow(encoded)?,
     };
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
@@ -764,14 +771,7 @@ fn normalize_decoded_cow<'a>(decoded: Cow<'a, str>, policy: &NamePolicy) -> Resu
     Ok(normalised)
 }
 
-/// The single normalisation for a bucket label: floor, then validator.
-///
-/// A bucket label is not percent-decoded and no slash policy applies to it — one containing a
-/// slash is not a bucket label at all, which is a floor rule rather than a normalisation.
-///
-/// # Errors
-///
-/// The [`NameRejection`] naming the rule that refused it.
+/// Check the bucket floor and validator without percent decoding or slash folding.
 pub(crate) fn check_bucket(name: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
     match VALIDATOR_AUTHORITY {
         ValidatorAuthorityPolicy::NarrowOnlyAfterFloor => {

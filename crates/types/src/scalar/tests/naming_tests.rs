@@ -531,3 +531,22 @@ fn invalid_escapes_and_oversize_keys_are_never_truncated_to_fit() {
     let long = format!("{}%20", "x".repeat(1024));
     assert_eq!(ObjectKey::materialize(&long, &aws()), Err(NameRejection::TooLong));
 }
+
+#[test]
+fn decoded_key_boundary_keeps_the_tail_and_error_order() {
+    // Leave room for each tail within the longest possible wire spelling.
+    let full = format!("start{}", "%20".repeat(1019));
+    let key = ObjectKey::materialize(&full, &aws()).expect("exactly 1024 bytes");
+    assert_eq!(key.as_str(), format!("start{}", " ".repeat(1019)));
+    for (tail, error) in [
+        ("%20", NameRejection::TooLong),
+        ("%FF", NameRejection::InvalidUtf8),
+        ("%252F", NameRejection::EncodedSeparator),
+    ] {
+        assert_eq!(ObjectKey::validate_encoded(&format!("{full}{tail}"), &aws()), Err(error));
+    }
+    let split = format!("start{}%E9%9B%AA", "%20".repeat(1018));
+    assert_eq!(ObjectKey::validate_encoded(&split, &aws()), Err(NameRejection::TooLong));
+    let rooted = format!("{}key", "/%2F".repeat(513));
+    assert_eq!(ObjectKey::materialize(&rooted, &collapsing()).expect("folded key").as_str(), "key");
+}
