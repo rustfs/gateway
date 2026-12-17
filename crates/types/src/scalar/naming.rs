@@ -719,9 +719,9 @@ fn buffered_key<'a>(encoded: &str, mut len: usize, buf: &'a mut [u8]) -> Option<
         let (byte, after) = buffer::hex_pair(tail).unwrap_or((b'%', tail));
         let (slot, out) = buf.get_mut(len..)?.split_first_mut()?;
         *slot = byte;
-        let copied = buffer::copy_literals(after, out)?;
-        len += 1 + copied;
-        rest = after.get(copied..)?;
+        let (written, next) = buffer::copy_run(after, out)?;
+        len += 1 + written;
+        rest = next;
     }
     buf.get(..len)
 }

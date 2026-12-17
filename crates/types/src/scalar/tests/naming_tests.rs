@@ -570,7 +570,7 @@ fn literal_suffixes_count_toward_the_decoded_key_limit() {
 
 #[test]
 fn escaped_runs_preserve_literals_and_decode_once() {
-    for gap in [0, 1, 2, 3, 15, 16, 17, 31, 32, 33, 511] {
+    for gap in [0, 1, 2, 3, 15, 16, 17, 19, 20, 21, 31, 32, 33, 511] {
         let text = "x".repeat(gap);
         for (tail, expected) in [
             ("%e9%9B%aa", "雪"),
@@ -590,7 +590,7 @@ fn escaped_runs_preserve_literals_and_decode_once() {
 
 #[test]
 fn escaped_runs_keep_errors_after_short_and_long_literals() {
-    for gap in [0, 1, 15, 16, 17, 32, 1019, 1023] {
+    for gap in [0, 1, 15, 16, 17, 19, 20, 21, 32, 1019, 1023] {
         let text = "a".repeat(gap);
         for tail in ["%FF", "%0%80", "%%8f", "%c0%aF", "%f0%9f%93", "%Ed%a0%80", "%C3雪"] {
             let wire = format!("p%20{text}{tail}");
@@ -602,5 +602,55 @@ fn escaped_runs_keep_errors_after_short_and_long_literals() {
         }
         let wire = format!("p%20{text}%252f");
         assert_eq!(ObjectKey::materialize(&wire, &aws()), Err(NameRejection::EncodedSeparator));
+    }
+}
+
+#[test]
+fn escape_batches_resume_after_literals_and_malformed_pairs() {
+    for n in [1, 2, 3, 4, 7, 8, 15, 16, 17, 63, 64, 65, 240] {
+        let run = "%4a".repeat(n);
+        let text = "J".repeat(n);
+        for (gap, expected) in [
+            ("a", "a"),
+            ("xyz", "xyz"),
+            ("aFF", "aFF"),
+            ("%0", "%0"),
+            ("%", "%"),
+            ("%zz", "%zz"),
+            ("%25", "%"),
+        ] {
+            let wire = format!("a{run}{gap}%E9%9b%AA{run}");
+            let key = ObjectKey::materialize(&wire, &aws()).expect("mixed key");
+            assert_eq!(key.as_str(), format!("a{text}{expected}雪{text}"));
+            assert_eq!(key.as_encoded(), wire);
+        }
+    }
+}
+
+#[test]
+fn escape_batches_never_drop_the_first_invalid_or_excess_byte() {
+    for n in [1, 2, 4, 8, 16, 64, 1022, 1023] {
+        let run = "%61".repeat(n);
+        for tail in [
+            "%FF",
+            "%0%FF",
+            "%%80",
+            "%80%41",
+            "%F0%9F%93",
+            "x%ED%A0%80",
+            "%c3%20",
+            "xFF%FE",
+        ] {
+            let wire = format!("a{run}{tail}");
+            assert_eq!(ObjectKey::validate_encoded(&wire, &aws()), Err(NameRejection::InvalidUtf8), "{n}/{tail}");
+        }
+    }
+    let full = format!("prefix{}", "%61".repeat(1018));
+    for tail in ["%42", "%", "%2", "%zz", "x", "%2f"] {
+        assert_eq!(
+            ObjectKey::materialize(&format!("{full}{tail}"), &aws()),
+            Err(NameRejection::TooLong),
+            "{tail}"
+        );
     }
 }
