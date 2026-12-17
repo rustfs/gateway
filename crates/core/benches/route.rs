@@ -14,7 +14,7 @@
 
 //! Allocation gates and reviewable timing records for compiled route lookup.
 //!
-//! Responsible for: proving the two named route shapes allocate no heap blocks during lookup and
+//! Responsible for: checking allocations in route lookup and RustFS path validation and
 //! printing their non-blocking wall-clock observations for `benches/baseline.json`.
 //! NOT responsible for: routing semantics, query parsing, or a time-based CI threshold.
 //! Upstream: the generated route entries and borrowed HTTP views. Downstream: benchmark evidence.
@@ -23,6 +23,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use http::{HeaderMap, Method};
+use rustfs_gateway_core::codec::legacy_rustfs_decodable;
 use rustfs_gateway_core::route::{
     CompiledRouter, HostClass, RouteBucket, RouteRequestParts, RouteTable, SHADOWING, TargetKind, generated_entries,
 };
@@ -108,6 +109,13 @@ fn main() {
         "list-type=2&prefix=x&max-keys=1000&delimiter=%2F&encoding-type=url&continuation-token=t",
     );
 
+    let unicode_path = format!("/photos/{}", "%E7%8C%AB".repeat(90));
+    assert_zero_allocations("route/rustfs_unicode_path", || {
+        legacy_rustfs_decodable(black_box(&unicode_path)).expect("a UTF-8 key");
+    });
+    assert_zero_allocations("route/rustfs_escaped_path", || {
+        legacy_rustfs_decodable(black_box("/photos/a%20b%2Fc%25d")).expect("an escaped key");
+    });
     assert_zero_allocations("route/get_object_no_query", || {
         let op = router.resolve(&object.parts()).expect("the object request routes");
         assert_eq!(router.op_name(op), Some("GetObject"));
