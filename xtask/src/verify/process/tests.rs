@@ -300,7 +300,7 @@ fn direct_child_fallback_cannot_hide_a_group_kill_error() {
     wait_for_file(&pid_file);
 
     let group_error = io::Error::new(io::ErrorKind::PermissionDenied, "synthetic group kill failure");
-    let (reaped, result) = recover_after_group_kill_failure(&mut supervisor.children[0].child, group_error);
+    let (reaped, result) = recover_after_group_kill_failure(supervisor.children[0].child.as_mut(), group_error);
     supervisor.children[0].reaped = reaped;
     let pid = fs::read_to_string(&pid_file).expect("grandchild must publish its pid");
     if process_alive(pid.trim()) {
