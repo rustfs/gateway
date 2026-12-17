@@ -513,8 +513,7 @@ impl ServiceBuilder {
     /// verified. Every other claim is still verified: a known `x-amz-checksum-*` or a
     /// `Content-MD5` beside the unknown header is compared, and a mismatch is still refused. An
     /// ignored header claims nothing, so on an operation that requires an integrity check it does
-    /// not stand in for one; the RustFS profile waives that requirement separately
-    /// ([`ServiceBuilder::accept_all_checksum_omissions`]).
+    /// not stand in for one; see [`ServiceBuilder::accept_rustfs_checksum_omissions`] for the profile policy.
     #[must_use]
     pub fn ignore_unknown_checksum_algorithms(mut self) -> Self {
         self.view_policy.unknown_checksum_algorithms_ignored = true;

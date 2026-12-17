@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The RustFS-profile waivers of the modelled checksum requirement: for MinIO clients
-//! (rustfs/gateway#916), for s3cmd's ACL writes (rustfs/gateway#912), and for every operation
-//! (rustfs/backlog#1677, ruling R5), as legacy RustFS requires an integrity claim on none.
+//! Checksum waivers for MinIO clients (rustfs/gateway#916), s3cmd ACL writes
+//! (rustfs/gateway#912), the RustFS preset and explicit legacy replay (rustfs/backlog#1677, R5).
 //!
 //! Responsible for: [`ServiceBuilder::accept_minio_client_checksum_omissions`],
-//! [`ServiceBuilder::accept_s3cmd_acl_checksum_omissions`] and
+//! [`ServiceBuilder::accept_s3cmd_acl_checksum_omissions`], [`ServiceBuilder::accept_rustfs_checksum_omissions`] and
 //! [`ServiceBuilder::accept_all_checksum_omissions`], the closed set of operations each covers,
 //! and the per-request decision the assembly applies to the routed view.
 //! NOT responsible for: the requirement itself or verifying a digest a request does send
@@ -53,7 +52,7 @@
 //! it today.
 
 //!
-//! # Why the RustFS profile waives the requirement on every operation
+//! # Why the RustFS profile accepts most checksum omissions
 //!
 //! Legacy RustFS requires an integrity claim on no operation. Its request decoding reads
 //! `Content-MD5` and every `x-amz-checksum-*` as optional members, and the only comparisons of a
@@ -67,11 +66,9 @@
 //! legacy RustFS build, all eighteen writes with no integrity header are answered `200`/`204`
 //! and stored (PutBucketReplication's `400` names its replication target, not a checksum).
 //!
-//! So the RustFS profile waives the requirement on exactly the operations the pinned model marks
-//! `httpChecksumRequired`, which [`CHECKSUM_REQUIRED_OPERATIONS`] lists and a unit test holds to
-//! `spec/operations`. It waives the requirement and nothing else: a `Content-MD5` or
-//! `x-amz-checksum-*` the request does send is still compared, and a body that does not match it
-//! is refused before any handler runs. Legacy RustFS stores such a body; the gateway does not.
+//! The RustFS preset now requires an integrity claim for lifecycle writes. The explicit
+//! [`ServiceBuilder::accept_all_checksum_omissions`] switch preserves the old behaviour.
+//! Neither switch waives verification of a supplied checksum.
 
 use super::ServiceBuilder;
 use rustfs_gateway_core::codec::MetaView;
@@ -105,37 +102,44 @@ pub const CHECKSUM_REQUIRED_OPERATIONS: [&str; 18] = [
     "PutPublicAccessBlock",
 ];
 
-/// Which checksum omissions an assembly waives: two client families', or every one.
+/// Which modelled checksum requirements may be waived beyond the client-specific exceptions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    ClientsOnly,
+    RustFs,
+    All,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChecksumWaiver {
     minio_clients: bool,
     s3cmd: bool,
-    every_operation: bool,
+    scope: Scope,
 }
 
 impl ChecksumWaiver {
-    /// Whether this assembly waives the requirement on every operation (the RustFS profile).
-    pub(crate) const fn waives_every_operation(self) -> bool {
-        self.every_operation
+    pub(crate) const fn profile_switch(self) -> Option<&'static str> {
+        match self.scope {
+            Scope::ClientsOnly => None,
+            Scope::RustFs => Some("accept_rustfs_checksum_omissions"),
+            Scope::All => Some("accept_all_checksum_omissions"),
+        }
     }
 
-    /// Whether this assembly waives the requirement for `operation`: only when a family it
-    /// accepts omits the checksum on exactly that operation, or when it accepts every omission
-    /// and the model requires one there.
     fn waives(self, operation: &str) -> bool {
-        (self.minio_clients && MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
-            || (self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
-            // Legacy-compat (rustfs/backlog#2684): legacy RustFS requires no integrity claim on
-            // any request body, DeleteObjects included, where the AWS model requires one because
-            // a key list corrupted in transit deletes keys nobody named, and a configuration
-            // document corrupted in transit is installed as sent. Kept so every client RustFS
-            // serves today keeps working; the intended future behaviour is the core default,
-            // `400 InvalidRequest` for a body with no integrity claim on these operations.
-            || (self.every_operation && CHECKSUM_REQUIRED_OPERATIONS.contains(&operation))
+        match self.scope {
+            Scope::ClientsOnly => {
+                (self.minio_clients && MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
+                    || (self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation))
+            }
+            // Legacy compatibility (rustfs/backlog#2684). Lifecycle writes follow q-lc-0005.
+            Scope::RustFs if operation == "PutBucketLifecycleConfiguration" => false,
+            Scope::RustFs | Scope::All => CHECKSUM_REQUIRED_OPERATIONS.contains(&operation),
+        }
     }
 
-    /// The routed view of `operation`, with its integrity requirement waived when this assembly
-    /// accepts MinIO clients' omissions and the operation is one they omit it on.
+    /// Apply only the checksum waiver selected for the routed operation.
     pub(crate) fn apply<'a>(self, operation: &str, meta: MetaView<'a>) -> MetaView<'a> {
         if self.waives(operation) {
             meta.with_integrity_optional()
@@ -173,19 +177,24 @@ impl ServiceBuilder {
         self
     }
 
-    /// Accepts a body with no integrity claim on every operation the AWS model requires one on,
-    /// exactly [`CHECKSUM_REQUIRED_OPERATIONS`], as legacy RustFS does (rustfs/backlog#1677, R5).
-    ///
-    /// Off by default: the core answers the AWS model, `400 InvalidRequest` for a body with no
-    /// integrity claim. The RustFS profile turns it on so that no client RustFS serves today is
-    /// refused for a checksum it never had to send. It subsumes
-    /// [`accept_minio_client_checksum_omissions`](Self::accept_minio_client_checksum_omissions) and
-    /// [`accept_s3cmd_acl_checksum_omissions`](Self::accept_s3cmd_acl_checksum_omissions). It drops
-    /// the requirement, not the verification: a `Content-MD5` or `x-amz-checksum-*` the request
-    /// does send is still compared, and a body that does not match it reaches no handler.
+    /// Accepts missing checksums on [`CHECKSUM_REQUIRED_OPERATIONS`] except lifecycle writes.
+    /// This is the policy selected by [`Self::rustfs_profile`]. An explicit
+    /// [`Self::accept_all_checksum_omissions`] takes precedence in either order.
+    #[must_use]
+    pub fn accept_rustfs_checksum_omissions(mut self) -> Self {
+        let scope = &mut self.view_policy.checksum_waiver.scope;
+        if *scope != Scope::All {
+            *scope = Scope::RustFs;
+        }
+        self
+    }
+
+    /// Restores the legacy waiver for all [`CHECKSUM_REQUIRED_OPERATIONS`], including lifecycle
+    /// writes. Overrides [`Self::rustfs_profile`] in either order. Supplied checksums are
+    /// still verified.
     #[must_use]
     pub fn accept_all_checksum_omissions(mut self) -> Self {
-        self.view_policy.checksum_waiver.every_operation = true;
+        self.view_policy.checksum_waiver.scope = Scope::All;
         self
     }
 }
@@ -200,7 +209,7 @@ mod tests {
         let waiver = ChecksumWaiver {
             minio_clients: true,
             s3cmd: false,
-            every_operation: false,
+            scope: Scope::ClientsOnly,
         };
         assert!(waiver.minio_clients);
         assert_eq!(
@@ -208,7 +217,7 @@ mod tests {
             ChecksumWaiver {
                 minio_clients: false,
                 s3cmd: false,
-                every_operation: false,
+                scope: Scope::ClientsOnly,
             }
         );
         assert!(MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS.contains(&"PutBucketPolicy"));
@@ -221,7 +230,7 @@ mod tests {
         let s3cmd = ChecksumWaiver {
             minio_clients: false,
             s3cmd: true,
-            every_operation: false,
+            scope: Scope::ClientsOnly,
         };
         assert!(s3cmd.waives("PutObjectAcl"));
         assert!(s3cmd.waives("PutBucketAcl"));
@@ -237,7 +246,7 @@ mod tests {
         let minio = ChecksumWaiver {
             minio_clients: true,
             s3cmd: false,
-            every_operation: false,
+            scope: Scope::ClientsOnly,
         };
         assert!(minio.waives("PutBucketPolicy"));
         assert!(!minio.waives("PutObjectAcl"));
@@ -281,7 +290,7 @@ mod tests {
         let every = ChecksumWaiver {
             minio_clients: false,
             s3cmd: false,
-            every_operation: true,
+            scope: Scope::All,
         };
         for operation in CHECKSUM_REQUIRED_OPERATIONS {
             assert!(every.waives(operation), "{operation}");
@@ -304,7 +313,7 @@ mod tests {
         let both = ChecksumWaiver {
             minio_clients: true,
             s3cmd: true,
-            every_operation: false,
+            scope: Scope::ClientsOnly,
         };
         let waived: Vec<&str> = CHECKSUM_REQUIRED_OPERATIONS
             .into_iter()

@@ -76,7 +76,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 
 | Switch | Legacy RustFS behaviour kept | Tracking entry | Exit condition |
 | --- | --- | --- | --- |
-| `accept_all_checksum_omissions` | no integrity claim required on any request body; one that is sent is compared | "no checksum required on any operation" (R5) | require checksums as the AWS model does |
+| `accept_rustfs_checksum_omissions` | require an integrity claim for lifecycle writes, verify supplied checksums | rustfs/backlog#2684 | retire remaining waivers as clients adopt checksums |
 | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the trailer section, in both trailer modes | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | enforce the core's trailer section, which that CRLF ends |
 | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" | `411 MissingContentLength` (`q-length-0007`) |
 | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes without a NUL reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) | the AWS key floor; only behind a backend that validates keys itself |
@@ -198,3 +198,16 @@ For byte-for-byte legacy output, call `write_responses_as_rustfs()` after `rustf
 ## S3 request IDs
 
 The S3 preset keeps the host's ID in `x-amz-request-id` and `x-request-id` and sends an opaque extended ID in `x-amz-id-2`. XML errors carry the matching `RequestId` and `HostId`. [AWS describes the pair](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/get-request-ids.html) used by SDK diagnostics. Claimed paths remain host-owned. For the former S3 format, call `identify_requests_as_legacy_rustfs()` after `rustfs_profile()`.
+
+## Lifecycle write checksums
+
+The S3 preset returns `400 InvalidRequest` before decoding XML when a
+`PutBucketLifecycleConfiguration` request has no integrity claim (`q-lc-0005`).
+Send `Content-MD5` or a supported `x-amz-checksum-*` value for the request body.
+For streaming requests, declare and send the checksum in the trailer.
+[The SDK algorithm header](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycleConfiguration.html)
+alone does not carry a checksum.
+
+Hosts that still need checksum-less lifecycle writes can explicitly call
+`accept_all_checksum_omissions()` alongside `rustfs_profile()`. This restores the old
+waiver in either order. Supplied checksums are still verified.

@@ -39,7 +39,7 @@
 //!
 //! | Switch | Legacy RustFS behaviour kept | Tracking entry |
 //! | --- | --- | --- |
-//! | `accept_all_checksum_omissions` | no integrity claim required on any request body | "no checksum required on any operation" (R5) |
+//! | `accept_rustfs_checksum_omissions` | require an integrity claim for lifecycle writes, verify supplied checksums | rustfs/backlog#2684 |
 //! | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the section | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
 //! | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" |
 //! | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) |
@@ -256,9 +256,7 @@ impl ServiceBuilder {
             // the rest is anonymous (rustfs/gateway#1130).
             .recognize_signatures_as_legacy_rustfs();
         self.framework_governor_rates(rustfs_governor_rates())
-            // RustFS requires an integrity claim on no request body (rustfs/backlog#1677, R5); a
-            // claim that is sent is still compared.
-            .accept_all_checksum_omissions()
+            .accept_rustfs_checksum_omissions()
             // RustFS encodes a listing under `encoding-type=url` its own way (rustfs/gateway#1059).
             .url_encode_listings_like_rustfs()
             // RustFS's transport gate refuses the target's and the copy source's customer key over
@@ -439,7 +437,6 @@ mod tests {
     /// `select_operations_as_legacy_rustfs`, is observed on an assembled service instead
     /// (`tests/rustfs_profile.rs`).
     const SWITCHES: &[(&str, Switch)] = &[
-        ("accept_all_checksum_omissions", ServiceBuilder::accept_all_checksum_omissions),
         (
             "accept_an_empty_line_before_aws_chunk_trailers",
             ServiceBuilder::accept_an_empty_line_before_aws_chunk_trailers,
@@ -456,6 +453,7 @@ mod tests {
             "accept_mismatched_payload_digests_without_a_body",
             ServiceBuilder::accept_mismatched_payload_digests_without_a_body,
         ),
+        ("accept_rustfs_checksum_omissions", ServiceBuilder::accept_rustfs_checksum_omissions),
         ("address_paths_as_legacy_rustfs", ServiceBuilder::address_paths_as_legacy_rustfs),
         (
             "answer_aws_chunk_refusals_as_legacy_rustfs",
@@ -764,6 +762,7 @@ mod tests {
             "bound_claimed_route_bodies_as_legacy_rustfs",
             "refuse_plaintext_customer_keys_before_routing",
             "accept_all_checksum_omissions",
+            "accept_rustfs_checksum_omissions",
             "legacy_rustfs_post_forms",
         ] {
             assert!(!switches.contains(s3_only), "S3-only switch leaked: {s3_only}");
