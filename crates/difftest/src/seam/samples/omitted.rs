@@ -16,9 +16,8 @@
 //! RustFS serves them (rustfs/backlog#1677, ruling R5).
 //!
 //! Responsible for: one row per operation the pinned model marks `httpChecksumRequired`, with no
-//! `Content-MD5`, no `x-amz-checksum-*` and no algorithm header, each of which must reach both
-//! handlers with the identical input — so the configuration document, ACL, lock or key list the
-//! RustFS app layer stores or acts on is the one the legacy stack hands it.
+//! `Content-MD5`, no `x-amz-checksum-*` and no algorithm header. The RustFS preset requires a
+//! checksum for lifecycle writes. The explicit legacy waiver must still match every old input.
 //! NOT responsible for: judging (`tests/seam.rs`), or a claim that does not match its body, which
 //! the gateway refuses and the legacy stack does not (`compat/sut`'s `checksum_omission_tests.rs`).
 //! Upstream: none. Downstream: `super`.
@@ -98,7 +97,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?lifecycle",
                 "<LifecycleConfiguration><Rule><ID>r</ID><Filter><Prefix>logs/</Prefix></Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketLifecycleConfiguration"),
         ),
         row(
             "omitted-put-bucket-logging",

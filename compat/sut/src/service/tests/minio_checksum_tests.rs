@@ -17,8 +17,8 @@
 //!
 //! Responsible for: a `PutBucketPolicy` and a `PutBucketVersioning` with no integrity header —
 //! what minio-go, minio-js and `mc anonymous set` send — being stored, while a present
-//! `Content-MD5` is still verified; and the lifecycle and public-access-block writes, which every
-//! MinIO SDK checksums, being stored without one too, as legacy RustFS stores them.
+//! `Content-MD5` is still verified. Lifecycle writes require a checksum while public access
+//! block writes remain compatible with older callers.
 //! NOT responsible for: the default AWS-model requirement, which the conformance corpus pins
 //! (`c-bucketconfig-0039`), the MinIO waiver's own closed set (`rustfs_gateway::client_quirks`
 //! and `crates/gateway/tests/checksum_omissions.rs`), or the other checksum-required writes
@@ -102,25 +102,25 @@ async fn a_present_but_wrong_checksum_is_still_refused() {
     assert_eq!(get(&service, "/minio?policy").await.status(), 404);
 }
 
-/// Positive — legacy RustFS requires a checksum on no write, so the lifecycle and
-/// public-access-block writes are stored without one as well.
-///
-/// This case asserted a `400 InvalidRequest` until rustfs/backlog#1677 ruling R5: that answer was
-/// the MinIO waiver's closed set, not RustFS's. Legacy RustFS reads no `Content-MD5` in either
-/// handler (rustfs/rustfs@e870a6d25b `rustfs/src/storage/ecfs.rs:1424`, `:1483`), and a legacy
-/// RustFS build answered both writes with no integrity header `200` and stored them. The waiver's
-/// closed set is still held, at the assembly, by `crates/gateway/tests/checksum_omissions.rs`
-/// (`n_the_two_client_waivers_alone_leave_every_other_write_required`).
+/// A lifecycle write needs a checksum. Public access block keeps its existing waiver.
 #[tokio::test]
-async fn other_checksum_required_writes_are_stored_without_a_checksum_as_legacy_rustfs_stores_them() {
+async fn lifecycle_requires_a_checksum_but_public_access_block_does_not() {
     let root = TestRoot::new();
     let service = minio_bucket(&root).await;
 
-    for (target, body, stored) in [
-        ("/minio?lifecycle", LIFECYCLE, "<ID>r</ID>"),
-        ("/minio?publicAccessBlock", BLOCK, "<BlockPublicPolicy>true</BlockPublicPolicy>"),
+    let refused = put(&service, "/minio?lifecycle", LIFECYCLE, &[]).await;
+    assert_eq!(refused.status(), 400);
+    assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"));
+    for (target, body, stored, headers) in [
+        (
+            "/minio?lifecycle",
+            LIFECYCLE,
+            "<ID>r</ID>",
+            &[("content-md5", "2fmldWDaDFI//F1lDifOqA==")][..],
+        ),
+        ("/minio?publicAccessBlock", BLOCK, "<BlockPublicPolicy>true</BlockPublicPolicy>", &[][..]),
     ] {
-        let written = put(&service, target, body, &[]).await;
+        let written = put(&service, target, body, headers).await;
         assert_eq!(written.status(), 200, "{target}: {}", body_of(&written));
         let read = get(&service, target).await;
         assert!(body_of(&read).contains(stored), "{target}: {}", body_of(&read));
