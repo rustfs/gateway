@@ -291,7 +291,25 @@ fn a_single_text_chunk_reaches_the_scalar_reader_without_a_copy() {
 #[test]
 fn n_split_scalars_still_reach_the_scalar_reader_in_full() {
     refused("<Config><Status>b<!--gap-->ad</Status></Config>", Reason::Unreadable);
+    refused("<Config><Status>b&#97;d</Status></Config>", Reason::Unreadable);
     assert_eq!(bound("<Config><Status>&#119;ide</Status></Config>"), Err(BoundRefusal::Uncarriable));
+}
+
+#[test]
+fn adjacent_references_join_the_scalar_in_order() {
+    let tree = bound("<Config><Status>&amp;&#x1F41F;中&#233;&lt;&gt;&quot;&apos;</Status></Config>")
+        .expect("named and numeric references can be adjacent");
+    assert_eq!(tree.child_text("Status"), Some("&🐟中é<>\"'"));
+}
+
+#[test]
+fn n_invalid_references_in_ignored_text_still_refuse_the_document() {
+    for body in [
+        "<Config><Status>s</Status>&#xD800;</Config>",
+        "<Config><Status>s</Status><Extra>&amp;&unknown;</Extra></Config>",
+    ] {
+        refused(body, Reason::Reference);
+    }
 }
 
 /// Positive — text between members, before the root and after it is ignored.
@@ -371,6 +389,7 @@ fn n_a_prefixed_name_is_not_the_member_it_ends_with() {
 fn n_an_element_inside_a_scalar_is_refused() {
     refused("<Config><Status><b/></Status></Config>", Reason::UnexpectedElement);
     refused("<Config><Status>s<b/></Status></Config>", Reason::UnexpectedElement);
+    refused("<Config><Status>&amp;<b/></Status></Config>", Reason::UnexpectedElement);
 }
 
 /// Negative — a union with no member, with two, or with one it does not declare.
