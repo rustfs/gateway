@@ -28,6 +28,19 @@ pub(super) fn escaped_span(path: &str) -> Option<&str> {
     Some(rest.get(..end).unwrap_or(rest))
 }
 
+// Literal runs are already UTF-8. An escape starting with 0..7 either
+// contributes one ASCII byte or stays literal. Check overlapping pairs so
+// that the second '%' in "%0%FF" is still inspected.
+fn only_ascii_escapes(span: &str) -> bool {
+    let [b'%', b'0'..=b'7', rest @ ..] = span.as_bytes() else {
+        return false;
+    };
+    // A non-short-circuiting reduction lets the compiler vectorize the scan.
+    rest.iter()
+        .zip(rest.iter().skip(1))
+        .fold(true, |ok, (&byte, &next)| ok & ((byte != b'%') | matches!(next, b'0'..=b'7')))
+}
+
 // Fully escaped spans have a known decoded size. A literal or malformed triplet
 // needs the usual decoder, which preserves a percent sign that starts no escape.
 fn valid_triplets(span: &str) -> Option<bool> {
@@ -67,10 +80,13 @@ pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
     };
     let invalid = || CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.");
     // Leave short spans on the streaming path below one 64-byte SIMD block.
-    if span.len() >= 3 * 64
-        && let Some(valid) = valid_triplets(span)
-    {
-        return valid.then_some(()).ok_or_else(invalid);
+    if (3 * 64..=3 * 1024).contains(&span.len()) {
+        if only_ascii_escapes(span) {
+            return Ok(());
+        }
+        if let Some(valid) = valid_triplets(span) {
+            return valid.then_some(()).ok_or_else(invalid);
+        }
     }
     let mut bytes = percent_encoding::percent_decode_str(span);
     let Some(first) = bytes.find(|byte| !byte.is_ascii()) else {

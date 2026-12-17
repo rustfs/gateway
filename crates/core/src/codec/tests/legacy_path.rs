@@ -104,6 +104,31 @@ fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once()
 }
 
 #[test]
+fn path_validation_checks_each_escape_in_mixed_literal_runs() {
+    for len in [185, 186, 187, 251, 252, 253, 1021, 1022, 1023] {
+        let prefix = format!("/photos/%20{}", "a".repeat(len));
+        for tail in ["%7F", "%25ff", "%0%", "%7z", "雪%2F", "%C3%A9"] {
+            assert!(legacy_rustfs_decodable(&format!("{prefix}{tail}")).is_ok(), "{len}/{tail}");
+        }
+        for tail in [
+            "%80",
+            "%8f%20",
+            "%FF",
+            "%fF%2F",
+            "%7%80",
+            "%0%ff",
+            "%C3%20",
+            "雪%a9",
+            "%E7%8C",
+            "%F0%9F%93",
+        ] {
+            let path = format!("{prefix}{tail}");
+            assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{len}/{tail}");
+        }
+    }
+}
+
+#[test]
 fn path_validation_checks_the_last_triplet_even_when_the_buffer_fills() {
     for len in [63, 64, 65, 1023, 1024, 1025] {
         let prefix = "%20".repeat(len - 1);
