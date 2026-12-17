@@ -304,6 +304,7 @@ fn read_document(
     let mut walker = Walker {
         reader: Reader::from_str(text),
         peeked: None,
+        joined: String::new(),
         pending_end: false,
         depth: 0,
         elements: 0,
@@ -338,6 +339,8 @@ enum Chunk<'a> {
 struct Walker<'a, 'f> {
     reader: Reader<&'a [u8]>,
     peeked: Option<Token<'a>>,
+    /// Scratch space for split scalar text, reused within one document.
+    joined: String,
     /// An empty element was handed out as a start; its end is the next token.
     pending_end: bool,
     depth: usize,
@@ -617,13 +620,13 @@ impl<'a> Walker<'a, '_> {
         match value {
             Value::Shape(index) => self.structure(element, index, start, false),
             Value::Text(kind) => {
-                let raw = self.text()?;
-                let text = match (self.scalar)(kind, &raw) {
+                let text = match (self.scalar)(kind, self.text()?) {
                     Ok(text) => text,
                     Err(ScalarRefusal::Unreadable) => return refuse(Reason::Unreadable),
                     Err(ScalarRefusal::Uncarriable) => {
+                        // Keep checking for later errors. This tree will never be returned.
                         self.uncarriable = true;
-                        raw.into_owned()
+                        String::new()
                     }
                 };
                 Ok(XmlNode {
@@ -665,40 +668,43 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// A scalar's text, up to (not including) its end. An element inside it refuses the document.
-    fn text(&mut self) -> Result<Cow<'a, str>, BoundRefusal> {
-        // Most scalars are a single slice of the request. Only join split text.
-        let mut text = Cow::Borrowed("");
+    fn text(&mut self) -> Result<&str, BoundRefusal> {
+        self.joined.clear();
+        // Hold the first run until we know whether anything follows it.
+        let mut first = None;
         loop {
-            match self.peek()? {
-                Token::Text(_) => {
-                    if let Token::Text(chunk) = self.next()? {
-                        match chunk {
-                            Chunk::Raw(raw) => text += raw,
-                            Chunk::Reference(ch) => self.push_reference(&mut text, ch)?,
-                        }
+            match self.next()? {
+                Token::Text(Chunk::Raw(Cow::Borrowed(raw))) if first.is_none() && self.joined.is_empty() => first = Some(raw),
+                Token::Text(Chunk::Raw(raw)) => {
+                    if let Some(prefix) = first.take() {
+                        self.joined.push_str(prefix);
                     }
+                    self.joined.push_str(&raw);
                 }
-                Token::End => return Ok(text),
+                Token::Text(Chunk::Reference(ch)) => {
+                    if self.joined.is_empty() {
+                        let prefix = first.take().unwrap_or_default();
+                        let needed = prefix.len() + ch.len_utf8();
+                        if self.joined.capacity() < needed {
+                            let suffix = match self.peek()? {
+                                Token::Text(Chunk::Raw(raw)) => raw.len(),
+                                _ => 0,
+                            };
+                            self.joined.reserve(needed + suffix);
+                        }
+                        self.joined.push_str(prefix);
+                    }
+                    self.joined.push(ch);
+                }
+                Token::End => {
+                    // The caller closes the element and accounts for its depth.
+                    self.peeked = Some(Token::End);
+                    return Ok(first.unwrap_or(&self.joined));
+                }
                 Token::Start(_) => return refuse(Reason::UnexpectedElement),
                 Token::Eof => return refuse(Reason::Truncated),
             }
         }
-    }
-
-    /// On the first reference, reserve space for both surrounding text runs.
-    /// Peeking lets the reader tokenize the suffix just once.
-    fn push_reference(&mut self, text: &mut Cow<'_, str>, ch: char) -> Result<(), BoundRefusal> {
-        if let Cow::Borrowed(prefix) = text {
-            let suffix_len = match self.peek()? {
-                Token::Text(Chunk::Raw(raw)) => raw.len(),
-                _ => 0,
-            };
-            let mut joined = String::with_capacity(prefix.len() + ch.len_utf8() + suffix_len);
-            joined.push_str(prefix);
-            *text = Cow::Owned(joined);
-        }
-        text.to_mut().push(ch);
-        Ok(())
     }
 
     /// Everything inside an element being skipped, up to (not including) its end.
