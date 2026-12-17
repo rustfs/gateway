@@ -228,6 +228,25 @@ fn a_scalar_is_its_character_data_as_written() {
     assert_eq!(tree.child_text("Status"), Some("a&bABc\r\nd"));
 }
 
+#[test]
+fn a_single_text_chunk_reaches_the_scalar_reader_without_a_copy() {
+    let body = "<Config><Status>queued</Status></Config>";
+    let status = "queued";
+    let start = body.find(status).expect("fixture contains the status");
+    let tree = read(body.as_bytes(), &DOCUMENT, XmlLimits::S3, &|kind, raw| {
+        assert!(std::ptr::eq(raw, &body[start..start + status.len()]));
+        scalar(kind, raw)
+    })
+    .expect("the document reads");
+    assert_eq!(tree.child_text("Status"), Some(status));
+}
+
+#[test]
+fn n_split_scalars_still_reach_the_scalar_reader_in_full() {
+    refused("<Config><Status>b<!--gap-->ad</Status></Config>", Reason::Unreadable);
+    assert_eq!(bound("<Config><Status>&#119;ide</Status></Config>"), Err(BoundRefusal::Uncarriable));
+}
+
 /// Positive — text between members, before the root and after it is ignored.
 #[test]
 fn text_outside_scalars_is_ignored() {
