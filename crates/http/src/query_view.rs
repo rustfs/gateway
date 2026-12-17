@@ -54,42 +54,59 @@ pub fn subresource_bit(key: &str) -> u64 {
 /// How many parameters an index holds before it reaches for the heap.
 const INLINE_PARAMS: usize = 8;
 
-/// Query parameters whose S3 semantics are single-valued, and which are refused when repeated.
-///
-/// The same reasoning as [`SINGLE_VALUED_HEADERS`](crate::SINGLE_VALUED_HEADERS): a repeated
-/// parameter is two answers to one question, and which one wins differs between the components
-/// that will read this request (s3s#176). A pagination parameter is as dangerous as an identity
-/// one here — a signer that canonicalises both copies and a lister that reads the first produce a
-/// signature that covers a listing nobody performed.
-pub const SINGLE_VALUED_QUERY_PARAMS: &[&str] = &[
-    "versionId",
-    "uploadId",
-    "partNumber",
-    "list-type",
-    "max-keys",
-    "max-parts",
-    "max-uploads",
-    "continuation-token",
-    "start-after",
-    "marker",
-    "key-marker",
-    "upload-id-marker",
-    "version-id-marker",
-    "part-number-marker",
-    "prefix",
-    "delimiter",
-    "encoding-type",
-    "response-content-type",
-    "response-content-disposition",
-    "X-Amz-Signature",
-    "X-Amz-Credential",
-    "X-Amz-Date",
-    "X-Amz-Expires",
-    "X-Amz-SignedHeaders",
-    "X-Amz-Algorithm",
-    "X-Amz-Security-Token",
-    "X-Amz-S3session-Token",
-];
+// Keep the public spelling inventory and the parser's duplicate bits in one place.
+macro_rules! single_valued_params {
+    ($($bit:literal => $name:literal),+ $(,)?) => {
+        /// Query parameters whose S3 semantics are single-valued, and which are refused when repeated.
+        ///
+        /// The same reasoning as [`SINGLE_VALUED_HEADERS`](crate::SINGLE_VALUED_HEADERS): a repeated
+        /// parameter is two answers to one question, and which one wins differs between the components
+        /// that will read this request (s3s#176). A pagination parameter is as dangerous as an identity
+        /// one here — a signer that canonicalises both copies and a lister that reads the first produce a
+        /// signature that covers a listing nobody performed.
+        pub const SINGLE_VALUED_QUERY_PARAMS: &[&str] = &[$($name),+];
+
+        // A reused bit would reject requests with two different names.
+        const _: () = assert!((0u32 $(| (1 << $bit))+).count_ones() as usize == SINGLE_VALUED_QUERY_PARAMS.len());
+
+        fn single_valued_param(key: &str) -> Option<(u32, &'static str)> {
+            match key {
+                $($name => Some((1 << $bit, $name)),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+single_valued_params! {
+    0 => "versionId",
+    1 => "uploadId",
+    2 => "partNumber",
+    3 => "list-type",
+    4 => "max-keys",
+    5 => "max-parts",
+    6 => "max-uploads",
+    7 => "continuation-token",
+    8 => "start-after",
+    9 => "marker",
+    10 => "key-marker",
+    11 => "upload-id-marker",
+    12 => "version-id-marker",
+    13 => "part-number-marker",
+    14 => "prefix",
+    15 => "delimiter",
+    16 => "encoding-type",
+    17 => "response-content-type",
+    18 => "response-content-disposition",
+    19 => "X-Amz-Signature",
+    20 => "X-Amz-Credential",
+    21 => "X-Amz-Date",
+    22 => "X-Amz-Expires",
+    23 => "X-Amz-SignedHeaders",
+    24 => "X-Amz-Algorithm",
+    25 => "X-Amz-Security-Token",
+    26 => "X-Amz-S3session-Token",
+}
 
 /// One parameter's position within the query string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +144,9 @@ impl QueryIndex {
     ///   what the request contained.
     /// * [`WireReject::DuplicateSingleValuedQuery`] — a single-valued parameter appeared twice.
     pub fn parse(raw: &str, limits: &Limits) -> Result<Self, WireReject> {
+        if raw.is_empty() {
+            return Ok(Self::default());
+        }
         if raw.len() > limits.query_bytes() {
             return Err(WireReject::LimitExceeded(LimitKind::QueryBytes));
         }
@@ -136,6 +156,7 @@ impl QueryIndex {
         }
 
         let mut params: SmallVec<[Param; INLINE_PARAMS]> = SmallVec::new();
+        let mut seen_single = 0u32;
         let mut subresource_mask = 0u64;
         let mut offset = 0usize;
         for segment in raw.split('&') {
@@ -155,10 +176,11 @@ impl QueryIndex {
             if key.as_bytes().contains(&b'%') {
                 return Err(WireReject::AmbiguousQueryParameterName);
             }
-            if let Some(name) = single_valued_name(key)
-                && contains_key(&params, raw, key)
-            {
-                return Err(WireReject::DuplicateSingleValuedQuery(name));
+            if let Some((bit, name)) = single_valued_param(key) {
+                if seen_single & bit != 0 {
+                    return Err(WireReject::DuplicateSingleValuedQuery(name));
+                }
+                seen_single |= bit;
             }
 
             let key_start = to_offset(segment_start)?;
@@ -209,16 +231,6 @@ impl QueryIndex {
 /// Narrows an offset to the `u16` the index stores, which the query-byte ceiling guarantees fits.
 fn to_offset(value: usize) -> Result<u16, WireReject> {
     u16::try_from(value).map_err(|_| WireReject::LimitExceeded(LimitKind::QueryBytes))
-}
-
-/// The canonical spelling of a single-valued parameter name, when `key` is one.
-fn single_valued_name(key: &str) -> Option<&'static str> {
-    SINGLE_VALUED_QUERY_PARAMS.iter().copied().find(|name| *name == key)
-}
-
-/// Whether an already-indexed parameter carries this name.
-fn contains_key(params: &[Param], raw: &str, key: &str) -> bool {
-    params.iter().any(|param| slice(raw, param.key_start, param.key_end) == key)
 }
 
 /// A borrowed slice of the query string, by stored offsets.
@@ -327,8 +339,8 @@ impl<'a> QueryView<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{QueryIndex, subresource_bit};
-    use crate::Limits;
+    use super::{QueryIndex, QueryView, SINGLE_VALUED_QUERY_PARAMS, subresource_bit};
+    use crate::{LimitKind, Limits, WireReject};
 
     #[test]
     fn routing_mask_is_formed_during_the_only_query_scan() {
@@ -339,5 +351,55 @@ mod tests {
         };
         assert_eq!(index.subresource_mask(), subresource_bit("analytics") | subresource_bit("id"));
         assert_eq!(subresource_bit("prefix"), 0, "non-selector keys must not consume a bit");
+    }
+
+    #[test]
+    fn every_single_value_rejects_a_repeat_after_the_inline_capacity() {
+        let limits = Limits::default();
+        let all = SINGLE_VALUED_QUERY_PARAMS.join("=x&");
+        for name in SINGLE_VALUED_QUERY_PARAMS {
+            let raw = format!("{all}&&{name}=second");
+            assert_eq!(
+                QueryIndex::parse(&raw, &limits),
+                Err(WireReject::DuplicateSingleValuedQuery(name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_query_has_no_parameters_or_routing_bits() {
+        assert_eq!(QueryIndex::parse("", &Limits::default()), Ok(QueryIndex::default()));
+    }
+
+    #[test]
+    fn repeated_other_keys_retain_their_order_and_raw_values() -> Result<(), WireReject> {
+        let raw = "prefix=a&&Prefix=b&other=x%26y&Prefix=c&other=a=b&=1&=2";
+        let index = QueryIndex::parse(raw, &Limits::default())?;
+        assert_eq!(
+            QueryView::new(raw, &index).iter().collect::<Vec<_>>(),
+            [
+                ("prefix", "a"),
+                ("Prefix", "b"),
+                ("other", "x%26y"),
+                ("Prefix", "c"),
+                ("other", "a=b"),
+                ("", "1"),
+                ("", "2")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parameter_limit_takes_precedence_over_a_duplicate() {
+        let limits = Limits {
+            max_query_params: 1,
+            ..Limits::default()
+        };
+        assert_eq!(
+            QueryIndex::parse("prefix&prefix=two", &limits),
+            Err(WireReject::LimitExceeded(LimitKind::QueryParams))
+        );
     }
 }
