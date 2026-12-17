@@ -30,7 +30,7 @@ rustfs-gateway-corpus-recorder = { workspace = true, optional = true, features =
 rustfs-gateway = { workspace = true }
 # Path-only: the reference backend is not a workspace dependency of anything else, and this
 # launcher is repository tooling rather than a ring member, so it does not open a new shared edge.
-rustfs-gateway-fs = { path = "../../crates/fs" }
+rustfs-gateway-fs.workspace = true
 rustfs-gateway-server = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
@@ -45,7 +45,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 # already workspace dependencies of the server crate's own TLS tests.
 rcgen = { workspace = true }
 rustls = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 # The launcher's own log (`src/logging.rs`): the gateway reports through `tracing`.
 tracing = { workspace = true }
@@ -59,5 +59,5 @@ sha2 = { workspace = true }
 # uploads whose trailers disagree with their head.
 hmac = { workspace = true }
 # `tests/binary/` dials the real binary over both listeners, as a client would.
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["macros", "rt", "io-util", "net"] }
 tokio-rustls = { workspace = true }

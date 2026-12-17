@@ -6680,13 +6680,22 @@ expect_fail check_no_spawn_in_stream.sh \
     'the payload crate leaving the default tokio features on' mut_stream_tokio_default_features \
     'leaves the default features'
 
-# The workspace entry carries `rt` and `macros`; Cargo unions them with the member's own list.
+# Cargo unions inherited features with the consumer's own list.
 mut_stream_tokio_inherits_workspace() {
-    set_stream_tokio_dependency 'tokio = { workspace = true, features = ["io-util"], optional = true }'
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+path = Path("Cargo.toml")
+text = path.read_text()
+old = 'tokio = { version = "1.54.1", default-features = false }'
+if text.count(old) != 1:
+    raise SystemExit("the workspace Tokio declaration is not unique")
+path.write_text(text.replace(old, old.removesuffix(" }") + ', features = ["rt"] }'))
+PYEOF
 }
 expect_fail check_no_spawn_in_stream.sh \
-    'the payload crate inheriting the workspace tokio entry, which carries rt' \
-    mut_stream_tokio_inherits_workspace 'enables the tokio features'
+    'the payload crate inheriting rt from the workspace Tokio declaration' \
+    mut_stream_tokio_inherits_workspace "enables the tokio features ['rt']"
 
 mut_stream_tokio_io_on_by_default() {
     add_stream_feature 'default = ["tokio-io"]'
@@ -8131,7 +8140,7 @@ expect_fail check_ring_boundaries.sh \
 mut_floating_s3s_release() {
     python3 - <<'PYEOF'
 from pathlib import Path
-path = Path("crates/types/Cargo.toml")
+path = Path("Cargo.toml")
 text = path.read_text()
 old = 's3s_candidate = { package = "s3s", version = "0.17.0",'
 if text.count(old) != 1:
@@ -8140,7 +8149,8 @@ path.write_text(text.replace(old, 's3s_candidate = { package = "s3s", version = 
 PYEOF
 }
 expect_fail check_ring_boundaries.sh \
-    'an s3s release requirement that names no exact version' mut_floating_s3s_release
+    'an s3s release requirement that names no exact version' mut_floating_s3s_release \
+    'is not compat-s3s-<rev8|X-Y-Z> of exactly one s3s revision'
 
 mut_s3s_feature_outside_umbrella() {
     python3 - <<'PYEOF'
@@ -8161,17 +8171,25 @@ mut_historical_s3s_pin() {
 from pathlib import Path
 import sys
 package, mutation = sys.argv[1:]
-path = Path(f"crates/{package}/Cargo.toml")
-text = path.read_text()
-pin = next(line for line in text.splitlines() if line.startswith("s3s_wire_oracle = "))
+workspace = Path("Cargo.toml")
+root_text = workspace.read_text()
+pin = next(line for line in root_text.splitlines() if line.startswith("s3s_wire_oracle = "))
+if mutation in {"branch", "short-rev"}:
+    path, text = workspace, root_text
+else:
+    path = Path(f"crates/{package}/Cargo.toml")
+    text = path.read_text()
+    inherited = "s3s_wire_oracle.workspace = true"
+    if text.count(inherited) != 1:
+        raise SystemExit("historical s3s workspace dependency is not unique")
 if mutation == "normal":
-    text = text.replace(pin, "").replace("[dependencies]", "[dependencies]\n" + pin)
+    text = text.replace(inherited + "\n", "").replace("[dependencies]", "[dependencies]\n" + inherited)
 elif mutation == "branch":
     text = text.replace(pin, pin.replace('rev = "5761ddfe4c509fcac87e3b99fd5bd9e176b442c0"', 'branch = "main"'))
 elif mutation == "short-rev":
     text = text.replace(pin, pin.replace("5761ddfe4c509fcac87e3b99fd5bd9e176b442c0", "5761ddfe"))
 elif mutation == "renamed":
-    text = text.replace(pin, pin.replace("s3s_wire_oracle", "another_name"))
+    text = text.replace(inherited, pin.replace("s3s_wire_oracle", "another_name", 1))
 else:
     raise SystemExit(mutation)
 path.write_text(text)
@@ -8182,11 +8200,16 @@ mut_historical_s3s_goldens_normal() { mut_historical_s3s_pin goldens normal; }
 mut_historical_s3s_branch() { mut_historical_s3s_pin types branch; }
 mut_historical_s3s_short() { mut_historical_s3s_pin types short-rev; }
 mut_historical_s3s_renamed() { mut_historical_s3s_pin types renamed; }
-expect_fail check_ring_boundaries.sh 'the historical XML oracle as a normal types dependency' mut_historical_s3s_types_normal
-expect_fail check_ring_boundaries.sh 'the historical wire oracle as a normal goldens dependency' mut_historical_s3s_goldens_normal
-expect_fail check_ring_boundaries.sh 'the historical oracle floating on a branch' mut_historical_s3s_branch
-expect_fail check_ring_boundaries.sh 'the historical oracle pinned to a short revision' mut_historical_s3s_short
-expect_fail check_ring_boundaries.sh 'the historical oracle under a renamed alias' mut_historical_s3s_renamed
+expect_fail check_ring_boundaries.sh 'the historical XML oracle as a normal types dependency' mut_historical_s3s_types_normal \
+    'must use the exact historical s3s pin as a test dependency'
+expect_fail check_ring_boundaries.sh 'the historical wire oracle as a normal goldens dependency' mut_historical_s3s_goldens_normal \
+    'must use the exact historical s3s pin as a test dependency'
+expect_fail check_ring_boundaries.sh 'the historical oracle floating on a branch' mut_historical_s3s_branch \
+    'must use the exact historical s3s pin as a test dependency'
+expect_fail check_ring_boundaries.sh 'the historical oracle pinned to a short revision' mut_historical_s3s_short \
+    'must use the exact historical s3s pin as a test dependency'
+expect_fail check_ring_boundaries.sh 'the historical oracle under a renamed alias' mut_historical_s3s_renamed \
+    'must use the exact historical s3s pin as a test dependency'
 
 mut_server_unreviewed_dep() {
     python3 - <<'PYEOF'
@@ -9445,12 +9468,6 @@ mut_difftest_inherited() {
     python3 - <<'PYEOF'
 from pathlib import Path
 
-root = Path("Cargo.toml")
-text = root.read_text()
-anchor = "[workspace.dependencies]\n"
-if text.count(anchor) != 1:
-    raise SystemExit("workspace dependencies table is missing or ambiguous")
-root.write_text(text.replace(anchor, anchor + 'rustfs-gateway-difftest = { path = "crates/difftest" }\n', 1))
 path = Path("compat/sut/Cargo.toml")
 text = path.read_text()
 anchor = "[dependencies]\n"

@@ -29,13 +29,14 @@ const BLOCKED_SSE_C: &[u8] = b"<ServerSideEncryptionConfiguration><Rule><Blocked
 
 #[test]
 fn every_revision_is_the_one_the_manifest_pins() {
+    let workspace_manifest = include_str!("../../../../Cargo.toml");
     let manifest = include_str!("../../Cargo.toml");
     for (alias, oracle) in [
         ("s3s_baseline", OracleRevision::Baseline),
         ("s3s_rollback", OracleRevision::Rollback),
         ("s3s_candidate", OracleRevision::Candidate),
     ] {
-        let line = manifest
+        let line = workspace_manifest
             .lines()
             .find(|line| line.starts_with(&format!("{alias} = ")))
             .unwrap_or_else(|| panic!("{alias} must be declared"));
@@ -50,14 +51,22 @@ fn every_revision_is_the_one_the_manifest_pins() {
                 assert!(line.contains(&format!("version = \"{}\"", oracle.revision())), "{line}");
             }
         }
-        assert!(line.contains("optional = true"), "{line}");
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line == format!("{alias} = {{ workspace = true, optional = true }}")),
+            "{alias} must inherit the workspace pin as an optional dependency"
+        );
     }
     let revisions = OracleRevision::ALL.map(OracleRevision::revision);
     for (index, revision) in revisions.iter().enumerate() {
         assert!(!revisions[..index].contains(revision), "{revision} plays two roles");
     }
     assert!(
-        !manifest.lines().any(|line| line.starts_with("s3s = ")),
+        !workspace_manifest
+            .lines()
+            .chain(manifest.lines())
+            .any(|line| line.starts_with("s3s = ")),
         "a bare `s3s` would let an adapter that forgot `super::` measure the baseline silently"
     );
 }
@@ -71,13 +80,14 @@ const RUSTFS_MAIN_S3S: &str = r#"s3s = { version = "0.17.0", features = ["minio"
 /// in that alias and nothing from the oracle revisions.
 #[test]
 fn the_release_seam_links_the_s3s_version_of_the_candidate_build() {
+    let workspace_manifest = include_str!("../../../../Cargo.toml");
     let manifest = include_str!("../../Cargo.toml");
-    let ours = manifest
+    let ours = workspace_manifest
         .lines()
         .find_map(|line| line.strip_prefix(r#"s3s_candidate = { package = "s3s", "#))
         .expect("the candidate alias is declared");
     let theirs = RUSTFS_MAIN_S3S.strip_prefix("s3s = { ").expect("a RustFS dependency line");
-    assert_eq!(ours.strip_suffix(", optional = true }"), theirs.strip_suffix(" }"));
+    assert_eq!(ours.strip_suffix(" }"), theirs.strip_suffix(" }"));
     assert!(RUSTFS_MAIN_S3S.contains(&format!("version = \"{}\"", OracleRevision::Candidate.revision())));
     assert_eq!(OracleRevision::Candidate.repository(), None, "RustFS main links the crates.io release");
     let feature = manifest

@@ -41,7 +41,7 @@ rustls = { workspace = true }
 serde = { workspace = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "io-util", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["catch-panic", "compression-gzip", "request-id", "trace"] }
@@ -54,4 +54,4 @@ nix = { workspace = true }
 [dev-dependencies]
 hyper = { workspace = true, features = ["client", "http2"] }
 rcgen = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread", "test-util"] }
