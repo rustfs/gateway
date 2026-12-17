@@ -202,7 +202,9 @@ async fn a_zero_window_tls_h2_peer_gives_the_request_permits_back() {
         roots
             .add(certificate.clone())
             .expect("fixture certificate is a valid trust anchor");
-        let mut client = rustls::ClientConfig::builder()
+        let mut client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions")
             .with_root_certificates(roots)
             .with_no_client_auth();
         client.alpn_protocols = vec![b"h2".to_vec()];
