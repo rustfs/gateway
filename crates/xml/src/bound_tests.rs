@@ -229,6 +229,53 @@ fn a_scalar_is_its_character_data_as_written() {
 }
 
 #[test]
+fn repeated_rows_only_reserve_one_slot_for_a_single_child() {
+    let tree = bound("<Config><Status/><Rule><ID>a</ID></Rule><Rule><ID/> \n</Rule></Config>")
+        .expect("both forms of the required ID read");
+    let rows: Vec<_> = tree.children_named("Rule").map(|row| row.children.capacity()).collect();
+    assert_eq!(rows, [1, 1]);
+}
+
+#[test]
+fn n_repeated_rows_check_each_id_independently() {
+    refused("<Config><Status/><Rule><ID/></Rule><Rule/></Config>", Reason::Missing);
+    refused("<Config><Status/><Rule><ID/><ID/></Rule></Config>", Reason::Repeated);
+}
+
+#[test]
+fn n_wide_shapes_still_check_the_last_member() {
+    const fn field(name: &'static str) -> Member {
+        member(name, Arity::One, Value::Text(Scalar::Text), false)
+    }
+    static WIDE: Document = Document {
+        roots: &["Wide"],
+        shapes: &[Shape {
+            name: "Wide",
+            attribute: None,
+            content: Content::Members {
+                members: &[
+                    field("A"),
+                    field("B"),
+                    field("C"),
+                    field("D"),
+                    field("E"),
+                    field("F"),
+                    field("G"),
+                    field("H"),
+                    member("Last", Arity::One, Value::Text(Scalar::Text), true),
+                ],
+                unknown: Unknown::Refuse,
+            },
+        }],
+        empty: EmptyBody::Missing,
+    };
+    let parse = |body: &str| read(body.as_bytes(), &WIDE, XmlLimits::S3, &scalar);
+    assert_eq!(parse("<Wide><A/></Wide>"), Err(BoundRefusal::Document(Reason::Missing)));
+    assert_eq!(parse("<Wide><Last/><Last/></Wide>"), Err(BoundRefusal::Document(Reason::Repeated)));
+    assert!(parse("<Wide><Last/></Wide>").is_ok());
+}
+
+#[test]
 fn a_single_text_chunk_reaches_the_scalar_reader_without_a_copy() {
     let body = "<Config><Status>queued</Status></Config>";
     let status = "queued";

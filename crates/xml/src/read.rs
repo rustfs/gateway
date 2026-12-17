@@ -210,7 +210,7 @@ pub struct XmlNode {
 }
 
 impl XmlNode {
-    fn push_child(&mut self, child: Self, remaining: &[u8]) {
+    pub(crate) fn push_child(&mut self, child: Self, remaining: &[u8]) {
         // Look past indentation only for the capacity hint. The reader
         // still consumes the original text and checks the closing tag.
         if self.children.is_empty()
