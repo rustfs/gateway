@@ -129,6 +129,34 @@ fn path_validation_checks_each_escape_in_mixed_literal_runs() {
 }
 
 #[test]
+fn path_validation_keeps_escaped_characters_separate_across_literals() {
+    let prefix = format!("/photos/{}", "%E9%9B%AA".repeat(22));
+    for gap in ["a", "/", "雪", "📷/abc", "%zz", "%0"] {
+        for tail in ["%C3%A9", "%F0%9F%93%B7"] {
+            let path = format!("{prefix}{gap}{tail}");
+            assert!(legacy_rustfs_decodable(&path).is_ok(), "{gap}/{tail}");
+        }
+        for (left, right) in [("%C3", "%A9"), ("%F0%9F", "%93%B7"), ("", "%FF"), ("%E9", "%20")] {
+            let path = format!("{prefix}{left}{gap}{right}");
+            assert_eq!(
+                legacy_rustfs_decodable(&path).map_err(code),
+                Err(ErrorCode::INVALID_URI),
+                "{gap}/{left}/{right}"
+            );
+        }
+    }
+}
+
+#[test]
+fn path_validation_checks_bytes_beyond_the_escape_buffer() {
+    let prefix = "%C3%A9/".repeat(341);
+    for tail in ["%20%FF", "%C3%A9%80", "%20/%C3"] {
+        let path = format!("/photos/{prefix}{tail}");
+        assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{tail}");
+    }
+}
+
+#[test]
 fn path_validation_checks_the_last_triplet_even_when_the_buffer_fills() {
     for len in [63, 64, 65, 1023, 1024, 1025] {
         let prefix = "%20".repeat(len - 1);

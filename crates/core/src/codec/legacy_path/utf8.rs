@@ -41,9 +41,9 @@ fn only_ascii_escapes(span: &str) -> bool {
         .fold(true, |ok, (&byte, &next)| ok & ((byte != b'%') | matches!(next, b'0'..=b'7')))
 }
 
-// Fully escaped spans have a known decoded size. A literal or malformed triplet
-// needs the usual decoder, which preserves a percent sign that starts no escape.
-fn valid_triplets(span: &str) -> Option<bool> {
+// Check runs of escapes together. Leave malformed escapes and spans that
+// exceed the scratch space to the streaming decoder.
+fn valid_escaped_runs(span: &str) -> Option<bool> {
     const HEX: [u8; 256] = {
         let mut digits = [u8::MAX; 256];
         let mut rest = digits.as_mut_slice();
@@ -56,22 +56,36 @@ fn valid_triplets(span: &str) -> Option<bool> {
         }
         digits
     };
-    let (triplets, rest) = span.as_bytes().as_chunks::<3>();
-    const CAPACITY: usize = 1024;
-    if !rest.is_empty() || triplets.len() > CAPACITY {
-        return None;
-    }
-    let mut buf = [0; CAPACITY];
-    let decoded = buf.get_mut(..triplets.len())?;
-    for (slot, &[marker, a, b]) in decoded.iter_mut().zip(triplets) {
-        let hi = *HEX.get(a as usize)?;
-        let lo = *HEX.get(b as usize)?;
-        if marker != b'%' || (hi | lo) == u8::MAX {
+    let mut buf = [0; 1024];
+    let mut len = 0;
+    let mut rest = span.as_bytes();
+    loop {
+        let start = len;
+        let (triplets, _) = rest.as_chunks::<3>();
+        for (slot, &[marker, a, b]) in buf.get_mut(len..)?.iter_mut().zip(triplets) {
+            let hi = *HEX.get(a as usize)?;
+            let lo = *HEX.get(b as usize)?;
+            if marker != b'%' || (hi | lo) == u8::MAX {
+                break;
+            }
+            *slot = (hi << 4) | lo;
+            len += 1;
+        }
+        rest = rest.get(3 * (len - start)..)?;
+        if rest.is_empty() {
+            break;
+        }
+        let gap = rest.iter().position(|&b| b == b'%')?;
+        if gap == 0 {
             return None;
         }
-        *slot = (hi << 4) | lo;
+        // A literal run is valid UTF-8. Keep one ASCII separator so partial
+        // characters on opposite sides cannot join, as in "%C3x%A9".
+        *buf.get_mut(len)? = 0;
+        len += 1;
+        rest = rest.get(gap..)?;
     }
-    Some(simdutf8::basic::from_utf8(decoded).is_ok())
+    Some(simdutf8::basic::from_utf8(buf.get(..len)?).is_ok())
 }
 
 pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
@@ -84,7 +98,7 @@ pub(super) fn decodable(path: &str) -> Result<(), CodecError> {
         if only_ascii_escapes(span) {
             return Ok(());
         }
-        if let Some(valid) = valid_triplets(span) {
+        if let Some(valid) = valid_escaped_runs(span) {
             return valid.then_some(()).ok_or_else(invalid);
         }
     }
