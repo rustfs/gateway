@@ -102,7 +102,9 @@ impl Body for DelayedBody {
 async fn tls_connect(addr: SocketAddr, certificate: CertificateDer<'static>) -> TlsStream<TcpStream> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).expect("fixture certificate is a valid trust anchor");
-    let client = rustls::ClientConfig::builder()
+    let client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(client));
@@ -114,7 +116,9 @@ async fn tls_connect(addr: SocketAddr, certificate: CertificateDer<'static>) -> 
 }
 
 async fn client_hello_bytes() -> Vec<u8> {
-    let client = rustls::ClientConfig::builder()
+    let client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(client));
@@ -528,7 +532,9 @@ async fn keep_alive_request_after_slow_tls_handshake_gets_full_header_read_timeo
     tokio::time::sleep(Duration::from_millis(260)).await;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).expect("certificate is a valid trust anchor");
-    let client_config = rustls::ClientConfig::builder()
+    let client_config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server_name = ServerName::try_from("localhost").expect("valid DNS name").to_owned();
@@ -631,7 +637,9 @@ async fn n_slow_tls_handshake_plus_slow_first_header_still_closes_at_accept_dead
     tokio::time::sleep(Duration::from_millis(120)).await;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).expect("certificate is a valid trust anchor");
-    let client_config = rustls::ClientConfig::builder()
+    let client_config = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server_name = ServerName::try_from("localhost").expect("valid DNS name").to_owned();

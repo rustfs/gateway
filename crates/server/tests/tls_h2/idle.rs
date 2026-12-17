@@ -148,7 +148,9 @@ pub(crate) async fn observed_idle_tls_h2(mut checkpoint: impl FnMut()) {
     let server = serve(tls_config, Duration::ZERO, Some(TlsHandle::new(material).expect("material is valid")));
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate).expect("fixture certificate is a valid trust anchor");
-    let mut tls = rustls::ClientConfig::builder()
+    let mut tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec()];

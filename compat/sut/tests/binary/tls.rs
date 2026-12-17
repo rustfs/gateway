@@ -222,7 +222,9 @@ fn connector(authority: &Path) -> TlsConnector {
             .add(certificate.expect("a PEM certificate"))
             .expect("the written authority is a valid trust anchor");
     }
-    let client = rustls::ClientConfig::builder()
+    let client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     TlsConnector::from(Arc::new(client))
