@@ -531,7 +531,15 @@ impl<'a> Walker<'a, '_> {
 
     /// A structure's members, up to (not including) its end.
     fn members(&mut self, members: &[Member], unknown: Unknown, node: &mut XmlNode) -> Result<(), BoundRefusal> {
-        let mut seen = vec![false; members.len()];
+        // Repeated rows usually have few fields. Avoid a heap allocation for each one.
+        let mut local = [false; 8];
+        let mut overflow;
+        let seen: &mut [bool] = if members.len() <= local.len() {
+            &mut local
+        } else {
+            overflow = vec![false; members.len()];
+            &mut overflow
+        };
         loop {
             let start = match self.peek()? {
                 Token::Start(_) => match self.next()? {
@@ -546,7 +554,7 @@ impl<'a> Walker<'a, '_> {
             };
             self.enter(&start)?;
             let name = start.name().into_inner();
-            match members.iter().position(|member| member.element == name) {
+            let child = match members.iter().position(|member| member.element == name) {
                 Some(index) => {
                     let member = &members[index];
                     if member.arity != Arity::Repeated && seen[index] {
@@ -557,18 +565,22 @@ impl<'a> Walker<'a, '_> {
                         Arity::One | Arity::Repeated => self.value(member.element, member.value, &start)?,
                         Arity::Wrapped(entry) => self.wrapped(member.element, entry, member.value)?,
                     };
-                    if member.kept {
-                        node.children.push(child);
-                    }
+                    member.kept.then_some(child)
                 }
                 None => match unknown {
-                    Unknown::Skip => self.skip()?,
+                    Unknown::Skip => {
+                        self.skip()?;
+                        None
+                    }
                     Unknown::Refuse => return refuse(Reason::UnknownElement),
                 },
-            }
+            };
             self.close()?;
+            if let Some(child) = child {
+                node.push_child(child, self.reader.get_ref());
+            }
         }
-        if members.iter().zip(&seen).any(|(member, seen)| member.required && !seen) {
+        if members.iter().zip(seen.iter()).any(|(member, seen)| member.required && !seen) {
             return refuse(Reason::Missing);
         }
         Ok(())
