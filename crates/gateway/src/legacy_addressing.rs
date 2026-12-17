@@ -83,19 +83,21 @@ pub(crate) fn classify<B>(
     if is_non_s3_service(router.signing_service()) {
         return Ok(resolved);
     }
+    let path = wire.raw_path().as_str();
     let refusal = resolver.refusal(&HostQuery {
         host: wire.host(),
-        path: wire.raw_path().as_str(),
+        path,
         method: wire.method(),
     });
     let legacy_split = names.path_split() == PathSplit::RustfsLegacy;
     if !legacy_split && refusal.is_none() {
         return Ok(resolved);
     }
-    if legacy_split {
-        legacy_rustfs_decodable(wire.raw_path().as_str())?;
-    }
+    // The ordinary S3 path is checked by legacy_rustfs_target. Only early returns
+    // need a separate check so InvalidURI still wins over a host refusal or claim.
+    let check_path = || if legacy_split { legacy_rustfs_decodable(path) } else { Ok(()) };
     if refusal == Some(HostRefusal::UnusableHost) {
+        check_path()?;
         return Err(CodecError::new(ErrorCode::INVALID_REQUEST, "Invalid host header"));
     }
     // Legacy-compat (rustfs/backlog#2684): legacy RustFS matches its own routes by the path alone,
@@ -105,19 +107,22 @@ pub(crate) fn classify<B>(
     // a RustFS host that also names a bucket keeps reaching the admin API; the intended future
     // behaviour is ADR-0024's.
     if legacy_split && resolved.bucket().is_some() {
-        let path_style = ResolvedHost::standard(target_of_path(wire.raw_path().as_str()));
+        let path_style = ResolvedHost::standard(target_of_path(path));
         if claimed(router, wire, &path_style) {
+            check_path()?;
             return Ok(path_style);
         }
     }
     if claimed(router, wire, &resolved) {
+        check_path()?;
         return Ok(resolved);
     }
     if refusal == Some(HostRefusal::RefusedBucket) {
+        check_path()?;
         return Err(CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket"));
     }
     if legacy_split {
-        resolved.target = legacy_rustfs_target(wire.raw_path().as_str(), resolved.bucket().is_some(), names)?;
+        resolved.target = legacy_rustfs_target(path, resolved.bucket().is_some(), names)?;
     }
     Ok(resolved)
 }
@@ -244,6 +249,22 @@ mod tests {
         let default_reading = classify(&NamePolicy::default(), &crate::ext::PathStyleOnly, &claiming_router(), &wire, hosted())
             .expect("no refusal");
         assert_eq!(default_reading.bucket().map(rustfs_gateway_types::BucketName::as_str), Some("vhb"));
+    }
+
+    #[test]
+    fn n_a_claim_on_a_virtual_host_still_rejects_invalid_utf8() {
+        use rustfs_gateway_core::TargetKind;
+        let router = claiming_router();
+        let hosted = ResolvedHost::virtual_hosted(
+            TargetKind::Object,
+            rustfs_gateway_types::BucketName::new("vhb").expect("a bucket"),
+            None,
+        );
+        for path in ["/_iceberg/v1/%FF", "/_iceberg/v1/report%20%E7%8C"] {
+            let wire = accepted(Method::GET, path);
+            let result = classify(&legacy(), &crate::ext::PathStyleOnly, &router, &wire, hosted.clone());
+            assert_eq!(result.map_err(|err| err.code().clone()), Err(ErrorCode::INVALID_URI), "{path}");
+        }
     }
 
     /// Positive — outside a claim the legacy split decides the target, before routing.
