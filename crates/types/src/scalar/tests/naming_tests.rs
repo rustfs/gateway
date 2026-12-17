@@ -550,3 +550,20 @@ fn decoded_key_boundary_keeps_the_tail_and_error_order() {
     let rooted = format!("{}key", "/%2F".repeat(513));
     assert_eq!(ObjectKey::materialize(&rooted, &collapsing()).expect("folded key").as_str(), "key");
 }
+
+#[test]
+fn literal_suffixes_count_toward_the_decoded_key_limit() {
+    let suffix = "雪".repeat(341);
+    for (wire, expected) in [("%20", " "), ("%", "%"), ("%25", "%")] {
+        let key = ObjectKey::materialize(&format!("{wire}{suffix}"), &aws()).expect("exactly 1024 bytes");
+        assert_eq!(key.as_str(), format!("{expected}{suffix}"));
+    }
+    for prefix in ["%20x", "%a", "a%25", "%2Fz"] {
+        let wire = format!("{prefix}{suffix}");
+        assert_eq!(ObjectKey::validate_encoded(&wire, &aws()), Err(NameRejection::TooLong));
+    }
+    for prefix in ["%C3", "%F0%9F%93", "a%FF", "%20x%ED%A0%80"] {
+        let wire = format!("{prefix}{suffix}");
+        assert_eq!(ObjectKey::materialize(&wire, &aws()), Err(NameRejection::InvalidUtf8));
+    }
+}

@@ -36,8 +36,10 @@ rustfs-gateway-stream = { workspace = true }
 bytes = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
+memchr = { workspace = true }
 percent-encoding = { workspace = true }
 sha2 = { workspace = true }
+simdutf8 = { workspace = true }
 unicode-normalization = { workspace = true }
 # Historical Lifecycle dates need RFC3339 validation.
 time = { workspace = true, features = ["parsing", "std"] }
