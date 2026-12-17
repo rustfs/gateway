@@ -312,6 +312,41 @@ fn n_invalid_references_in_ignored_text_still_refuse_the_document() {
     }
 }
 
+#[test]
+fn joined_text_stays_with_its_own_scalar() {
+    let tree = bound(concat!(
+        "<Config><Status>first&amp;second</Status>",
+        "<Rule><ID>&#x1F41F;</ID><Note/></Rule>",
+        "<Rule><ID>plain</ID><Note>a<!--gap-->b&amp;c</Note></Rule></Config>",
+    ))
+    .expect("each field has its own text");
+    let rows: Vec<_> = tree
+        .children_named("Rule")
+        .map(|row| (row.child_text("ID"), row.child_text("Note")))
+        .collect();
+    assert_eq!(rows, [(Some("🐟"), Some("")), (Some("plain"), Some("ab&c"))]);
+}
+
+#[test]
+fn n_a_previous_value_cannot_mask_a_scalar_refusal() {
+    refused(
+        "<Config><Status>a&amp;b</Status><Rule><ID>b&#97;d</ID></Rule></Config>",
+        Reason::Unreadable,
+    );
+    assert_eq!(
+        bound("<Config><Status>&amp;</Status><Rule><ID>w<!--gap-->ide</ID></Rule></Config>"),
+        Err(BoundRefusal::Uncarriable)
+    );
+}
+
+#[test]
+fn n_a_later_invalid_scalar_takes_priority_over_an_uncarriable_one() {
+    refused(
+        "<Config><Status>w&#105;de</Status><Rule><ID>b<!--gap-->ad</ID></Rule></Config>",
+        Reason::Unreadable,
+    );
+}
+
 /// Positive — text between members, before the root and after it is ignored.
 #[test]
 fn text_outside_scalars_is_ignored() {
