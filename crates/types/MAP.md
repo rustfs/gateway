@@ -47,6 +47,7 @@ Agent entry point for handwritten protocol scalars and the mounted generated DTO
 | `src/persistence/replication.rs` | Full Replication persistence structure, permissive top-level parser, strict nested parser, and old-order writer. | Changing Replication metadata compatibility or rule semantics. |
 | `src/compat/oracle/replication.rs` | Old-codec Replication translation, exact writer, and runtime rule observation, compiled once per revision. | Auditing Replication D1-D5 against the old codec. |
 | `src/scalar/naming.rs` | The single normalisation, the key and bucket floors, `SlashPolicy`, `NamePolicy`, and the `NameValidator` extension point. | A client-chosen key or bucket is decoded, folded or refused wrongly. |
+| `src/scalar/naming/buffer.rs` | Hex pair lookup and literal byte copying for the bounded key buffer. | Checking how escaped and literal bytes fit into the key buffer. |
 | `src/scalar/slash.rs` | The two slash rewrites (`Collapse`, and legacy RustFS's fold of a key that starts with `/`). | A run of slashes is folded wrongly. |
 | `src/scalar/key_floor.rs` | `KeyFloor`: the unconditional floor, or legacy RustFS's key rule for a deployment fronting RustFS (#1107). | A key reaches the backend, or is refused, under the wrong floor. |
 | `src/scalar/addressing.rs` | `PathSplit` and `LegacyRustfsNameValidator`: where a path-style bucket ends and which bucket names legacy RustFS serves (#1115). | A RustFS-profile bucket is admitted, refused or split wrongly. |

@@ -53,6 +53,8 @@
 //! (rustfs/gateway#1107). It is named for what it does, set only through
 //! [`NamePolicy::with_legacy_rustfs_key_floor`], and reported by the start-up posture.
 
+mod buffer;
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -709,20 +711,19 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-// Only the span containing escapes needs decoding. A malformed escape can end inside a literal character.
-fn buffered_key<'a>(encoded: &str, at: usize, buf: &'a mut [u8]) -> Option<&'a [u8]> {
-    let end = encoded.floor_char_boundary(memchr::memrchr(b'%', encoded.as_bytes())? + 3);
-    let tail = &encoded.as_bytes()[end..];
-    buf.get_mut(..at)?.copy_from_slice(&encoded.as_bytes()[..at]);
-    let mut len = at;
-    for byte in percent_decode_str(&encoded[at..end]) {
-        *buf.get_mut(len)? = byte;
-        len += 1;
+fn buffered_key<'a>(encoded: &str, mut len: usize, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    let (prefix, mut rest) = encoded.as_bytes().split_at_checked(len)?;
+    buf.get_mut(..len)?.copy_from_slice(prefix);
+    while !rest.is_empty() {
+        let tail = rest.strip_prefix(b"%")?;
+        let (byte, after) = buffer::hex_pair(tail).unwrap_or((b'%', tail));
+        let (slot, out) = buf.get_mut(len..)?.split_first_mut()?;
+        *slot = byte;
+        let copied = buffer::copy_literals(after, out)?;
+        len += 1 + copied;
+        rest = after.get(copied..)?;
     }
-    if !tail.is_empty() {
-        buf.get_mut(len..len + tail.len())?.copy_from_slice(tail);
-    }
-    Some(&buf[..len + tail.len()])
+    buf.get(..len)
 }
 
 pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl FnOnce(&str) -> T) -> Result<T, NameRejection> {
