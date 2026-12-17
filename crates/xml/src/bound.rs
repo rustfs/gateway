@@ -58,6 +58,8 @@
 //! every later read of the document unparseable), and a document that is not UTF-8. They are
 //! registered divergences, not parity.
 
+use std::borrow::Cow;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
@@ -323,7 +325,7 @@ fn read_document(
 enum Token<'a> {
     Start(BytesStart<'a>),
     End,
-    Text(String),
+    Text(Cow<'a, str>),
     Eof,
 }
 
@@ -367,10 +369,10 @@ impl<'a> Walker<'a, '_> {
                     if !is_xml_representable(&raw) {
                         return Err(XmlError::ForbiddenCharacter.into());
                     }
-                    return Ok(Token::Text(raw.into_owned()));
+                    return Ok(Token::Text(raw));
                 }
                 Ok(Event::GeneralRef(reference)) => {
-                    return Ok(Token::Text(resolve(reference.as_ref())?.to_string()));
+                    return Ok(Token::Text(Cow::Owned(resolve(reference.as_ref())?.to_string())));
                 }
                 Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration.into()),
                 Ok(Event::Eof) => return Ok(Token::Eof),
@@ -603,7 +605,7 @@ impl<'a> Walker<'a, '_> {
                     Err(ScalarRefusal::Unreadable) => return refuse(Reason::Unreadable),
                     Err(ScalarRefusal::Uncarriable) => {
                         self.uncarriable = true;
-                        raw
+                        raw.into_owned()
                     }
                 };
                 Ok(XmlNode {
@@ -645,16 +647,17 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// A scalar's text, up to (not including) its end. An element inside it refuses the document.
-    fn text(&mut self) -> Result<String, BoundRefusal> {
-        let mut text: Option<String> = None;
+    fn text(&mut self) -> Result<Cow<'a, str>, BoundRefusal> {
+        // Most scalars are a single slice of the request. Only join split text.
+        let mut text = Cow::Borrowed("");
         loop {
             match self.peek()? {
                 Token::Text(_) => {
                     if let Token::Text(chunk) = self.next()? {
-                        text.get_or_insert_with(String::new).push_str(&chunk);
+                        text += chunk;
                     }
                 }
-                Token::End => return Ok(text.unwrap_or_default()),
+                Token::End => return Ok(text),
                 Token::Start(_) => return refuse(Reason::UnexpectedElement),
                 Token::Eof => return refuse(Reason::Truncated),
             }
