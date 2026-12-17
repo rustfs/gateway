@@ -709,33 +709,33 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-/// Borrow scratch when the decoded key fits, even if its wire spelling is longer.
+// Only the span containing escapes needs decoding. A malformed escape can end inside a literal character.
+fn buffered_key<'a>(encoded: &str, at: usize, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    let end = encoded.floor_char_boundary(memchr::memrchr(b'%', encoded.as_bytes())? + 3);
+    let tail = &encoded.as_bytes()[end..];
+    buf.get_mut(..at)?.copy_from_slice(&encoded.as_bytes()[..at]);
+    let mut len = at;
+    for byte in percent_decode_str(&encoded[at..end]) {
+        *buf.get_mut(len)? = byte;
+        len += 1;
+    }
+    if !tail.is_empty() {
+        buf.get_mut(len..len + tail.len())?.copy_from_slice(tail);
+    }
+    Some(&buf[..len + tail.len()])
+}
+
 pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl FnOnce(&str) -> T) -> Result<T, NameRejection> {
-    if !encoded.as_bytes().contains(&b'%') {
+    let Some(at) = memchr::memchr(b'%', encoded.as_bytes()) else {
         return normalize_decoded_key(encoded, policy).map(|key| finish(&key));
-    }
+    };
     let strict = DECODED_UTF8_POLICY == DecodedUtf8Policy::Strict && PERCENT_DECODE_PASSES == PercentDecodePassesPolicy::Once;
-    let mut scratch;
-    let at = encoded.find('%').unwrap_or(0);
-    let mut buffered = None;
-    if strict && at < MAX_KEY_BYTES && encoded.len() <= 3 * MAX_KEY_BYTES {
-        scratch = [0; MAX_KEY_BYTES];
-        let (prefix, rest) = scratch.split_at_mut(at);
-        prefix.copy_from_slice(&encoded.as_bytes()[..at]);
-        let mut bytes = percent_decode_str(&encoded[at..]);
-        let mut len = at;
-        for (slot, byte) in rest.iter_mut().zip(&mut bytes) {
-            *slot = byte;
-            len += 1;
-        }
-        if len < MAX_KEY_BYTES || bytes.next().is_none() {
-            buffered = Some(std::str::from_utf8(&scratch[..len]).map_err(|_| NameRejection::InvalidUtf8)?);
-        }
-    }
-    // Overflow can still fold to a valid key or contain invalid UTF-8.
-    let decoded = match buffered {
-        Some(key) => Cow::Borrowed(key),
-        None => decode_once_cow(encoded)?,
+    let mut scratch = [0; MAX_KEY_BYTES];
+    let bounded = strict && encoded.len() <= 3 * MAX_KEY_BYTES;
+    let decoded = if bounded && let Some(key) = buffered_key(encoded, at, &mut scratch) {
+        Cow::Borrowed(simdutf8::basic::from_utf8(key).map_err(|_| NameRejection::InvalidUtf8)?)
+    } else {
+        decode_once_cow(encoded)?
     };
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
@@ -743,8 +743,7 @@ pub(crate) fn normalize_key<T>(encoded: &str, policy: &NamePolicy, finish: impl 
     normalize_decoded_cow(decoded, policy).map(|key| finish(&key))
 }
 
-/// Applies [`SlashPolicy`], the floor, and the validator to an already-decoded key without a
-/// second percent-decode.
+/// Apply [`SlashPolicy`], the floor, and the validator without decoding again.
 pub(crate) fn normalize_decoded_key<'a>(decoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
     normalize_decoded_cow(Cow::Borrowed(decoded), policy)
 }
