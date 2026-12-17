@@ -82,11 +82,14 @@ pub fn legacy_rustfs_decodable(path: &str) -> Result<(), CodecError> {
     decodable(path)
 }
 
-/// The key checks legacy RustFS makes before routing: its length once the slash rule has run, and
-/// nothing else. Every other rule — a NUL, and whatever the key floor refuses — is the view's,
+/// Before routing, check UTF-8 and the length once the slash rule has run.
+/// Every other rule — a NUL, and whatever the key floor refuses — is the view's,
 /// after routing, as RustFS's own storage refuses those keys after routing too.
-fn legacy_key_length(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
+fn legacy_key_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
     match ObjectKey::validate_encoded(label, names) {
+        // A custom validator can also return InvalidUtf8 for well-formed text.
+        // Only a decoding failure is an InvalidURI before routing.
+        Err(NameRejection::InvalidUtf8) => decodable(label),
         Err(NameRejection::TooLong) => Err(key_rejected(NameRejection::TooLong)),
         Ok(()) | Err(_) => Ok(()),
     }
@@ -124,21 +127,28 @@ fn legacy_bucket(label: &str, names: &NamePolicy) -> Result<BucketName, CodecErr
 ///
 /// The [`CodecError`] legacy RustFS answers with, as above.
 pub fn legacy_rustfs_target(path: &str, host_named_bucket: bool, names: &NamePolicy) -> Result<TargetKind, CodecError> {
-    decodable(path)?;
     if host_named_bucket {
         let key = path.strip_prefix('/').unwrap_or(path);
         if key.is_empty() {
             return Ok(TargetKind::Bucket);
         }
-        legacy_key_length(key, names)?;
+        // The key is the entire path after the leading slash. Key validation
+        // already checks UTF-8. Keep the streaming check for oversized inputs
+        // so malformed paths can fail before the key decoder allocates.
+        if key.len() > 3 * 1024 {
+            decodable(key)?;
+        }
+        legacy_key_valid(key, names)?;
         return Ok(TargetKind::Object);
     }
+    // A malformed key must still win over a refused bucket.
+    decodable(path)?;
     match legacy_split(path) {
         LegacySplit::Service => Ok(TargetKind::Service),
         LegacySplit::Bucket(label) => legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket),
         LegacySplit::Object(bucket, key) => {
             legacy_bucket_valid(bucket, names)?;
-            legacy_key_length(key, names)?;
+            legacy_key_valid(key, names)?;
             Ok(TargetKind::Object)
         }
     }

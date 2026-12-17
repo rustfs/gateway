@@ -294,6 +294,34 @@ fn n_a_host_named_bucket_reads_the_whole_path_as_the_key() {
 }
 
 #[test]
+fn virtual_host_distinguishes_key_policy_from_malformed_utf8() {
+    use rustfs_gateway_types::{NameRejection, NameValidator, Stricter};
+
+    struct RejectKey;
+    impl NameValidator for RejectKey {
+        fn check_bucket(&self, _: &str) -> Stricter {
+            Stricter::NoOpinion
+        }
+
+        fn check_key(&self, _: &str) -> Stricter {
+            Stricter::Reject(NameRejection::InvalidUtf8)
+        }
+    }
+
+    let names = legacy().with_validator(Arc::new(RejectKey));
+    let target = |path: &str| legacy_rustfs_target(path, true, &names).map_err(code);
+    // A validator can give valid text the same rejection as the decoder.
+    // Only the decoder's refusal belongs before routing.
+    assert_eq!(target("/%E9%9B%AA%252F"), Ok(TargetKind::Object));
+    for path in ["/%C3x%A9", "/%0%FF", "/%2F%F0%9F%93"] {
+        assert_eq!(target(path), Err(ErrorCode::INVALID_URI), "{path}");
+    }
+    let long = "%20".repeat(1025);
+    assert_eq!(target(&format!("/{long}")), Err(ErrorCode::KEY_TOO_LONG));
+    assert_eq!(target(&format!("/{long}%80")), Err(ErrorCode::INVALID_URI));
+}
+
+#[test]
 fn n_the_literal_split_is_untouched() {
     // Without the legacy split the view reads the path as it always has: an escaped separator is
     // part of the bucket label, which no rule admits.
