@@ -20,7 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 workspace = true
 
 [dependencies]
-rustfs-gateway-types = { path = "../types", features = ["compat-s3s"] }
+rustfs-gateway-types = { workspace = true, features = ["compat-s3s"] }
 # The persisted-metadata corpus and the recorded-request corpus share one provenance
 # vocabulary on purpose: two allowlists of "what produced these bytes" would drift, and the
 # one that drifted would be the one nobody read. See crates/corpus/src/store.rs.
@@ -32,8 +32,8 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 # DELETE BY: P9-09, with the historical RustFS codec measurements.
-s3s_wire_oracle = { package = "s3s", git = "https://github.com/s3s-project/s3s", rev = "5761ddfe4c509fcac87e3b99fd5bd9e176b442c0", features = ["minio"] }
-zip = { version = "9.9.0", default-features = false }
+s3s_wire_oracle.workspace = true
+zip.workspace = true
 # The operation decode/encode diff (rustfs/backlog#1762) runs the real gateway route and codec
 # against the pinned s3s oracle. Dev-only: the goldens library itself never links the runtime.
 rustfs-gateway-core = { workspace = true }
@@ -47,10 +47,10 @@ rustfs-gateway-xml = { workspace = true }
 rustfs-gateway = { workspace = true, features = ["server"] }
 rustfs-gateway-sig = { workspace = true }
 # The RustFS profile of rd-put-0007: the replica write decoded through the replication dialect.
-rustfs-gateway-dialect-minio = { path = "../dialect-minio" }
+rustfs-gateway-dialect-minio.workspace = true
 # The generated RustFS admin dialect, bound back to the recorded inventory it was generated from
 # and driven through the assembled service (rustfs/backlog#1744).
-rustfs-gateway-dialect-rustfs-admin = { path = "../dialect-rustfs-admin" }
+rustfs-gateway-dialect-rustfs-admin.workspace = true
 bytes = { workspace = true }
 futures-core = { workspace = true }
 http = { workspace = true }
@@ -60,7 +60,7 @@ proptest = { workspace = true }
 # The zip-download token sentinel scans every event the assembled service logs (ADR-0042).
 tracing = { workspace = true }
 # Real loopback admin fallback and body-ordering controls.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
 
 [[test]]
 name = "cli"
