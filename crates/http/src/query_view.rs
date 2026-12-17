@@ -117,6 +117,17 @@ struct Param {
     value_end: u16,
 }
 
+impl Param {
+    #[inline]
+    fn matches_key(&self, raw: &str, key: &str) -> bool {
+        if key.is_empty() {
+            // Keep the empty slice fallback when an index is paired with a different string.
+            return slice(raw, self.key_start, self.key_end).is_empty();
+        }
+        raw.as_bytes().get(usize::from(self.key_start)..usize::from(self.key_end)) == Some(key.as_bytes())
+    }
+}
+
 /// Offsets of every parameter in a query string.
 ///
 /// Owned and `'static`, but holds no text: it indexes the query string stored alongside it on the
@@ -304,14 +315,19 @@ impl<'a> QueryView<'a> {
         if self.index.is_empty() {
             return None;
         }
-        self.iter().find(|(name, _)| *name == key).map(|(_, value)| value)
+        self.find(key)
+            .map(|param| slice(self.raw, param.value_start, param.value_end))
     }
 
     /// Whether a name is present.
     #[inline]
     #[must_use]
     pub fn contains(&self, key: &str) -> bool {
-        !self.index.is_empty() && self.iter().any(|(name, _)| name == key)
+        !self.index.is_empty() && self.find(key).is_some()
+    }
+
+    fn find(&self, key: &str) -> Option<&Param> {
+        self.index.params.iter().find(|param| param.matches_key(self.raw, key))
     }
 
     /// How many times a name appears.
@@ -321,7 +337,11 @@ impl<'a> QueryView<'a> {
         if self.index.is_empty() {
             return 0;
         }
-        self.iter().filter(|(name, _)| *name == key).count()
+        self.index
+            .params
+            .iter()
+            .filter(|param| param.matches_key(self.raw, key))
+            .count()
     }
 
     /// Every parameter, in arrival order.
@@ -401,5 +421,33 @@ mod tests {
             QueryIndex::parse("prefix&prefix=two", &limits),
             Err(WireReject::LimitExceeded(LimitKind::QueryParams))
         );
+    }
+
+    #[test]
+    fn lookups_match_iteration_for_repeated_and_missing_names() -> Result<(), WireReject> {
+        let raw = "tag=x%26y&Tag=t&tag=second&=empty&flag&é=first&aa=other&ab=last&é=second";
+        let index = QueryIndex::parse(raw, &Limits::default())?;
+        let query = QueryView::new(raw, &index);
+        for key in ["tag", "Tag", "é", "", "flag", "ab", "TAG", "t", "tags", "è", "ac", "missing"] {
+            let matches = || query.iter().filter(|(name, _)| *name == key);
+            let first = matches().next().map(|(_, value)| value);
+            let count = matches().count();
+            assert_eq!(
+                (query.get(key), query.contains(key), query.count(key)),
+                (first, first.is_some(), count),
+                "{key:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_query_keeps_the_empty_slice_fallback() -> Result<(), WireReject> {
+        let index = QueryIndex::parse("a=b&c=d", &Limits::default())?;
+        for raw in ["", "é", "😀"] {
+            let query = QueryView::new(raw, &index);
+            assert_eq!((query.get(""), query.contains(""), query.count("")), (Some(""), true, 2));
+        }
+        Ok(())
     }
 }
