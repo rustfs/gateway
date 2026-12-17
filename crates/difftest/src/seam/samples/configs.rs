@@ -129,9 +129,10 @@ const VERSIONING_MINIO: &str = "<VersioningConfiguration><Status>Enabled</Status
     </VersioningConfiguration>";
 
 pub(super) fn rows() -> Vec<SeamRow> {
+    let lock = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>";
     vec![
-        // Keep a digest-only document for the empty-header probes. The full configurations
-        // below also send a CRC32 checksum, which would supply a second algorithm signal.
+        // Leave both algorithm headers out of the empty-header probes. Object Lock
+        // needs an independent digest when the probe blanks Content-MD5.
         row(
             "put-bucket-versioning-enabled-xml",
             document(Method::PUT, "/bucket?versioning", "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
@@ -139,7 +140,8 @@ pub(super) fn rows() -> Vec<SeamRow> {
         ),
         row(
             "put-object-lock-configuration-enabled-xml",
-            document(Method::PUT, "/bucket?object-lock", "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>"),
+            document(Method::PUT, "/bucket?object-lock", lock)
+                .header("x-amz-checksum-crc32", &super::checksum_value(ChecksumAlgorithm::Crc32, lock.as_bytes())),
             Expect::Identical,
         ),
         // Legacy RustFS accepted the bare word. The preset now requires the XML document.

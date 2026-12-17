@@ -16,7 +16,7 @@
 //! with a wrong one (rustfs/backlog#1677, ruling R5).
 //!
 //! Responsible for: each of the eleven `httpChecksumRequired` operations the reference backend
-//! registers, including the lifecycle write that now needs a checksum. An absent required
+//! registers, including the configuration writes that need checksums. An absent required
 //! claim or a mismatching claim must leave the stored state intact.
 //! NOT responsible for: the seven checksum-required operations the reference backend does not
 //! register (the assembly-level cases in `crates/gateway/tests/checksum_omissions.rs` cover all
@@ -27,7 +27,7 @@
 //! Legacy behaviour, observed: a legacy RustFS build (`RUSTFS_S3_STACK=legacy`) answered all
 //! eighteen writes with no integrity header `200`/`204` and stored them, and did the same with a
 //! `Content-MD5` or `x-amz-checksum-crc32` that did not match the body (it compares neither on
-//! these operations). The launcher keeps the first answer except for lifecycle writes and refuses the second.
+//! these operations). The launcher requires checksums on selected configuration writes and verifies every supplied digest.
 
 use super::*;
 
@@ -151,9 +151,9 @@ fn code_of(response: &WireResponse) -> Option<String> {
     Some(body[start..end].to_owned())
 }
 
-/// All writes read back as written. Only lifecycle configuration needs an integrity claim.
+/// All writes read back as written. Retry a rejected configuration with a valid digest.
 #[tokio::test]
-async fn only_lifecycle_requires_a_checksum_to_store_the_document() {
+async fn configuration_writes_require_a_checksum_to_store_the_document() {
     let root = TestRoot::new();
     let service = omit_bucket(&root).await;
 
@@ -170,10 +170,26 @@ async fn only_lifecycle_requires_a_checksum_to_store_the_document() {
             )
             .await;
             assert_eq!(seeded.status(), 200, "{}", body_of(&seeded));
+        }
+        let digest;
+        if matches!(
+            write.target,
+            "/omit?cors" | "/omit?encryption" | "/omit?lifecycle" | "/omit?publicAccessBlock"
+        ) {
             let denied = send(&service, http::Method::PUT, write.target, write.body.clone(), &[]).await;
-            assert_eq!((denied.status().as_u16(), code_of(&denied).as_deref()), (400, Some("InvalidRequest")));
-            assert!(body_of(&read(&service, write.target).await).contains("<ID>existing-rule</ID>"));
-            extra.push(("x-amz-checksum-crc32", "EWcDow=="));
+            assert_eq!(
+                (denied.status().as_u16(), code_of(&denied).as_deref()),
+                (400, Some("InvalidRequest")),
+                "{}",
+                write.target
+            );
+            if write.target == "/omit?lifecycle" {
+                assert!(body_of(&read(&service, write.target).await).contains("<ID>existing-rule</ID>"));
+                extra.push(("x-amz-checksum-crc32", "EWcDow=="));
+            } else {
+                digest = content_md5(write.body.as_bytes());
+                extra.push(("content-md5", &digest));
+            }
         }
         let written = send(&service, http::Method::PUT, write.target, write.body, &extra).await;
         assert!(written.status().is_success(), "{}: {}", write.target, body_of(&written));

@@ -57,7 +57,14 @@ async fn served(root: &TestRoot) -> S3Service {
     assert_eq!(put.status(), 200, "{}", body_of(&put));
     let stored = exchange(
         &service,
-        as_main(http::Method::PUT, "/cors-bucket?cors", Bytes::from_static(RULES.as_bytes())),
+        signed(
+            MAIN_KEY,
+            MAIN_SECRET,
+            http::Method::PUT,
+            "/cors-bucket?cors",
+            Bytes::from_static(RULES.as_bytes()),
+            &[("content-md5", &content_md5(RULES.as_bytes()))],
+        ),
     )
     .await;
     assert_eq!(stored.status(), 200, "{}", body_of(&stored));

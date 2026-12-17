@@ -437,6 +437,15 @@ const EXPIRE_ALL: &str = concat!(
 );
 const EXPIRE_ALL_MD5: &str = "5Y4m5g4gmXjRJtprF5EAXA==";
 
+fn content_md5(bytes: &[u8]) -> String {
+    let mut hasher = rustfs_gateway::ChecksumAlgorithm::Md5.checksummer();
+    hasher.update(bytes);
+    rustfs_gateway::ChecksumSpec::from_digest(rustfs_gateway::ChecksumAlgorithm::Md5, &hasher.finalize())
+        .expect("md5 checksum")
+        .render_base64()
+        .to_owned()
+}
+
 async fn put_lifecycle(service: &S3Service, bucket: &str) {
     let request = signed(
         MAIN_KEY,

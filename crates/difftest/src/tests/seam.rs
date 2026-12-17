@@ -352,7 +352,7 @@ fn n_no_finding_outlives_the_difference_it_names() {
 
 /// Exercise every modelled write through both the current profile and the explicit legacy waiver.
 #[test]
-fn only_lifecycle_requires_a_checksum_and_the_full_waiver_restores_every_write() {
+fn configuration_checksums_and_the_full_waiver_cover_every_modelled_write() {
     use crate::seam::OMITTED_OPERATIONS;
 
     let mut listed = OMITTED_OPERATIONS.to_vec();
@@ -369,8 +369,8 @@ fn only_lifecycle_requires_a_checksum_and_the_full_waiver_restores_every_write()
     let expected: Vec<Option<&str>> = OMITTED_OPERATIONS.iter().copied().map(Some).collect();
     assert_eq!(routed, expected);
     for outcome in omitted {
-        if outcome.name == "omitted-put-bucket-lifecycle" {
-            let problems = judge(outcome.name, &outcome.diff, &Expect::RequiresChecksum("PutBucketLifecycleConfiguration"));
+        if let Some(expect @ Expect::RequiresChecksum(_)) = &outcome.expect {
+            let problems = judge(outcome.name, &outcome.diff, expect);
             assert!(problems.is_empty(), "{problems:?}");
         } else {
             assert!(both_handed(&outcome.diff), "{}: {:?}", outcome.name, outcome.diff.verdict);

@@ -17,7 +17,7 @@
 //!
 //! Responsible for: one row per operation the pinned model marks `httpChecksumRequired`, with no
 //! `Content-MD5`, no `x-amz-checksum-*` and no algorithm header. The RustFS preset requires a
-//! checksum for lifecycle writes. The explicit legacy waiver must still match every old input.
+//! checksum for selected configuration writes. The explicit legacy waiver must still match every old input.
 //! NOT responsible for: judging (`tests/seam.rs`), or a claim that does not match its body, which
 //! the gateway refuses and the legacy stack does not (`compat/sut`'s `checksum_omission_tests.rs`).
 //! Upstream: none. Downstream: `super`.
@@ -79,7 +79,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?cors",
                 "<CORSConfiguration><CORSRule><AllowedMethod>GET</AllowedMethod><AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketCors"),
         ),
         row(
             "omitted-put-bucket-encryption",
@@ -88,7 +88,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?encryption",
                 "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketEncryption"),
         ),
         row(
             "omitted-put-bucket-lifecycle",
@@ -102,7 +102,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
         row(
             "omitted-put-bucket-logging",
             bare(put(), "/bucket?logging", "<BucketLoggingStatus></BucketLoggingStatus>"),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketLogging"),
         ),
         row(
             "omitted-put-bucket-policy",
@@ -120,7 +120,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?replication",
                 "<ReplicationConfiguration><Role>arn:aws:iam::123456789012:role/replication</Role><Rule><ID>r</ID><Priority>1</Priority><Status>Enabled</Status><DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication><Filter><Prefix></Prefix></Filter><Destination><Bucket>arn:aws:s3:::target</Bucket></Destination></Rule></ReplicationConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketReplication"),
         ),
         row(
             "omitted-put-bucket-request-payment",
@@ -129,7 +129,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?requestPayment",
                 "<RequestPaymentConfiguration><Payer>Requester</Payer></RequestPaymentConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketRequestPayment"),
         ),
         row(
             "omitted-put-bucket-tagging",
@@ -156,7 +156,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?website",
                 "<WebsiteConfiguration><IndexDocument><Suffix>index.html</Suffix></IndexDocument></WebsiteConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketWebsite"),
         ),
         row(
             "omitted-put-object-acl",
@@ -175,7 +175,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?object-lock",
                 "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>1</Days></DefaultRetention></Rule></ObjectLockConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutObjectLockConfiguration"),
         ),
         row(
             "omitted-put-object-retention",
@@ -202,7 +202,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?publicAccessBlock",
                 "<PublicAccessBlockConfiguration><BlockPublicPolicy>true</BlockPublicPolicy></PublicAccessBlockConfiguration>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutPublicAccessBlock"),
         ),
     ]
 }
