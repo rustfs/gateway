@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Round trips and refusals for the lifecycle transition minimum in bucket metadata.
-//! Checks the persistence codecs used by RustFS, not the HTTP request or tier evaluator.
+//! Responsible for: round trips and refusals for the lifecycle transition minimum in bucket metadata.
+//! NOT responsible for: HTTP requests or tier evaluation.
+//! Upstream: the lifecycle persistence codecs. Downstream: bucket metadata regression tests.
 
 use super::*;
 

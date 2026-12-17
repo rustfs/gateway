@@ -24656,8 +24656,8 @@ from pathlib import Path
 
 path = Path("crates/gateway/src/dispatch.rs")
 text = path.read_text()
-subject = "            None => self.backend.call_with_context(request, context).await,\n"
-replacement = "            None => self.backend.call(request).await,\n"
+subject = "            None => Either::Left(self.backend.call_with_context(request, context)),\n"
+replacement = "            None => Either::Left(self.backend.call(request)),\n"
 if text.count(subject) != 1:
     raise SystemExit("missing unique layered backend context-forwarding mutation subject")
 path.write_text(text.replace(subject, replacement, 1))
@@ -25612,10 +25612,10 @@ from pathlib import Path
 
 path = Path("crates/gateway/src/dispatch.rs")
 text = path.read_text()
-subject = "_request_config.record_handler_deadline(false);"
+subject = "request_config.record_handler_deadline(false);"
 if text.count(subject) != 1:
     raise SystemExit("missing unique dynamic deadline report mutation subject")
-path.write_text(text.replace(subject, "_request_config.record_handler_deadline(true);", 1))
+path.write_text(text.replace(subject, "request_config.record_handler_deadline(true);", 1))
 PYEOF
 }
 expect_fail_with_diagnostic check_handler_deadline_class.sh \
