@@ -567,3 +567,40 @@ fn literal_suffixes_count_toward_the_decoded_key_limit() {
         assert_eq!(ObjectKey::materialize(&wire, &aws()), Err(NameRejection::InvalidUtf8));
     }
 }
+
+#[test]
+fn escaped_runs_preserve_literals_and_decode_once() {
+    for gap in [0, 1, 2, 3, 15, 16, 17, 31, 32, 33, 511] {
+        let text = "x".repeat(gap);
+        for (tail, expected) in [
+            ("%e9%9B%aa", "雪"),
+            ("%25ff", "%ff"),
+            ("%0%41", "%0A"),
+            ("%%20", "% "),
+            ("%z1%2", "%z1%2"),
+            ("猫%2B", "猫+"),
+        ] {
+            let wire = format!("p%20{text}{tail}");
+            let key = ObjectKey::materialize(&wire, &aws()).expect("valid mixed key");
+            assert_eq!(key.as_str(), format!("p {text}{expected}"));
+            assert_eq!(key.as_encoded(), wire);
+        }
+    }
+}
+
+#[test]
+fn escaped_runs_keep_errors_after_short_and_long_literals() {
+    for gap in [0, 1, 15, 16, 17, 32, 1019, 1023] {
+        let text = "a".repeat(gap);
+        for tail in ["%FF", "%0%80", "%%8f", "%c0%aF", "%f0%9f%93", "%Ed%a0%80", "%C3雪"] {
+            let wire = format!("p%20{text}{tail}");
+            assert_eq!(
+                ObjectKey::validate_encoded(&wire, &aws()),
+                Err(NameRejection::InvalidUtf8),
+                "{gap}/{tail}"
+            );
+        }
+        let wire = format!("p%20{text}%252f");
+        assert_eq!(ObjectKey::materialize(&wire, &aws()), Err(NameRejection::EncodedSeparator));
+    }
+}
