@@ -138,7 +138,9 @@ mod release {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certificate).expect("a trust anchor");
         let connector = TlsConnector::from(Arc::new(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+                .with_safe_default_protocol_versions()
+                .expect("default TLS versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         ));

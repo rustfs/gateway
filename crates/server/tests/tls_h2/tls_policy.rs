@@ -53,7 +53,9 @@ async fn n_tls13_only_policy_rejects_tls12_client_and_admits_tls13_client() {
     let roots = Arc::new(roots);
 
     // Negative: TLS 1.2-only client MUST fail handshake.
-    let tls12_client = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+    let tls12_client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .expect("configured TLS versions")
         .with_root_certificates(Arc::clone(&roots))
         .with_no_client_auth();
     let tls12_connector = TlsConnector::from(Arc::new(tls12_client));
@@ -65,7 +67,9 @@ async fn n_tls13_only_policy_rejects_tls12_client_and_admits_tls13_client() {
     assert!(tls12_res.is_err(), "TLS 1.3-only server must reject a TLS 1.2 client");
 
     // Positive: TLS 1.3 client succeeds and gets 200 OK.
-    let tls13_client = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let tls13_client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("configured TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls13_connector = TlsConnector::from(Arc::new(tls13_client));
@@ -112,9 +116,10 @@ async fn n_mtls_policy_rejects_unauthenticated_client_and_admits_verified_client
     client_roots
         .add(CertificateDer::from(ca_cert.der().to_vec()))
         .expect("client CA anchor");
-    let verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
-        .build()
-        .expect("client verifier builds");
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(client_roots), rustls::crypto::aws_lc_rs::default_provider().into())
+            .build()
+            .expect("client verifier builds");
 
     let handle = TlsHandle::new(server_material.with_client_cert_verifier(verifier)).expect("mTLS handle builds");
     let RunningServer {
@@ -134,7 +139,9 @@ async fn n_mtls_policy_rejects_unauthenticated_client_and_admits_verified_client
 
     // Negative: client without a certificate must be rejected (in TLS 1.3 the alert arrives on
     // handshake or first read/write after ServerFinished).
-    let unauth_client = rustls::ClientConfig::builder()
+    let unauth_client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(Arc::clone(&server_roots))
         .with_no_client_auth();
     let unauth_connector = TlsConnector::from(Arc::new(unauth_client));
@@ -156,7 +163,9 @@ async fn n_mtls_policy_rejects_unauthenticated_client_and_admits_verified_client
 
     // Positive: client presenting the CA-signed certificate succeeds.
     let client_key_der = PrivateKeyDer::try_from(client_key.serialize_der()).expect("client key DER");
-    let auth_client = rustls::ClientConfig::builder()
+    let auth_client = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_root_certificates(server_roots)
         .with_client_auth_cert(vec![CertificateDer::from(client_cert.der().to_vec())], client_key_der)
         .expect("client auth config");
@@ -231,7 +240,9 @@ async fn tls_policy_resolver_ocsp_cipher_rejection_and_custom_server_config() {
     let mut sni_roots = rustls::RootCertStore::empty();
     sni_roots.add(sni_cert_der).expect("SNI anchor");
     let connector = TlsConnector::from(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions")
             .with_root_certificates(sni_roots)
             .with_no_client_auth(),
     ));
@@ -252,7 +263,9 @@ async fn tls_policy_resolver_ocsp_cipher_rejection_and_custom_server_config() {
     let custom_gen = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("custom cert");
     let custom_cert_der = CertificateDer::from(custom_gen.cert.der().to_vec());
     let custom_key_der = PrivateKeyDer::try_from(custom_gen.signing_key.serialize_der()).expect("custom key");
-    let custom_cfg = rustls::ServerConfig::builder()
+    let custom_cfg = rustls::ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![custom_cert_der.clone()], custom_key_der)
         .expect("custom rustls ServerConfig");
@@ -263,7 +276,9 @@ async fn tls_policy_resolver_ocsp_cipher_rejection_and_custom_server_config() {
     let mut custom_roots = rustls::RootCertStore::empty();
     custom_roots.add(custom_cert_der).expect("custom anchor");
     let custom_connector = TlsConnector::from(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions")
             .with_root_certificates(custom_roots)
             .with_no_client_auth(),
     ));

@@ -6687,9 +6687,10 @@ from pathlib import Path
 
 path = Path("Cargo.toml")
 text = path.read_text()
-old = 'tokio = { version = "1.54.1", default-features = false }'
-if text.count(old) != 1:
+matches = [line for line in text.splitlines() if line.startswith("tokio = { ") and line.endswith(" }")]
+if len(matches) != 1:
     raise SystemExit("the workspace Tokio declaration is not unique")
+old = matches[0]
 path.write_text(text.replace(old, old.removesuffix(" }") + ', features = ["rt"] }'))
 PYEOF
 }
