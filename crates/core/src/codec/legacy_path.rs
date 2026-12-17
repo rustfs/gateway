@@ -32,8 +32,11 @@
 //! decoded on its own, and the key half still reaches `ObjectKey::materialize` undecoded and is
 //! decoded there exactly once, keeping the spelling a signature covers.
 
+mod utf8;
+
 use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey};
 
+use self::utf8::decodable;
 use super::error::CodecError;
 use super::view::key_rejected;
 use crate::route::TargetKind;
@@ -77,40 +80,6 @@ fn legacy_split(path: &str) -> LegacySplit<'_> {
 /// `400 InvalidURI` for a path that is not UTF-8 once decoded.
 pub fn legacy_rustfs_decodable(path: &str) -> Result<(), CodecError> {
     decodable(path)
-}
-
-fn decodable(path: &str) -> Result<(), CodecError> {
-    // The prefix is already UTF-8, and an ASCII '%' cannot split a code point.
-    let Some(at) = path.find('%') else {
-        return Ok(());
-    };
-    let mut bytes = percent_encoding::percent_decode_str(&path[at..]);
-    let Some(first) = bytes.find(|byte| !byte.is_ascii()) else {
-        return Ok(());
-    };
-
-    // Validate without materializing the key. Only an incomplete final code point
-    // (at most three bytes) can carry over to the next buffer.
-    let invalid = || CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI.");
-    let mut buf = [0; 128];
-    let mut len = 0;
-    for byte in std::iter::once(first).chain(bytes) {
-        if len == buf.len() {
-            match std::str::from_utf8(&buf) {
-                Ok(_) => len = 0,
-                Err(err) if err.error_len().is_none() => {
-                    buf.copy_within(err.valid_up_to().., 0);
-                    len -= err.valid_up_to();
-                }
-                Err(_) => return Err(invalid()),
-            }
-        }
-        *buf.get_mut(len).ok_or_else(invalid)? = byte;
-        len += 1;
-    }
-    std::str::from_utf8(buf.get(..len).ok_or_else(invalid)?)
-        .map(drop)
-        .map_err(|_| invalid())
 }
 
 /// The key checks legacy RustFS makes before routing: its length once the slash rule has run, and
