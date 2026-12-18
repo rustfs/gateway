@@ -39,7 +39,7 @@
 //!
 //! | Switch | Legacy RustFS behaviour kept | Tracking entry |
 //! | --- | --- | --- |
-//! | `accept_rustfs_checksum_omissions` | require checksums on eleven configuration writes, verify supplied checksums | rustfs/backlog#2684 |
+//! | `accept_rustfs_checksum_omissions` | require checksums on twelve configuration writes, verify supplied checksums | rustfs/backlog#2684 |
 //! | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the section | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) |
 //! | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" |
 //! | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) |

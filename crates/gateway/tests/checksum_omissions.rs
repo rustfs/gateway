@@ -368,6 +368,7 @@ async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch()
         "PutBucketPolicy",
         "PutBucketReplication",
         "PutBucketRequestPayment",
+        "PutBucketTagging",
         "PutBucketVersioning",
         "PutBucketWebsite",
         "PutObjectLockConfiguration",
@@ -416,7 +417,11 @@ async fn rustfs_minio_checksum_opt_in_is_narrow_in_either_order() {
         for (operation, _, target, _, body) in writes() {
             if !matches!(
                 operation,
-                "PutBucketPolicy" | "PutBucketVersioning" | "PutBucketCors" | "PutBucketLifecycleConfiguration"
+                "PutBucketPolicy"
+                    | "PutBucketVersioning"
+                    | "PutBucketCors"
+                    | "PutBucketLifecycleConfiguration"
+                    | "PutBucketTagging"
             ) {
                 continue;
             }

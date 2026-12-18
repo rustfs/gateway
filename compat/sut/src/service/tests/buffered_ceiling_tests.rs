@@ -63,7 +63,7 @@ async fn tags(service: &S3Service) -> String {
 async fn a_tag_set_past_one_mebibyte_is_stored() {
     let root = TestRoot::new();
     let service = served(&root).await;
-    let stored = exchange(&service, as_main(http::Method::PUT, "/ceiling?tagging", tag_set("large", MIB + MIB / 2))).await;
+    let stored = exchange(&service, put_config_as_main("/ceiling?tagging", tag_set("large", MIB + MIB / 2))).await;
     assert_eq!(stored.status(), 200, "{}", body_of(&stored));
     assert!(tags(&service).await.contains("<Key>large</Key>"));
 }
@@ -131,9 +131,9 @@ async fn a_batch_delete_past_two_mebibytes_deletes() {
 async fn n_a_tag_set_past_twenty_mebibytes_stores_nothing() {
     let root = TestRoot::new();
     let service = served(&root).await;
-    let kept = exchange(&service, as_main(http::Method::PUT, "/ceiling?tagging", tag_set("kept", 128))).await;
+    let kept = exchange(&service, put_config_as_main("/ceiling?tagging", tag_set("kept", 128))).await;
     assert_eq!(kept.status(), 200, "{}", body_of(&kept));
-    let refused = exchange(&service, as_main(http::Method::PUT, "/ceiling?tagging", tag_set("large", 20 * MIB + 1))).await;
+    let refused = exchange(&service, put_config_as_main("/ceiling?tagging", tag_set("large", 20 * MIB + 1))).await;
     assert_eq!(refused.status(), 400, "{}", body_of(&refused));
     assert_eq!(code(&refused), "MaxMessageLengthExceeded");
     let after = tags(&service).await;
@@ -145,7 +145,7 @@ async fn n_a_tag_set_past_twenty_mebibytes_stores_nothing() {
 async fn n_a_tag_set_of_exactly_twenty_mebibytes_is_stored() {
     let root = TestRoot::new();
     let service = served(&root).await;
-    let stored = exchange(&service, as_main(http::Method::PUT, "/ceiling?tagging", tag_set("edge", 20 * MIB))).await;
+    let stored = exchange(&service, put_config_as_main("/ceiling?tagging", tag_set("edge", 20 * MIB))).await;
     assert_eq!(stored.status(), 200, "{}", body_of(&stored));
     assert!(tags(&service).await.contains("<Key>edge</Key>"));
 }

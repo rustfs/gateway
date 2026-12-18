@@ -153,7 +153,14 @@ async fn a_presigned_url_is_served_on_every_standard_operation_legacy_rustfs_ser
     ];
     for (method, target, body, expected) in rows {
         let link = presign(&method, target, 300);
-        let answer = redeem(&service, method.clone(), &link, body, &[]).await;
+        let digest;
+        let headers: &[(&str, &str)] = if method == http::Method::PUT && target == "/links?tagging" {
+            digest = content_md5(body);
+            &[("content-md5", &digest)]
+        } else {
+            &[]
+        };
+        let answer = redeem(&service, method.clone(), &link, body, headers).await;
         assert_eq!(answer.status(), expected, "{method} {target}: {}", body_of(&answer));
     }
     // The writes and the delete took effect.

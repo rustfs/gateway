@@ -138,7 +138,6 @@ impl ChecksumWaiver {
                 operation,
                 "DeleteObjects"
                     | "PutBucketAcl"
-                    | "PutBucketTagging"
                     | "PutObjectAcl"
                     | "PutObjectLegalHold"
                     | "PutObjectRetention"
@@ -185,7 +184,7 @@ impl ServiceBuilder {
         self
     }
 
-    /// Accepts missing checksums on bulk deletes, ACLs, tagging,
+    /// Accepts missing checksums on bulk deletes, ACLs, object tagging,
     /// object legal holds and retention. Other modelled checksum requirements still apply.
     /// This is the policy selected by [`Self::rustfs_profile`]. An explicit
     /// [`Self::accept_all_checksum_omissions`] takes precedence in either order.
