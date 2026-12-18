@@ -399,3 +399,27 @@ fn n_sigv4_header_coverage_matches_exact_signed_headers_and_rejects_near_misses(
     assert!(!cov.covers_header("amz-date"));
     assert!(!cov.covers_header("x-amz-content-sha256"));
 }
+
+#[test]
+fn query_scan_borrows_plain_names_and_leaves_values_encoded() {
+    let raw = "prefix=photos%2F2026+trip&delimiter=%2F";
+    let (name, value) = form_pairs(raw).next().expect("prefix");
+    assert_eq!(value, "photos%2F2026+trip");
+    assert_eq!(value.as_ptr(), raw[7..].as_ptr());
+    assert_eq!(name.as_ptr(), raw.as_ptr());
+}
+
+#[test]
+fn query_scan_decodes_only_the_name_of_each_pair() {
+    let mut pairs = form_pairs("&&a%2Bb+c=x%26y=z&&flag&=+");
+    let (name, value) = pairs.next().expect("encoded name");
+    assert_eq!(name, "a+b c");
+    assert_eq!(value, "x%26y=z");
+    let (name, value) = pairs.next().expect("flag");
+    assert_eq!(name, "flag");
+    assert!(value.is_empty());
+    let (name, value) = pairs.next().expect("empty name");
+    assert!(name.is_empty());
+    assert_eq!(value, "+");
+    assert!(pairs.next().is_none());
+}
