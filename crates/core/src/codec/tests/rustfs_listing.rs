@@ -187,6 +187,22 @@ fn a_cursor_from_an_encoded_listing_round_trips_into_the_next_query() {
     }
 }
 
+#[test]
+fn a_plain_cursor_stays_borrowed_and_escapes_at_the_end_still_count() {
+    let plain = "x+".repeat(1024);
+    for (suffix, expected) in [("", ""), ("%2B", "+"), ("%25", "%"), ("%E9%9B%AA", "雪"), ("%zz%3D", "%zz=")] {
+        let target = format!("/conf-list?list-type=2&continuation-token={plain}{suffix}");
+        let request = accepted("GET", &target, &[]);
+        let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
+        let token = view.query("continuation-token").expect("valid text").expect("present");
+        if suffix.is_empty() {
+            assert!(matches!(token, Cow::Borrowed(raw) if raw == plain));
+        } else {
+            assert_eq!(token, format!("{plain}{expected}"));
+        }
+    }
+}
+
 /// Negative — query decoding must not interpret percent sequences inside an opaque token twice.
 #[test]
 fn n_a_cursor_query_is_not_percent_decoded_twice() {
@@ -509,7 +525,9 @@ fn version_listing_etag_present_values_are_preserved() {
 /// strictly rather than silently rewritten to `U+FFFD`.
 #[test]
 fn n_invalid_utf8_query_parameters_are_rejected_without_lossy_replacement() {
+    let late = format!("/conf-list?list-type=2&continuation-token={}%FF", "x".repeat(2048));
     for (target, expected_member) in [
+        (late.as_str(), "ContinuationToken"),
         ("/conf-list?list-type=2&continuation-token=%FF%FE", "ContinuationToken"),
         ("/conf-list?list-type=2&prefix=%C0%AF", "Prefix"),
         ("/conf-list?list-type=2&encoding-type=%FF", "EncodingType"),

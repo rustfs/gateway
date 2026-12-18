@@ -58,6 +58,7 @@ mod header_name;
 mod legacy_checksums;
 mod lifecycle_dates;
 mod page_size;
+mod query;
 mod retention_date;
 pub use self::lifecycle_dates::LifecycleRequestDates;
 pub use self::page_size::PageSizeCeiling;
@@ -537,7 +538,7 @@ impl<'a> MetaView<'a> {
         let Some(raw) = self.query.get(key) else {
             return Ok(None);
         };
-        let value = decode_component(raw)?;
+        let value = query::decode_component(raw)?;
         if let Some(ceiling) = self.page_size_ceiling
             && ceiling.parameter() == key
             && let Some(clamped) = ceiling.clamp(&value)
@@ -667,13 +668,6 @@ fn bucket_of(raw: &str, names: &NamePolicy) -> Result<BucketName, CodecError> {
     // when both arrive as `InvalidArgument`.
     BucketName::materialize(raw, names)
         .map_err(|rejection| CodecError::new(rejection.bucket_error_code(), "The specified bucket is not valid").about("Bucket"))
-}
-
-/// Percent-decodes one query component as strict UTF-8, borrowing when unchanged.
-fn decode_component(raw: &str) -> Result<Cow<'_, str>, CodecError> {
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .map_err(|_| CodecError::invalid_argument("the request carries a query value that is not valid UTF-8"))
 }
 
 /// The four shapes a request body reaches a decoder in.
