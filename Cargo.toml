@@ -13,7 +13,7 @@ authors = ["RustFS Team"]
 
 [workspace.dependencies]
 # Internal crates use paths relative to the workspace root.
-rustfs-gateway = { path = "crates/gateway", version = "0.77.1", default-features = false }
+rustfs-gateway = { path = "crates/gateway", version = "0.77.2", default-features = false }
 rustfs-gateway-codegen = { path = "crates/codegen", version = "0.28.0" }
 rustfs-gateway-conformance = { path = "crates/conformance", version = "0.21.0", default-features = false }
 rustfs-gateway-corpus = { path = "crates/corpus", version = "0.3.0" }
