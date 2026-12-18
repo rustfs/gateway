@@ -520,23 +520,27 @@ fn plain_text_run(text: &str) -> usize {
     // on the bulk copy path without searching ordinary keys for either one.
     const EDIT: u8 = 1;
     const CHECK_NONCHARACTERS: u8 = 2;
+    // Keep the chunk's byte tests independent so the compiler can vectorize
+    // them. The short tail and the search for the first edit use the table.
+    const fn flags_for(b: u8) -> u8 {
+        let edit = (b < b' ') | (b == b'&') | (b == b'<') | (b == b'>') | (b == b'"') | (b == b'\'');
+        (edit as u8) | (((b == 0xef) as u8) << 1)
+    }
     const FLAGS: [u8; 256] = {
         let mut table = [0; 256];
-        let mut b = 0;
+        let mut b = 0u8;
         while b <= b'>' {
-            if b < b' ' || matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'') {
-                table[b as usize] = EDIT;
-            }
+            table[b as usize] = flags_for(b);
             b += 1;
         }
         table[0xef] = CHECK_NONCHARACTERS;
         table
     };
-    let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+    let (chunks, tail) = text.as_bytes().as_chunks::<16>();
     let mut flags = 0;
     let mut start = 0;
     for chunk in chunks {
-        flags |= chunk.iter().fold(0, |mask, &b| mask | FLAGS[usize::from(b)]);
+        flags |= chunk.iter().fold(0, |mask, &b| mask | flags_for(b));
         if flags & EDIT != 0 {
             break;
         }
@@ -752,14 +756,14 @@ fn entity_tags_only_leave_quotes_literal_in_the_legacy_layout() {
 
 #[test]
 fn escaped_text_preserves_every_position_across_full_chunks_and_tails() {
-    for position in 0..24 {
+    for position in 0..48 {
         let prefix = "x".repeat(position);
         for ch in (0..=127)
             .map(char::from)
             .chain(['é', '\u{4e2d}', '🦀', '\u{fffe}', '\u{ffff}'])
         {
             // Check both a trailing byte and the same byte inside a full chunk.
-            for suffix in ["", "abcdefgh"] {
+            for suffix in ["", "abcdefghijklmnop"] {
                 let text = format!("{prefix}{ch}{suffix}");
                 let mut expected = String::from("<Key>");
                 escape_text_chars(&text, &mut expected);
