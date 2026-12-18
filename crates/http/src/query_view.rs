@@ -162,7 +162,13 @@ impl QueryIndex {
             return Err(WireReject::LimitExceeded(LimitKind::QueryBytes));
         }
         // RFC 3986 forbids all C0 controls (including HTAB) and DEL in raw query strings.
-        if raw.bytes().any(|byte| byte <= 0x1F || byte == 0x7F) {
+        // Bitwise OR lets the compiler vectorize the scan. Check one block at
+        // a time so an early control byte never requires scanning a long tail.
+        if raw.as_bytes().chunks(256).any(|chunk| {
+            chunk
+                .iter()
+                .fold(false, |found, &byte| found | (byte <= 0x1F) | (byte == 0x7F))
+        }) {
             return Err(WireReject::MalformedQuery);
         }
 
@@ -408,6 +414,33 @@ mod tests {
                 ("", "2")
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn raw_controls_at_scan_boundaries_are_rejected() {
+        let limits = Limits::default();
+        for offset in [0usize, 15, 16, 31, 32, 255, 256, 257, 511, 512] {
+            for byte in (0..=0x1f).chain([0x7f]) {
+                let mut raw = "x".repeat(offset);
+                raw.push(char::from(byte));
+                assert_eq!(QueryIndex::parse(&raw, &limits), Err(WireReject::MalformedQuery), "{offset} {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn raw_control_after_a_duplicate_still_wins() {
+        let raw = format!("prefix=a&prefix=b{}\t", "x".repeat(256));
+        assert_eq!(QueryIndex::parse(&raw, &Limits::default()), Err(WireReject::MalformedQuery));
+    }
+
+    #[test]
+    fn encoded_controls_and_non_ascii_values_stay_raw() -> Result<(), WireReject> {
+        let value = format!("{}%00%1F%7Fé~", "a".repeat(255));
+        let raw = format!("prefix={value}");
+        let index = QueryIndex::parse(&raw, &Limits::default())?;
+        assert_eq!(QueryView::new(&raw, &index).get("prefix"), Some(value.as_str()));
         Ok(())
     }
 
