@@ -128,13 +128,16 @@ pub const EMPTY_UPLOAD_OPERATIONS: [&str; 2] = ["PutObject", "UploadPart"];
 /// `xml.body_literal` entry in the IR (rustfs/backlog#1677, R6).
 pub const BODY_LITERAL_OPERATIONS: [&str; 2] = ["PutBucketVersioning", "PutObjectLockConfiguration"];
 
-/// Legacy RustFS's `encoding-type=url` rule, per listing: the members it percent-encodes (a root
+/// The RustFS profile's `encoding-type=url` rule, per listing: the members it percent-encodes (a root
 /// member by name, a nested one as `Shape.Member`) and whether it echoes `encoding-type`.
 ///
-/// rustfs/rustfs@1e7065101d: ListObjectsV2 encodes only each key and each rolled-up prefix
-/// (`rustfs/src/storage/s3_api/bucket.rs:296-333`); ListObjects inherits those and encodes
-/// `NextMarker` (`:361-411`); ListObjectVersions encodes every key-shaped member (`:212-279`); all
-/// three echo the request's value (`:267`, `:353`, `:92`). ListParts has no parameter at all.
+/// [ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html)
+/// encodes the echoed prefix, delimiter and start key along with the returned keys and common
+/// prefixes. Clients decode each of these once. Continuation tokens stay opaque.
+///
+/// ListObjects retains the legacy key, common prefix and `NextMarker` selection. ListObjectVersions
+/// encodes every key-shaped member (rustfs/rustfs@1e7065101d `rustfs/src/storage/s3_api/bucket.rs`).
+/// ListParts has no encoding parameter.
 ///
 /// ListMultipartUploads, <https://github.com/rustfs/rustfs/commit/182b2bfe9>: from release 1.0.2 on,
 /// RustFS answers `encoding-type=url` there by percent-encoding `Prefix`, `Delimiter`, `KeyMarker`,
@@ -149,7 +152,10 @@ pub const RUSTFS_LISTING_ENCODINGS: [(&str, RustFsListing); 5] = [
         "ListObjects",
         RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix", "NextMarker"], true),
     ),
-    ("ListObjectsV2", RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix"], true)),
+    (
+        "ListObjectsV2",
+        RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix", "Prefix", "Delimiter", "StartAfter"], true),
+    ),
     (
         "ListObjectVersions",
         RustFsListing::new(
@@ -621,18 +627,13 @@ impl ServiceBuilder {
         self
     }
 
-    /// Renders the listings of [`RUSTFS_LISTING_ENCODINGS`] under `encoding-type=url` exactly as
-    /// legacy RustFS does (rustfs/gateway#1059): only for exactly `url`, only the members its
-    /// table names, each with `/` kept literal, and the request's `encoding-type` echoed verbatim
-    /// where legacy echoes it.
+    /// Encodes the members in [`RUSTFS_LISTING_ENCODINGS`] for exactly `encoding-type=url`,
+    /// keeping `/` literal. Listings that echo the parameter keep its original spelling.
     ///
     /// Off by default: the core encodes every member the AWS model declares, `/` included, for
-    /// `url` in any case, and echoes the canonical `url`. The RustFS profile turns it on so that
-    /// `ContinuationToken`, `Prefix`, `Delimiter` and the multipart listings come back as RustFS
-    /// clients read them today. A value no XML document can carry still forces the core's
-    /// encoding of the whole response. Behind a RustFS handler, the handler must hand back raw
-    /// values (the request's `encoding-type` withheld from it), or the members would be encoded
-    /// twice.
+    /// `url` in any case, and echoes the canonical `url`. A value no XML document can carry still
+    /// forces the core's encoding of the whole response. The handler must return raw values
+    /// so that the encoder escapes them only once.
     #[must_use]
     pub fn url_encode_listings_like_rustfs(mut self) -> Self {
         self.view_policy.rustfs_listings = true;
