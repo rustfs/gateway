@@ -178,6 +178,7 @@ async fn configuration_writes_require_a_checksum_to_store_the_document() {
                 | "/omit?encryption"
                 | "/omit?lifecycle"
                 | "/omit?policy"
+                | "/omit?tagging"
                 | "/omit?versioning"
                 | "/omit?publicAccessBlock"
         ) {

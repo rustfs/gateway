@@ -138,7 +138,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?tagging",
                 "<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutBucketTagging"),
         ),
         row(
             "omitted-put-bucket-versioning",

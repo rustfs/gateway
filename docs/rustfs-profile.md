@@ -76,7 +76,7 @@ prioritized retirement under `rustfs/gateway#1634`.
 
 | Switch | Legacy RustFS behaviour kept | Tracking entry | Exit condition |
 | --- | --- | --- | --- |
-| `accept_rustfs_checksum_omissions` | require checksums on eleven configuration writes, verify supplied checksums | rustfs/backlog#2684 | retire remaining waivers as clients adopt checksums |
+| `accept_rustfs_checksum_omissions` | require checksums on twelve configuration writes, verify supplied checksums | rustfs/backlog#2684 | retire remaining waivers as clients adopt checksums |
 | `accept_an_empty_line_before_aws_chunk_trailers` | one CRLF between the terminal chunk line and the first trailer field read as part of the trailer section, in both trailer modes | `rustfs/gateway#1634` (origin: `rustfs/backlog#2734`) | enforce the core's trailer section, which that CRLF ends |
 | `accept_empty_uploads_without_content_length` | an upload the transport ended empty without `Content-Length` is an empty object | "empty upload without Content-Length stored" | `411 MissingContentLength` (`q-length-0007`) |
 | `accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report` | every key up to 1024 bytes without a NUL reaches storage, which judges it | "paths, keys and addressing as legacy" (`key_floor.rs`) | the AWS key floor; only behind a backend that validates keys itself |
@@ -207,6 +207,7 @@ following writes lacks an integrity claim.
 - `PutBucketCors`, `PutBucketEncryption`, `PutBucketLifecycleConfiguration`
 - `PutBucketLogging`, `PutBucketReplication`, `PutBucketRequestPayment`
 - [`PutBucketPolicy`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketPolicy.html) and [`PutBucketVersioning`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketVersioning.html)
+- [`PutBucketTagging`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketTagging.html)
 - `PutBucketWebsite`, `PutObjectLockConfiguration`, `PutPublicAccessBlock`
 
 Send `Content-MD5` or a supported `x-amz-checksum-*` value for the request body.
