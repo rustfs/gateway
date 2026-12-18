@@ -56,6 +56,8 @@
 //! first. RustFS's virtual-host hint layer sits in front of the guard, so a `PUT` or `DELETE` of `/`
 //! that the gateway would answer with its virtual-host hint is left to that answer.
 
+use std::borrow::Cow;
+
 use http::{HeaderMap, Method, header::AUTHORIZATION};
 use rustfs_gateway_core::{HandlerError, ResponseKind};
 use rustfs_gateway_types::ErrorCode;
@@ -193,7 +195,7 @@ fn unsigned_amz_header(headers: &HeaderMap, covered: impl Fn(&str) -> bool) -> b
 /// list is empty and every `x-amz-*` header but `x-amz-cf-id` is unsigned.
 fn presigned_signed_headers(query: &str) -> Option<Vec<String>> {
     let mut presigned = false;
-    let mut signed: Option<String> = None;
+    let mut signed = None;
     let mut repeated = false;
     for (name, value) in form_pairs(query) {
         if name.eq_ignore_ascii_case("x-amz-signature") {
@@ -208,7 +210,8 @@ fn presigned_signed_headers(query: &str) -> Option<Vec<String>> {
     }
     let list = if repeated { None } else { signed };
     Some(
-        list.unwrap_or_default()
+        list.map(form_decode)
+            .unwrap_or_default()
             .split(';')
             .map(|name| name.trim().to_ascii_lowercase())
             .filter(|name| !name.is_empty())
@@ -216,17 +219,21 @@ fn presigned_signed_headers(query: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The `name=value` pairs of a query read as `application/x-www-form-urlencoded`.
-fn form_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
+/// Decode form names but leave values borrowed and encoded. Only a unique signed-header
+/// list on a presigned request needs its value decoded.
+fn form_pairs(query: &str) -> impl Iterator<Item = (Cow<'_, str>, &str)> + '_ {
     query.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (form_decode(name), form_decode(value))
+        (form_decode(name), value)
     })
 }
 
 /// One form component, decoded: `+` is a space, `%XY` is the octet, and anything else — a `%`
 /// without two hex digits included — is itself. Octets that are not UTF-8 read as U+FFFD.
-fn form_decode(component: &str) -> String {
+fn form_decode(component: &str) -> Cow<'_, str> {
+    if !component.bytes().any(|byte| matches!(byte, b'+' | b'%')) {
+        return Cow::Borrowed(component);
+    }
     let bytes = component.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -249,7 +256,7 @@ fn form_decode(component: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
 }
 
 fn hex(digit: u8) -> Option<u8> {
