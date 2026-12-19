@@ -34,7 +34,10 @@ fn schema_source() -> String {
 }
 
 fn inventory() -> Inventory {
-    Inventory::compile(&schema_source()).expect("the frozen schema compiles")
+    static INVENTORY: OnceLock<Inventory> = OnceLock::new();
+    INVENTORY
+        .get_or_init(|| Inventory::compile(&schema_source()).expect("the frozen schema compiles"))
+        .clone()
 }
 
 fn ledger_of(entries: &[(&'static str, Site)]) -> Ledger {

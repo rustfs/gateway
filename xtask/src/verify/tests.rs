@@ -16,7 +16,7 @@
 //! NOT responsible for: defining production verification scopes or process supervision.
 //! Upstream: `super`. Downstream: the xtask unit-test runner.
 
-use super::budget::builds_inside_budget;
+use super::budget::{builds_inside_budget, lock_waits_inside_budget};
 use super::*;
 
 mod trybuild_scope;
@@ -379,6 +379,8 @@ fn killed_step(compiled_crates: usize) -> KilledStep {
         step: "crate rustfs-gateway-fs step 1".to_owned(),
         command: "cargo test -p rustfs-gateway-fs".to_owned(),
         compiled_crates,
+        lock_waits: 0,
+        cargo_finished_in: None,
     }
 }
 
@@ -583,6 +585,8 @@ fn a_killed_step_is_named_with_the_command_that_would_measure_it() {
         &[CancelledStep {
             index: 0,
             compiled_crates: 63,
+            lock_waits: 2,
+            cargo_finished_in: Some("11.55s".to_owned()),
         }],
     );
 
@@ -590,4 +594,68 @@ fn a_killed_step_is_named_with_the_command_that_would_measure_it() {
     assert_eq!(killed[0].step, "crate rustfs-gateway-fs step 1");
     assert_eq!(killed[0].command, "cargo test -p rustfs-gateway-fs");
     assert_eq!(killed[0].compiled_crates, 63);
+    assert_eq!(killed[0].lock_waits, 2);
+    assert_eq!(killed[0].cargo_finished_in.as_deref(), Some("11.55s"));
+}
+
+#[test]
+fn a_killed_step_that_waited_on_cargo_locks_separates_cargo_wait_from_execution() {
+    let reached_binary = [KilledStep {
+        step: "crate rustfs-gateway-conformance step 1".to_owned(),
+        command: "cargo test -p rustfs-gateway-conformance --lib --test list_allocations".to_owned(),
+        compiled_crates: 0,
+        lock_waits: 2,
+        cargo_finished_in: Some("11.55s".to_owned()),
+    }];
+    let failure = BudgetFailure::KilledAtDeadline {
+        budget: Duration::from_secs(30),
+        killed: &reached_binary,
+    };
+    assert_eq!(
+        failure.notes(),
+        vec![
+            "crate rustfs-gateway-conformance step 1 was still running at the deadline; measure its real cost with: cargo test -p rustfs-gateway-conformance --lib --test list_allocations",
+            "crate rustfs-gateway-conformance step 1 waited on 2 Cargo file lock(s) and spent 11.55s in Cargo before reaching the test binary; separate Cargo contention from crate execution",
+        ]
+    );
+
+    let still_blocked_in_cargo = [KilledStep {
+        step: "crate rustfs-gateway-conformance step 1".to_owned(),
+        command: "cargo test -p rustfs-gateway-conformance --lib --test list_allocations".to_owned(),
+        compiled_crates: 0,
+        lock_waits: 1,
+        cargo_finished_in: None,
+    }];
+    let blocked_failure = BudgetFailure::KilledAtDeadline {
+        budget: Duration::from_secs(30),
+        killed: &still_blocked_in_cargo,
+    };
+    assert_eq!(
+        blocked_failure.notes(),
+        vec![
+            "crate rustfs-gateway-conformance step 1 was still running at the deadline; measure its real cost with: cargo test -p rustfs-gateway-conformance --lib --test list_allocations",
+            "crate rustfs-gateway-conformance step 1 waited on 1 Cargo file lock(s) and had not reached the test binary when the deadline fired; separate Cargo contention from crate execution",
+        ]
+    );
+}
+
+#[test]
+fn a_finished_step_that_waited_on_colored_cargo_locks_reports_the_cargo_setup_time() {
+    let results = [
+        finished(
+            "crate rustfs-gateway-goldens step 1",
+            "    \u{1b}[1m\u{1b}[36mBlocking\u{1b}[0m waiting for file lock on package cache\n    Blocking waiting for file lock on build directory\n    \u{1b}[1m\u{1b}[32mFinished\u{1b}[0m `test` profile [unoptimized] target(s) in 11.55s\n     Running unittests src/lib.rs\n",
+        ),
+        finished(
+            "crate rustfs-gateway-goldens step 2",
+            "warning: Blocking waiting for file lock is mentioned in prose\n    Finished `dev` profile [unoptimized] target(s) in 0.14s\n",
+        ),
+    ];
+
+    assert_eq!(
+        lock_waits_inside_budget(&goldens_loop(), &results),
+        vec![
+            "crate rustfs-gateway-goldens step 1 waited on 2 Cargo file lock(s) (11.55s in Cargo before running); separate Cargo contention from crate execution"
+        ]
+    );
 }

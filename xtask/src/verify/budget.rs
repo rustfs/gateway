@@ -32,6 +32,10 @@ pub(super) struct KilledStep {
     pub(super) command: String,
     /// How many crates cargo reported compiling before the kill.
     pub(super) compiled_crates: usize,
+    /// How many Cargo file-lock wait lines appeared before the kill.
+    pub(super) lock_waits: usize,
+    /// Duration Cargo printed on its `Finished ... target(s) in <duration>` line, if reached.
+    pub(super) cargo_finished_in: Option<String>,
 }
 
 /// Why a bounded run failed its budget.
@@ -89,6 +93,9 @@ impl BudgetFailure<'_> {
                 step.step, step.command
             ));
             notes.extend(build_inside_budget(&step.step, &step.command, step.compiled_crates));
+            if let Some(note) = killed_lock_wait_note(&step.step, step.lock_waits, step.cargo_finished_in.as_deref()) {
+                notes.push(note);
+            }
         }
         notes
     }
@@ -128,6 +135,47 @@ fn build_inside_budget(step: &str, command: &str, compiled_crates: usize) -> Vec
             "{step} built what the prebuild did not cover; that is an xtask defect, not this crate's cost: file an xtask issue naming `{command}`"
         ),
     ]
+}
+
+/// Notes for every finished step of a batch that blocked on a Cargo file lock inside the budget.
+///
+/// Separate from [`builds_inside_budget`]: waiting on `$CARGO_HOME/.package-cache` or `target/`
+/// is neither a missing prebuild step nor crate test execution, so reporting Cargo's own setup
+/// duration keeps contention runs distinct from warm runs (rustfs/gateway#1678, #1935).
+pub(super) fn lock_waits_inside_budget(commands: &[GateCommand], results: &[GateResult]) -> Vec<String> {
+    results
+        .iter()
+        .filter_map(|(step, output)| {
+            let _ = commands.iter().find(|(_, _, label)| label == step)?;
+            let output = output.as_ref().ok()?;
+            let lock_waits = process::lock_wait_line_count(&output.stderr);
+            if lock_waits == 0 {
+                return None;
+            }
+            Some(match process::cargo_finished_in(&output.stderr) {
+                Some(duration) => format!(
+                    "{step} waited on {lock_waits} Cargo file lock(s) ({duration} in Cargo before running); separate Cargo contention from crate execution"
+                ),
+                None => format!(
+                    "{step} waited on {lock_waits} Cargo file lock(s) inside the budget; separate Cargo contention from crate execution"
+                ),
+            })
+        })
+        .collect()
+}
+
+fn killed_lock_wait_note(step: &str, lock_waits: usize, cargo_finished_in: Option<&str>) -> Option<String> {
+    if lock_waits == 0 {
+        return None;
+    }
+    Some(match cargo_finished_in {
+        Some(duration) => format!(
+            "{step} waited on {lock_waits} Cargo file lock(s) and spent {duration} in Cargo before reaching the test binary; separate Cargo contention from crate execution"
+        ),
+        None => format!(
+            "{step} waited on {lock_waits} Cargo file lock(s) and had not reached the test binary when the deadline fired; separate Cargo contention from crate execution"
+        ),
+    })
 }
 
 fn compiled_crates(killed: &[KilledStep]) -> usize {

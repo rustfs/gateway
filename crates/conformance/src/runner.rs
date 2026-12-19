@@ -143,6 +143,14 @@ impl GoldenSource for CorpusGoldens<'_> {
 ///
 /// Propagates a corpus-level failure, which is an environment problem rather than a case failure.
 pub fn prepare_corpus(root: &std::path::Path) -> Result<Corpus, crate::corpus::CorpusError> {
+    #[cfg(test)]
+    if let Some(cached) = crate::corpus::cached_prepared_repository_corpus(root, prepare_corpus_uncached) {
+        return cached;
+    }
+    prepare_corpus_uncached(root)
+}
+
+fn prepare_corpus_uncached(root: &std::path::Path) -> Result<Corpus, crate::corpus::CorpusError> {
     let mut corpus = Corpus::load(root)?;
     lint::lint(&mut corpus);
     keys::note_unhonoured(&mut corpus);
