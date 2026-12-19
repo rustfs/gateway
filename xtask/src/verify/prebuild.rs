@@ -19,18 +19,24 @@
 //! NOT responsible for: choosing the steps, enforcing the deadline, or wording a budget failure.
 //! Upstream: crate verification. Downstream: Cargo.
 
-use std::collections::HashSet;
+mod manifest;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use self::manifest::{ManifestCustomHarnesses, TargetKind, load_custom_harnesses};
 use super::{diagnostic, print_cargo_failure, process, rerun_command};
+use crate::nested_cargo::without_package_environment;
 
 #[derive(Deserialize)]
 struct ArtifactMessage {
     reason: String,
+    #[serde(default)]
+    manifest_path: Option<PathBuf>,
     #[serde(default)]
     target: Option<ArtifactTarget>,
     #[serde(default)]
@@ -44,6 +50,8 @@ struct ArtifactMessage {
 #[derive(Deserialize)]
 struct ArtifactTarget {
     name: String,
+    #[serde(default)]
+    kind: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,21 +65,45 @@ struct ArtifactProfile {
 /// validation before `main` runs, while subsequent runs take milliseconds (#1825). Warming newly
 /// built standard-harness binaries during prebuild keeps post-link OS validation with linking,
 /// without running `harness = false` targets whose `main` ignores libtest filters.
-pub(super) fn fresh_test_executables(stdout: &[u8], custom_harness_targets: &HashSet<String>) -> Vec<PathBuf> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<ArtifactMessage>(line).ok())
-        .filter(|message| {
-            message.reason == "compiler-artifact"
-                && !message.fresh
-                && message.profile.as_ref().is_some_and(|profile| profile.test)
-                && message
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| !custom_harness_targets.contains(&target.name))
-        })
-        .filter_map(|message| message.executable)
-        .collect()
+///
+/// Cargo's JSON messages omit `harness`, so each artifact's owning `manifest_path` is parsed and
+/// cached per prebuild step. Unreadable or unparseable manifests and unknown target kinds fail
+/// closed by skipping warmup.
+pub(super) fn fresh_test_executables(stdout: &[u8]) -> Vec<PathBuf> {
+    fresh_test_executables_with_loader(stdout, |manifest_path| load_custom_harnesses(manifest_path).ok())
+}
+
+fn fresh_test_executables_with_loader<F>(stdout: &[u8], mut load_manifest: F) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> Option<ManifestCustomHarnesses>,
+{
+    let mut manifests: HashMap<PathBuf, Option<ManifestCustomHarnesses>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut executables = Vec::new();
+    for line in String::from_utf8_lossy(stdout).lines() {
+        let Ok(message) = serde_json::from_str::<ArtifactMessage>(line) else {
+            continue;
+        };
+        if message.reason != "compiler-artifact" || message.fresh || !message.profile.as_ref().is_some_and(|profile| profile.test)
+        {
+            continue;
+        }
+        let (Some(executable), Some(target), Some(manifest_path)) = (message.executable, message.target, message.manifest_path)
+        else {
+            continue;
+        };
+        let Some(kind) = TargetKind::from_cargo_kinds(&target.kind) else {
+            continue;
+        };
+        let harnesses = manifests.entry(manifest_path).or_insert_with_key(|path| load_manifest(path));
+        let Some(harnesses) = harnesses.as_ref() else {
+            continue;
+        };
+        if !harnesses.is_custom_harness(kind, &target.name) && seen.insert(executable.clone()) {
+            executables.push(executable);
+        }
+    }
+    executables
 }
 
 /// What the build that ran ahead of the deadline cost, so the deadline can start after it.
@@ -132,11 +164,7 @@ pub(super) fn prebuild_commands(step_batches: &[Vec<Vec<String>>], conformance_c
 }
 
 /// Runs the prebuild commands one at a time with no deadline over them, timing the whole.
-pub(super) fn run_prebuild(
-    commands: &[Vec<String>],
-    subject: &str,
-    custom_harness_targets: &HashSet<String>,
-) -> Result<Prebuild, ExitCode> {
+pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Prebuild, ExitCode> {
     let started = Instant::now();
     let mut compiled_crates = 0;
     for (number, args) in commands.iter().enumerate() {
@@ -159,12 +187,14 @@ pub(super) fn run_prebuild(
                 Ok(output) if output.status.success() => {
                     compiled_crates += process::build_line_count(&output.stderr);
                     if is_test_prebuild {
-                        for executable in fresh_test_executables(&output.stdout, custom_harness_targets) {
-                            let _ = Command::new(&executable)
-                                .args(["__xtask_prebuild_warmup__", "--exact", "--quiet"])
+                        for executable in fresh_test_executables(&output.stdout) {
+                            let mut warmup = Command::new(&executable);
+                            without_package_environment(&mut warmup)
+                                .args(["__xtask_prebuild_warmup__", "--exact", "--list"])
+                                .stdin(Stdio::null())
                                 .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .status();
+                                .stderr(Stdio::null());
+                            let _ = warmup.status();
                         }
                     }
                 }
@@ -375,26 +405,169 @@ mod tests {
     }
 
     #[test]
-    fn newly_linked_standard_harness_test_binaries_are_selected_for_prebuild_warmup() {
+    fn newly_linked_standard_harness_test_binaries_are_selected_with_package_and_kind_isolation() {
+        let manifest_a = Path::new("/repo/crates/a/Cargo.toml");
+        let manifest_b = Path::new("/repo/crates/b/Cargo.toml");
+        let manifest_broken = Path::new("/repo/crates/broken/Cargo.toml");
+        let manifest_a_toml = r#"
+[package]
+name = "crate-a"
+
+[lib]
+harness = false
+
+[[bin]]
+name = "crate-a"
+
+[[test]]
+name = "signature_text_allocations"
+harness = false
+
+[[bench]]
+name = "shared_name"
+harness = false
+
+[[test]]
+name = "shared_name"
+"#;
+        let manifest_b_toml = r#"
+[package]
+name = "crate-b"
+
+[[test]]
+name = "signature_text_allocations"
+"#;
+
         let stream = concat!(
-            r#"{"reason":"compiler-artifact","target":{"name":"rustfs_gateway_fs"},"profile":{"test":false},"executable":null,"fresh":false}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"crate_a","kind":["lib"]},"profile":{"test":false},"executable":null,"fresh":false}"#,
             "\n",
-            r#"{"reason":"compiler-artifact","target":{"name":"integration"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/integration-1","fresh":false}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"crate_a","kind":["lib"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/crate_a-lib","fresh":false}"#,
             "\n",
-            r#"{"reason":"compiler-artifact","target":{"name":"cached_lib"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/cached_lib-2","fresh":true}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"crate-a","kind":["bin"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/crate_a-bin","fresh":false}"#,
             "\n",
-            r#"{"reason":"compiler-artifact","target":{"name":"xtask-launcher"},"profile":{"test":false},"executable":"/tmp/target/debug/xtask-launcher","fresh":false}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"signature_text_allocations","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/signature_text_allocations-a","fresh":false}"#,
             "\n",
-            r#"{"reason":"compiler-artifact","target":{"name":"signature_text_allocations"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/signature_text_allocations-3","fresh":false}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"shared_name","kind":["bench"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/shared_name-bench","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"shared_name","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/shared_name-test","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/a/Cargo.toml","target":{"name":"shared_name","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/shared_name-test","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/b/Cargo.toml","target":{"name":"signature_text_allocations","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/signature_text_allocations-b","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/b/Cargo.toml","target":{"name":"cached_lib","kind":["lib"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/cached_lib-2","fresh":true}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/broken/Cargo.toml","target":{"name":"unparsed","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/unparsed-1","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"missing_manifest","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/missing_manifest-1","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/b/Cargo.toml","target":{"name":"unknown_kind","kind":[]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/unknown_kind-1","fresh":false}"#,
             "\n",
             r#"{"reason":"build-finished","success":true}"#,
             "\n",
         );
-        let custom = HashSet::from(["signature_text_allocations".to_owned()]);
 
+        let mut load_counts: HashMap<PathBuf, usize> = HashMap::new();
+        let executables = fresh_test_executables_with_loader(stream.as_bytes(), |path| {
+            *load_counts.entry(path.to_path_buf()).or_default() += 1;
+            if path == manifest_a {
+                manifest::parse_custom_harnesses(manifest_a_toml).ok()
+            } else if path == manifest_b {
+                manifest::parse_custom_harnesses(manifest_b_toml).ok()
+            } else {
+                assert_eq!(path, manifest_broken);
+                None
+            }
+        });
+
+        assert_eq!(load_counts.get(manifest_a), Some(&1), "each manifest must be parsed once per step");
+        assert_eq!(load_counts.get(manifest_b), Some(&1));
+        assert_eq!(load_counts.get(manifest_broken), Some(&1));
         assert_eq!(
-            fresh_test_executables(stream.as_bytes(), &custom),
-            vec![PathBuf::from("/tmp/target/debug/deps/integration-1")]
+            executables,
+            vec![
+                PathBuf::from("/tmp/target/debug/deps/crate_a-bin"),
+                PathBuf::from("/tmp/target/debug/deps/shared_name-test"),
+                PathBuf::from("/tmp/target/debug/deps/signature_text_allocations-b"),
+            ]
+        );
+    }
+
+    #[test]
+    fn real_workspace_manifests_classify_custom_and_standard_harnesses_accurately() {
+        #[derive(Deserialize)]
+        struct WorkspaceMetadata {
+            packages: Vec<WorkspacePackage>,
+            workspace_members: HashSet<String>,
+        }
+        #[derive(Deserialize)]
+        struct WorkspacePackage {
+            id: String,
+            name: String,
+            manifest_path: PathBuf,
+        }
+
+        let output = without_package_environment(&mut Command::new(env!("CARGO")))
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .output()
+            .expect("cargo metadata must start");
+        assert!(output.status.success(), "cargo metadata exited with {}", output.status);
+        let metadata: WorkspaceMetadata = serde_json::from_slice(&output.stdout).expect("valid cargo metadata JSON");
+
+        let mut by_package = HashMap::new();
+        let mut gateway_manifest = None;
+        for package in metadata.packages {
+            if !metadata.workspace_members.contains(&package.id) {
+                continue;
+            }
+            let harnesses = load_custom_harnesses(&package.manifest_path)
+                .unwrap_or_else(|error| panic!("workspace manifest for {} failed to parse: {error}", package.name));
+            if package.name == "rustfs-gateway" {
+                gateway_manifest = Some(package.manifest_path);
+            }
+            by_package.insert(package.name, harnesses);
+        }
+
+        let gateway = by_package.get("rustfs-gateway").expect("rustfs-gateway workspace member");
+        assert!(gateway.is_custom_harness(TargetKind::Test, "signature_text_allocations"));
+        assert!(gateway.is_custom_harness(TargetKind::Bench, "post_object"));
+        assert!(!gateway.is_custom_harness(TargetKind::Test, "integration"));
+        assert!(!gateway.is_custom_harness(TargetKind::Test, "socket_timing"));
+        assert!(!gateway.is_custom_harness(TargetKind::Lib, "rustfs_gateway"));
+
+        let core = by_package
+            .get("rustfs-gateway-core")
+            .expect("rustfs-gateway-core workspace member");
+        assert!(core.is_custom_harness(TargetKind::Bench, "route"));
+        assert!(core.is_custom_harness(TargetKind::Bench, "codec"));
+        assert!(!core.is_custom_harness(TargetKind::Test, "integration"));
+
+        let conformance = by_package
+            .get("rustfs-gateway-conformance")
+            .expect("rustfs-gateway-conformance workspace member");
+        assert!(!conformance.is_custom_harness(TargetKind::Test, "list_allocations"));
+        assert!(!conformance.is_custom_harness(TargetKind::Lib, "rustfs_gateway_conformance"));
+
+        let xtask = by_package.get("xtask").expect("xtask workspace member");
+        assert!(!xtask.is_custom_harness(TargetKind::Test, "xtask-integration"));
+        assert!(!xtask.is_custom_harness(TargetKind::Bin, "xtask"));
+
+        let gateway_manifest_json = serde_json::to_string(&gateway_manifest.expect("rustfs-gateway manifest path"))
+            .expect("serialize gateway manifest path");
+        let stream = format!(
+            "{{\"reason\":\"compiler-artifact\",\"manifest_path\":{gateway_manifest_json},\"target\":{{\"name\":\"rustfs_gateway\",\"kind\":[\"lib\"]}},\"profile\":{{\"test\":true}},\"executable\":\"/tmp/gateway-lib\",\"fresh\":false}}\n\
+             {{\"reason\":\"compiler-artifact\",\"manifest_path\":{gateway_manifest_json},\"target\":{{\"name\":\"integration\",\"kind\":[\"test\"]}},\"profile\":{{\"test\":true}},\"executable\":\"/tmp/gateway-integration\",\"fresh\":false}}\n\
+             {{\"reason\":\"compiler-artifact\",\"manifest_path\":{gateway_manifest_json},\"target\":{{\"name\":\"socket_timing\",\"kind\":[\"test\"]}},\"profile\":{{\"test\":true}},\"executable\":\"/tmp/gateway-socket-timing\",\"fresh\":false}}\n\
+             {{\"reason\":\"compiler-artifact\",\"manifest_path\":{gateway_manifest_json},\"target\":{{\"name\":\"signature_text_allocations\",\"kind\":[\"test\"]}},\"profile\":{{\"test\":true}},\"executable\":\"/tmp/gateway-sig-allocs\",\"fresh\":false}}\n\
+             {{\"reason\":\"compiler-artifact\",\"manifest_path\":{gateway_manifest_json},\"target\":{{\"name\":\"post_object\",\"kind\":[\"bench\"]}},\"profile\":{{\"test\":true}},\"executable\":\"/tmp/gateway-post-bench\",\"fresh\":false}}\n"
+        );
+        assert_eq!(
+            fresh_test_executables(stream.as_bytes()),
+            vec![
+                PathBuf::from("/tmp/gateway-lib"),
+                PathBuf::from("/tmp/gateway-integration"),
+                PathBuf::from("/tmp/gateway-socket-timing"),
+            ]
         );
     }
 

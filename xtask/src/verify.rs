@@ -86,8 +86,8 @@ fn verify_crate(name: &str, json: bool) -> ExitCode {
         Ok(started) => started,
         Err(error) => return diagnostic("xtask launcher timestamp is invalid", "crate verification", &error),
     };
-    let (package, custom_harness_targets) = match resolve_workspace_package(name) {
-        Ok(resolved) => resolved,
+    let package = match resolve_workspace_package(name) {
+        Ok(package) => package,
         Err(error) => {
             if json {
                 println!("{}", package_resolution_failure_json(name, &error));
@@ -113,7 +113,7 @@ fn verify_crate(name: &str, json: bool) -> ExitCode {
     } else {
         format!("crate {package}")
     };
-    let build = match run_prebuild(&prebuild_commands(&step_batches, conformance_case), &subject, &custom_harness_targets) {
+    let build = match run_prebuild(&prebuild_commands(&step_batches, conformance_case), &subject) {
         Ok(build) => build,
         Err(exit) => return exit,
     };
@@ -391,10 +391,9 @@ impl fmt::Display for PackageResolutionError {
     }
 }
 
-fn resolve_workspace_package(name: &str) -> Result<(String, HashSet<String>), PackageResolutionError> {
-    let (packages, custom_harnesses) = workspace_package_metadata().map_err(PackageResolutionError::Metadata)?;
-    let package = resolve_package_name(name, &packages)?;
-    Ok((package, custom_harnesses))
+fn resolve_workspace_package(name: &str) -> Result<String, PackageResolutionError> {
+    let packages = workspace_package_names().map_err(PackageResolutionError::Metadata)?;
+    resolve_package_name(name, &packages)
 }
 
 fn package_resolution_failure_json(name: &str, _error: &PackageResolutionError) -> String {
@@ -443,22 +442,9 @@ struct CargoMetadata {
 struct CargoPackage {
     id: String,
     name: String,
-    #[serde(default)]
-    targets: Vec<CargoTarget>,
 }
 
-#[derive(Deserialize)]
-struct CargoTarget {
-    name: String,
-    #[serde(default = "default_harness")]
-    harness: bool,
-}
-
-const fn default_harness() -> bool {
-    true
-}
-
-fn workspace_package_metadata() -> Result<(Vec<String>, HashSet<String>), String> {
+fn workspace_package_names() -> Result<Vec<String>, String> {
     let output = without_package_environment(&mut Command::new(env!("CARGO")))
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .output()
@@ -468,19 +454,12 @@ fn workspace_package_metadata() -> Result<(Vec<String>, HashSet<String>), String
     }
     let metadata: CargoMetadata =
         serde_json::from_slice(&output.stdout).map_err(|error| format!("cargo metadata returned invalid JSON: {error}"))?;
-    let mut names = Vec::new();
-    let mut custom_harnesses = HashSet::new();
-    for package in metadata.packages {
-        if metadata.workspace_members.contains(&package.id) {
-            names.push(package.name);
-            for target in package.targets {
-                if !target.harness {
-                    custom_harnesses.insert(target.name);
-                }
-            }
-        }
-    }
-    Ok((names, custom_harnesses))
+    Ok(metadata
+        .packages
+        .into_iter()
+        .filter(|package| metadata.workspace_members.contains(&package.id))
+        .map(|package| package.name)
+        .collect())
 }
 
 #[cfg(feature = "operation")]
