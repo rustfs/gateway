@@ -203,6 +203,12 @@ fn c_wire_0038c_a_malformed_host_beside_a_valid_authority_is_invalid_not_conflic
 }
 
 #[test]
+fn paired_sources_still_reject_malformed_authorities_before_conflicts() {
+    assert_eq!(host_error(h2(Some("a..example.com"), Some("a.example.com"))), HostError::Invalid);
+    assert_eq!(host_error(h2(Some("a..example.com"), Some("a..example.com"))), HostError::Invalid);
+}
+
+#[test]
 fn c_wire_0039_non_ascii_host_is_rejected_as_invalid_not_forbidden() {
     let mut request = Request::builder().uri("/object.txt").body("").expect("valid fixture request");
     request.headers_mut().insert(HOST, raw_value("bücket.example.com".as_bytes()));

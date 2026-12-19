@@ -76,15 +76,25 @@ fn canonical_request() -> Request<()> {
 // Both copies of a long authority spill. Neither needs to grow after its first allocation.
 fn long_host_allocations() {
     let host = format!("{}Example.COM.:00443", "Bucket.".repeat(32));
-    let request = Request::builder().header(HOST, &host).body(()).expect("valid host fixture");
-    let profiler = dhat::Profiler::builder().testing().build();
-    let parsed = effective_host(&request).expect("valid long host");
-    let stats = dhat::HeapStats::get();
-    drop(profiler);
-    assert_eq!(parsed.raw_for_signing().as_str(), host);
-    assert_eq!(parsed.as_str(), format!("{}example.com:00443", "bucket.".repeat(32)));
-    println!("parse/long_host: {} blocks, {} bytes", stats.total_blocks, stats.total_bytes);
-    assert!(stats.total_bytes <= 2 * host.len() as u64, "host buffers grew beyond the input");
+    for (label, target) in [
+        ("long_host", "/".to_owned()),
+        ("long_host_absolute", format!("https://{host}/")),
+        ("long_host_mixed_case", format!("https://{}/", host.to_ascii_lowercase())),
+    ] {
+        let request = Request::builder()
+            .uri(target)
+            .header(HOST, &host)
+            .body(())
+            .expect("valid host fixture");
+        let profiler = dhat::Profiler::builder().testing().build();
+        let parsed = effective_host(&request).expect("valid long host");
+        let stats = dhat::HeapStats::get();
+        drop(profiler);
+        assert_eq!(parsed.raw_for_signing().as_str(), host);
+        assert_eq!(parsed.as_str(), format!("{}example.com:00443", "bucket.".repeat(32)));
+        println!("parse/{label}: {} blocks, {} bytes", stats.total_blocks, stats.total_bytes);
+        assert!(stats.total_bytes <= 2 * host.len() as u64, "host buffers grew beyond the input");
+    }
 }
 
 fn main() {
