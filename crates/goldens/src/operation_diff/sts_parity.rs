@@ -58,7 +58,6 @@ use rustfs_gateway::{
 };
 use rustfs_gateway_dialect_rustfs_admin::AdminResponse;
 use rustfs_gateway_dialect_rustfs_admin::ops::sts_form_post::StsFormPost;
-use rustfs_gateway_dialect_rustfs_admin::rustfs_admin_dialect;
 use rustfs_gateway_sig::{RegionSet, RequestNow, SecurityFloor, SigService};
 
 use self::sent::{Sent, Signing};
@@ -380,7 +379,6 @@ fn gateway_builder_authenticating(
     floor: SecurityFloor,
     authenticator: SigV4Authenticator,
 ) -> ServiceBuilder {
-    let dialect = rustfs_admin_dialect().expect("the generated record and declarations agree");
     verifying_at(ServiceBuilder::new(), now)
         .authenticator(authenticator)
         .security_floor(floor)
@@ -403,7 +401,7 @@ fn gateway_builder_authenticating(
         .select_operations_as_legacy_rustfs()
         .host_resolver(LegacyRustfsVirtualHosts::new([BASE_DOMAIN]).expect("the base domain"))
         .identify_requests_as_legacy_rustfs()
-        .dialect(&dialect)
+        .dialect(crate::rustfs_admin_dialect::shared_dialect())
 }
 
 fn unlimited_rates() -> rustfs_gateway::GovernorRates {

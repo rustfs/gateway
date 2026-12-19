@@ -43,6 +43,32 @@ use super::*;
 
 const WEB_IDENTITY: &[u8] = b"Action=AssumeRoleWithWebIdentity&Version=2011-06-15&WebIdentityToken=fixture";
 const UNKNOWN_KEY: &str = "AKIDNOSUCHKEY";
+const SIGV2_LANES: usize = 12;
+const SIGV2_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+fn in_sigv2_lanes<T: Sync>(items: &[T], check: impl Fn(&T) + Sync) {
+    let per_lane = items.len().div_ceil(SIGV2_LANES).max(1);
+    std::thread::scope(|scope| {
+        let lanes: Vec<_> = items
+            .chunks(per_lane)
+            .map(|lane| {
+                let check = &check;
+                std::thread::Builder::new()
+                    .name("goldens-sts-sigv2".to_owned())
+                    .stack_size(SIGV2_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        for item in lane {
+                            check(item);
+                        }
+                    })
+                    .expect("scoped sigv2 lane spawns")
+            })
+            .collect();
+        for lane in lanes {
+            lane.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    });
+}
 
 /// Records every access key it is asked for; knows only the shared credential.
 #[derive(Clone, Default)]
@@ -148,38 +174,48 @@ fn with_unknown_key(mut request: Request<Bytes>) -> Request<Bytes> {
 /// credential lookup, authorizer question or handler.
 #[test]
 fn n_every_sigv2_request_is_refused_before_any_credential_lookup() {
-    for (at, floor) in floors() {
-        for sent in sigv2_requests() {
-            let now = RequestNow::capture();
-            let (answer, asked, lookups) = sts_answer(floor.clone(), sent.request(now), now);
-            assert_eq!(
-                (answer.status, answer.code.as_deref()),
-                (403, Some("AccessDenied")),
-                "{at}: {sent:?}: {answer:?}"
-            );
-            assert!(answer.handed.is_none(), "{at}: {sent:?}");
-            assert!(asked.is_empty(), "{at}: {sent:?}: {asked:?}");
-            assert!(lookups.is_empty(), "{at}: {sent:?}: the provider was asked for {lookups:?}");
-        }
-    }
+    let cases: Vec<_> = floors()
+        .into_iter()
+        .flat_map(|(at, floor)| sigv2_requests().into_iter().map(move |sent| (at, floor.clone(), sent)))
+        .collect();
+    in_sigv2_lanes(&cases, |(at, floor, sent)| {
+        let now = RequestNow::capture();
+        let (answer, asked, lookups) = sts_answer(floor.clone(), sent.request(now), now);
+        assert_eq!(
+            (answer.status, answer.code.as_deref()),
+            (403, Some("AccessDenied")),
+            "{at}: {sent:?}: {answer:?}"
+        );
+        assert!(answer.handed.is_none(), "{at}: {sent:?}");
+        assert!(asked.is_empty(), "{at}: {sent:?}: {asked:?}");
+        assert!(lookups.is_empty(), "{at}: {sent:?}: the provider was asked for {lookups:?}");
+    });
 }
 
 /// Negative — a SigV2 request naming an access key nobody issued gets exactly the answer the same
 /// request naming the issued key gets — status, code, message and identifiers — with no lookup.
 #[test]
 fn n_a_known_and_an_unknown_sigv2_key_get_one_answer() {
-    for (at, floor) in floors() {
-        for sent in sigv2_requests() {
-            let now = RequestNow::capture();
-            let known = sent.request(now);
-            let unknown = with_unknown_key(known.clone());
-            assert_ne!(format!("{known:?}"), format!("{unknown:?}"), "{at}: {sent:?}: the key was not rewritten");
-            let (known, _, known_lookups) = sts_answer(floor.clone(), known, now);
-            let (unknown, _, unknown_lookups) = sts_answer(floor.clone(), unknown, now);
-            assert_eq!(known, unknown, "{at}: {sent:?}");
-            assert!(known_lookups.is_empty() && unknown_lookups.is_empty(), "{at}: {sent:?}");
-        }
-    }
+    let cases: Vec<_> = floors()
+        .into_iter()
+        .flat_map(|(at, floor)| sigv2_requests().into_iter().map(move |sent| (at, floor.clone(), sent)))
+        .collect();
+    in_sigv2_lanes(&cases, |(at, floor, sent)| {
+        let now = RequestNow::capture();
+        let known = sent.request(now);
+        let unknown = with_unknown_key(known.clone());
+        assert_ne!(format!("{known:?}"), format!("{unknown:?}"), "{at}: {sent:?}: the key was not rewritten");
+        let ((known, _, known_lookups), (unknown, _, unknown_lookups)) = std::thread::scope(|scope| {
+            let left = std::thread::Builder::new()
+                .stack_size(SIGV2_STACK_BYTES)
+                .spawn_scoped(scope, || sts_answer(floor.clone(), known, now))
+                .expect("known-key lane");
+            let right = sts_answer(floor.clone(), unknown, now);
+            (left.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), right)
+        });
+        assert_eq!(known, unknown, "{at}: {sent:?}");
+        assert!(known_lookups.is_empty() && unknown_lookups.is_empty(), "{at}: {sent:?}");
+    });
 }
 
 /// Positive — the rule leaves SigV4 and the unsigned request alone: a SigV4 header `AssumeRole`
@@ -358,22 +394,34 @@ fn n_the_header_view_policy_answers_a_bad_sigv2_date_first_whatever_the_key() {
         .insert(http::header::DATE, HeaderValue::from_static("not a date"));
     let an_hour_ago = RequestNow::from_unix_seconds(now.unix_seconds() - 3_600);
     let skewed = Sent::new(Signing::V2Header { secret: SECRET_KEY }).request(an_hour_ago);
-    for (at, floor) in floors() {
-        for (case, request, expected) in [
-            ("missing date", &missing, (400, "InvalidRequest")),
-            ("unreadable date", &unreadable, (400, "InvalidRequest")),
-            ("skewed date", &skewed, (403, "RequestTimeTooSkewed")),
-        ] {
-            let (known, _, known_lookups) = sts_answer(floor.clone(), request.clone(), now);
-            let (unknown, _, unknown_lookups) = sts_answer(floor.clone(), with_unknown_key(request.clone()), now);
-            assert_eq!(
-                (known.status, known.code.as_deref()),
-                (expected.0, Some(expected.1)),
-                "{at} {case}: {known:?}"
-            );
-            assert_eq!(known, unknown, "{at} {case}");
-            assert!(known.handed.is_none(), "{at} {case}");
-            assert!(known_lookups.is_empty() && unknown_lookups.is_empty(), "{at} {case}");
-        }
-    }
+    let cases: Vec<_> = floors()
+        .into_iter()
+        .flat_map(|(at, floor)| {
+            [
+                ("missing date", missing.clone(), (400_u16, "InvalidRequest")),
+                ("unreadable date", unreadable.clone(), (400_u16, "InvalidRequest")),
+                ("skewed date", skewed.clone(), (403_u16, "RequestTimeTooSkewed")),
+            ]
+            .into_iter()
+            .map(move |(case, request, expected)| (at, floor.clone(), case, request, expected))
+        })
+        .collect();
+    in_sigv2_lanes(&cases, |(at, floor, case, request, expected)| {
+        let ((known, _, known_lookups), (unknown, _, unknown_lookups)) = std::thread::scope(|scope| {
+            let left = std::thread::Builder::new()
+                .stack_size(SIGV2_STACK_BYTES)
+                .spawn_scoped(scope, || sts_answer(floor.clone(), request.clone(), now))
+                .expect("known-key lane");
+            let right = sts_answer(floor.clone(), with_unknown_key(request.clone()), now);
+            (left.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), right)
+        });
+        assert_eq!(
+            (known.status, known.code.as_deref()),
+            (expected.0, Some(expected.1)),
+            "{at} {case}: {known:?}"
+        );
+        assert_eq!(known, unknown, "{at} {case}");
+        assert!(known.handed.is_none(), "{at} {case}");
+        assert!(known_lookups.is_empty() && unknown_lookups.is_empty(), "{at} {case}");
+    });
 }

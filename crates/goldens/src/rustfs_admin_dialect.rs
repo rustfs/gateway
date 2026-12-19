@@ -30,7 +30,8 @@
 //! Upstream: `rustfs-gateway-dialect-rustfs-admin`, the facade, `operation_diff::context`'s
 //! signer and credential. Downstream: `tests.rs`.
 
-use std::sync::{Arc, Mutex};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request};
@@ -61,6 +62,40 @@ use crate::rustfs_admin_proof::same_bytes;
 
 pub(crate) const REGION: &str = "us-east-1";
 
+/// The generated RustFS admin dialect, validated once and shared across test assemblies.
+pub(crate) fn shared_dialect() -> &'static rustfs_gateway_core::dialect::Dialect {
+    static DIALECT: OnceLock<rustfs_gateway_core::dialect::Dialect> = OnceLock::new();
+    DIALECT.get_or_init(|| rustfs_admin_dialect().expect("the generated record and declarations agree"))
+}
+
+type ExchangeRecords = (Vec<Asked>, Vec<Handed>);
+
+thread_local! {
+    static EXCHANGE_RECORDS: RefCell<Option<ExchangeRecords>> = const { RefCell::new(None) };
+}
+
+struct ExchangeScope;
+
+impl Drop for ExchangeScope {
+    fn drop(&mut self) {
+        EXCHANGE_RECORDS.with(|slot| {
+            let _ = slot.borrow_mut().take();
+        });
+    }
+}
+
+fn capture_or_push<T>(item: T, select: fn(&mut ExchangeRecords) -> &mut Vec<T>, fallback: &Mutex<Vec<T>>) {
+    let mut pending = Some(item);
+    EXCHANGE_RECORDS.with(|slot| {
+        if let Some(records) = slot.borrow_mut().as_mut() {
+            select(records).push(pending.take().expect("present"));
+        }
+    });
+    if let Some(item) = pending {
+        fallback.lock().expect("uncontended").push(item);
+    }
+}
+
 /// One question the authorizer was asked.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Asked {
@@ -90,7 +125,7 @@ struct RecordingAuthorizer {
 
 impl RecordingAuthorizer {
     fn decide(&self, stage: &'static str, context: &RequestContext<'_>, request: &AuthzRequest<'_>) -> Decision {
-        self.asked.lock().expect("uncontended").push(Asked {
+        let asked = Asked {
             query: context.raw_query().map(str::to_owned),
             scheme: format!("{:?}", context.auth_scheme()),
             stage,
@@ -100,7 +135,8 @@ impl RecordingAuthorizer {
             bucket: request.bucket.map(|bucket| bucket.as_str().to_owned()),
             key: request.key.map(|key| key.as_str().to_owned()),
             subject: request.subject.map(|subject| subject.name().map(str::to_owned)),
-        });
+        };
+        capture_or_push(asked, |(asked, _)| asked, &self.asked);
         if (self.policy)(request.operation, request.action) {
             Decision::Allow
         } else {
@@ -212,8 +248,12 @@ struct Admin {
 }
 
 impl Admin {
+    fn record_handed(&self, handed: Handed) {
+        capture_or_push(handed, |(_, handed)| handed, &self.handed);
+    }
+
     fn serve<O: rustfs_gateway_core::op::Operation<Output = AdminResponse>>(&self, request: &Req<O>) -> HandlerResult<O> {
-        self.handed.lock().expect("uncontended").push(Handed::of(request.context()));
+        self.record_handed(Handed::of(request.context()));
         Ok(Resp::new(AdminResponse::json(format!("{{\"operation\":\"{}\"}}", O::NAME))))
     }
 }
@@ -271,14 +311,14 @@ struct FixedFallback(Arc<Admin>);
 
 impl Handler<AdminV4Fallback> for FixedFallback {
     async fn call(&self, request: Req<AdminV4Fallback>) -> HandlerResult<AdminV4Fallback> {
-        self.0.handed.lock().expect("uncontended").push(Handed::of(request.context()));
+        self.0.record_handed(Handed::of(request.context()));
         AdminV4Fallback.call(request).await
     }
 }
 
 impl Handler<AdminFallback> for FixedFallback {
     async fn call(&self, request: Req<AdminFallback>) -> HandlerResult<AdminFallback> {
-        self.0.handed.lock().expect("uncontended").push(Handed::of(request.context()));
+        self.0.record_handed(Handed::of(request.context()));
         AdminFallback.call(request).await
     }
 }
@@ -316,15 +356,18 @@ pub(crate) struct Assembled {
 }
 
 impl Assembled {
-    /// Sends one request; returns what it produced and forgets it, so the next starts clean.
+    /// Sends one request; returns what it produced on this thread, leaving concurrent lanes
+    /// untouched.
     pub(crate) fn exchange(&self, request: Request<Bytes>) -> Exchange {
+        EXCHANGE_RECORDS.with(|slot| *slot.borrow_mut() = Some(ExchangeRecords::default()));
+        let _scope = ExchangeScope;
         let response = block_on(self.service.call_bytes(request));
         let collected = block_on(rustfs_gateway::collect(response)).expect("an in-memory body");
-        let handed = std::mem::take(&mut *self.admin.handed.lock().expect("uncontended"));
+        let (asked, handed) = EXCHANGE_RECORDS.with(|slot| slot.borrow_mut().take().unwrap_or_default());
         Exchange {
             status: collected.status().as_u16(),
             body: String::from_utf8_lossy(collected.body()).into_owned(),
-            asked: std::mem::take(&mut *self.asked.lock().expect("uncontended")),
+            asked,
             reached: handed.iter().map(|handed| handed.operation).collect(),
             handed,
         }
@@ -395,14 +438,13 @@ fn assemble_installing(
     };
     let asked = Arc::new(Mutex::new(Vec::new()));
     let admin = Arc::new(Admin::default());
-    let dialect = rustfs_admin_dialect().expect("the generated record and declarations agree");
-    // The mandatory framework governor stays in force, with room for every row at once: each test
-    // sends all 310 rows from one address-less client back to back, past the default burst of 256.
+    // The mandatory framework governor stays in force, with room for every concurrent lane sharing
+    // one assembly: each test sends up to ~2,100 rows from one address-less client back to back.
     let rates = GovernorRates {
-        per_ip: Rate::new(8_192, 4_096),
-        credential_lookup: Rate::new(8_192, 4_096),
-        unauthenticated: Rate::new(8_192, 4_096),
-        aggregate: Rate::new(16_384, 8_192),
+        per_ip: Rate::new(32_768, 16_384),
+        credential_lookup: Rate::new(32_768, 16_384),
+        unauthenticated: Rate::new(32_768, 16_384),
+        aggregate: Rate::new(65_536, 32_768),
         ..GovernorRates::default()
     };
     let builder = ServiceBuilder::new()
@@ -414,7 +456,7 @@ fn assemble_installing(
             policy: Box::new(policy),
             asked: Arc::clone(&asked),
         })
-        .dialect(&dialect);
+        .dialect(shared_dialect());
     let builder = install(builder);
     let builder = if legacy_profile {
         builder
@@ -449,15 +491,18 @@ fn assemble_installing(
     }
 }
 
-/// How many services a refusal test spreads its rows across.
-const LANES: usize = 8;
+/// How many concurrent worker lanes a refusal test spreads its rows across.
+const LANES: usize = 96;
+/// Bounded worker stack size so CI `RUST_MIN_STACK` overrides do not inflate virtual memory.
+const LANE_STACK_BYTES: usize = 1024 * 1024;
 
-/// Runs `check` on every item, split across [`LANES`] threads that each assemble their own service
-/// under `policy`. Every refusal holds the security floor's uniform failure latency, which is the
-/// contract under test and is not lowered here, so a test that refuses all 442 rows one after
-/// another waits out 442 floors. The lanes wait them out side by side instead. One service per
-/// lane keeps every exchange's recorded questions its own. A panic in any lane fails the test with
-/// that lane's own message, and the lanes together must have checked every item they were handed.
+/// Runs `check` on every item, split across [`LANES`] threads sharing one assembled service under
+/// `policy`. Every refusal holds the security floor's uniform failure latency, which is the
+/// contract under test and is not lowered here, so a test that refuses all 670 rows one after
+/// another waits out 670 floors. The lanes wait them out side by side instead, while
+/// [`Assembled::exchange`] isolates each thread's recorded questions and handler calls. A panic in
+/// any lane fails the test with that lane's own message, and the lanes together must have checked
+/// every item they were handed.
 pub(crate) fn in_lanes<P, T: Sync>(policy: P, items: &[T], check: impl Fn(&Assembled, &T) + Sync)
 where
     P: Fn(&str, &str) -> bool + Copy + Send + Sync + 'static,
@@ -465,7 +510,7 @@ where
     in_lanes_on(&SecurityFloor::new(), policy, items, check);
 }
 
-/// [`in_lanes`] with every lane's service behind `floor`.
+/// [`in_lanes`] with the shared service behind `floor`.
 pub(crate) fn in_lanes_on<P, T: Sync>(floor: &SecurityFloor, policy: P, items: &[T], check: impl Fn(&Assembled, &T) + Sync)
 where
     P: Fn(&str, &str) -> bool + Copy + Send + Sync + 'static,
@@ -473,33 +518,35 @@ where
     in_lanes_installing(floor, policy, |builder| builder, items, check);
 }
 
-/// [`in_lanes_on`], with `install` applied to every lane's builder before any operation is
-/// registered.
+/// [`in_lanes_on`], with `install` applied to the builder before any operation is registered.
 pub(crate) fn in_lanes_installing<P, T: Sync>(
     floor: &SecurityFloor,
     policy: P,
-    install: impl Fn(ServiceBuilder) -> ServiceBuilder + Sync,
+    install: impl FnOnce(ServiceBuilder) -> ServiceBuilder,
     items: &[T],
     check: impl Fn(&Assembled, &T) + Sync,
 ) where
     P: Fn(&str, &str) -> bool + Copy + Send + Sync + 'static,
 {
+    let assembled = assemble_installing(floor.clone(), policy, false, None, install);
     let per_lane = items.len().div_ceil(LANES).max(1);
     let checked: usize = std::thread::scope(|scope| {
         let lanes: Vec<_> = items
             .chunks(per_lane)
             .map(|lane| {
-                let (check, install) = (&check, &install);
-                let floor = floor.clone();
-                scope.spawn(move || {
-                    let assembled = assemble_installing(floor, policy, false, None, install);
-                    let mut done = 0;
-                    for item in lane {
-                        check(&assembled, item);
-                        done += 1;
-                    }
-                    done
-                })
+                let (assembled, check) = (&assembled, &check);
+                std::thread::Builder::new()
+                    .name("goldens-lane".to_owned())
+                    .stack_size(LANE_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        let mut done = 0;
+                        for item in lane {
+                            check(assembled, item);
+                            done += 1;
+                        }
+                        done
+                    })
+                    .expect("scoped lane spawns")
             })
             .collect();
         lanes

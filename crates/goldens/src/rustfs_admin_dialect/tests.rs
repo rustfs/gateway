@@ -573,6 +573,54 @@ fn heal_prefixes_reach_the_handler_after_exactly_one_decode() {
     }
 }
 
+/// Three threads driving one shared [`super::Assembled`] at the same time — two serving distinct
+/// allowed signed routes and one waiting out an unsigned refusal floor — must each receive only
+/// their own authorizer questions and handler records.
+#[test]
+fn concurrent_exchanges_on_one_assembled_service_keep_their_records_apart() {
+    let (first_record, first_path) = rows()
+        .find(|(record, _)| !record.anonymous)
+        .expect("a first authenticated admin row");
+    let (second_record, second_path) = rows()
+        .find(|(record, _)| !record.anonymous && record.operation != first_record.operation)
+        .expect("a second authenticated admin row");
+    let (first_path, second_path) = (&first_path, &second_path);
+    let assembled = assemble(declared);
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            barrier.wait();
+            for _ in 0..64 {
+                let exchange = assembled.exchange(wire(&signed(first_record, first_path)));
+                assert_eq!(exchange.status, 200, "{}", exchange.body);
+                assert_eq!(exchange.reached, [first_record.operation]);
+                assert!(exchange.asked.iter().all(|asked| asked.operation == first_record.operation));
+                assert!(!exchange.asked.is_empty());
+            }
+        });
+        let second = scope.spawn(|| {
+            barrier.wait();
+            for _ in 0..64 {
+                let exchange = assembled.exchange(wire(&signed(second_record, second_path)));
+                assert_eq!(exchange.status, 200, "{}", exchange.body);
+                assert_eq!(exchange.reached, [second_record.operation]);
+                assert!(exchange.asked.iter().all(|asked| asked.operation == second_record.operation));
+                assert!(!exchange.asked.is_empty());
+            }
+        });
+        let refused = scope.spawn(|| {
+            barrier.wait();
+            for _ in 0..8 {
+                let exchange = assembled.exchange(unsigned(first_record, first_path));
+                refused_without_asking(&exchange, first_path);
+            }
+        });
+        first.join().expect("first allowed lane");
+        second.join().expect("second allowed lane");
+        refused.join().expect("refused lane");
+    });
+}
+
 // ── named divergences ──────────────────────────────────────────────────────────────────────────
 
 /// A presigned URL on a RustFS admin route, correctly signed: legacy RustFS verifies a presigned

@@ -53,6 +53,7 @@ pub(crate) use stamp::amz_date;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -60,8 +61,8 @@ use http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use rustfs_gateway::dto;
 use rustfs_gateway::{
     Authorizer, AuthzRequest, BoxFuture, ClockSkewAck, Credentials, Decision, FixedClock, HostQuery, HostResolver,
-    InputAuthzRequest, InputDecisions, PathStyleOnly, RequestContext, ResolvedHost, S3Service, ServiceBuilder,
-    SigV4Authenticator, StaticCredentials, VirtualHostStyle,
+    InputAuthzRequest, InputDecisions, MonotonicClock, MonotonicNow, PathStyleOnly, RequestContext, ResolvedHost, S3Service,
+    ServiceBuilder, SigV4Authenticator, StaticCredentials, VirtualHostStyle,
 };
 use rustfs_gateway_http::{Limits, RawHost, WireRequest};
 use rustfs_gateway_sig::{
@@ -398,6 +399,18 @@ impl rustfs_gateway::BucketOwnerSource for FixtureOwner {
     }
 }
 
+/// Monotonic source for wire-parity diffs: advances by 30 ms on each reading so refusal-floor
+/// accounting stays deterministic without waiting on host timers while comparing status, headers
+/// and XML error documents against `s3s`.
+#[derive(Default)]
+struct SteppingMonotonic(AtomicU64);
+
+impl MonotonicClock for SteppingMonotonic {
+    fn monotonic(&self) -> MonotonicNow {
+        MonotonicNow::from_millis(self.0.fetch_add(30, Ordering::Relaxed))
+    }
+}
+
 /// `builder` verifying with the instant the fixture signed at (#896).
 ///
 /// A request and its verifier must read one captured time: with the system clock a host clock
@@ -406,10 +419,12 @@ impl rustfs_gateway::BucketOwnerSource for FixtureOwner {
 /// verifier pass a different reading. The acknowledgement is the builder's own opt-out of its
 /// assembly check against host time, which a historical fixture time must fail.
 pub(crate) fn verifying_at(builder: ServiceBuilder, now: RequestNow) -> ServiceBuilder {
-    builder.clock_with_skew_ack(
-        FixedClock::at(now),
-        ClockSkewAck::i_understand_a_skewed_clock_can_disable_signature_expiry(),
-    )
+    builder
+        .clock_with_skew_ack(
+            FixedClock::at(now),
+            ClockSkewAck::i_understand_a_skewed_clock_can_disable_signature_expiry(),
+        )
+        .monotonic_clock(SteppingMonotonic::default())
 }
 
 /// The assembled gateway: the built-in SigV4 authenticator over the shared credential, the
