@@ -38,18 +38,23 @@ const INLINE_BYTES: usize = 64;
 pub(crate) struct AsciiBuf(SmallVec<[u8; INLINE_BYTES]>);
 
 impl AsciiBuf {
-    /// An empty buffer.
-    pub(crate) fn new() -> Self {
-        Self(SmallVec::new())
+    /// Copies two ASCII slices, reserving once if their combined length exceeds inline storage.
+    #[inline]
+    pub(crate) fn from_ascii_parts(first: &[u8], second: &[u8]) -> Option<Self> {
+        if !first.is_ascii() || !second.is_ascii() {
+            return None;
+        }
+        if second.is_empty() {
+            return Some(Self(SmallVec::from_slice(first)));
+        }
+        let mut bytes = SmallVec::with_capacity(first.len().checked_add(second.len())?);
+        bytes.extend_from_slice(first);
+        bytes.extend_from_slice(second);
+        Some(Self(bytes))
     }
 
-    /// Appends one ASCII byte. Non-ASCII input is rejected rather than replaced.
-    pub(crate) fn push_ascii(&mut self, byte: u8) -> bool {
-        if !byte.is_ascii() {
-            return false;
-        }
-        self.0.push(byte);
-        true
+    pub(crate) fn make_ascii_lowercase(&mut self) {
+        self.0.make_ascii_lowercase();
     }
 
     /// The buffer as a string slice.
@@ -155,6 +160,14 @@ pub(crate) fn is_token(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_buffer_rejects_non_ascii_in_either_slice() {
+        for byte in 128..=255 {
+            assert!(AsciiBuf::from_ascii_parts(&[b'a', byte], b":80").is_none());
+            assert!(AsciiBuf::from_ascii_parts(b"host", &[b':', byte]).is_none());
+        }
+    }
 
     #[test]
     fn n_printable_ascii_includes_spaces_but_excludes_tabs_and_non_ascii_bytes() {
