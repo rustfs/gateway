@@ -265,13 +265,8 @@ impl RawHost {
 
     /// Copies already-validated bytes into the inline buffer.
     fn store(bytes: &[u8], source: HostSource) -> Result<Self, HostError> {
-        let mut buffer = AsciiBuf::new();
-        for byte in bytes {
-            if !buffer.push_ascii(*byte) {
-                return Err(HostError::Invalid);
-            }
-        }
-        Ok(Self { bytes: buffer, source })
+        let bytes = AsciiBuf::from_ascii_parts(bytes, &[]).ok_or(HostError::Invalid)?;
+        Ok(Self { bytes, source })
     }
 
     /// The bytes as received, in their original case, with any trailing dot and port intact.
@@ -463,7 +458,6 @@ pub fn effective_host_of(uri: &Uri, headers: &HeaderMap) -> Result<EffectiveHost
 /// One authority, split into the parts both the raw and the normalised form are built from.
 struct ParsedAuthority<'a> {
     host_part: &'a [u8],
-    port_digits: Option<&'a [u8]>,
     port: Option<u16>,
 }
 
@@ -492,11 +486,7 @@ fn parse_authority(bytes: &[u8]) -> Result<ParsedAuthority<'_>, HostError> {
         Some(digits) => Some(parse_port(digits)?),
         None => None,
     };
-    Ok(ParsedAuthority {
-        host_part,
-        port_digits,
-        port,
-    })
+    Ok(ParsedAuthority { host_part, port })
 }
 
 /// Validates one authority and normalises it, keeping the raw bytes alongside.
@@ -504,31 +494,20 @@ fn build(bytes: &[u8], source: HostSource) -> Result<EffectiveHost, HostError> {
     let parsed = parse_authority(bytes)?;
     let raw = RawHost::store(bytes, source)?;
 
-    let mut normalized = AsciiBuf::new();
     // The root dot is stripped: `example.com.` and `example.com` name the same host, and leaving
     // both spellings in play would give one bucket two routing keys. The raw copy above still has
     // it, which is what the signature is computed over.
     let trimmed = strip_root_dot(parsed.host_part);
-    for byte in trimmed {
-        if !normalized.push_ascii(byte.to_ascii_lowercase()) {
-            return Err(HostError::Invalid);
-        }
+    // Keep the colon and original port digits together, including any leading zeroes.
+    let mut normalized = if trimmed.len() == parsed.host_part.len() {
+        AsciiBuf::from_ascii_parts(bytes, &[])
+    } else {
+        let suffix = bytes.get(parsed.host_part.len()..).ok_or(HostError::Invalid)?;
+        AsciiBuf::from_ascii_parts(trimmed, suffix)
     }
-    let port_at = match parsed.port_digits {
-        Some(digits) => {
-            let at = normalized.as_str().len();
-            if !normalized.push_ascii(b':') {
-                return Err(HostError::Invalid);
-            }
-            for byte in digits {
-                if !normalized.push_ascii(*byte) {
-                    return Err(HostError::Invalid);
-                }
-            }
-            Some(at)
-        }
-        None => None,
-    };
+    .ok_or(HostError::Invalid)?;
+    normalized.make_ascii_lowercase();
+    let port_at = parsed.port.map(|_| trimmed.len());
 
     Ok(EffectiveHost {
         normalized,
