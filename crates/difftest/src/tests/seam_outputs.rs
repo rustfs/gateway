@@ -161,23 +161,16 @@ fn value_path(path: &str) -> Option<String> {
 
 /// Encode-matrix samples the RustFS profile answers otherwise than the generic profile the matrix
 /// pins beyond the response layout ([`under_the_rustfs_layout`]; the seam diff runs the RustFS
-/// profile): each sample's register ids and answer findings under it. ListObjects V1 preserves the sample's
-/// literal `%2F` delimiter (kd-encode-0039). V2 escapes the percent sign, matching the matrix
-/// (kd-encode-0037). ListMultipartUploads encodes and echoes as RustFS does since 1.0.2
+/// profile): each sample's register ids and answer findings under it. Both ListObjects versions escape the
+/// sample's literal percent sign in the delimiter (kd-encode-0039 and kd-encode-0037), matching
+/// the matrix. ListMultipartUploads encodes and echoes as RustFS does since 1.0.2
 /// (rustfs/gateway#1614), which is what the matrix pins. XML-valid control characters do not force the
 /// RustFS profile into the generic profile's whole-page URL encoding (kd-encode-0051..0057).
-const RUSTFS_PROFILE_SAMPLES: &[(&str, &[&str], &[&str])] = &[
-    (
-        "list-objects-v2-control-character",
-        &["kd-encode-0001", "kd-encode-0002", "kd-encode-0003", "kd-encode-0004"],
-        &[],
-    ),
-    (
-        "list-objects-url",
-        &["kd-encode-0001", "kd-encode-0002", "kd-encode-0003", "kd-encode-0004"],
-        &[],
-    ),
-];
+const RUSTFS_PROFILE_SAMPLES: &[(&str, &[&str], &[&str])] = &[(
+    "list-objects-v2-control-character",
+    &["kd-encode-0001", "kd-encode-0002", "kd-encode-0003", "kd-encode-0004"],
+    &[],
+)];
 
 /// Negative — every RustFS-profile sample names a sample of the matrix and answers otherwise than
 /// the matrix pins it: an entry that no longer differs is stale.
