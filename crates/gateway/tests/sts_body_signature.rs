@@ -561,30 +561,37 @@ async fn exchange_session(request: Request<Bytes>, chunked: bool) -> (StatusCode
 /// without polling the body, even when the body exceeds the 8192-byte STS bound.
 #[tokio::test]
 async fn n_unusable_sts_keys_match_unknown_key_wire_answer_without_polling_body() {
+    let credentials = [
+        ("AKIDDISABLED", "wrong-secret", None),
+        ("AKIDDISABLED", "secret", None),
+        ("AKIDLIVE", "wrong-secret", None),
+        ("AKIDLIVE", "secret", None),
+        ("AKIDLIVE", "wrong-secret", Some(STS_OTHER_TOKEN)),
+        ("AKIDEXPIRED", "wrong-secret", None),
+        ("AKIDEXPIRED", "secret", Some(STS_OTHER_TOKEN)),
+        ("AKIDEXAMPLE", "wrong-secret", Some(STS_SESSION_TOKEN)),
+    ];
+    let mut futures = Vec::new();
     for size in [3, 9000] {
         for chunked in [false, true] {
             let bytes = Bytes::from(vec![b'a'; size]);
-            for (key_id, secret, token) in [
-                ("AKIDDISABLED", "wrong-secret", None),
-                ("AKIDDISABLED", "secret", None),
-                ("AKIDLIVE", "wrong-secret", None),
-                ("AKIDLIVE", "secret", None),
-                ("AKIDLIVE", "wrong-secret", Some(STS_OTHER_TOKEN)),
-                ("AKIDEXPIRED", "wrong-secret", None),
-                ("AKIDEXPIRED", "secret", Some(STS_OTHER_TOKEN)),
-                ("AKIDEXAMPLE", "wrong-secret", Some(STS_SESSION_TOKEN)),
-            ] {
-                let (status, body, record) =
-                    exchange_session(signed_sts_with_token(key_id, secret, token, &bytes, bytes.clone()), chunked).await;
-                refused(status, &body, &record, StatusCode::FORBIDDEN, "InvalidAccessKeyId");
-                assert_eq!(
-                    record.lock().expect("unpoisoned").events,
-                    ["lookup"],
-                    "size={size} chunked={chunked} {key_id} {token:?}: unusable key must not poll body"
-                );
+            for (key_id, secret, token) in credentials {
+                let bytes = bytes.clone();
+                futures.push(async move {
+                    let (status, body, record) =
+                        exchange_session(signed_sts_with_token(key_id, secret, token, &bytes, bytes.clone()), chunked).await;
+                    refused(status, &body, &record, StatusCode::FORBIDDEN, "InvalidAccessKeyId");
+                    assert_eq!(
+                        record.lock().expect("unpoisoned").events,
+                        ["lookup"],
+                        "size={size} chunked={chunked} {key_id} {token:?}: unusable key must not poll body"
+                    );
+                });
             }
         }
     }
+    let completed = futures_util::future::join_all(futures).await;
+    assert_eq!(completed.len(), 2 * 2 * credentials.len());
 }
 
 /// Negative + positive control — an expired STS session with its issued token answers `403

@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::join_all;
 use http::StatusCode;
 use http_body_util::BodyExt as _;
 use rustfs_gateway::dto::{PostObject, PostObjectOutput, PutObject, PutObjectOutput};
@@ -431,33 +432,44 @@ async fn unknown_key_answer(form: Form, switch: bool) -> Answer {
 /// could be a broken request.
 #[tokio::test]
 async fn a_found_key_authenticates_in_every_form_in_both_positions() {
-    for switch in [false, true] {
-        for form in FORMS {
-            let harness = Harness::new(form, Record::Found, switch);
-            let answer = harness.send(form, SECRET).await;
-            assert!(form.authenticated(answer.status), "{form:?} switch={switch}: {answer:?}");
-            assert_eq!(harness.reached(), usize::from(!form.is_object_form()), "{form:?} switch={switch}");
-        }
-    }
+    let pairs: Vec<_> = [false, true]
+        .into_iter()
+        .flat_map(|switch| FORMS.into_iter().map(move |form| (switch, form)))
+        .collect();
+    let results = join_all(pairs.iter().copied().map(|(switch, form)| async move {
+        let harness = Harness::new(form, Record::Found, switch);
+        let answer = harness.send(form, SECRET).await;
+        assert!(form.authenticated(answer.status), "{form:?} switch={switch}: {answer:?}");
+        assert_eq!(harness.reached(), usize::from(!form.is_object_form()), "{form:?} switch={switch}");
+    }))
+    .await;
+    assert_eq!(results.len(), 2 * FORMS.len());
 }
 
 /// Positive — **the case the switch exists for.** Under it, a provider fault is `500
 /// InternalError` in every form, and no handler is reached.
 #[tokio::test]
 async fn under_the_switch_a_fault_is_an_internal_error_in_every_form() {
-    let mut wrong = Vec::new();
-    for fault in FAULTS {
-        for form in FORMS {
-            let harness = Harness::new(form, fault, true);
-            let answer = harness.send(form, SECRET).await;
-            if answer.status != StatusCode::INTERNAL_SERVER_ERROR
+    let pairs: Vec<_> = FAULTS
+        .into_iter()
+        .flat_map(|fault| FORMS.into_iter().map(move |form| (fault, form)))
+        .collect();
+    let outcomes = join_all(pairs.iter().copied().map(|(fault, form)| async move {
+        let harness = Harness::new(form, fault, true);
+        let answer = harness.send(form, SECRET).await;
+        (fault, form, harness.unreached(form), answer)
+    }))
+    .await;
+    assert_eq!(outcomes.len(), FAULTS.len() * FORMS.len());
+    let wrong: Vec<_> = outcomes
+        .into_iter()
+        .filter_map(|(fault, form, unreached, answer)| {
+            (answer.status != StatusCode::INTERNAL_SERVER_ERROR
                 || !answer.body.contains("<Code>InternalError</Code>")
-                || !harness.unreached(form)
-            {
-                wrong.push((fault, form, answer));
-            }
-        }
-    }
+                || !unreached)
+                .then_some((fault, form, answer))
+        })
+        .collect();
     assert!(wrong.is_empty(), "a fault under the switch was not a 500: {wrong:#?}");
 }
 
@@ -467,29 +479,37 @@ async fn under_the_switch_a_fault_is_an_internal_error_in_every_form() {
 /// an unknown key gets — status, headers, connection verdict and body — in every form.
 #[tokio::test]
 async fn n_without_the_switch_a_fault_is_the_closed_403_in_every_form() {
-    for form in FORMS {
+    let results = join_all(FORMS.into_iter().map(|form| async move {
         let unknown = unknown_key_answer(form, false).await;
         assert_eq!(unknown.status, StatusCode::FORBIDDEN, "{form:?}: {unknown:?}");
         assert!(unknown.body.contains("<Code>InvalidAccessKeyId</Code>"), "{form:?}: {unknown:?}");
-        for fault in FAULTS {
+        let faults = join_all(FAULTS.into_iter().map(|fault| async move {
             let harness = Harness::new(form, fault, false);
-            assert_eq!(harness.send(form, SECRET).await, unknown, "{form:?} {fault:?}");
-            assert!(harness.unreached(form), "{form:?} {fault:?}");
+            let answer = harness.send(form, SECRET).await;
+            (fault, answer, harness.unreached(form))
+        }))
+        .await;
+        for (fault, answer, unreached) in faults {
+            assert_eq!(answer, unknown, "{form:?} {fault:?}");
+            assert!(unreached, "{form:?} {fault:?}");
         }
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
 
 /// Negative — an unknown key is `403 InvalidAccessKeyId` under the switch too, the same answer it
 /// gets without it: the switch changes the answer to a fault and nothing else.
 #[tokio::test]
 async fn n_an_unknown_key_is_403_in_both_positions() {
-    for form in FORMS {
-        let off = unknown_key_answer(form, false).await;
-        let on = unknown_key_answer(form, true).await;
+    let results = join_all(FORMS.into_iter().map(|form| async move {
+        let (off, on) = futures_util::future::join(unknown_key_answer(form, false), unknown_key_answer(form, true)).await;
         assert_eq!(on.status, StatusCode::FORBIDDEN, "{form:?}: {on:?}");
         assert!(on.body.contains("<Code>InvalidAccessKeyId</Code>"), "{form:?}: {on:?}");
         assert_eq!(on, off, "{form:?}");
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
 
 /// Negative — finding 1 of the #1594 review. Under the switch, the fault's `500` hands the
@@ -497,24 +517,32 @@ async fn n_an_unknown_key_is_403_in_both_positions() {
 /// owed, so an unidentified peer's body is not drained. Off, the two answers are one answer.
 #[tokio::test]
 async fn n_a_fault_closes_the_connection_exactly_as_an_unknown_key_does() {
-    let mut wrong = Vec::new();
-    for switch in [false, true] {
-        for form in FORMS {
-            let unknown = unknown_key_answer(form, switch).await.connection;
-            let expected = Some(if form.has_body() {
-                ConnectionIntent::Close
-            } else {
-                ConnectionIntent::MayKeepAlive
-            });
-            assert_eq!(unknown, expected, "{form:?} switch={switch}: the unknown-key control moved");
-            for fault in FAULTS {
-                let fault_answer = Harness::new(form, fault, switch).send(form, SECRET).await.connection;
-                if fault_answer != unknown {
-                    wrong.push((switch, form, fault, fault_answer));
-                }
-            }
-        }
-    }
+    let pairs: Vec<_> = [false, true]
+        .into_iter()
+        .flat_map(|switch| FORMS.into_iter().map(move |form| (switch, form)))
+        .collect();
+    let per_pair = join_all(pairs.iter().copied().map(|(switch, form)| async move {
+        let unknown = unknown_key_answer(form, switch).await.connection;
+        let expected = Some(if form.has_body() {
+            ConnectionIntent::Close
+        } else {
+            ConnectionIntent::MayKeepAlive
+        });
+        assert_eq!(unknown, expected, "{form:?} switch={switch}: the unknown-key control moved");
+        let faults = join_all(
+            FAULTS
+                .into_iter()
+                .map(|fault| async move { (fault, Harness::new(form, fault, switch).send(form, SECRET).await.connection) }),
+        )
+        .await;
+        faults
+            .into_iter()
+            .filter_map(move |(fault, fault_answer)| (fault_answer != unknown).then_some((switch, form, fault, fault_answer)))
+            .collect::<Vec<_>>()
+    }))
+    .await;
+    assert_eq!(per_pair.len(), 2 * FORMS.len());
+    let wrong: Vec<_> = per_pair.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "a fault kept a connection an unknown key closes: {wrong:?}");
 }
 
@@ -523,51 +551,73 @@ async fn n_a_fault_closes_the_connection_exactly_as_an_unknown_key_does() {
 /// object-path form, rustfs/gateway#1581) answers the uniform unknown-key refusal.
 #[tokio::test]
 async fn n_session_and_disabled_refusals_are_unchanged_by_the_switch() {
-    for record in [Record::Session, Record::Disabled] {
-        for form in FORMS {
-            let off = Harness::new(form, record, false).send(form, SECRET).await;
-            assert_eq!(off, unknown_key_answer(form, false).await, "{record:?} {form:?}");
-            let harness = Harness::new(form, record, true);
-            assert_eq!(harness.send(form, SECRET).await, off, "{record:?} {form:?}");
-            assert!(harness.unreached(form), "{record:?} {form:?}");
-        }
-    }
+    let pairs: Vec<_> = [Record::Session, Record::Disabled]
+        .into_iter()
+        .flat_map(|record| FORMS.into_iter().map(move |form| (record, form)))
+        .collect();
+    let results = join_all(pairs.iter().copied().map(|(record, form)| async move {
+        let harness_on = Harness::new(form, record, true);
+        let (off, unknown, on) = futures_util::future::join3(
+            Harness::new(form, record, false).send(form, SECRET),
+            unknown_key_answer(form, false),
+            harness_on.send(form, SECRET),
+        )
+        .await;
+        assert_eq!(off, unknown, "{record:?} {form:?}");
+        assert_eq!(on, off, "{record:?} {form:?}");
+        assert!(harness_on.unreached(form), "{record:?} {form:?}");
+    }))
+    .await;
+    assert_eq!(results.len(), 2 * FORMS.len());
 }
 
 /// Negative — a wrong signature over a found key is `403 SignatureDoesNotMatch` in both positions,
 /// with the same answer.
 #[tokio::test]
 async fn n_a_wrong_signature_over_a_found_key_is_unchanged_by_the_switch() {
-    for form in FORMS {
-        let off = Harness::new(form, Record::Found, false).send(form, WRONG_SECRET).await;
+    let results = join_all(FORMS.into_iter().map(|form| async move {
+        let harness = Harness::new(form, Record::Found, true);
+        let (off, on) = futures_util::future::join(
+            Harness::new(form, Record::Found, false).send(form, WRONG_SECRET),
+            harness.send(form, WRONG_SECRET),
+        )
+        .await;
         assert_eq!(off.status, StatusCode::FORBIDDEN, "{form:?}: {off:?}");
         assert!(off.body.contains("<Code>SignatureDoesNotMatch</Code>"), "{form:?}: {off:?}");
-        let harness = Harness::new(form, Record::Found, true);
-        assert_eq!(harness.send(form, WRONG_SECRET).await, off, "{form:?}");
+        assert_eq!(on, off, "{form:?}");
         assert!(harness.unreached(form), "{form:?}");
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
 
 /// Negative — under the switch, a fault answers a wrong signature exactly as it answers a correct
 /// one: the signature a caller tried is not observable through a fault.
 #[tokio::test]
 async fn n_a_wrong_signature_under_a_fault_gets_the_same_internal_error() {
-    for form in FORMS {
+    let results = join_all(FORMS.into_iter().map(|form| async move {
         let harness = Harness::new(form, Record::Fault(ProviderError::Backend), true);
-        let correct = harness.send(form, SECRET).await;
-        let wrong = harness.send(form, WRONG_SECRET).await;
+        let (correct, wrong) = futures_util::future::join(harness.send(form, SECRET), harness.send(form, WRONG_SECRET)).await;
         assert_eq!(wrong.status, StatusCode::INTERNAL_SERVER_ERROR, "{form:?}: {wrong:?}");
         assert_eq!(wrong, correct, "{form:?}");
         assert!(harness.unreached(form), "{form:?}");
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
 
 /// Negative — the `500` names no access key, secret, token, signature or provider error in its body
 /// or any header, and is the same answer whichever fault the store reported.
 #[tokio::test]
 async fn n_the_internal_error_carries_no_request_or_provider_text() {
-    for form in FORMS {
-        let first = Harness::new(form, FAULTS[0], true).send(form, SECRET).await;
+    let results = join_all(FORMS.into_iter().map(|form| async move {
+        let answers = join_all(
+            FAULTS
+                .into_iter()
+                .map(|fault| async move { (fault, Harness::new(form, fault, true).send(form, SECRET).await) }),
+        )
+        .await;
+        let (_, first) = &answers[0];
         let headers: String = first
             .headers
             .iter()
@@ -588,10 +638,12 @@ async fn n_the_internal_error_carries_no_request_or_provider_text() {
             assert!(!first.body.contains(needle), "{form:?}: {needle} reached the body: {first:?}");
             assert!(!headers.contains(needle), "{form:?}: {needle} reached a header: {first:?}");
         }
-        for fault in &FAULTS[1..] {
-            assert_eq!(Harness::new(form, *fault, true).send(form, SECRET).await, first, "{form:?} {fault:?}");
+        for (fault, answer) in &answers[1..] {
+            assert_eq!(answer, first, "{form:?} {fault:?}");
         }
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
 
 /// A correctly signed request in `form` refused after the lookup and before any comparison could
@@ -632,8 +684,11 @@ fn refused_after_the_lookup(form: Form) -> Option<http::Request<Bytes>> {
 #[tokio::test]
 async fn n_a_fault_is_answered_only_where_an_unknown_key_is() {
     // Every form is tried before anything is asserted, so a failure names all the forms it hit.
-    let mut early = Vec::new();
-    for form in FORMS.into_iter().filter(|form| refused_after_the_lookup(*form).is_some()) {
+    let forms: Vec<_> = FORMS
+        .into_iter()
+        .filter(|form| refused_after_the_lookup(*form).is_some())
+        .collect();
+    let per_form = join_all(forms.iter().copied().map(|form| async move {
         let send = |harness: Harness| async move {
             let request = refused_after_the_lookup(form).expect("a probe");
             (harness.send_request(request).await, harness.unreached(form))
@@ -641,13 +696,21 @@ async fn n_a_fault_is_answered_only_where_an_unknown_key_is() {
         let (unknown, _) = send(Harness::new(form, Record::NotFound, true)).await;
         assert_ne!(unknown.status, StatusCode::INTERNAL_SERVER_ERROR, "{form:?}: {unknown:?}");
         assert!(!unknown.status.is_success(), "{form:?}: {unknown:?}");
-        for fault in FAULTS {
+        let faults = join_all(FAULTS.into_iter().map(|fault| async move {
             let (answer, unreached) = send(Harness::new(form, fault, true)).await;
-            if answer != unknown || !unreached {
-                early.push((form, fault, answer.status));
-            }
-        }
-    }
+            (fault, answer, unreached)
+        }))
+        .await;
+        faults
+            .into_iter()
+            .filter_map(move |(fault, answer, unreached)| {
+                (answer != unknown || !unreached).then_some((form, fault, answer.status))
+            })
+            .collect::<Vec<_>>()
+    }))
+    .await;
+    assert_eq!(per_form.len(), forms.len());
+    let early: Vec<_> = per_form.into_iter().flatten().collect();
     assert!(early.is_empty(), "a fault was answered before an unknown key would be: {early:?}");
 }
 
@@ -657,7 +720,7 @@ async fn n_a_fault_is_answered_only_where_an_unknown_key_is() {
 /// second request would not have reached the store.
 #[tokio::test]
 async fn n_a_fault_under_the_switch_is_counted_never_cached_and_leaves_nothing_behind() {
-    for form in FORMS {
+    let results = join_all(FORMS.into_iter().map(|form| async move {
         let harness = Harness::new(form, Record::Fault(ProviderError::Unavailable), true);
         for _ in 0..2 {
             assert_eq!(harness.send(form, SECRET).await.status, StatusCode::INTERNAL_SERVER_ERROR, "{form:?}");
@@ -669,5 +732,7 @@ async fn n_a_fault_under_the_switch_is_counted_never_cached_and_leaves_nothing_b
         let answer = harness.send(form, SECRET).await;
         assert!(form.authenticated(answer.status), "{form:?}: {answer:?}");
         assert_eq!(harness.store.calls(), 3, "{form:?}");
-    }
+    }))
+    .await;
+    assert_eq!(results.len(), FORMS.len());
 }
