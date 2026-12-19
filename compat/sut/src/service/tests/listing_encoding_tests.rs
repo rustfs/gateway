@@ -15,7 +15,7 @@
 //! Listings under `encoding-type=url` as the RustFS-profile launcher renders them
 //! (rustfs/gateway#1059).
 //!
-//! Responsible for: each listing encoding exactly the members legacy RustFS encodes, `/` literal,
+//! Responsible for: each listing encoding the RustFS profile's selected members, `/` literal,
 //! only for exactly `url`, with legacy's echo — and every cursor it hands out working when a client
 //! sends it back without decoding it, which is what the AWS SDKs do with continuation tokens.
 //! NOT responsible for: the default encoding, which the core's codec suite and the conformance
@@ -64,8 +64,7 @@ fn query_value(value: &str) -> String {
         .collect()
 }
 
-/// Positive — ListObjectsV2 encodes each key and each rolled-up prefix with `/` literal, leaves
-/// `Prefix` and `Delimiter` as sent, and echoes `url`.
+/// Positive — ListObjectsV2 keeps `/` literal in keys, rolled-up prefixes and query echoes.
 #[tokio::test]
 async fn list_objects_v2_encodes_keys_and_prefixes_with_slashes_literal() {
     let root = TestRoot::new();
@@ -106,17 +105,21 @@ async fn n_a_continuation_token_is_never_encoded_and_round_trips() {
     assert!(second.contains(&format!("<ContinuationToken>{token}</ContinuationToken>")), "{second}");
 }
 
-/// Negative — ListObjects encodes its keys and `NextMarker`, and echoes `Marker`, `Prefix` and
-/// `Delimiter` as sent; the next page starts after the decoded marker.
+/// Negative — ListObjects encodes both markers and the delimiter but leaves the root prefix raw.
 #[tokio::test]
-async fn n_list_objects_leaves_marker_prefix_and_delimiter_raw() {
+async fn n_list_objects_keeps_only_the_root_prefix_raw() {
     let root = TestRoot::new();
     let service = with_objects(&root, &["a b/1", "a b/2", "a b/3"]).await;
-    let first = list(&service, "/encoded?max-keys=1&prefix=a%20b%2F&marker=a%20b%2F0&encoding-type=url").await;
+    let query = "/encoded?max-keys=1&prefix=a%20b%2F&marker=a%20b%2F0&delimiter=%2B";
+    let plain = list(&service, query).await;
+    assert!(plain.contains("<Marker>a b/0</Marker>"), "{plain}");
+    assert!(plain.contains("<Delimiter>+</Delimiter>"), "{plain}");
+    let first = list(&service, &format!("{query}&encoding-type=url")).await;
     for expected in [
         "<Key>a%20b/1</Key>",
         "<NextMarker>a%20b/1</NextMarker>",
-        "<Marker>a b/0</Marker>",
+        "<Marker>a%20b/0</Marker>",
+        "<Delimiter>%2B</Delimiter>",
         "<Prefix>a b/</Prefix>",
         "<EncodingType>url</EncodingType>",
     ] {

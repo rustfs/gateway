@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The RustFS profile's ListMultipartUploads and ListObjectsV2 encoding, through the assembly's own table
+//! The RustFS profile's ListMultipartUploads, ListObjects and ListObjectsV2 encoding, through the assembly's own table
 //! ([`super::RUSTFS_LISTING_ENCODINGS`]) and the generated encoder (rustfs/gateway#1614).
 //!
 //! Responsible for: checking the profile's member selection, query echoes and opaque cursors.
@@ -221,5 +221,49 @@ fn n_list_objects_v2_does_not_escape_echoes_without_the_url_request() {
         assert!(body.contains("<Prefix>a+b/%2B/</Prefix>"), "{body}");
         assert!(body.contains("<Delimiter>+</Delimiter>"), "{body}");
         assert!(body.contains("<StartAfter>a+b/%2B/é 1</StartAfter>"), "{body}");
+    }
+}
+
+fn encode_v1_echo(query: &str) -> String {
+    let request = http::Request::get(format!("/bucket?prefix=a%2Bb%2F{query}"))
+        .header(http::header::HOST, "s3.example.com")
+        .body(Full::new(Bytes::new()))
+        .expect("a valid request");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("an acceptable request");
+    let meta = MetaView::of(&wire, TargetKind::Bucket).expect("a view");
+    let view = rustfs().apply::<Full<Bytes>>("ListObjects", meta, None);
+    let output = dto::ListObjectsOutput {
+        name: BucketName::new("bucket").expect("bucket"),
+        prefix: "a+b/".to_owned(),
+        delimiter: Some("+".to_owned()),
+        marker: "a+b/%2F/é 1".to_owned(),
+        ..Default::default()
+    };
+    let response = dto::ListObjects::encode(output, &view, 200).expect("encodes");
+    match response.body {
+        ResponseBody::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => panic!("a listing answers a complete document"),
+    }
+}
+
+#[test]
+fn list_objects_v1_encodes_marker_and_delimiter_once() {
+    let body = encode_v1_echo("&encoding-type=url");
+    assert!(body.contains("<Marker>a%2Bb/%252F/%C3%A9%201</Marker>"), "{body}");
+    assert!(body.contains("<Delimiter>%2B</Delimiter>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v1_does_not_escape_the_prefix_left_raw_by_the_sdk() {
+    let body = encode_v1_echo("&encoding-type=url");
+    assert!(body.contains("<Prefix>a+b/</Prefix>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v1_does_not_escape_echoes_without_the_url_request() {
+    for query in ["", "&encoding-type=URL"] {
+        let body = encode_v1_echo(query);
+        assert!(body.contains("<Marker>a+b/%2F/é 1</Marker>"), "{body}");
+        assert!(body.contains("<Delimiter>+</Delimiter>"), "{body}");
     }
 }

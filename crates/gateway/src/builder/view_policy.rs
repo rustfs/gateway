@@ -135,8 +135,10 @@ pub const BODY_LITERAL_OPERATIONS: [&str; 2] = ["PutBucketVersioning", "PutObjec
 /// encodes the echoed prefix, delimiter and start key along with the returned keys and common
 /// prefixes. Clients decode each of these once. Continuation tokens stay opaque.
 ///
-/// ListObjects retains the legacy key, common prefix and `NextMarker` selection. ListObjectVersions
-/// encodes every key-shaped member (rustfs/rustfs@1e7065101d `rustfs/src/storage/s3_api/bucket.rs`).
+/// ListObjects V1 encodes the marker and delimiter along with keys, common prefixes and
+/// `NextMarker`. The root `Prefix` stays literal because botocore leaves it untouched in V1.
+/// ListObjectVersions encodes every key-shaped member
+/// (rustfs/rustfs@1e7065101d `rustfs/src/storage/s3_api/bucket.rs`).
 /// ListParts has no encoding parameter.
 ///
 /// ListMultipartUploads, <https://github.com/rustfs/rustfs/commit/182b2bfe9>: from release 1.0.2 on,
@@ -150,7 +152,7 @@ pub const BODY_LITERAL_OPERATIONS: [&str; 2] = ["PutBucketVersioning", "PutObjec
 pub const RUSTFS_LISTING_ENCODINGS: [(&str, RustFsListing); 5] = [
     (
         "ListObjects",
-        RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix", "NextMarker"], true),
+        RustFsListing::new(&["Object.Key", "CommonPrefix.Prefix", "NextMarker", "Marker", "Delimiter"], true),
     ),
     (
         "ListObjectsV2",
