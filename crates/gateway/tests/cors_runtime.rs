@@ -439,14 +439,16 @@ async fn a_repeated_preflight_reads_the_configuration_once() {
 #[tokio::test]
 async fn a_repeated_preflight_for_an_unknown_bucket_reads_the_configuration_once() {
     let built = build(&[NAMED], &["PUT"], CorsPolicy::default(), None);
-    for _ in 0..50 {
-        let response = send(
+    let probe = || {
+        send(
             &built.service,
             "OPTIONS",
             "/never-existed/key.txt",
             &[("origin", NAMED), ("access-control-request-method", "PUT")],
         )
-        .await;
+    };
+    assert_eq!(probe().await.status().as_u16(), 403);
+    for response in futures_util::future::join_all((0..49).map(|_| probe())).await {
         assert_eq!(response.status().as_u16(), 403);
     }
     assert_eq!(built.reads.load(Ordering::SeqCst), 1);

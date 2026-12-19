@@ -222,13 +222,22 @@ async fn n_the_token_beside_an_aws_credential_surface_is_refused_before_any_veri
             Box::new(|| token_only(http::Method::GET, "/?X-Amz-Security-Token=session")),
         ),
     ];
-    for (floor_name, floor) in floors() {
-        for (name, request) in &cases {
-            let fixture = assemble_on(floor.clone(), Some(Answer::Accepts));
-            let response = fixture.exchange(request()).await;
-            fixture.refused_before_any_verifier(&response, &format!("{floor_name}: {name}"));
-        }
-    }
+    let all_floors = floors();
+    let pairs: Vec<_> = all_floors
+        .iter()
+        .flat_map(|(floor_name, floor)| {
+            cases
+                .iter()
+                .map(move |(name, request)| (*floor_name, floor.clone(), *name, request))
+        })
+        .collect();
+    let checked = futures_util::future::join_all(pairs.iter().map(|(floor_name, floor, name, request)| async move {
+        let fixture = assemble_on(floor.clone(), Some(Answer::Accepts));
+        let response = fixture.exchange(request()).await;
+        fixture.refused_before_any_verifier(&response, &format!("{floor_name}: {name}"));
+    }))
+    .await;
+    assert_eq!(checked.len(), all_floors.len() * cases.len());
     // The controls: without the opt-in each signed request is its signer's, token header or not.
     for (name, request) in cases.iter().take(3) {
         let fixture = assemble(None);
