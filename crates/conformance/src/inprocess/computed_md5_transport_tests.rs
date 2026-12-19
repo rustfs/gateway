@@ -94,7 +94,9 @@ fn prepared_case(source: &str) -> Corpus {
     let mut corpus = CORPUS
         .get_or_init(|| {
             let root = Corpus::discover_root().expect("the corpus exists");
-            Corpus::load(&root).expect("the corpus loads")
+            let mut loaded = Corpus::load(&root).expect("the corpus loads");
+            loaded.retain_first_case();
+            loaded
         })
         .clone();
     // Reuse a selected slot without touching on-disk cases. This is a runner/transport unit test;
@@ -120,14 +122,22 @@ fn exercise(mut target: Conn, corpus: &Corpus) {
 fn transports(source: &str) {
     let root = Corpus::discover_root().expect("the corpus exists");
     let corpus = prepared_case(source);
-    exercise(Conn::new(root.clone()), &corpus);
-    #[cfg(feature = "production-transports")]
-    for driver in [
-        crate::production::ProductionDriver::Hyper,
-        crate::production::ProductionDriver::SelfHeld,
-    ] {
-        exercise(Conn::production(root.clone(), driver), &corpus);
-    }
+    std::thread::scope(|scope| {
+        let conn_root = root.clone();
+        let corpus_ref = &corpus;
+        let mut handles = vec![scope.spawn(move || exercise(Conn::new(conn_root), corpus_ref))];
+        #[cfg(feature = "production-transports")]
+        for driver in [
+            crate::production::ProductionDriver::Hyper,
+            crate::production::ProductionDriver::SelfHeld,
+        ] {
+            let driver_root = root.clone();
+            handles.push(scope.spawn(move || exercise(Conn::production(driver_root, driver), corpus_ref)));
+        }
+        for handle in handles {
+            handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    });
 }
 
 #[test]

@@ -232,6 +232,24 @@ impl Corpus {
     /// Returns [`CorpusError`] when the schema is missing or uncompilable, or when `cases/` cannot
     /// be read. Individual unreadable case files do not fail the load; they become failing cases.
     pub fn load(root: &Path) -> Result<Corpus, CorpusError> {
+        #[cfg(test)]
+        if is_repository_corpus_root(root) {
+            static CACHED: std::sync::OnceLock<Corpus> = std::sync::OnceLock::new();
+            let mut corpus = match CACHED.get() {
+                Some(cached) => cached.clone(),
+                None => {
+                    let loaded = Self::load_uncached(root)?;
+                    let _ = CACHED.set(loaded.clone());
+                    loaded
+                }
+            };
+            corpus.root = root.to_path_buf();
+            return Ok(corpus);
+        }
+        Self::load_uncached(root)
+    }
+
+    fn load_uncached(root: &Path) -> Result<Corpus, CorpusError> {
         let schema_path = root.join("case.schema.json");
         let schema_text = std::fs::read_to_string(&schema_path).map_err(|error| CorpusError {
             message: format!("cannot read {}: {error}", schema_path.display()),
@@ -287,6 +305,12 @@ impl Corpus {
     /// Mutable access, used by `crate::lint` to append findings.
     pub fn cases_mut(&mut self) -> &mut [Case] {
         &mut self.cases
+    }
+
+    /// Truncates the loaded case list to its first slot for single-case synthetic runner tests.
+    #[cfg(test)]
+    pub(crate) fn retain_first_case(&mut self) {
+        self.cases.truncate(1);
     }
 
     /// Reads a declared profile override, or the original golden when no mapping exists.
@@ -466,6 +490,46 @@ fn load_case(root: &Path, path: &Path, schema: &Schema) -> Case {
 }
 
 #[cfg(test)]
+pub(crate) fn is_repository_corpus_root(root: &Path) -> bool {
+    if std::env::var_os("RUSTFS_GATEWAY_CONFORMANCE_ROOT").is_some() {
+        return false;
+    }
+    static REPO_ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let expected = REPO_ROOT.get_or_init(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance")
+            .canonicalize()
+            .ok()
+    });
+    expected
+        .as_ref()
+        .is_some_and(|expected| root.canonicalize().ok().as_ref() == Some(expected))
+}
+
+#[cfg(test)]
+pub(crate) fn cached_prepared_repository_corpus(
+    root: &Path,
+    prepare: fn(&Path) -> Result<Corpus, CorpusError>,
+) -> Option<Result<Corpus, CorpusError>> {
+    if !is_repository_corpus_root(root) {
+        return None;
+    }
+    static CACHED: std::sync::OnceLock<Corpus> = std::sync::OnceLock::new();
+    let mut corpus = match CACHED.get() {
+        Some(cached) => cached.clone(),
+        None => match prepare(root) {
+            Ok(prepared) => {
+                let _ = CACHED.set(prepared.clone());
+                prepared
+            }
+            Err(error) => return Some(Err(error)),
+        },
+    };
+    corpus.root = root.to_path_buf();
+    Some(Ok(corpus))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -530,5 +594,24 @@ mod tests {
     fn a_golden_referenced_by_a_case_is_readable() {
         let corpus = corpus();
         assert!(corpus.read_relative("goldens/c-list-0001.page1.xml").is_ok());
+    }
+
+    #[test]
+    fn n_a_temporary_corpus_directory_never_hits_the_repository_corpus_cache() {
+        let repo_root = Corpus::discover_root().expect("the repository corpus exists");
+        let warm = Corpus::load(&repo_root).expect("repository corpus warms cache");
+        let sample = &warm.cases().first().expect("at least one case").path;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after unix epoch")
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("gateway-conformance-cache-control-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(temp.join("cases/probe")).expect("temp cases dir");
+        std::fs::copy(repo_root.join("case.schema.json"), temp.join("case.schema.json")).expect("copy schema");
+        std::fs::copy(sample, temp.join("cases/probe/c-probe-0001.toml")).expect("copy single case");
+        let loaded = Corpus::load(&temp);
+        let _ = std::fs::remove_dir_all(&temp);
+        let loaded = loaded.expect("temp corpus loads");
+        assert_eq!(loaded.cases().len(), 1, "temp root must load its own single case");
     }
 }

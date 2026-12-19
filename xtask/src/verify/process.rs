@@ -61,6 +61,10 @@ pub(super) struct CancelledStep {
     pub(super) index: usize,
     /// Lines of the form `Compiling <crate>` counted in the command's captured stderr.
     pub(super) compiled_crates: usize,
+    /// Lines of the form `Blocking waiting for file lock on ...` counted in captured stderr.
+    pub(super) lock_waits: usize,
+    /// Duration Cargo printed on its `Finished ... target(s) in <duration>` line, if reached.
+    pub(super) cargo_finished_in: Option<String>,
 }
 
 struct SupervisedChild {
@@ -392,6 +396,8 @@ impl Supervisor<'_> {
                 CancelledStep {
                     index: child.index,
                     compiled_crates: compiled_crates(&child.stderr),
+                    lock_waits: lock_waits(&child.stderr),
+                    cargo_finished_in: finished_in(&child.stderr),
                 }
             })
             .collect()
@@ -507,6 +513,41 @@ impl Drop for Supervisor<'_> {
 /// never invents one.
 fn compiled_crates(capture: &Path) -> usize {
     fs::read(capture).map(|captured| build_line_count(&captured)).unwrap_or(0)
+}
+
+fn lock_waits(capture: &Path) -> usize {
+    fs::read(capture).map(|captured| lock_wait_line_count(&captured)).unwrap_or(0)
+}
+
+fn finished_in(capture: &Path) -> Option<String> {
+    fs::read(capture).ok().and_then(|captured| cargo_finished_in(&captured))
+}
+
+/// Counts Cargo's `Blocking waiting for file lock on ...` status lines in captured stderr.
+pub(super) fn lock_wait_line_count(stderr: &[u8]) -> usize {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(without_sgr_escapes)
+        .filter(|line| line.trim_start().starts_with("Blocking waiting for file lock on "))
+        .count()
+}
+
+/// Extracts `<duration>` from Cargo's `Finished ... target(s) in <duration>` status line when
+/// Cargo finished setup before the process exited or was killed.
+pub(super) fn cargo_finished_in(stderr: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(without_sgr_escapes)
+        .find_map(|line| {
+            let trimmed = line.trim();
+            let (_, duration) = trimmed.strip_prefix("Finished ")?.rsplit_once(" target(s) in ")?;
+            (!duration.is_empty()
+                && duration.ends_with('s')
+                && duration
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'm' | b's' | b' ')))
+            .then(|| duration.to_owned())
+        })
 }
 
 /// Counts cargo's `Compiling <crate>` and `Checking <crate>` status lines.

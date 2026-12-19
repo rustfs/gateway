@@ -19,11 +19,60 @@
 //! NOT responsible for: choosing the steps, enforcing the deadline, or wording a budget failure.
 //! Upstream: crate verification. Downstream: Cargo.
 
-use std::path::Path;
-use std::process::ExitCode;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
 use super::{diagnostic, print_cargo_failure, process, rerun_command};
+
+#[derive(Deserialize)]
+struct ArtifactMessage {
+    reason: String,
+    #[serde(default)]
+    target: Option<ArtifactTarget>,
+    #[serde(default)]
+    profile: Option<ArtifactProfile>,
+    #[serde(default)]
+    executable: Option<PathBuf>,
+    #[serde(default)]
+    fresh: bool,
+}
+
+#[derive(Deserialize)]
+struct ArtifactTarget {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ArtifactProfile {
+    test: bool,
+}
+
+/// Newly linked standard-harness test executables reported by Cargo's JSON artifact stream.
+///
+/// On macOS arm64, the first `execve` of a newly linked Mach-O test binary pays kernel/amfid code
+/// validation before `main` runs, while subsequent runs take milliseconds (#1825). Warming newly
+/// built standard-harness binaries during prebuild keeps post-link OS validation with linking,
+/// without running `harness = false` targets whose `main` ignores libtest filters.
+pub(super) fn fresh_test_executables(stdout: &[u8], custom_harness_targets: &HashSet<String>) -> Vec<PathBuf> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<ArtifactMessage>(line).ok())
+        .filter(|message| {
+            message.reason == "compiler-artifact"
+                && !message.fresh
+                && message.profile.as_ref().is_some_and(|profile| profile.test)
+                && message
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| !custom_harness_targets.contains(&target.name))
+        })
+        .filter_map(|message| message.executable)
+        .collect()
+}
 
 /// What the build that ran ahead of the deadline cost, so the deadline can start after it.
 pub(super) struct Prebuild {
@@ -83,12 +132,21 @@ pub(super) fn prebuild_commands(step_batches: &[Vec<Vec<String>>], conformance_c
 }
 
 /// Runs the prebuild commands one at a time with no deadline over them, timing the whole.
-pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Prebuild, ExitCode> {
+pub(super) fn run_prebuild(
+    commands: &[Vec<String>],
+    subject: &str,
+    custom_harness_targets: &HashSet<String>,
+) -> Result<Prebuild, ExitCode> {
     let started = Instant::now();
     let mut compiled_crates = 0;
     for (number, args) in commands.iter().enumerate() {
         let step = format!("{subject} build {}", number + 1);
-        let batch = process::run(&[(env!("CARGO").to_owned(), args.clone(), step.clone())], Path::new("."), None);
+        let is_test_prebuild = args.first().map(String::as_str) == Some("test");
+        let mut cargo_args = args.clone();
+        if is_test_prebuild {
+            cargo_args.push("--message-format=json-render-diagnostics".to_owned());
+        }
+        let batch = process::run(&[(env!("CARGO").to_owned(), cargo_args, step.clone())], Path::new("."), None);
         if batch.interrupted {
             return Err(diagnostic(
                 "verification interrupted",
@@ -100,9 +158,22 @@ pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Pr
             match output {
                 Ok(output) if output.status.success() => {
                     compiled_crates += process::build_line_count(&output.stderr);
+                    if is_test_prebuild {
+                        for executable in fresh_test_executables(&output.stdout, custom_harness_targets) {
+                            let _ = Command::new(&executable)
+                                .args(["__xtask_prebuild_warmup__", "--exact", "--quiet"])
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                        }
+                    }
                 }
                 Ok(output) => {
-                    print_cargo_failure(&output);
+                    if is_test_prebuild {
+                        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                    } else {
+                        print_cargo_failure(&output);
+                    }
                     return Err(diagnostic(
                         "verification build failed",
                         subject,
@@ -300,6 +371,30 @@ mod tests {
                 owned(&["test", "-p", "rustfs-gateway-sig", "--no-run"]),
                 owned(&["clippy", "-p", "rustfs-gateway-sig", "--all-targets", "--", "-D", "warnings"]),
             ]
+        );
+    }
+
+    #[test]
+    fn newly_linked_standard_harness_test_binaries_are_selected_for_prebuild_warmup() {
+        let stream = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"rustfs_gateway_fs"},"profile":{"test":false},"executable":null,"fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"integration"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/integration-1","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"cached_lib"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/cached_lib-2","fresh":true}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"xtask-launcher"},"profile":{"test":false},"executable":"/tmp/target/debug/xtask-launcher","fresh":false}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"signature_text_allocations"},"profile":{"test":true},"executable":"/tmp/target/debug/deps/signature_text_allocations-3","fresh":false}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+            "\n",
+        );
+        let custom = HashSet::from(["signature_text_allocations".to_owned()]);
+
+        assert_eq!(
+            fresh_test_executables(stream.as_bytes(), &custom),
+            vec![PathBuf::from("/tmp/target/debug/deps/integration-1")]
         );
     }
 
