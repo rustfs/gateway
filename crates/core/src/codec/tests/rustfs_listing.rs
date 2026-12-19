@@ -190,7 +190,13 @@ fn a_cursor_from_an_encoded_listing_round_trips_into_the_next_query() {
 #[test]
 fn a_plain_cursor_stays_borrowed_and_escapes_at_the_end_still_count() {
     let plain = "x+".repeat(1024);
-    for (suffix, expected) in [("", ""), ("%2B", "+"), ("%25", "%"), ("%E9%9B%AA", "雪"), ("%zz%3D", "%zz=")] {
+    for (suffix, expected) in [
+        ("", ""),
+        ("%2B", "+"),
+        ("%25", "%"),
+        ("%E9%9B%AA", "\u{96ea}"),
+        ("%zz%3D", "%zz="),
+    ] {
         let target = format!("/conf-list?list-type=2&continuation-token={plain}{suffix}");
         let request = accepted("GET", &target, &[]);
         let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
