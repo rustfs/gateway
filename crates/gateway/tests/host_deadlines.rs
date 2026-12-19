@@ -607,7 +607,11 @@ impl Handler<dto::PutObject> for Drain {
                 frame.map_err(|_| HandlerError::internal_error("the request body stream failed"))?;
             }
             if matches!(wait, Wait::AfterBody) {
-                tokio::task::yield_now().await;
+                // Keep the handler pending across repeated polls after EOF. Dropping the
+                // timer immediately can race its worker's first lock allocation on macOS.
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
             }
             Ok(Resp::new(dto::PutObjectOutput::default()))
         }
@@ -695,11 +699,8 @@ fn timer_cost(config: ServiceConfig, wait: Wait, frames: usize) -> u64 {
     long.saturating_sub(short)
 }
 
-/// Negative — lifted deadlines arm no timer at all. A timer's heap cost differs by platform (the
-/// registered node, and on macOS the node's lazily boxed mutexes), so it is
-/// measured here rather than written down: lifting the handler class alone saves one timer's
-/// worth per request, and lifting everything must save exactly [`TIMERS_PER_PUT`] of them. A lifted
-/// deadline that still armed a long timer would save nothing and fail here.
+/// Calibrate one timer by lifting the handler deadline, including lazy mutexes on macOS.
+/// Lifting all deadlines must save exactly [`TIMERS_PER_PUT`] timers per pending upload.
 #[test]
 fn lifted_deadlines_arm_no_timer() {
     if let Some(configs) = support::allocations::requested_sizes(TIMER_PROBE_ENV) {

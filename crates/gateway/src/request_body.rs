@@ -217,7 +217,9 @@ impl BodyMonitor {
         let mut body_started = self.progress.signal().delivered() != 0;
         // Charge the first poll, but only register a timer if we have to wait.
         let interval = self.timeouts.waiting_for(body_started);
-        let mut first_wait = (!body_started && !interval.is_zero() && interval != crate::NO_DEADLINE).then(Stopwatch::start);
+        // Even without a first-byte deadline, an inline drain needs no wake registrations.
+        let fresh_body = !body_started && !interval.is_zero();
+        let mut first_wait = (fresh_body && interval != crate::NO_DEADLINE).then(Stopwatch::start);
         let mut idle_deadline = if first_wait.is_none() {
             IdleDeadline::new(interval)
         } else {
@@ -230,7 +232,7 @@ impl BodyMonitor {
         };
         let mut handler_was_pending = false;
         let mut window_start_bytes = 0_u64;
-        let mut try_inline = first_wait.is_some() && output.is_none();
+        let mut try_inline = fresh_body && output.is_none();
         loop {
             let wake = {
                 let mut changed = pin!(self.progress.signal().changed.notified());
