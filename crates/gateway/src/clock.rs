@@ -62,6 +62,8 @@
 //! unacknowledged path for a custom source at all, and the resulting [`ClockPosture`] is named in
 //! the start-up security posture (rustfs/backlog#1759).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -235,6 +237,16 @@ pub trait MonotonicClock: Send + Sync + 'static {
     /// Must never answer a smaller value than it has already answered. An implementation that can
     /// go backwards is a wall clock wearing this trait's name.
     fn monotonic(&self) -> MonotonicNow;
+
+    /// Waits for `duration` on this monotonic source.
+    ///
+    /// The default implementation awaits a runtime-independent OS timer matching
+    /// [`SystemMonotonic`]. Test implementations may override this so elapsed readings and
+    /// failure-floor waits share one deterministic clock instead of racing an OS timer thread on
+    /// short quantized remainders.
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(futures_timer::Delay::new(duration))
+    }
 }
 
 /// The system's monotonic source, anchored when it was constructed.
@@ -332,6 +344,10 @@ impl MonotonicClock for ManualMonotonic {
 impl<T: MonotonicClock + ?Sized> MonotonicClock for std::sync::Arc<T> {
     fn monotonic(&self) -> MonotonicNow {
         (**self).monotonic()
+    }
+
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        (**self).sleep(duration)
     }
 }
 
