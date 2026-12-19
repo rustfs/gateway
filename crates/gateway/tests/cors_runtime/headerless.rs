@@ -177,10 +177,21 @@ async fn headerless_options_waits_for_the_security_failure_floor() {
     let mut context = Context::from_waker(Waker::noop());
     assert!(
         matches!(future.as_mut().poll(&mut context), Poll::Pending),
-        "headerless OPTIONS completed before entering the shared failure floor (clock readings={})",
+        "headerless OPTIONS completed without waiting for the shared failure floor (clock readings={})",
         clock.readings()
     );
     assert_eq!(clock.readings(), 2, "expected entry + hold_failure_floor clock reads");
+    assert_eq!(
+        clock.sleeps(),
+        [std::time::Duration::from_millis(25)],
+        "expected full 25 ms failure-floor sleep on frozen clock"
+    );
+    clock.advance_millis(24);
+    assert!(
+        matches!(future.as_mut().poll(&mut context), Poll::Pending),
+        "headerless OPTIONS completed before the full 25 ms failure floor elapsed"
+    );
+    clock.advance_millis(1);
     assert_bad_request(&future.await);
 }
 

@@ -455,7 +455,7 @@ pub(crate) fn failure_floor_remaining(
 
 pub(crate) async fn hold_failure_floor(floor: FailureFloor, clock: &dyn MonotonicClock, started: MonotonicNow) {
     if let Some(remaining) = failure_floor_remaining(floor, clock, started) {
-        wait_without_runtime(remaining).await;
+        clock.sleep(remaining).await;
     }
 }
 
@@ -467,6 +467,7 @@ mod resource_tests;
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     mod body_verdict_tests;
+    mod failure_floor_tests;
 
     use super::*;
     use rustfs_gateway_core::HandlerError;
@@ -667,7 +668,7 @@ mod tests {
     /// immediately on the zero-floor control (`FailureFloor::new(Duration::ZERO)`).
     #[tokio::test]
     async fn n_hold_failure_floor_arms_delay_until_twenty_six_ms_and_zero_floor_completes_immediately() {
-        let clock = crate::clock::ManualMonotonic::at_millis(0);
+        let clock = failure_floor_tests::ControlledMonotonic::at_millis(0);
         let started = clock.monotonic();
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
 
@@ -682,17 +683,17 @@ mod tests {
             matches!(default_floor.as_mut().poll(&mut context), Poll::Pending),
             "default FailureFloor on a frozen clock must pend on poll 1"
         );
+        clock.advance_millis(25);
         default_floor.await;
 
-        clock.advance_millis(25);
         let mut boundary_minus_one = Box::pin(hold_failure_floor(FailureFloor::DEFAULT, &clock, started));
         assert!(
             matches!(boundary_minus_one.as_mut().poll(&mut context), Poll::Pending),
             "25 ms tick difference still owes 1 ms under millisecond quantization"
         );
+        clock.advance_millis(1);
         boundary_minus_one.await;
 
-        clock.advance_millis(1);
         let mut boundary_elapsed = Box::pin(hold_failure_floor(FailureFloor::DEFAULT, &clock, started));
         assert!(
             matches!(boundary_elapsed.as_mut().poll(&mut context), Poll::Ready(())),
