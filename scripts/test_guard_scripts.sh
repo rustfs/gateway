@@ -2101,8 +2101,8 @@ from pathlib import Path
 
 path = Path("xtask/Cargo.toml")
 text = path.read_text()
-old = "command-group.workspace = true"
-new = "command-group = { workspace = true, optional = true }"
+old = "process-wrap.workspace = true"
+new = "process-wrap = { workspace = true, optional = true }"
 if text.count(old) != 1:
     raise SystemExit("light process-supervisor dependency is missing")
 path.write_text(text.replace(old, new, 1))

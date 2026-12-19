@@ -297,9 +297,9 @@ fn n_split_scalars_still_reach_the_scalar_reader_in_full() {
 
 #[test]
 fn adjacent_references_join_the_scalar_in_order() {
-    let tree = bound("<Config><Status>&amp;&#x1F41F;中&#233;&lt;&gt;&quot;&apos;</Status></Config>")
+    let tree = bound("<Config><Status>&amp;&#x1F41F;\u{4e2d}&#233;&lt;&gt;&quot;&apos;</Status></Config>")
         .expect("named and numeric references can be adjacent");
-    assert_eq!(tree.child_text("Status"), Some("&🐟中é<>\"'"));
+    assert_eq!(tree.child_text("Status"), Some("&🐟\u{4e2d}é<>\"'"));
 }
 
 #[test]

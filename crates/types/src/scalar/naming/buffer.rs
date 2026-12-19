@@ -13,8 +13,9 @@
 // limitations under the License.
 
 //! Byte helpers for the bounded key buffer in the naming module.
-//! Copy literal runs and escapes into the scratch space provided by the
-//! naming module, which handles UTF-8 validation and oversized inputs.
+//! Responsible for: copying literal runs and decoded escapes into caller-provided storage.
+//! NOT responsible for: UTF-8 validation or the fallback for oversized keys.
+//! Upstream: the key materializer in `super`. Downstream: its UTF-8 and length checks.
 
 #[inline]
 fn hex_pair(input: &[u8]) -> Option<(u8, &[u8])> {

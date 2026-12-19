@@ -65,7 +65,7 @@ fn bucket(name: &str) -> Result<(TargetKind, Option<String>, Option<String>), Er
 
 #[test]
 fn path_validation_skips_the_literal_suffix_after_the_last_escape() {
-    let suffix = "雪".repeat(300);
+    let suffix = "\u{96ea}".repeat(300);
     for span in ["%20", "%E9%9B%AA", "%20in%2Fbetween%25"] {
         let path = format!("/photos/{span}{suffix}");
         assert_eq!(super::utf8::escaped_span(&path), Some(span));
@@ -85,12 +85,12 @@ fn path_validation_keeps_bad_bytes_and_incomplete_escapes_at_the_boundary() {
         "%FF%a",
         "%C0%AF",
         "%ED%A0%80",
-        "%80%雪",
+        "%80%\u{96ea}",
     ] {
-        let path = format!("/photos/%20{tail}雪.txt");
+        let path = format!("/photos/%20{tail}\u{96ea}.txt");
         assert_eq!(legacy_rustfs_decodable(&path).map_err(code), Err(ErrorCode::INVALID_URI), "{tail}");
     }
-    for tail in ["%", "%a", "%雪", "%a雪", "%%", "%%20"] {
+    for tail in ["%", "%a", "%\u{96ea}", "%a\u{96ea}", "%%", "%%20"] {
         assert!(legacy_rustfs_decodable(&format!("/photos/{tail}")).is_ok(), "{tail}");
     }
 }
@@ -98,7 +98,7 @@ fn path_validation_keeps_bad_bytes_and_incomplete_escapes_at_the_boundary() {
 #[test]
 fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once() {
     for pad in 0..4 {
-        let path = format!("/雪/%25FF%20{}{}%F0%9F%93%B7.jpg", "%E7%8C%AB".repeat(42), "a".repeat(pad));
+        let path = format!("/\u{96ea}/%25FF%20{}{}%F0%9F%93%B7.jpg", "%E7%8C%AB".repeat(42), "a".repeat(pad));
         assert!(legacy_rustfs_decodable(&path).is_ok(), "{pad}");
     }
 }
@@ -107,7 +107,7 @@ fn path_validation_accepts_utf8_across_buffer_boundaries_and_decodes_only_once()
 fn path_validation_checks_each_escape_in_mixed_literal_runs() {
     for len in [185, 186, 187, 251, 252, 253, 1021, 1022, 1023] {
         let prefix = format!("/photos/%20{}", "a".repeat(len));
-        for tail in ["%7F", "%25ff", "%0%", "%7z", "雪%2F", "%C3%A9"] {
+        for tail in ["%7F", "%25ff", "%0%", "%7z", "\u{96ea}%2F", "%C3%A9"] {
             assert!(legacy_rustfs_decodable(&format!("{prefix}{tail}")).is_ok(), "{len}/{tail}");
         }
         for tail in [
@@ -118,7 +118,7 @@ fn path_validation_checks_each_escape_in_mixed_literal_runs() {
             "%7%80",
             "%0%ff",
             "%C3%20",
-            "雪%a9",
+            "\u{96ea}%a9",
             "%E7%8C",
             "%F0%9F%93",
         ] {
@@ -131,7 +131,7 @@ fn path_validation_checks_each_escape_in_mixed_literal_runs() {
 #[test]
 fn path_validation_keeps_escaped_characters_separate_across_literals() {
     let prefix = format!("/photos/{}", "%E9%9B%AA".repeat(22));
-    for gap in ["a", "/", "雪", "📷/abc", "%zz", "%0"] {
+    for gap in ["a", "/", "\u{96ea}", "📷/abc", "%zz", "%0"] {
         for tail in ["%C3%A9", "%F0%9F%93%B7"] {
             let path = format!("{prefix}{gap}{tail}");
             assert!(legacy_rustfs_decodable(&path).is_ok(), "{gap}/{tail}");
@@ -336,7 +336,7 @@ fn path_labels_check_decoding_before_bucket_and_key_policy() {
     );
     assert_eq!(
         classify("/b%6Bt%2f%E9%9B%AA%252F"),
-        (Ok(TargetKind::Object), vec!["bkt".into(), "雪%2F".into()])
+        (Ok(TargetKind::Object), vec!["bkt".into(), "\u{96ea}%2F".into()])
     );
 }
 
@@ -395,7 +395,7 @@ fn the_first_separator_wins_after_an_unrelated_escape() {
 
 #[test]
 fn n_near_misses_do_not_split_a_bucket() {
-    for label in ["bkt%", "bkt%2", "bkt%2e", "bkt%252F", "bkt%2Ｆ", "bkt%3F"] {
+    for label in ["bkt%", "bkt%2", "bkt%2e", "bkt%252F", "bkt%2\u{ff26}", "bkt%3F"] {
         assert!(
             matches!(super::legacy_split(label), super::LegacySplit::Bucket(name) if name == label),
             "{label}"

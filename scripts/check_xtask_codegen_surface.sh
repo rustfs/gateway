@@ -103,11 +103,12 @@ def dependency(alias_name, local):
             fail(f"workspace dependency {alias_name} has an unsupported shape")
         expected_features = {
             "proc-macro2": ["span-locations"],
+            "process-wrap": ["std", "process-group", "job-object"],
             "serde": ["derive"],
             "syn": ["full", "extra-traits", "visit"],
         }.get(alias_name)
         expected_default_features = (
-            False if alias_name in {"jsonschema", "rustfs-gateway", "rustfs-gateway-conformance"} else None
+            False if alias_name in {"jsonschema", "process-wrap", "rustfs-gateway", "rustfs-gateway-conformance"} else None
         )
         actual_features = inherited.get("features")
         actual_default_features = inherited.get("default-features")
@@ -151,7 +152,7 @@ for table_name, table in dependency_tables():
 
 light = {package for _, package, optional in resolved if not optional}
 expected_light = {
-    "command-group",
+    "process-wrap",
     "rustfs-gateway-codegen",
     "rustfs-gateway-model",
     "serde",
