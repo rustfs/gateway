@@ -169,7 +169,9 @@ fn read_document(
                 }
                 _ => rustfs_scalar(kind, raw),
             };
-            let read = if request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot {
+            let read = if whole_numbers {
+                bound::read_with_integer_cdata
+            } else if request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot {
                 bound::read_strict_root
             } else {
                 bound::read
