@@ -38,6 +38,7 @@ impl RequestDocuments {
                 Self::RustFsProfile,
                 "PutPublicAccessBlock" | "PutObjectLockConfiguration" | "PutObjectRetention" | "PutObjectLegalHold",
             ) => meta.with_strict_rustfs_document(),
+            (Self::RustFsProfile, "PutBucketLifecycleConfiguration") => meta.with_rustfs_lifecycle_document(),
             (Self::RustFsProfile | Self::Legacy, _) => meta.with_document_reading(DocumentReading::RustFs),
         }
     }
@@ -48,6 +49,7 @@ impl ServiceBuilder {
     ///
     /// Public access block and all three Object Lock writes reject unknown root elements
     /// while keeping the RustFS scalar and duplicate checks.
+    /// Lifecycle writes require complete integers for days, counts and object sizes.
     /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
     /// before storing rules. This does not change CORS preflight handling.
     /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
@@ -144,6 +146,38 @@ mod tests {
         let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
         assert_eq!(decode(preset)?, Some(ErrorCode::MALFORMED_XML));
         assert_eq!(decode(replay)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn only_explicit_replay_truncates_lifecycle_days() -> Result<(), String> {
+        let body = Bytes::from_static(
+            b"<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status>\
+            <Expiration><Days>7days</Days></Expiration></Rule></LifecycleConfiguration>",
+        );
+        let request = http::Request::put("/bucket?lifecycle")
+            .header("host", "s3.example")
+            .header("x-amz-checksum-crc32", "AAAAAA==")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let decode = |builder: ServiceBuilder| -> Result<_, String> {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+            let meta = builder
+                .view_policy
+                .apply::<Full<Bytes>>("PutBucketLifecycleConfiguration", meta, None);
+            Ok(dto::PutBucketLifecycleConfiguration::decode(&meta, RequestBody::Buffered(body.clone())))
+        };
+        let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        let input = decode(replay)?.map_err(|e| format!("{e:?}"))?;
+        let rule = input
+            .lifecycle_configuration
+            .and_then(|config| config.rules.into_iter().next());
+        assert_eq!(rule.and_then(|r| r.expiration).and_then(|e| e.days), Some(7));
+        let error = decode(ServiceBuilder::new().rustfs_profile())?
+            .err()
+            .ok_or("accepted partial days")?;
+        assert_eq!((error.code(), error.member()), (&ErrorCode::INVALID_ARGUMENT, Some("Days")));
         Ok(())
     }
 
