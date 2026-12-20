@@ -540,8 +540,8 @@ impl<'a> Walker<'a, '_> {
 
     /// A structure's members, up to (not including) its end.
     fn members(&mut self, members: &[Member], unknown: Unknown, node: &mut XmlNode) -> Result<(), BoundRefusal> {
-        // Repeated rows usually have few fields. Avoid a heap allocation for each one.
-        let mut local = [false; 8];
+        // Keep presence flags on the stack for repeated rows such as the ten-field lifecycle rule.
+        let mut local = [false; 16];
         let mut overflow;
         let seen: &mut [bool] = if members.len() <= local.len() {
             &mut local
