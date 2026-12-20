@@ -69,7 +69,6 @@ nix = { version = "0.32", default-features = false, features = ["poll", "zerocop
 # Pure Rust NIST P-256 / ECDSA-SHA256 for AWS SigV4a (ADR-0055); Apache-2.0 OR MIT, forbid(unsafe_code).
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "precomputed-tables", "std"] }
 percent-encoding = "2.3"
-phf = { version = "0.14", features = ["macros"] }
 pin-project-lite = "0.2"
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
