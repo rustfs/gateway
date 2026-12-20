@@ -19,6 +19,7 @@
 //! `encode/get_object_response_head` rows — how many heap blocks one encode or decode costs,
 //! held to a committed ceiling, and how long it takes,
 //! printed and never asserted.
+//! Also measures the heap cost of reading a plain or escaped pagination token.
 //! NOT responsible for: codec correctness, which the roundtrip suites own, or a time threshold.
 //! Upstream: the generated codecs through `OperationCodec`. Downstream: `perf-evidence.yml`.
 
@@ -151,6 +152,19 @@ fn main() {
     black_box(ListObjectsV2::encode(listing(), &list_view, 200).expect("the listing encodes"));
     black_box(DeleteObjects::decode(&delete_view, RequestBody::Buffered(document.clone())).expect("the document decodes"));
     black_box(GetObject::encode(head(), &get_view, 200).expect("the head encodes"));
+
+    for (name, suffix, ceiling) in [("plain", "", 0), ("escaped", "%3D", 1)] {
+        let target = format!("/bucket?list-type=2&continuation-token={}{suffix}", "a".repeat(2048));
+        let request = accepted("GET", &target, &[]);
+        let view = MetaView::of(&request, TargetKind::Bucket).expect("a bucket view");
+        gate(
+            &format!("decode/continuation_token_{name}"),
+            ceiling,
+            allocations(|| {
+                black_box(view.query("continuation-token").expect("valid query").expect("present token"));
+            }),
+        );
+    }
 
     let output = listing();
     gate(

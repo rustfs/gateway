@@ -117,8 +117,7 @@ pub const MAX_HOST_BYTES: usize = 263;
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HostSource {
-    /// The HTTP `Host` header. HTTP/1.1 origin-form, or an h2 request that carried `host` and no
-    /// `:authority` — which RFC 9113 §8.3.1 permits.
+    /// The HTTP `Host` header, including when a matching request-target authority is present.
     HostHeader,
     /// The request-target authority: an HTTP/1.1 absolute-form target, or an h2 `:authority`.
     Authority,
@@ -162,7 +161,7 @@ pub enum HostError {
     /// that keeps one and a backend that keeps the other still see one request each way, and the
     /// identical case is the one an attacker uses to find out which end wins.
     Duplicate,
-    /// A request-target authority and a `Host` header were both present and are not byte-identical.
+    /// The request-target authority and `Host` header disagree after ASCII case folding.
     ///
     /// hyper answers `200`. RFC 9112 §5.5 lets a server ignore `Host` when the target is
     /// absolute-form; this crate refuses rather than ignores, because "silently pick one" is how
@@ -265,13 +264,8 @@ impl RawHost {
 
     /// Copies already-validated bytes into the inline buffer.
     fn store(bytes: &[u8], source: HostSource) -> Result<Self, HostError> {
-        let mut buffer = AsciiBuf::new();
-        for byte in bytes {
-            if !buffer.push_ascii(*byte) {
-                return Err(HostError::Invalid);
-            }
-        }
-        Ok(Self { bytes: buffer, source })
+        let bytes = AsciiBuf::from_ascii_parts(bytes, &[]).ok_or(HostError::Invalid)?;
+        Ok(Self { bytes, source })
     }
 
     /// The bytes as received, in their original case, with any trailing dot and port intact.
@@ -394,8 +388,8 @@ pub fn effective_host<B>(request: &Request<B>) -> Result<EffectiveHost, HostErro
 /// | request-target authority | `Host` header | result |
 /// |---|---|---|
 /// | present | absent | accepted, source [`HostSource::Authority`] |
-/// | present | present, byte-identical | accepted, source [`HostSource::Authority`] |
-/// | present | present, different in any byte | [`HostError::Conflict`] |
+/// | present | present, equal ignoring ASCII case | accepted, source [`HostSource::HostHeader`] |
+/// | present | present, otherwise different and well-formed | [`HostError::Conflict`] |
 /// | absent | present, well-formed | accepted, source [`HostSource::HostHeader`] |
 /// | any | present twice or more | [`HostError::Duplicate`] |
 /// | absent | absent | [`HostError::Missing`] |
@@ -407,16 +401,14 @@ pub fn effective_host<B>(request: &Request<B>) -> Result<EffectiveHost, HostErro
 /// while the `Host` header says something else entirely. Assuming either component is always
 /// present produces a gateway that authenticates one host and serves another.
 ///
-/// Comparison for the conflict check is byte-exact, so `example.com` and `EXAMPLE.COM` are a
-/// conflict, and so are `example.com` and `example.com:443`. That is the same rule as everywhere
-/// else in this module: two spellings are two hosts until something outside the signature path
-/// decides otherwise.
+/// ASCII case may differ. A trailing root dot, an explicit port or different port digits still
+/// count as a conflict. When both sources agree, signing uses the original `Host` header bytes.
 ///
 /// # Errors
 ///
 /// [`HostError`], as tabulated above.
 pub fn effective_host_of(uri: &Uri, headers: &HeaderMap) -> Result<EffectiveHost, HostError> {
-    let authority = uri.authority().map(http::uri::Authority::as_str);
+    let authority = uri.authority().map(|target| target.as_str().as_bytes());
 
     let mut host_values = headers.get_all(HOST).iter();
     let first_host: Option<&HeaderValue> = host_values.next();
@@ -428,34 +420,11 @@ pub fn effective_host_of(uri: &Uri, headers: &HeaderMap) -> Result<EffectiveHost
         return Err(HostError::Duplicate);
     }
 
-    match (authority, first_host) {
-        (Some(authority_text), Some(host_value)) => {
-            // The header is validated too, and *first*, so that a malformed `Host` alongside a
-            // well-formed authority is reported as `Invalid` rather than being folded into
-            // `Conflict`. Both are a 400; the P2-03 draft's ordering is kept because it names the
-            // actual fault, and because it means no value reaches the comparison unvalidated.
-            let from_header = RawHost::from_host_header(host_value.as_bytes())?;
-            let host = build(authority_text.as_bytes(), HostSource::Authority)?;
-            // ASCII-case-insensitive, because host names are. `B.Example.COM` and
-            // `b.example.com` are one host under DNS rules, so a case difference cannot point at
-            // a different bucket or a different origin; refusing it only breaks deployments
-            // behind a case-normalising proxy, for no security gain. Non-ASCII never reaches
-            // here — `parse_authority` refuses it — so there is no IDN or punycode folding to
-            // reason about.
-            //
-            // The comparison must not decide *which* spelling gets signed. The client computed
-            // its signature over the `Host` header it sent, so that is the one kept byte for
-            // byte; only the agreement check tolerates case.
-            if !host.raw.as_bytes().eq_ignore_ascii_case(from_header.as_bytes()) {
-                return Err(HostError::Conflict);
-            }
-            Ok(EffectiveHost {
-                raw: from_header,
-                ..host
-            })
-        }
-        (Some(authority_text), None) => build(authority_text.as_bytes(), HostSource::Authority),
-        (None, Some(host_value)) => build(host_value.as_bytes(), HostSource::HostHeader),
+    // Keep the header spelling for signing. A case-only difference in the authority
+    // produces the same lowercase routing form.
+    match (first_host, authority) {
+        (Some(header), authority) => build(header.as_bytes(), HostSource::HostHeader, authority),
+        (None, Some(target)) => build(target, HostSource::Authority, None),
         (None, None) => Err(HostError::Missing),
     }
 }
@@ -463,7 +432,6 @@ pub fn effective_host_of(uri: &Uri, headers: &HeaderMap) -> Result<EffectiveHost
 /// One authority, split into the parts both the raw and the normalised form are built from.
 struct ParsedAuthority<'a> {
     host_part: &'a [u8],
-    port_digits: Option<&'a [u8]>,
     port: Option<u16>,
 }
 
@@ -492,43 +460,38 @@ fn parse_authority(bytes: &[u8]) -> Result<ParsedAuthority<'_>, HostError> {
         Some(digits) => Some(parse_port(digits)?),
         None => None,
     };
-    Ok(ParsedAuthority {
-        host_part,
-        port_digits,
-        port,
-    })
+    Ok(ParsedAuthority { host_part, port })
 }
 
-/// Validates one authority and normalises it, keeping the raw bytes alongside.
-fn build(bytes: &[u8], source: HostSource) -> Result<EffectiveHost, HostError> {
+/// Validates the selected host and any second source before storing either spelling.
+fn build(bytes: &[u8], source: HostSource, authority: Option<&[u8]>) -> Result<EffectiveHost, HostError> {
     let parsed = parse_authority(bytes)?;
+    if let Some(other) = authority
+        && other != bytes
+    {
+        // Identical bytes already passed the same grammar. For different bytes,
+        // report a malformed authority before testing for a conflict.
+        parse_authority(other)?;
+        if !other.eq_ignore_ascii_case(bytes) {
+            return Err(HostError::Conflict);
+        }
+    }
     let raw = RawHost::store(bytes, source)?;
 
-    let mut normalized = AsciiBuf::new();
     // The root dot is stripped: `example.com.` and `example.com` name the same host, and leaving
     // both spellings in play would give one bucket two routing keys. The raw copy above still has
     // it, which is what the signature is computed over.
     let trimmed = strip_root_dot(parsed.host_part);
-    for byte in trimmed {
-        if !normalized.push_ascii(byte.to_ascii_lowercase()) {
-            return Err(HostError::Invalid);
-        }
+    // Keep the colon and original port digits together, including any leading zeroes.
+    let mut normalized = if trimmed.len() == parsed.host_part.len() {
+        AsciiBuf::from_ascii_parts(bytes, &[])
+    } else {
+        let suffix = bytes.get(parsed.host_part.len()..).ok_or(HostError::Invalid)?;
+        AsciiBuf::from_ascii_parts(trimmed, suffix)
     }
-    let port_at = match parsed.port_digits {
-        Some(digits) => {
-            let at = normalized.as_str().len();
-            if !normalized.push_ascii(b':') {
-                return Err(HostError::Invalid);
-            }
-            for byte in digits {
-                if !normalized.push_ascii(*byte) {
-                    return Err(HostError::Invalid);
-                }
-            }
-            Some(at)
-        }
-        None => None,
-    };
+    .ok_or(HostError::Invalid)?;
+    normalized.make_ascii_lowercase();
+    let port_at = parsed.port.map(|_| trimmed.len());
 
     Ok(EffectiveHost {
         normalized,

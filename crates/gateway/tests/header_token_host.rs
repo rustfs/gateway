@@ -472,25 +472,47 @@ async fn n_the_token_beside_an_aws_credential_is_one_refusal_under_the_rustfs_pr
         request.headers_mut().insert("authorization", other_scheme);
         profiled(SecurityFloor::new()).exchange(request).await.body().to_vec()
     };
+    let all_floors = floors();
+    let pairs: Vec<_> = all_floors
+        .iter()
+        .flat_map(|(floor_name, floor)| {
+            cases
+                .iter()
+                .map(move |(name, request)| (*floor_name, floor.clone(), *name, request))
+        })
+        .collect();
+    let reference = &reference;
+    let observed = futures_util::future::join_all(pairs.iter().map(|(floor_name, floor, name, request)| async move {
+        let at = format!("{floor_name}: {name}");
+        let (with_tok, with_alias, without_tok) = futures_util::future::join3(
+            async {
+                let fixture = profiled(floor.clone());
+                let response = fixture.exchange(with_token(request())).await;
+                fixture.refused_before_any_verifier(&response, &at);
+                assert_eq!(response.body(), reference.as_slice(), "{at}: not the floor's own answer");
+            },
+            async {
+                let fixture = profiled(floor.clone());
+                let response = fixture.exchange(aliased(request())).await;
+                fixture.refused_before_any_verifier(&response, &format!("{at}, beside the alias"));
+            },
+            async {
+                let fixture = profiled(floor.clone());
+                let alone = fixture.exchange(request()).await;
+                (status_and_code(&alone), alone.body().to_vec())
+            },
+        )
+        .await;
+        let _ = (with_tok, with_alias);
+        without_tok
+    }))
+    .await;
+    assert_eq!(observed.len(), all_floors.len() * cases.len());
     let mut bodies_without_the_token = HashSet::new();
     let mut answers_without_the_token = HashSet::new();
-    for (floor_name, floor) in floors() {
-        for (name, request) in &cases {
-            let at = format!("{floor_name}: {name}");
-            let fixture = profiled(floor.clone());
-            let response = fixture.exchange(with_token(request())).await;
-            fixture.refused_before_any_verifier(&response, &at);
-            assert_eq!(response.body(), reference.as_slice(), "{at}: not the floor's own answer");
-
-            let fixture = profiled(floor.clone());
-            let response = fixture.exchange(aliased(request())).await;
-            fixture.refused_before_any_verifier(&response, &format!("{at}, beside the alias"));
-
-            let fixture = profiled(floor.clone());
-            let alone = fixture.exchange(request()).await;
-            answers_without_the_token.insert(status_and_code(&alone));
-            bodies_without_the_token.insert(alone.body().to_vec());
-        }
+    for (answer, body) in observed {
+        answers_without_the_token.insert(answer);
+        bodies_without_the_token.insert(body);
     }
     assert!(
         answers_without_the_token

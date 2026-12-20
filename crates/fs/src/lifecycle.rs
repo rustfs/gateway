@@ -479,6 +479,7 @@ fn decode_record(bytes: &[u8]) -> Result<LifecycleRecord, ()> {
 
 fn to_persisted(value: &BucketLifecycleConfiguration) -> Result<PersistedLifecycleConfiguration, ()> {
     Ok(PersistedLifecycleConfiguration {
+        transition_default_minimum_object_size: None,
         expiry_updated_at: value
             .expiry_updated_at
             .map(|at| at.render(TimestampFormat::Iso8601).map_err(|_| ()))

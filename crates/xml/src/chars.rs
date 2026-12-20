@@ -48,7 +48,35 @@
 /// representable and are [`crate::write`]'s business, not this predicate's.
 #[must_use]
 pub fn is_xml_representable(value: &str) -> bool {
-    value.chars().all(is_xml_char)
+    // Keep short names on the eight-byte path. Longer keys can use full vectors.
+    if value.len() < 2 * XML_BLOCK {
+        return check_xml_blocks::<8>(value);
+    }
+    check_xml_blocks::<XML_BLOCK>(value)
+}
+
+fn check_xml_blocks<const WIDTH: usize>(value: &str) -> bool {
+    // Check the final partial block with an overlapping load, staying inside the slice.
+    // A short string or a block needing inspection falls back to the scalar rule.
+    let bytes = value.as_bytes();
+    let (blocks, tail) = bytes.as_chunks::<WIDTH>();
+    let checked = blocks.iter().take_while(|block| plain_xml_block(block)).count();
+    if checked == blocks.len() && (tail.is_empty() || bytes.last_chunk::<WIDTH>().is_some_and(plain_xml_block)) {
+        return true;
+    }
+    // The byte boundary may split a multibyte character.
+    let start = value.floor_char_boundary(checked * WIDTH);
+    value[start..].chars().all(is_xml_char)
+}
+
+const XML_BLOCK: usize = 16;
+
+// In valid UTF-8 only C0 controls and scalars starting with EF (U+FFFE and U+FFFF)
+// can fail the XML character rule. Test all lanes together so the loop can vectorize.
+fn plain_xml_block<const WIDTH: usize>(block: &[u8; WIDTH]) -> bool {
+    block
+        .iter()
+        .fold(true, |plain, &byte| plain & (byte >= b' ') & (byte != 0xef))
 }
 
 /// The single-character half of [`is_xml_representable`], for the writer's per-character loop.
@@ -124,3 +152,59 @@ fn is_name_char(character: char) -> bool {
 /// what remains is a value some backend already stored, which the gateway did not choose and
 /// cannot refuse without hiding every sibling value in the same document.
 pub const UNREPRESENTABLE: char = '\u{fffd}';
+
+#[test]
+fn bulk_check_leaves_controls_and_possible_noncharacters_to_the_scalar_check() {
+    fn check_lanes<const N: usize>() {
+        for offset in 0..N {
+            for byte in 0..=u8::MAX {
+                let mut block = [b'x'; N];
+                block[offset] = byte;
+                assert_eq!(plain_xml_block(&block), byte >= b' ' && byte != 0xef, "{byte} at {offset}");
+            }
+        }
+    }
+
+    check_lanes::<8>();
+    check_lanes::<16>();
+}
+
+#[test]
+fn xml_character_checks_agree_across_block_and_tail_boundaries() {
+    for offset in 0..48 {
+        for ch in (0..=31).map(char::from).chain([
+            ' ',
+            '&',
+            '\u{7f}',
+            '\u{4e2d}',
+            '🦀',
+            '\u{ff0c}',
+            '\u{fffd}',
+            '\u{fffe}',
+            '\u{ffff}',
+            '\u{10ffff}',
+        ]) {
+            for suffix in ["", "123456789abcdefg"] {
+                let value = format!("{}{ch}{suffix}", "a".repeat(offset));
+                let expected = is_xml_char(ch);
+                assert_eq!(check_xml_blocks::<8>(&value), expected, "8 bytes, {ch:?} at {offset}");
+                assert_eq!(check_xml_blocks::<16>(&value), expected, "16 bytes, {ch:?} at {offset}");
+                assert_eq!(is_xml_representable(&value), expected, "{ch:?} at {offset}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_split_scalar_before_a_forbidden_character_cannot_hide_it() {
+    for boundary in [8, 16, 32] {
+        for (split, offset) in [('é', 1), ('\u{4e2d}', 1), ('🦀', 2), ('\u{ff0c}', 1)] {
+            let prefix = format!("{}{split}", "a".repeat(boundary - offset));
+            for ch in ['\0', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+                for suffix in ["", "more text"] {
+                    assert!(!is_xml_representable(&format!("{prefix}{ch}{suffix}")));
+                }
+            }
+        }
+    }
+}

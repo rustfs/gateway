@@ -41,9 +41,8 @@ bitflags = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-# The one optional fifth, declared here rather than inherited: the workspace entry carries `rt`
-# and `macros`, and a task can only be spawned under `rt`. With `io-util` alone there is no
+# The optional Tokio adapter enables only `io-util`. Without the runtime feature there is no
 # `tokio::spawn`, no `JoinHandle` and no `JoinSet`, so a read-ahead task is not merely forbidden
 # in this crate, it is unwritable. scripts/check_no_spawn_in_stream.sh checks every word of this
 # declaration instead of listing it.
-tokio = { version = "1.54", default-features = false, features = ["io-util"], optional = true }
+tokio = { workspace = true, features = ["io-util"], optional = true }

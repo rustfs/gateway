@@ -63,3 +63,37 @@ fn the_wire_view_debug_prints_no_header_value() {
     let rendered = format!("{view:?}");
     assert!(!rendered.contains("leaked"));
 }
+
+#[test]
+fn query_counts_match_exact_decoded_names() {
+    let headers = HeaderMap::new();
+    let query = RawQuery::new("&&prefix=tag&tag=1&%74ag=2&t%61g=3&Tag=4&tagged&=blank&&flag&%25&%zz&é=a&%C3%A9=b&");
+    let view = WireView::new(&headers, query);
+    for (name, expected) in [
+        ("tag", 3),
+        ("", 1),
+        ("flag", 1),
+        ("%", 1),
+        ("%zz", 1),
+        ("é", 2),
+        ("TAG", 0),
+        ("ag", 0),
+        ("ta", 0),
+        ("%74ag", 0),
+        ("tag=1", 0),
+        ("tagging", 0),
+        ("blank", 0),
+        ("flags", 0),
+    ] {
+        assert_eq!(view.count_query_param(name), expected, "{name:?}");
+    }
+}
+
+#[test]
+fn a_bare_flag_can_use_the_entire_query() {
+    let headers = HeaderMap::new();
+    let view = WireView::new(&headers, RawQuery::new("flag"));
+    for (name, count) in [("flag", 1), ("flags", 0), ("", 0)] {
+        assert_eq!(view.count_query_param(name), count, "{name:?}");
+    }
+}

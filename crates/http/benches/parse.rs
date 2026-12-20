@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Responsible for: allocation assertions for the two request-head parsing paths named by P3-01.
+//! Responsible for: allocation assertions for request-head parsing and host storage.
 //! NOT responsible for: transport setup, body ingestion, or wall-clock throughput.
 //! Upstream: `http` fixtures and `dhat`.
 //! Downstream: the HTTP crate's CI benchmark gate.
@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use http::Request;
 use http::header::HOST;
-use rustfs_gateway_http::{Limits, QueryIndex, SignedHeaderList, WireRequest};
+use rustfs_gateway_http::{Limits, QueryIndex, SignedHeaderList, WireRequest, effective_host};
 
 const ITERATIONS: u32 = 100_000;
 
@@ -73,7 +73,32 @@ fn canonical_request() -> Request<()> {
         .expect("the benchmark fixture is a valid request")
 }
 
+// Both copies of a long authority spill. Neither needs to grow after its first allocation.
+fn long_host_allocations() {
+    let host = format!("{}Example.COM.:00443", "Bucket.".repeat(32));
+    for (label, target) in [
+        ("long_host", "/".to_owned()),
+        ("long_host_absolute", format!("https://{host}/")),
+        ("long_host_mixed_case", format!("https://{}/", host.to_ascii_lowercase())),
+    ] {
+        let request = Request::builder()
+            .uri(target)
+            .header(HOST, &host)
+            .body(())
+            .expect("valid host fixture");
+        let profiler = dhat::Profiler::builder().testing().build();
+        let parsed = effective_host(&request).expect("valid long host");
+        let stats = dhat::HeapStats::get();
+        drop(profiler);
+        assert_eq!(parsed.raw_for_signing().as_str(), host);
+        assert_eq!(parsed.as_str(), format!("{}example.com:00443", "bucket.".repeat(32)));
+        println!("parse/{label}: {} blocks, {} bytes", stats.total_blocks, stats.total_bytes);
+        assert!(stats.total_bytes <= 2 * host.len() as u64, "host buffers grew beyond the input");
+    }
+}
+
 fn main() {
+    long_host_allocations();
     let limits = Limits::default();
     let request = query_request();
     assert_zero_allocations("parse/query_view_8params", || {

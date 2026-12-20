@@ -204,16 +204,24 @@ impl<'a> WireView<'a> {
     /// [`RawQuery::decoded_value`] and the canonical query builder: a differently-cased spelling is
     /// a different parameter, because it signs differently.
     #[must_use]
+    #[inline]
     pub fn count_query_param(&self, name: &str) -> usize {
         let raw = self.query.as_str();
-        if raw.is_empty() {
+        if raw.is_empty() || raw.len() < name.len() {
             return 0;
         }
+        // Decoding can only shorten a key. A leading escape can change its first byte.
+        let first = name.as_bytes().first();
         raw.split('&')
-            .filter(|component| !component.is_empty())
             .filter(|component| {
+                let Some(&start) = component.as_bytes().first() else {
+                    return false;
+                };
+                if start != b'%' && first.is_some_and(|&expected| start != expected) {
+                    return false;
+                }
                 let raw_key = component.split_once('=').map_or(*component, |(key, _)| key);
-                query_name_matches(raw_key, name)
+                raw_key.len() >= name.len() && query_name_matches(raw_key, name)
             })
             .count()
     }

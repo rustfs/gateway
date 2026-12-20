@@ -54,42 +54,59 @@ pub fn subresource_bit(key: &str) -> u64 {
 /// How many parameters an index holds before it reaches for the heap.
 const INLINE_PARAMS: usize = 8;
 
-/// Query parameters whose S3 semantics are single-valued, and which are refused when repeated.
-///
-/// The same reasoning as [`SINGLE_VALUED_HEADERS`](crate::SINGLE_VALUED_HEADERS): a repeated
-/// parameter is two answers to one question, and which one wins differs between the components
-/// that will read this request (s3s#176). A pagination parameter is as dangerous as an identity
-/// one here — a signer that canonicalises both copies and a lister that reads the first produce a
-/// signature that covers a listing nobody performed.
-pub const SINGLE_VALUED_QUERY_PARAMS: &[&str] = &[
-    "versionId",
-    "uploadId",
-    "partNumber",
-    "list-type",
-    "max-keys",
-    "max-parts",
-    "max-uploads",
-    "continuation-token",
-    "start-after",
-    "marker",
-    "key-marker",
-    "upload-id-marker",
-    "version-id-marker",
-    "part-number-marker",
-    "prefix",
-    "delimiter",
-    "encoding-type",
-    "response-content-type",
-    "response-content-disposition",
-    "X-Amz-Signature",
-    "X-Amz-Credential",
-    "X-Amz-Date",
-    "X-Amz-Expires",
-    "X-Amz-SignedHeaders",
-    "X-Amz-Algorithm",
-    "X-Amz-Security-Token",
-    "X-Amz-S3session-Token",
-];
+// Keep the public spelling inventory and the parser's duplicate bits in one place.
+macro_rules! single_valued_params {
+    ($($bit:literal => $name:literal),+ $(,)?) => {
+        /// Query parameters whose S3 semantics are single-valued, and which are refused when repeated.
+        ///
+        /// The same reasoning as [`SINGLE_VALUED_HEADERS`](crate::SINGLE_VALUED_HEADERS): a repeated
+        /// parameter is two answers to one question, and which one wins differs between the components
+        /// that will read this request (s3s#176). A pagination parameter is as dangerous as an identity
+        /// one here — a signer that canonicalises both copies and a lister that reads the first produce a
+        /// signature that covers a listing nobody performed.
+        pub const SINGLE_VALUED_QUERY_PARAMS: &[&str] = &[$($name),+];
+
+        // A reused bit would reject requests with two different names.
+        const _: () = assert!((0u32 $(| (1 << $bit))+).count_ones() as usize == SINGLE_VALUED_QUERY_PARAMS.len());
+
+        fn single_valued_param(key: &str) -> Option<(u32, &'static str)> {
+            match key {
+                $($name => Some((1 << $bit, $name)),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+single_valued_params! {
+    0 => "versionId",
+    1 => "uploadId",
+    2 => "partNumber",
+    3 => "list-type",
+    4 => "max-keys",
+    5 => "max-parts",
+    6 => "max-uploads",
+    7 => "continuation-token",
+    8 => "start-after",
+    9 => "marker",
+    10 => "key-marker",
+    11 => "upload-id-marker",
+    12 => "version-id-marker",
+    13 => "part-number-marker",
+    14 => "prefix",
+    15 => "delimiter",
+    16 => "encoding-type",
+    17 => "response-content-type",
+    18 => "response-content-disposition",
+    19 => "X-Amz-Signature",
+    20 => "X-Amz-Credential",
+    21 => "X-Amz-Date",
+    22 => "X-Amz-Expires",
+    23 => "X-Amz-SignedHeaders",
+    24 => "X-Amz-Algorithm",
+    25 => "X-Amz-Security-Token",
+    26 => "X-Amz-S3session-Token",
+}
 
 /// One parameter's position within the query string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +115,17 @@ struct Param {
     key_end: u16,
     value_start: u16,
     value_end: u16,
+}
+
+impl Param {
+    #[inline]
+    fn matches_key(&self, raw: &str, key: &str) -> bool {
+        if key.is_empty() {
+            // Keep the empty slice fallback when an index is paired with a different string.
+            return slice(raw, self.key_start, self.key_end).is_empty();
+        }
+        raw.as_bytes().get(usize::from(self.key_start)..usize::from(self.key_end)) == Some(key.as_bytes())
+    }
 }
 
 /// Offsets of every parameter in a query string.
@@ -127,15 +155,25 @@ impl QueryIndex {
     ///   what the request contained.
     /// * [`WireReject::DuplicateSingleValuedQuery`] — a single-valued parameter appeared twice.
     pub fn parse(raw: &str, limits: &Limits) -> Result<Self, WireReject> {
+        if raw.is_empty() {
+            return Ok(Self::default());
+        }
         if raw.len() > limits.query_bytes() {
             return Err(WireReject::LimitExceeded(LimitKind::QueryBytes));
         }
         // RFC 3986 forbids all C0 controls (including HTAB) and DEL in raw query strings.
-        if raw.bytes().any(|byte| byte <= 0x1F || byte == 0x7F) {
+        // Bitwise OR lets the compiler vectorize the scan. Check one block at
+        // a time so an early control byte never requires scanning a long tail.
+        if raw.as_bytes().chunks(256).any(|chunk| {
+            chunk
+                .iter()
+                .fold(false, |found, &byte| found | (byte <= 0x1F) | (byte == 0x7F))
+        }) {
             return Err(WireReject::MalformedQuery);
         }
 
         let mut params: SmallVec<[Param; INLINE_PARAMS]> = SmallVec::new();
+        let mut seen_single = 0u32;
         let mut subresource_mask = 0u64;
         let mut offset = 0usize;
         for segment in raw.split('&') {
@@ -155,10 +193,11 @@ impl QueryIndex {
             if key.as_bytes().contains(&b'%') {
                 return Err(WireReject::AmbiguousQueryParameterName);
             }
-            if let Some(name) = single_valued_name(key)
-                && contains_key(&params, raw, key)
-            {
-                return Err(WireReject::DuplicateSingleValuedQuery(name));
+            if let Some((bit, name)) = single_valued_param(key) {
+                if seen_single & bit != 0 {
+                    return Err(WireReject::DuplicateSingleValuedQuery(name));
+                }
+                seen_single |= bit;
             }
 
             let key_start = to_offset(segment_start)?;
@@ -209,16 +248,6 @@ impl QueryIndex {
 /// Narrows an offset to the `u16` the index stores, which the query-byte ceiling guarantees fits.
 fn to_offset(value: usize) -> Result<u16, WireReject> {
     u16::try_from(value).map_err(|_| WireReject::LimitExceeded(LimitKind::QueryBytes))
-}
-
-/// The canonical spelling of a single-valued parameter name, when `key` is one.
-fn single_valued_name(key: &str) -> Option<&'static str> {
-    SINGLE_VALUED_QUERY_PARAMS.iter().copied().find(|name| *name == key)
-}
-
-/// Whether an already-indexed parameter carries this name.
-fn contains_key(params: &[Param], raw: &str, key: &str) -> bool {
-    params.iter().any(|param| slice(raw, param.key_start, param.key_end) == key)
 }
 
 /// A borrowed slice of the query string, by stored offsets.
@@ -292,14 +321,19 @@ impl<'a> QueryView<'a> {
         if self.index.is_empty() {
             return None;
         }
-        self.iter().find(|(name, _)| *name == key).map(|(_, value)| value)
+        self.find(key)
+            .map(|param| slice(self.raw, param.value_start, param.value_end))
     }
 
     /// Whether a name is present.
     #[inline]
     #[must_use]
     pub fn contains(&self, key: &str) -> bool {
-        !self.index.is_empty() && self.iter().any(|(name, _)| name == key)
+        !self.index.is_empty() && self.find(key).is_some()
+    }
+
+    fn find(&self, key: &str) -> Option<&Param> {
+        self.index.params.iter().find(|param| param.matches_key(self.raw, key))
     }
 
     /// How many times a name appears.
@@ -309,7 +343,11 @@ impl<'a> QueryView<'a> {
         if self.index.is_empty() {
             return 0;
         }
-        self.iter().filter(|(name, _)| *name == key).count()
+        self.index
+            .params
+            .iter()
+            .filter(|param| param.matches_key(self.raw, key))
+            .count()
     }
 
     /// Every parameter, in arrival order.
@@ -327,8 +365,8 @@ impl<'a> QueryView<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{QueryIndex, subresource_bit};
-    use crate::Limits;
+    use super::{QueryIndex, QueryView, SINGLE_VALUED_QUERY_PARAMS, subresource_bit};
+    use crate::{LimitKind, Limits, WireReject};
 
     #[test]
     fn routing_mask_is_formed_during_the_only_query_scan() {
@@ -339,5 +377,110 @@ mod tests {
         };
         assert_eq!(index.subresource_mask(), subresource_bit("analytics") | subresource_bit("id"));
         assert_eq!(subresource_bit("prefix"), 0, "non-selector keys must not consume a bit");
+    }
+
+    #[test]
+    fn every_single_value_rejects_a_repeat_after_the_inline_capacity() {
+        let limits = Limits::default();
+        let all = SINGLE_VALUED_QUERY_PARAMS.join("=x&");
+        for name in SINGLE_VALUED_QUERY_PARAMS {
+            let raw = format!("{all}&&{name}=second");
+            assert_eq!(
+                QueryIndex::parse(&raw, &limits),
+                Err(WireReject::DuplicateSingleValuedQuery(name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_query_has_no_parameters_or_routing_bits() {
+        assert_eq!(QueryIndex::parse("", &Limits::default()), Ok(QueryIndex::default()));
+    }
+
+    #[test]
+    fn repeated_other_keys_retain_their_order_and_raw_values() -> Result<(), WireReject> {
+        let raw = "prefix=a&&Prefix=b&other=x%26y&Prefix=c&other=a=b&=1&=2";
+        let index = QueryIndex::parse(raw, &Limits::default())?;
+        assert_eq!(
+            QueryView::new(raw, &index).iter().collect::<Vec<_>>(),
+            [
+                ("prefix", "a"),
+                ("Prefix", "b"),
+                ("other", "x%26y"),
+                ("Prefix", "c"),
+                ("other", "a=b"),
+                ("", "1"),
+                ("", "2")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn raw_controls_at_scan_boundaries_are_rejected() {
+        let limits = Limits::default();
+        for offset in [0usize, 15, 16, 31, 32, 255, 256, 257, 511, 512] {
+            for byte in (0..=0x1f).chain([0x7f]) {
+                let mut raw = "x".repeat(offset);
+                raw.push(char::from(byte));
+                assert_eq!(QueryIndex::parse(&raw, &limits), Err(WireReject::MalformedQuery), "{offset} {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn raw_control_after_a_duplicate_still_wins() {
+        let raw = format!("prefix=a&prefix=b{}\t", "x".repeat(256));
+        assert_eq!(QueryIndex::parse(&raw, &Limits::default()), Err(WireReject::MalformedQuery));
+    }
+
+    #[test]
+    fn encoded_controls_and_non_ascii_values_stay_raw() -> Result<(), WireReject> {
+        let value = format!("{}%00%1F%7Fé~", "a".repeat(255));
+        let raw = format!("prefix={value}");
+        let index = QueryIndex::parse(&raw, &Limits::default())?;
+        assert_eq!(QueryView::new(&raw, &index).get("prefix"), Some(value.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn parameter_limit_takes_precedence_over_a_duplicate() {
+        let limits = Limits {
+            max_query_params: 1,
+            ..Limits::default()
+        };
+        assert_eq!(
+            QueryIndex::parse("prefix&prefix=two", &limits),
+            Err(WireReject::LimitExceeded(LimitKind::QueryParams))
+        );
+    }
+
+    #[test]
+    fn lookups_match_iteration_for_repeated_and_missing_names() -> Result<(), WireReject> {
+        let raw = "tag=x%26y&Tag=t&tag=second&=empty&flag&é=first&aa=other&ab=last&é=second";
+        let index = QueryIndex::parse(raw, &Limits::default())?;
+        let query = QueryView::new(raw, &index);
+        for key in ["tag", "Tag", "é", "", "flag", "ab", "TAG", "t", "tags", "è", "ac", "missing"] {
+            let matches = || query.iter().filter(|(name, _)| *name == key);
+            let first = matches().next().map(|(_, value)| value);
+            let count = matches().count();
+            assert_eq!(
+                (query.get(key), query.contains(key), query.count(key)),
+                (first, first.is_some(), count),
+                "{key:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_query_keeps_the_empty_slice_fallback() -> Result<(), WireReject> {
+        let index = QueryIndex::parse("a=b&c=d", &Limits::default())?;
+        for raw in ["", "é", "😀"] {
+            let query = QueryView::new(raw, &index);
+            assert_eq!((query.get(""), query.contains(""), query.count("")), (Some(""), true, 2));
+        }
+        Ok(())
     }
 }

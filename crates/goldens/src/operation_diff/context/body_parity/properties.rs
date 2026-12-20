@@ -183,16 +183,45 @@ fn tampered_upload() -> impl Strategy<Value = (Upload, usize, usize)> {
 /// Property 2 — one bad chunk is refused alike, after the same verified prefix.
 #[test]
 fn one_bad_chunk_is_refused_alike_after_the_same_verified_prefix() {
-    let coverage = TamperCoverage::default();
-    let result = runner(TAMPER_SEED, 128).run(&tampered_upload(), |(upload, index, chunks)| {
-        let pair = both(&upload).map_err(TestCaseError::fail)?;
-        for side in [&pair.gateway, &pair.oracle] {
-            prop_assert_eq!(side.answer(), (403, Some("SignatureDoesNotMatch")), "{:?}: {:?}", upload, side);
-            prop_assert_eq!(side.bytes(), upload.before_chunk(index));
-            prop_assert!(side.ended().is_some_and(|end| end != super::BodyEnd::Eof));
+    const LANES: usize = 16;
+    const LANE_STACK_BYTES: usize = 2 * 1024 * 1024;
+    let cases = std::cell::RefCell::new(Vec::with_capacity(128));
+    runner(TAMPER_SEED, 128)
+        .run(&tampered_upload(), |case| {
+            cases.borrow_mut().push(case);
+            Ok(())
+        })
+        .expect("fixed seed generates 128 tampered uploads");
+    let cases = cases.into_inner();
+    let per_lane = cases.len().div_ceil(LANES).max(1);
+    std::thread::scope(|scope| {
+        let lanes: Vec<_> = cases
+            .chunks(per_lane)
+            .map(|lane| {
+                std::thread::Builder::new()
+                    .name("goldens-tamper".to_owned())
+                    .stack_size(LANE_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        for (upload, index, _) in lane {
+                            let pair = both(upload).unwrap_or_else(|failure| panic!("{failure}"));
+                            for side in [&pair.gateway, &pair.oracle] {
+                                assert_eq!(side.answer(), (403, Some("SignatureDoesNotMatch")), "{upload:?}: {side:?}");
+                                assert_eq!(side.bytes(), upload.before_chunk(*index));
+                                assert!(side.ended().is_some_and(|end| end != super::BodyEnd::Eof));
+                            }
+                            assert_eq!(pair.gateway.closes, Some(true));
+                        }
+                    })
+                    .expect("scoped tamper lane spawns")
+            })
+            .collect();
+        for lane in lanes {
+            lane.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         }
-        prop_assert_eq!(pair.gateway.closes, Some(true));
+    });
 
+    let coverage = TamperCoverage::default();
+    for (upload, index, chunks) in &cases {
         let mode = Mode::CHUNK_SIGNED.iter().position(|mode| *mode == upload.mode).unwrap_or(0);
         count(&coverage.per_mode[mode]);
         count(if matches!(upload.tamper, Tamper::ChunkSignature(_)) {
@@ -200,17 +229,13 @@ fn one_bad_chunk_is_refused_alike_after_the_same_verified_prefix() {
         } else {
             &coverage.data
         });
-        count(if index == 0 {
+        count(if *index == 0 {
             &coverage.first
-        } else if index + 1 == chunks {
+        } else if *index + 1 == *chunks {
             &coverage.last
         } else {
             &coverage.middle
         });
-        Ok(())
-    });
-    if let Err(failure) = result {
-        panic!("{failure}");
     }
     for (name, cell, floor) in [
         ("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", &coverage.per_mode[0], 40),

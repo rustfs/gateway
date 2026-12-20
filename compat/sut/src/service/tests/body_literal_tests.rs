@@ -35,11 +35,7 @@ async fn bucket(service: &S3Service, name: &str) {
 }
 
 async fn put_versioning(service: &S3Service, name: &str, body: &[u8]) -> WireResponse {
-    exchange(
-        service,
-        as_main(http::Method::PUT, &format!("/{name}?versioning"), Bytes::copy_from_slice(body)),
-    )
-    .await
+    exchange(service, put_config_as_main(&format!("/{name}?versioning"), Bytes::copy_from_slice(body))).await
 }
 
 async fn read_versioning(service: &S3Service, name: &str) -> String {

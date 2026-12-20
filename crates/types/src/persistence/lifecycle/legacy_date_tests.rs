@@ -53,6 +53,7 @@ fn document(field: DateField, timestamp: &str) -> String {
 
 fn configuration(field: DateField, timestamp: &str) -> PersistedLifecycleConfiguration {
     let mut value = PersistedLifecycleConfiguration {
+        transition_default_minimum_object_size: None,
         expiry_updated_at: None,
         rules: vec![PersistedLifecycleRule {
             abort_incomplete_multipart_upload: None,

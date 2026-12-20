@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use super::naming::{
     MAX_KEY_BYTES, NamePolicy, NameRejection, aws_bucket_rules, check_bucket, floor_check_bucket, normalize_decoded_key,
-    normalize_key, stored_key_rejects_control,
+    normalize_key, stored_key_rejects_control, with_decoded_key,
 };
 use super::parse_error::{ParseError, rules};
 use crate::placeholder::WirePlaceholder;
@@ -127,6 +127,17 @@ pub struct ObjectKey {
     encoded: Option<Arc<str>>,
 }
 
+/// The stage that refused a path-style bucket and key before routing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathLabelRejection {
+    /// The percent-decoded path contains invalid UTF-8.
+    InvalidUtf8,
+    /// The bucket floor or validator refused the decoded bucket.
+    Bucket(NameRejection),
+    /// The key floor or validator refused the decoded key.
+    Key(NameRejection),
+}
+
 impl ObjectKey {
     /// Builds a key from an already decoded value.
     ///
@@ -157,16 +168,12 @@ impl ObjectKey {
     ///
     /// The [`NameRejection`] naming the first rule that refused the label.
     pub fn materialize(encoded: &str, policy: &NamePolicy) -> Result<Self, NameRejection> {
-        let key = normalize_key(encoded, policy)?;
-        let encoded = if key.as_ref() == encoded {
-            None
-        } else {
-            Some(Arc::from(encoded))
-        };
-        Ok(Self {
-            key: SharedText::from_str(key.as_ref()),
-            encoded,
-        })
+        with_decoded_key(encoded, |decoded| {
+            normalize_key(decoded, policy).map(|key| Self {
+                key: SharedText::from_str(&key),
+                encoded: (key != encoded).then(|| Arc::from(encoded)),
+            })
+        })?
     }
 
     /// Validates an encoded key label against `policy` without allocating an [`ObjectKey`].
@@ -175,7 +182,22 @@ impl ObjectKey {
     ///
     /// The [`NameRejection`] naming the first rule that refused the label.
     pub fn validate_encoded(encoded: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
-        normalize_key(encoded, policy).map(|_| ())
+        with_decoded_key(encoded, |decoded| normalize_key(decoded, policy).map(drop))?
+    }
+
+    /// Check two encoded labels without constructing an object key or bucket.
+    /// Both labels must decode before either validator runs. Bucket policy runs first.
+    ///
+    /// # Errors
+    ///
+    /// Returns the decoding failure or the first policy rejection, with its label.
+    pub fn validate_encoded_path(bucket: &str, key: &str, policy: &NamePolicy) -> Result<(), PathLabelRejection> {
+        let bucket = super::naming::decode_once_cow(bucket).map_err(|_| PathLabelRejection::InvalidUtf8)?;
+        with_decoded_key(key, |decoded| {
+            BucketName::validate(&bucket, policy).map_err(PathLabelRejection::Bucket)?;
+            normalize_key(decoded, policy).map(drop).map_err(PathLabelRejection::Key)
+        })
+        .map_err(|_| PathLabelRejection::InvalidUtf8)?
     }
 
     /// The ingress for a key some other reader has already decoded — a body element or a query

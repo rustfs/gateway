@@ -134,6 +134,7 @@ pub(crate) fn lifecycle_cases() -> Vec<AcceptedCorpusCase<PersistedLifecycleConf
                 kind: ConfigKind::Lifecycle,
                 bytes: binding.bytes.to_vec(),
                 value: PersistedLifecycleConfiguration {
+                    transition_default_minimum_object_size: None,
                     expiry_updated_at: None,
                     rules: vec![PersistedLifecycleRule {
                         abort_incomplete_multipart_upload: None,

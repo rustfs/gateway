@@ -177,9 +177,7 @@ async fn n_a_versioned_not_modified_names_no_version() {
     let service = &stored.service;
     let enabled = exchange(
         service,
-        as_main(
-            http::Method::PUT,
-            "/validators?versioning",
+        put_config_as_main("/validators?versioning",
             Bytes::from_static(
                 b"<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>",
             ),

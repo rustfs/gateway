@@ -38,8 +38,11 @@ use crate::caps::{CapsInconsistency, PayloadCaps, validate_caps};
 use crate::error::StreamError;
 #[cfg(unix)]
 use crate::file_region::FileRegion;
+#[cfg(unix)]
 use crate::metrics::StreamMetrics;
-use crate::payload::{AdaptRefusal, Payload};
+#[cfg(unix)]
+use crate::payload::AdaptRefusal;
+use crate::payload::Payload;
 use crate::stream::{BoxPayloadStream, PayloadRead, PayloadStream};
 use crate::trailers::TrailingHeaders;
 
@@ -85,6 +88,10 @@ impl From<Option<u64>> for RemainingLength {
 enum StreamInner {
     Bytes(Option<Bytes>),
     Boxed(BoxPayloadStream),
+    /// Hand the region and its transport counters over together, before any poll.
+    #[cfg(unix)]
+    File(FileRegion, std::sync::Arc<StreamMetrics>),
+    Ended,
 }
 
 /// A push-model body with the length bookkeeping a consumer would otherwise repeat.
@@ -94,27 +101,20 @@ enum StreamInner {
 /// the inner producer directly — the inner producer is private.
 pub struct ByteStream {
     inner: StreamInner,
-    /// A file region this stream hands to the response transport whole, with the counters that
-    /// transport records its choice of path in.
-    #[cfg(unix)]
-    file: Option<(FileRegion, std::sync::Arc<StreamMetrics>)>,
     declared: Option<u64>,
     observed: u64,
-    ended: bool,
 }
 
 impl ByteStream {
     /// Wraps a producer, taking its declared length from its own length hint.
     pub fn new(inner: BoxPayloadStream) -> Result<Self, CapsInconsistency> {
-        validate_caps(inner.caps(), inner.len_hint())?;
+        let caps = inner.caps();
         let declared = inner.len_hint();
+        validate_caps(caps, declared)?;
         Ok(Self {
             inner: StreamInner::Boxed(inner),
-            #[cfg(unix)]
-            file: None,
             declared,
             observed: 0,
-            ended: false,
         })
     }
 
@@ -124,11 +124,8 @@ impl ByteStream {
         let declared = bytes.len() as u64;
         Self {
             inner: StreamInner::Bytes((!bytes.is_empty()).then_some(bytes)),
-            #[cfg(unix)]
-            file: None,
             declared: Some(declared),
             observed: 0,
-            ended: false,
         }
     }
 
@@ -137,17 +134,15 @@ impl ByteStream {
     ///
     /// The self-held HTTP/1.1 driver sends it with `sendfile`; every other transport copies it on
     /// a blocking executor and records the copy, with its reason, in `metrics`. Polling the stream
-    /// directly returns [`AdaptRefusal::NeedsIoDriver`] as an upstream error.
+    /// directly returns [`AdaptRefusal::NeedsIoDriver`] as an upstream error and drops the region.
     #[cfg(unix)]
     #[must_use]
     pub fn from_file_region(region: FileRegion, metrics: std::sync::Arc<StreamMetrics>) -> Self {
         let declared = region.len();
         Self {
-            inner: StreamInner::Bytes(None),
-            file: Some((region, metrics)),
+            inner: StreamInner::File(region, metrics),
             declared: Some(declared),
             observed: 0,
-            ended: false,
         }
     }
 
@@ -156,7 +151,7 @@ impl ByteStream {
     pub fn is_file_region(&self) -> bool {
         #[cfg(unix)]
         {
-            self.file.is_some()
+            matches!(self.inner, StreamInner::File(..))
         }
         #[cfg(not(unix))]
         {
@@ -178,33 +173,27 @@ impl ByteStream {
 
     /// Turns the stream into a body, keeping the length checking in place.
     #[must_use]
-    pub fn into_body(mut self) -> Body {
-        #[cfg(unix)]
-        if let Some((region, metrics)) = self.file.take() {
-            return Body::from_payload_with_metrics(Payload::File(region), metrics);
+    pub fn into_body(self) -> Body {
+        match self.inner {
+            #[cfg(unix)]
+            StreamInner::File(region, metrics) => Body::from_payload_with_metrics(Payload::File(region), metrics),
+            StreamInner::Bytes(bytes) if self.observed == 0 => {
+                Body::from_payload(bytes.map_or(Payload::Empty, Payload::from_bytes))
+            }
+            _ => Body::from_payload(Payload::Stream(Box::pin(self))),
         }
-        if self.observed == 0
-            && !self.ended
-            && let StreamInner::Bytes(bytes) = &mut self.inner
-        {
-            return Body::from_payload(bytes.take().map_or(Payload::Empty, Payload::from_bytes));
-        }
-        Body::from_payload(Payload::Stream(Box::pin(self)))
     }
 }
 
 impl PayloadStream for ByteStream {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<PayloadRead, StreamError>> {
         let this = self.get_mut();
-        if this.ended {
-            return Poll::Ready(Err(StreamError::polled_after_eof().with_bytes_before_error(this.observed)));
-        }
-        #[cfg(unix)]
-        if this.file.is_some() {
-            this.ended = true;
-            return Poll::Ready(Err(StreamError::upstream(Box::new(AdaptRefusal::NeedsIoDriver))));
-        }
         let read = match &mut this.inner {
+            StreamInner::Ended => {
+                return Poll::Ready(Err(StreamError::polled_after_eof().with_bytes_before_error(this.observed)));
+            }
+            #[cfg(unix)]
+            StreamInner::File(..) => Poll::Ready(Err(StreamError::upstream(Box::new(AdaptRefusal::NeedsIoDriver)))),
             StreamInner::Bytes(bytes) => match bytes.take() {
                 Some(chunk) => Poll::Ready(Ok(PayloadRead::Chunk(chunk))),
                 None => Poll::Ready(Ok(PayloadRead::Eof {
@@ -216,7 +205,7 @@ impl PayloadStream for ByteStream {
         match read {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(err)) => {
-                this.ended = true;
+                this.inner = StreamInner::Ended;
                 Poll::Ready(Err(err.or_bytes_before_error(this.observed)))
             }
             Poll::Ready(Ok(PayloadRead::Chunk(chunk))) => {
@@ -224,7 +213,7 @@ impl PayloadStream for ByteStream {
                 if let Some(declared) = this.declared
                     && observed > declared
                 {
-                    this.ended = true;
+                    this.inner = StreamInner::Ended;
                     return Poll::Ready(Err(
                         StreamError::length_mismatch(declared, observed).with_bytes_before_error(this.observed)
                     ));
@@ -233,7 +222,7 @@ impl PayloadStream for ByteStream {
                 Poll::Ready(Ok(PayloadRead::Chunk(chunk)))
             }
             Poll::Ready(Ok(PayloadRead::Eof { trailers })) => {
-                this.ended = true;
+                this.inner = StreamInner::Ended;
                 if let Some(declared) = this.declared
                     && this.observed < declared
                 {
@@ -245,11 +234,10 @@ impl PayloadStream for ByteStream {
     }
 
     fn caps(&self) -> PayloadCaps {
-        #[cfg(unix)]
-        if self.file.is_some() {
-            return PayloadCaps::KNOWN_LENGTH | PayloadCaps::FILE_REGION;
-        }
         let inner_caps = match &self.inner {
+            #[cfg(unix)]
+            StreamInner::File(..) => return PayloadCaps::KNOWN_LENGTH | PayloadCaps::FILE_REGION,
+            StreamInner::Ended => PayloadCaps::PUSH,
             StreamInner::Bytes(_) => {
                 PayloadCaps::IN_MEMORY | PayloadCaps::KNOWN_LENGTH | PayloadCaps::VECTORED | PayloadCaps::PUSH
             }
@@ -274,7 +262,7 @@ impl core::fmt::Debug for ByteStream {
             .field("file_region", &self.is_file_region())
             .field("declared", &self.declared)
             .field("observed", &self.observed)
-            .field("ended", &self.ended)
+            .field("ended", &matches!(self.inner, StreamInner::Ended))
             .finish_non_exhaustive()
     }
 }

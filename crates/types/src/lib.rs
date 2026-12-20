@@ -116,10 +116,11 @@ pub use crate::scalar::{
     AwsNameValidator, BucketName, ByteRange, ChecksumAlgorithm, ChecksumDigest, ChecksumError, ChecksumSpec, ChecksumType,
     Checksummer, ContentMd5, DIRECTORY_ACCESS_POINT_SUFFIX, DIRECTORY_BUCKET_SUFFIX, ETag, ErrorCode, EtagRender, KeyFloor,
     LegacyRustfsNameValidator, Md5Digest, NamePolicy, NameRejection, NameValidator, ObjectKey, OpaqueString, ParseError,
-    PathSplit, RangeOutcome, RangeParse, RangeSpec, RecordedUpload, ResolvedUploadId, SlashPolicy, Stricter, Timestamp,
-    TimestampFormat, UploadIdClaim, UploadRejection, aws_bucket_rules, decode_once, decode_once_cow, floor_check_bucket,
-    floor_check_key, is_valid_directory_access_point_alias, is_valid_directory_bucket_name, is_xml_representable,
-    legacy_rustfs_request_checksum, names_unknown_checksum_algorithm, parse_directory_access_point_az, parse_directory_bucket_az,
-    parse_request_checksum, resolve_upload, resolve_upload_async, rules, validate_bucket_name, validate_object_key,
+    PathLabelRejection, PathSplit, RangeOutcome, RangeParse, RangeSpec, RecordedUpload, ResolvedUploadId, SlashPolicy, Stricter,
+    Timestamp, TimestampFormat, UploadIdClaim, UploadRejection, aws_bucket_rules, decode_once, decode_once_cow,
+    floor_check_bucket, floor_check_key, is_valid_directory_access_point_alias, is_valid_directory_bucket_name,
+    is_xml_representable, legacy_rustfs_request_checksum, names_unknown_checksum_algorithm, parse_directory_access_point_az,
+    parse_directory_bucket_az, parse_request_checksum, resolve_upload, resolve_upload_async, rules, validate_bucket_name,
+    validate_object_key,
 };
 pub use crate::secret::SseCustomerKey;

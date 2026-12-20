@@ -471,11 +471,13 @@ impl http_body::Body for Body {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(error)) => {
                 this.state = BodyState::Ended;
+                this.payload = Payload::Empty;
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(Ok(PayloadRead::Chunk(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
             Poll::Ready(Ok(PayloadRead::Eof { trailers })) => {
                 this.state = BodyState::Ended;
+                this.payload = Payload::Empty;
                 if trailers.is_empty() {
                     Poll::Ready(None)
                 } else {

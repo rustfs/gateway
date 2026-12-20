@@ -379,6 +379,59 @@ fn a_failure_keeps_its_byte_count_across_an_adaptation() {
     assert_eq!(err.bytes_before_error(), 6);
 }
 
+/// The declaration enforced on the wire must be the same one validated at construction.
+#[test]
+fn byte_stream_enforces_the_length_it_validated() {
+    use core::cell::Cell;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    struct ChangingHint {
+        hint: Cell<Option<u64>>,
+        next: Option<u64>,
+        inner: ScriptedStream,
+    }
+
+    impl PayloadStream for ChangingHint {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<PayloadRead, crate::StreamError>> {
+            Pin::new(&mut self.inner).poll_read(cx)
+        }
+
+        fn caps(&self) -> PayloadCaps {
+            if self.hint.get().is_some() {
+                PayloadCaps::PUSH | PayloadCaps::KNOWN_LENGTH
+            } else {
+                PayloadCaps::PUSH
+            }
+        }
+
+        fn len_hint(&self) -> Option<u64> {
+            self.hint.replace(self.next)
+        }
+    }
+
+    let read = |first, next| {
+        let source = ChangingHint {
+            hint: Cell::new(first),
+            next,
+            inner: ScriptedStream::new([Step::Chunk("ab"), Step::Eof(TrailingHeaders::empty())]),
+        };
+        let stream = crate::ByteStream::new(Box::pin(source)).expect("the initial capabilities agree");
+        drain_stream(Box::pin(stream)).map_err(crate::StreamError::into_kind)
+    };
+
+    assert!(matches!(read(Some(3), None), Err(StreamErrorKind::IncompleteBody)));
+    assert!(matches!(
+        read(Some(1), None),
+        Err(StreamErrorKind::LengthMismatch {
+            declared: 1,
+            observed: 2
+        })
+    ));
+    let (chunks, _) = read(None, Some(1)).expect("an unknown length stays unknown");
+    assert_eq!(joined(&chunks), b"ab");
+}
+
 /// A producer that declares more bytes than it delivers fails as incomplete when wrapped in a
 /// length-checking stream, even though its own end-of-stream event was well formed.
 #[test]
@@ -643,4 +696,32 @@ fn n_stream_to_reader_empty_buffer_does_not_advance_inner_stream() {
         poll_reader_once(&mut reader, &mut empty),
         Poll::Ready(Err(err)) if matches!(err.kind(), StreamErrorKind::PolledAfterEof)
     ));
+}
+
+#[test]
+fn n_stream_to_reader_does_not_pin_consumed_chunks_until_the_next_poll() {
+    use core::task::Poll;
+    use std::sync::Arc;
+
+    for capacity in [1, 3, 4, 8] {
+        let data: Arc<[u8]> = Arc::from(*b"abcd");
+        let owner = Arc::downgrade(&data);
+        let stream = MemoryStream::new([Bytes::from_owner(data)], trailers(&[("x-tail", "done")]));
+        let mut reader: crate::BoxPayloadReader = Box::pin(StreamToReader::new(Box::pin(stream)));
+        let mut buf = [0; 8];
+        let mut delivered = 0;
+        while delivered < 4 {
+            let Poll::Ready(Ok(ReadProgress::Filled(n))) = poll_reader_once(&mut reader, &mut buf[..capacity]) else {
+                panic!("expected more data");
+            };
+            assert_eq!(n, capacity.min(4 - delivered));
+            assert_eq!(&buf[..n], &b"abcd"[delivered..delivered + n]);
+            delivered += n;
+            assert_eq!(owner.upgrade().is_some(), delivered < 4, "capacity {capacity}, delivered {delivered}");
+        }
+        let Poll::Ready(Ok(ReadProgress::Eof { trailers })) = poll_reader_once(&mut reader, &mut buf) else {
+            panic!("expected trailers");
+        };
+        assert_eq!(trailer_value(&trailers, "x-tail").as_deref(), Some("done"));
+    }
 }

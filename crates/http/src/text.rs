@@ -38,18 +38,23 @@ const INLINE_BYTES: usize = 64;
 pub(crate) struct AsciiBuf(SmallVec<[u8; INLINE_BYTES]>);
 
 impl AsciiBuf {
-    /// An empty buffer.
-    pub(crate) fn new() -> Self {
-        Self(SmallVec::new())
+    /// Copies two ASCII slices, reserving once if their combined length exceeds inline storage.
+    #[inline]
+    pub(crate) fn from_ascii_parts(first: &[u8], second: &[u8]) -> Option<Self> {
+        if !first.is_ascii() || !second.is_ascii() {
+            return None;
+        }
+        if second.is_empty() {
+            return Some(Self(SmallVec::from_slice(first)));
+        }
+        let mut bytes = SmallVec::with_capacity(first.len().checked_add(second.len())?);
+        bytes.extend_from_slice(first);
+        bytes.extend_from_slice(second);
+        Some(Self(bytes))
     }
 
-    /// Appends one ASCII byte. Non-ASCII input is rejected rather than replaced.
-    pub(crate) fn push_ascii(&mut self, byte: u8) -> bool {
-        if !byte.is_ascii() {
-            return false;
-        }
-        self.0.push(byte);
-        true
+    pub(crate) fn make_ascii_lowercase(&mut self) {
+        self.0.make_ascii_lowercase();
     }
 
     /// The buffer as a string slice.
@@ -111,6 +116,11 @@ pub(crate) const fn is_forbidden_control(byte: u8) -> bool {
     matches!(byte, 0x00..=0x08 | 0x0A..=0x1F | 0x7F)
 }
 
+/// A printable field value is valid UTF-8 and contains no controls.
+pub(crate) fn is_printable_ascii(bytes: &[u8]) -> bool {
+    bytes.iter().fold(true, |plain, byte| plain & (b' '..=b'~').contains(byte))
+}
+
 /// Whether every byte is a visible ASCII character, with no space and no control.
 pub(crate) fn is_all_ascii_graphic(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -150,6 +160,29 @@ pub(crate) fn is_token(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_buffer_rejects_non_ascii_in_either_slice() {
+        for byte in 128..=255 {
+            assert!(AsciiBuf::from_ascii_parts(&[b'a', byte], b":80").is_none());
+            assert!(AsciiBuf::from_ascii_parts(b"host", &[b':', byte]).is_none());
+        }
+    }
+
+    #[test]
+    fn n_printable_ascii_includes_spaces_but_excludes_tabs_and_non_ascii_bytes() {
+        assert!(is_printable_ascii(b""));
+        assert!(is_printable_ascii(b" monthly report "));
+        for byte in 0_u8..=255 {
+            for pos in 0..35 {
+                let mut value = [b'a'; 35];
+                if let Some(slot) = value.get_mut(pos) {
+                    *slot = byte;
+                }
+                assert_eq!(is_printable_ascii(&value), byte.is_ascii_graphic() || byte == b' ');
+            }
+        }
+    }
 
     /// Negative — SWAR byte scanners must agree with scalar byte predicates for all 256 octet
     /// values across every lane `0..=7`, the unaligned tail, and adjacent carry/borrow sentinels.

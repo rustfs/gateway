@@ -171,7 +171,7 @@ async fn with_kept_tags(root: &TestRoot) -> S3Service {
     let (_backend, service) = assembled(&two_identity_options(root, &[]));
     let created = exchange(&service, as_main(http::Method::PUT, "/lengths", Bytes::new())).await;
     assert_eq!(created.status(), 200, "{}", body_of(&created));
-    let kept = exchange(&service, as_main(http::Method::PUT, "/lengths?tagging", Bytes::from_static(KEPT))).await;
+    let kept = exchange(&service, put_config_as_main("/lengths?tagging", Bytes::from_static(KEPT))).await;
     assert_eq!(kept.status(), 200, "{}", body_of(&kept));
     service
 }
@@ -254,7 +254,7 @@ async fn n_a_sized_buffered_write_is_applied() {
         signed_head(
             http::Method::PUT,
             "/lengths?tagging",
-            &[],
+            &[("content-md5", &content_md5(TAGGING))],
             PayloadMode::Unsigned,
             Some(TAGGING.len() as u64),
             None,

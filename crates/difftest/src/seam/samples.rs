@@ -560,6 +560,8 @@ pub(crate) enum Expect {
     Identical,
     /// Only the legacy stack hands this bare body to the named operation.
     RequiresXml(&'static str),
+    /// Only the legacy stack accepts this write without an integrity claim.
+    RequiresChecksum(&'static str),
     /// Both handlers are reached and the inputs differ at exactly the paths these findings name.
     Differs(&'static [&'static str]),
     /// The gateway handler is reached and the seam refuses the member this finding names; the

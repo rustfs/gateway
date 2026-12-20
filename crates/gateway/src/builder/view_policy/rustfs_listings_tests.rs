@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The RustFS profile's ListMultipartUploads listing encoding, through the assembly's own table
+//! The RustFS profile's ListMultipartUploads, ListObjects and ListObjectsV2 encoding, through the assembly's own table
 //! ([`super::RUSTFS_LISTING_ENCODINGS`]) and the generated encoder (rustfs/gateway#1614).
 //!
-//! Responsible for: proving that under the profile `encoding-type=url` encodes exactly the six
-//! members RustFS encodes, segment by segment, and echoes the value; that without the parameter
-//! nothing is encoded or echoed; and that the default profile keeps the AWS-model encoding.
-//! NOT responsible for: the per-segment escape itself (`rustfs_gateway_core::codec::rustfs_listing`)
-//! or the object listings' tables (covered by the core's own tests).
+//! Responsible for: checking the profile's member selection, query echoes and opaque cursors.
+//! NOT responsible for: the per-segment escaping algorithm or the handler's choice of values.
 //! Upstream: `super::ViewPolicy::apply`. Downstream: nothing.
 
 #![allow(clippy::expect_used, clippy::panic)] // test fixtures: a fixture that cannot be built fails the test
@@ -178,4 +175,95 @@ fn n_list_parts_encodes_and_echoes_nothing() {
         .expect("ListParts has an entry");
     assert!(parts.members().is_empty(), "{:?}", parts.members());
     assert!(!parts.echoes());
+}
+
+fn encode_v2_echo(query: &str) -> String {
+    let request = http::Request::get(format!("/bucket?list-type=2{query}"))
+        .header(http::header::HOST, "s3.example.com")
+        .body(Full::new(Bytes::new()))
+        .expect("a valid request");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("an acceptable request");
+    let meta = MetaView::of(&wire, TargetKind::Bucket).expect("a view");
+    let view = rustfs().apply::<Full<Bytes>>("ListObjectsV2", meta, None);
+    let output = dto::ListObjectsV2Output {
+        name: BucketName::new("bucket").expect("bucket"),
+        prefix: "a+b/%2B/".to_owned(),
+        delimiter: Some("+".to_owned()),
+        start_after: Some("a+b/%2B/é 1".to_owned()),
+        next_continuation_token: Some("a+b/%2B=".to_owned().into()),
+        ..Default::default()
+    };
+    let response = dto::ListObjectsV2::encode(output, &view, 200).expect("encodes");
+    match response.body {
+        ResponseBody::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => panic!("a listing answers a complete document"),
+    }
+}
+
+#[test]
+fn list_objects_v2_encodes_query_echoes_once() {
+    let body = encode_v2_echo("&encoding-type=url");
+    assert!(body.contains("<Prefix>a%2Bb/%252B/</Prefix>"), "{body}");
+    assert!(body.contains("<Delimiter>%2B</Delimiter>"), "{body}");
+    assert!(body.contains("<StartAfter>a%2Bb/%252B/%C3%A9%201</StartAfter>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v2_does_not_escape_an_opaque_cursor() {
+    let body = encode_v2_echo("&encoding-type=url");
+    assert!(body.contains("<NextContinuationToken>a+b/%2B=</NextContinuationToken>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v2_does_not_escape_echoes_without_the_url_request() {
+    for query in ["", "&encoding-type=URL"] {
+        let body = encode_v2_echo(query);
+        assert!(body.contains("<Prefix>a+b/%2B/</Prefix>"), "{body}");
+        assert!(body.contains("<Delimiter>+</Delimiter>"), "{body}");
+        assert!(body.contains("<StartAfter>a+b/%2B/é 1</StartAfter>"), "{body}");
+    }
+}
+
+fn encode_v1_echo(query: &str) -> String {
+    let request = http::Request::get(format!("/bucket?prefix=a%2Bb%2F{query}"))
+        .header(http::header::HOST, "s3.example.com")
+        .body(Full::new(Bytes::new()))
+        .expect("a valid request");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("an acceptable request");
+    let meta = MetaView::of(&wire, TargetKind::Bucket).expect("a view");
+    let view = rustfs().apply::<Full<Bytes>>("ListObjects", meta, None);
+    let output = dto::ListObjectsOutput {
+        name: BucketName::new("bucket").expect("bucket"),
+        prefix: "a+b/".to_owned(),
+        delimiter: Some("+".to_owned()),
+        marker: "a+b/%2F/é 1".to_owned(),
+        ..Default::default()
+    };
+    let response = dto::ListObjects::encode(output, &view, 200).expect("encodes");
+    match response.body {
+        ResponseBody::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => panic!("a listing answers a complete document"),
+    }
+}
+
+#[test]
+fn list_objects_v1_encodes_marker_and_delimiter_once() {
+    let body = encode_v1_echo("&encoding-type=url");
+    assert!(body.contains("<Marker>a%2Bb/%252F/%C3%A9%201</Marker>"), "{body}");
+    assert!(body.contains("<Delimiter>%2B</Delimiter>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v1_does_not_escape_the_prefix_left_raw_by_the_sdk() {
+    let body = encode_v1_echo("&encoding-type=url");
+    assert!(body.contains("<Prefix>a+b/</Prefix>"), "{body}");
+}
+
+#[test]
+fn n_list_objects_v1_does_not_escape_echoes_without_the_url_request() {
+    for query in ["", "&encoding-type=URL"] {
+        let body = encode_v1_echo(query);
+        assert!(body.contains("<Marker>a+b/%2F/é 1</Marker>"), "{body}");
+        assert!(body.contains("<Delimiter>+</Delimiter>"), "{body}");
+    }
 }

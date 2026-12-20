@@ -23,7 +23,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use super::budget::{BudgetFailure, builds_inside_budget};
+use super::budget::{BudgetFailure, builds_inside_budget, lock_waits_inside_budget};
 use super::{
     GateCommand, RunOptions, budget_diagnostic, conformance_test_step, diagnostic, killed_steps, print_cargo_failure,
     print_json_failure, print_success, process,
@@ -122,6 +122,9 @@ pub(super) fn run_loops(
                 return budget_diagnostic(BudgetFailure::KilledAtDeadline { budget, killed: &killed }, subject, rule);
             }
             for note in builds_inside_budget(commands, &batch.results) {
+                eprintln!("verify: {note}");
+            }
+            for note in lock_waits_inside_budget(commands, &batch.results) {
                 eprintln!("verify: {note}");
             }
             for (_, output) in batch.results {

@@ -29,7 +29,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use command_group::{CommandGroup, GroupChild};
+#[cfg(windows)]
+use process_wrap::std::JobObject;
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{ChildWrapper, CommandWrap};
 #[cfg(unix)]
 use signal_hook::consts::{SIGINT, SIGTERM};
 #[cfg(unix)]
@@ -57,12 +61,16 @@ pub(super) struct CancelledStep {
     pub(super) index: usize,
     /// Lines of the form `Compiling <crate>` counted in the command's captured stderr.
     pub(super) compiled_crates: usize,
+    /// Lines of the form `Blocking waiting for file lock on ...` counted in captured stderr.
+    pub(super) lock_waits: usize,
+    /// Duration Cargo printed on its `Finished ... target(s) in <duration>` line, if reached.
+    pub(super) cargo_finished_in: Option<String>,
 }
 
 struct SupervisedChild {
     index: usize,
     step: String,
-    child: GroupChild,
+    child: Box<dyn ChildWrapper>,
     stdout: PathBuf,
     stderr: PathBuf,
     completion: Option<io::Result<ExitStatus>>,
@@ -240,7 +248,12 @@ impl Supervisor<'_> {
             .current_dir(current_dir)
             .stdout(Stdio::from(File::create(&stdout)?))
             .stderr(Stdio::from(File::create(&stderr)?));
-        let child = command.group_spawn()?;
+        let mut command = CommandWrap::from(command);
+        #[cfg(unix)]
+        command.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(JobObject);
+        let child = command.spawn()?;
         self.children.push(SupervisedChild {
             index,
             step: step.to_owned(),
@@ -329,7 +342,7 @@ impl Supervisor<'_> {
                 continue;
             }
             let was_running = child.completion.is_none();
-            let (reaped, termination) = terminate_process_tree(&mut child.child);
+            let (reaped, termination) = terminate_process_tree(child.child.as_mut());
             child.reaped = reaped;
             match termination {
                 Ok(()) => {
@@ -383,6 +396,8 @@ impl Supervisor<'_> {
                 CancelledStep {
                     index: child.index,
                     compiled_crates: compiled_crates(&child.stderr),
+                    lock_waits: lock_waits(&child.stderr),
+                    cargo_finished_in: finished_in(&child.stderr),
                 }
             })
             .collect()
@@ -500,6 +515,41 @@ fn compiled_crates(capture: &Path) -> usize {
     fs::read(capture).map(|captured| build_line_count(&captured)).unwrap_or(0)
 }
 
+fn lock_waits(capture: &Path) -> usize {
+    fs::read(capture).map(|captured| lock_wait_line_count(&captured)).unwrap_or(0)
+}
+
+fn finished_in(capture: &Path) -> Option<String> {
+    fs::read(capture).ok().and_then(|captured| cargo_finished_in(&captured))
+}
+
+/// Counts Cargo's `Blocking waiting for file lock on ...` status lines in captured stderr.
+pub(super) fn lock_wait_line_count(stderr: &[u8]) -> usize {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(without_sgr_escapes)
+        .filter(|line| line.trim_start().starts_with("Blocking waiting for file lock on "))
+        .count()
+}
+
+/// Extracts `<duration>` from Cargo's `Finished ... target(s) in <duration>` status line when
+/// Cargo finished setup before the process exited or was killed.
+pub(super) fn cargo_finished_in(stderr: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(without_sgr_escapes)
+        .find_map(|line| {
+            let trimmed = line.trim();
+            let (_, duration) = trimmed.strip_prefix("Finished ")?.rsplit_once(" target(s) in ")?;
+            (!duration.is_empty()
+                && duration.ends_with('s')
+                && duration
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'm' | b's' | b' ')))
+            .then(|| duration.to_owned())
+        })
+}
+
 /// Counts cargo's `Compiling <crate>` and `Checking <crate>` status lines.
 ///
 /// Both are a crate being built: `Checking` is what a Clippy step prints for the crates it lints.
@@ -577,8 +627,8 @@ fn ensure_signal_listener() -> io::Result<()> {
     result.as_ref().map(|_| ()).map_err(|error| io::Error::other(error.clone()))
 }
 
-fn terminate_process_tree(child: &mut GroupChild) -> (bool, io::Result<()>) {
-    match child.kill() {
+fn terminate_process_tree(child: &mut dyn ChildWrapper) -> (bool, io::Result<()>) {
+    match child.start_kill() {
         Ok(()) => {
             let waited = child.wait();
             (waited.is_ok(), waited.map(|_| ()))
@@ -587,12 +637,12 @@ fn terminate_process_tree(child: &mut GroupChild) -> (bool, io::Result<()>) {
     }
 }
 
-fn recover_after_group_kill_failure(child: &mut GroupChild, group_error: io::Error) -> (bool, io::Result<()>) {
+fn recover_after_group_kill_failure(child: &mut dyn ChildWrapper, group_error: io::Error) -> (bool, io::Result<()>) {
     if child.try_wait().is_ok_and(|status| status.is_some()) {
         return (true, Ok(()));
     }
-    let _ = child.inner().kill();
-    let waited = child.inner().wait();
+    let _ = child.inner_mut().start_kill();
+    let waited = child.inner_mut().wait();
     let reaped = waited.is_ok();
     (reaped, Err(group_error))
 }

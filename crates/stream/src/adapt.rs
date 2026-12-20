@@ -100,11 +100,15 @@ pub trait Adapt {
 
 /// A producer contract violation an adapter cannot repair.
 #[derive(Debug)]
-struct FillContractViolation;
+struct FillContractViolation(usize);
 
 impl fmt::Display for FillContractViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("pull-model body reported zero progress without reaching end-of-stream")
+        if self.0 == 0 {
+            f.write_str("pull-model body reported zero progress without reaching end-of-stream")
+        } else {
+            f.write_str("pull-model body reported more bytes than the supplied buffer can hold")
+        }
     }
 }
 
@@ -274,7 +278,12 @@ impl AsyncPayloadRead for StreamToReader {
             if !this.leftover.is_empty() {
                 let n = buf.len().min(this.leftover.len());
                 buf[..n].copy_from_slice(&this.leftover[..n]);
-                this.leftover.advance(n);
+                if n == this.leftover.len() {
+                    // Advancing to an empty view would keep the entire chunk alive.
+                    this.leftover = Bytes::new();
+                } else {
+                    this.leftover.advance(n);
+                }
                 this.copied = this.copied.saturating_add(n as u64);
                 return Poll::Ready(Ok(ReadProgress::Filled(n)));
             }
@@ -360,13 +369,11 @@ impl ReaderToStream {
     }
 
     fn next_capacity(&self) -> usize {
-        match self.inner.len_hint() {
-            Some(remaining) if remaining > 0 => {
-                let remaining = usize::try_from(remaining).unwrap_or(self.chunk_size);
-                remaining.min(self.chunk_size).max(1)
-            }
-            _ => self.chunk_size,
-        }
+        self.inner
+            .len_hint()
+            .and_then(|remaining| usize::try_from(remaining).ok())
+            .unwrap_or(self.chunk_size)
+            .min(self.chunk_size)
     }
 }
 
@@ -377,20 +384,28 @@ impl PayloadStream for ReaderToStream {
             return Poll::Ready(Err(StreamError::polled_after_eof().with_bytes_before_error(this.produced)));
         }
         let mut buf = vec![0u8; this.next_capacity()];
-        match this.inner.as_mut().poll_fill(cx, &mut buf) {
+        // A zero hint still needs a nonempty read for trailers, errors or unexpected data.
+        // Probe on the stack instead of allocating another full chunk just to observe EOF.
+        let mut probe = [0];
+        let dst = if buf.is_empty() { &mut probe[..] } else { &mut buf[..] };
+        match this.inner.as_mut().poll_fill(cx, dst) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(err)) => {
                 this.ended = true;
                 Poll::Ready(Err(err.or_bytes_before_error(this.produced)))
             }
-            Poll::Ready(Ok(ReadProgress::Filled(0))) => {
+            Poll::Ready(Ok(ReadProgress::Filled(n))) if n == 0 || n > dst.len() => {
                 this.ended = true;
                 Poll::Ready(Err(
-                    StreamError::upstream(Box::new(FillContractViolation)).with_bytes_before_error(this.produced)
+                    StreamError::upstream(Box::new(FillContractViolation(n))).with_bytes_before_error(this.produced)
                 ))
             }
             Poll::Ready(Ok(ReadProgress::Filled(n))) => {
-                buf.truncate(n);
+                if buf.is_empty() {
+                    buf.push(probe[0]);
+                } else {
+                    buf.truncate(n);
+                }
                 this.produced = this.produced.saturating_add(n as u64);
                 Poll::Ready(Ok(PayloadRead::Chunk(Bytes::from(buf))))
             }

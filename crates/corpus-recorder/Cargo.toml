@@ -51,7 +51,7 @@ tower = { workspace = true, optional = true }
 [dev-dependencies]
 # The crate lists itself with the feature on so that `cargo test --workspace` builds and runs the
 # recorder's tests. `required-features` would instead skip them silently in exactly that run.
-rustfs-gateway-corpus-recorder = { path = ".", features = ["corpus-record"] }
+rustfs-gateway-corpus-recorder = { workspace = true, features = ["corpus-record"] }
 rustfs-gateway = { workspace = true }
 rustfs-gateway-corpus = { workspace = true }
 bytes = { workspace = true }

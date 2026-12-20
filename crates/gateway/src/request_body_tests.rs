@@ -425,10 +425,16 @@ fn progress_is_coalesced_across_polls_and_the_next_wait_can_still_wake() -> Resu
 
 #[test]
 fn an_upload_completed_inline_does_not_schedule_another_poll() -> Result<(), &'static str> {
+    check_inline_upload(BodyTimeouts::S3)?;
+    check_inline_upload(BodyTimeouts::S3.without_idle_deadlines())?;
+    check_inline_upload(BodyTimeouts::S3.without_idle_deadlines().without_throughput_floor())
+}
+
+fn check_inline_upload(timeouts: BodyTimeouts) -> Result<(), &'static str> {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(timeouts);
     let wakes = std::sync::Arc::new(WatchWakes::default());
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -478,11 +484,17 @@ fn an_earlier_body_verdict_prevents_the_first_handler_poll() -> Result<(), &'sta
 
 #[test]
 fn a_pending_upload_registers_progress_and_terminal_wakes_before_yielding() -> Result<(), &'static str> {
+    check_pending_upload(BodyTimeouts::S3)?;
+    check_pending_upload(BodyTimeouts::S3.without_idle_deadlines())?;
+    check_pending_upload(BodyTimeouts::S3.without_idle_deadlines().without_throughput_floor())
+}
+
+fn check_pending_upload(timeouts: BodyTimeouts) -> Result<(), &'static str> {
     use core::pin::pin;
     use core::sync::atomic::Ordering;
     use core::task::{Context, Poll, Waker};
 
-    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(BodyTimeouts::S3);
+    let (mut monitor, terminal, progress) = super::BodyMonitor::pending_for_test(timeouts);
     let wakes = std::sync::Arc::new(WatchWakes::default());
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);

@@ -165,17 +165,24 @@ fn judge(name: &str, diff: &SeamDiff, expect: &Expect) -> Vec<String> {
                 if finding.class == SeamClass::FailClosed && finding.path == *member && finding.operation == operation => {}
             other => problem(format!("expected the seam to refuse the member of {id}, got {other:?}")),
         },
-        Expect::RequiresXml(expected) => match (&diff.verdict.gateway, &diff.verdict.s3s) {
-            (SeamVerdict::Refused(error), SeamVerdict::Handed)
-                if diff.routed.same()
-                    && operation == *expected
-                    && error.status == 400
-                    && error.code.as_deref() == Some("MalformedXML") => {}
-            other => problem(format!(
-                "expected MalformedXML only on the gateway for {expected}, got {:?} {other:?}",
-                diff.routed
-            )),
-        },
+        Expect::RequiresXml(expected) | Expect::RequiresChecksum(expected) => {
+            let code = if matches!(expect, Expect::RequiresXml(_)) {
+                "MalformedXML"
+            } else {
+                "InvalidRequest"
+            };
+            match (&diff.verdict.gateway, &diff.verdict.s3s) {
+                (SeamVerdict::Refused(error), SeamVerdict::Handed)
+                    if diff.routed.same()
+                        && operation == *expected
+                        && error.status == 400
+                        && error.code.as_deref() == Some(code) => {}
+                other => problem(format!(
+                    "expected {code} only on the gateway for {expected}, got {:?} {other:?}",
+                    diff.routed
+                )),
+            }
+        }
         Expect::NeitherHandsOver => {
             if !matches!(
                 (&diff.verdict.gateway, &diff.verdict.s3s),
@@ -343,12 +350,9 @@ fn n_no_finding_outlives_the_difference_it_names() {
     assert!(stale.is_empty(), "findings no row exercises: {stale:?}");
 }
 
-/// The checksum-less rows route to exactly the operations the pinned model marks
-/// `httpChecksumRequired`, one row each, and every one of them reaches both handlers: under the
-/// RustFS profile no such write is refused for a checksum the legacy stack never asks for
-/// (rustfs/backlog#1677, R5).
+/// Exercise every modelled write through both the current profile and the explicit legacy waiver.
 #[test]
-fn every_checksum_required_write_without_a_checksum_reaches_both_handlers() {
+fn configuration_checksums_and_the_full_waiver_cover_every_modelled_write() {
     use crate::seam::OMITTED_OPERATIONS;
 
     let mut listed = OMITTED_OPERATIONS.to_vec();
@@ -365,7 +369,19 @@ fn every_checksum_required_write_without_a_checksum_reaches_both_handlers() {
     let expected: Vec<Option<&str>> = OMITTED_OPERATIONS.iter().copied().map(Some).collect();
     assert_eq!(routed, expected);
     for outcome in omitted {
-        assert!(both_handed(&outcome.diff), "{}: {:?}", outcome.name, outcome.diff.verdict);
+        if let Some(expect @ Expect::RequiresChecksum(_)) = &outcome.expect {
+            let problems = judge(outcome.name, &outcome.diff, expect);
+            assert!(problems.is_empty(), "{problems:?}");
+        } else {
+            assert!(both_handed(&outcome.diff), "{}: {:?}", outcome.name, outcome.diff.verdict);
+        }
+    }
+
+    let legacy = SeamDiffer::with_builder(rustfs_gateway::ServiceBuilder::new().accept_all_checksum_omissions())
+        .expect("legacy replay assembles");
+    for row in seam_rows().into_iter().filter(|row| row.name.starts_with("omitted-")) {
+        let diff = legacy.diff(&row.request).expect("the fixture runs");
+        assert!(diff.identical(), "{}: {:?}", row.name, diff.verdict);
     }
 }
 

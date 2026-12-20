@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Size the buffer for object listings, version listings and batch delete results from the first completed row.
-//!
-//! The generated codecs supply the row count. Only the writer buffer grows here.
-//! Row ordering, escaping and how many items may be returned stay with their callers.
+//! Responsible for: sizing the output buffer from the first completed row.
+//! NOT responsible for: row ordering, escaping or page limits.
+//! Upstream: list and batch delete codecs. Downstream: the XML writer's output buffer.
 
 use super::XmlWriter;
 

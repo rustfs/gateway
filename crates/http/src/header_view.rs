@@ -55,7 +55,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use crate::limits::{LimitKind, Limits};
 use crate::metadata::{METADATA_PREFIX, validate_metadata_key, validate_metadata_value};
 use crate::reject::WireReject;
-use crate::text::{contains_forbidden_control, is_token};
+use crate::text::{contains_forbidden_control, is_printable_ascii, is_token};
 
 /// Headers whose S3 semantics are single-valued, and which are therefore refused when repeated.
 ///
@@ -468,35 +468,28 @@ impl<'a> HeaderView<'a> {
 
 /// Writes one header value in canonical form: trimmed, internal whitespace collapsed.
 fn write_canonical_value<W: fmt::Write>(value: &str, out: &mut W) -> Result<(), CanonicalHeadersError> {
-    let trimmed = value.trim_matches(|character: char| character == ' ' || character == '\t');
-    if !trimmed.as_bytes().iter().any(|&b| b == b' ' || b == b'\t') {
-        return out.write_str(trimmed).map_err(|_| CanonicalHeadersError::Write);
-    }
-    let mut run_start: Option<usize> = None;
-    let mut pending_space = false;
-    for (index, character) in trimmed.char_indices() {
-        let is_space = character == ' ' || character == '\t';
-        if is_space {
-            if let Some(start) = run_start.take() {
-                out.write_str(trimmed.get(start..index).unwrap_or(""))
-                    .map_err(|_| CanonicalHeadersError::Write)?;
-            }
-            pending_space = true;
-        } else {
-            if pending_space {
-                out.write_char(' ').map_err(|_| CanonicalHeadersError::Write)?;
-                pending_space = false;
-            }
-            if run_start.is_none() {
-                run_start = Some(index);
-            }
+    let trimmed = value.trim_matches([' ', '\t']);
+    let bytes = trimmed.as_bytes();
+    let mut start = 0;
+    let mut previous_end = 0;
+    for index in memchr::memchr2_iter(b' ', b'\t', bytes) {
+        // Single spaces belong to the original span. Only tabs and extra spaces need a splice.
+        let repeated = index == previous_end;
+        previous_end = index.saturating_add(1);
+        if !repeated && bytes.get(index) == Some(&b' ') {
+            continue;
         }
+        if start < index {
+            out.write_str(trimmed.get(start..index).ok_or(CanonicalHeadersError::Write)?)
+                .map_err(|_| CanonicalHeadersError::Write)?;
+        }
+        if !repeated {
+            out.write_char(' ').map_err(|_| CanonicalHeadersError::Write)?;
+        }
+        start = previous_end;
     }
-    if let Some(start) = run_start {
-        out.write_str(trimmed.get(start..).unwrap_or(""))
-            .map_err(|_| CanonicalHeadersError::Write)?;
-    }
-    Ok(())
+    out.write_str(trimmed.get(start..).ok_or(CanonicalHeadersError::Write)?)
+        .map_err(|_| CanonicalHeadersError::Write)
 }
 
 /// Applies every acceptance-time header rule.
@@ -519,15 +512,17 @@ pub(crate) fn validate(headers: &HeaderMap, limits: &Limits) -> Result<(), WireR
         }
 
         let bytes = value.as_bytes();
-        // The `http` crate already refuses CR and LF inside a value it parsed; this repeats the
-        // check because a value can also be constructed in process, and because the rule this
-        // layer promises must not depend on which door the request came through.
-        if contains_forbidden_control(bytes) {
-            return Err(WireReject::MalformedHeaderValue(name.clone()));
-        }
+        if !is_printable_ascii(bytes) {
+            // The `http` crate already refuses CR and LF inside a value it parsed; this repeats the
+            // check because a value can also be constructed in process, and because the rule this
+            // layer promises must not depend on which door the request came through.
+            if contains_forbidden_control(bytes) {
+                return Err(WireReject::MalformedHeaderValue(name.clone()));
+            }
 
-        if is_significant_header(name) && core::str::from_utf8(bytes).is_err() {
-            return Err(WireReject::NonUtf8SignificantHeader(name.clone()));
+            if is_significant_header(name) && core::str::from_utf8(bytes).is_err() {
+                return Err(WireReject::NonUtf8SignificantHeader(name.clone()));
+            }
         }
 
         if name.as_str().starts_with(METADATA_PREFIX) {
@@ -583,6 +578,66 @@ const SINGLE_VALUED_HEADER_NAMES: [(&str, HeaderName); 15] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_value_keeps_an_ordinary_sentence_in_one_write() -> Result<(), CanonicalHeadersError> {
+        #[derive(Default)]
+        struct Sink {
+            text: String,
+            writes: usize,
+        }
+        impl fmt::Write for Sink {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                self.writes += 1;
+                self.text.push_str(text);
+                Ok(())
+            }
+        }
+
+        let mut sink = Sink::default();
+        write_canonical_value("\t monthly report from node three \t", &mut sink)?;
+        assert_eq!(sink.text, "monthly report from node three");
+        assert_eq!(sink.writes, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_value_folds_only_spaces_and_tabs() -> Result<(), CanonicalHeadersError> {
+        let alphabet = ['a', ' ', '\t', '\u{e9}', '\u{a0}'];
+        for mut code in 0..alphabet.len().pow(6) {
+            let mut input = String::new();
+            for _ in 0..6 {
+                if let Some(character) = alphabet.get(code % alphabet.len()) {
+                    input.push(*character);
+                }
+                code /= alphabet.len();
+            }
+            let expected = input
+                .split([' ', '\t'])
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut actual = String::new();
+            write_canonical_value(&input, &mut actual)?;
+            assert_eq!(actual, expected, "{input:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_value_reports_write_errors_at_each_output_byte() {
+        struct Limit(usize);
+        impl fmt::Write for Limit {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                self.0 = self.0.checked_sub(text.len()).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+
+        for limit in 0.."a b".len() {
+            assert_eq!(write_canonical_value("a\t  b", &mut Limit(limit)), Err(CanonicalHeadersError::Write));
+        }
+    }
 
     #[test]
     fn named_values_keep_empty_and_non_utf8_lines_in_wire_order() -> Result<(), http::header::InvalidHeaderValue> {

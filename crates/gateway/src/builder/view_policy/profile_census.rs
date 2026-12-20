@@ -49,8 +49,8 @@ use crate::trace::Identification;
 impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
-        let readings: [(bool, &'static str); 48] = [
-            (self.checksum_waiver.waives_every_operation(), "accept_all_checksum_omissions"),
+        into.extend(self.checksum_waiver.profile_switch());
+        let readings: [(bool, &'static str); 47] = [
             (
                 self.chunk_reading.empty_line_before_trailers,
                 "accept_an_empty_line_before_aws_chunk_trailers",

@@ -52,7 +52,7 @@ async fn bucket_with_policy(policy: &'static str) -> (TestRoot, S3Service) {
     assert_eq!(created.status(), 200, "{}", body_of(&created));
     let policy = exchange(
         &service,
-        as_main(http::Method::PUT, &format!("/{BUCKET}?policy"), Bytes::from_static(policy.as_bytes())),
+        put_config_as_main(&format!("/{BUCKET}?policy"), Bytes::from_static(policy.as_bytes())),
     )
     .await;
     assert!(policy.status().is_success(), "{}", body_of(&policy));

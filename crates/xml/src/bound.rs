@@ -58,6 +58,8 @@
 //! every later read of the document unparseable), and a document that is not UTF-8. They are
 //! registered divergences, not parity.
 
+use std::borrow::Cow;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
@@ -302,6 +304,7 @@ fn read_document(
     let mut walker = Walker {
         reader: Reader::from_str(text),
         peeked: None,
+        joined: String::new(),
         pending_end: false,
         depth: 0,
         elements: 0,
@@ -323,13 +326,21 @@ fn read_document(
 enum Token<'a> {
     Start(BytesStart<'a>),
     End,
-    Text(String),
+    Text(Chunk<'a>),
     Eof,
+}
+
+/// Keep a resolved reference inline, including in text the reader will discard.
+enum Chunk<'a> {
+    Raw(Cow<'a, str>),
+    Reference(char),
 }
 
 struct Walker<'a, 'f> {
     reader: Reader<&'a [u8]>,
     peeked: Option<Token<'a>>,
+    /// Scratch space for split scalar text, reused within one document.
+    joined: String,
     /// An empty element was handed out as a start; its end is the next token.
     pending_end: bool,
     depth: usize,
@@ -367,10 +378,10 @@ impl<'a> Walker<'a, '_> {
                     if !is_xml_representable(&raw) {
                         return Err(XmlError::ForbiddenCharacter.into());
                     }
-                    return Ok(Token::Text(raw.into_owned()));
+                    return Ok(Token::Text(Chunk::Raw(raw)));
                 }
                 Ok(Event::GeneralRef(reference)) => {
-                    return Ok(Token::Text(resolve(reference.as_ref())?.to_string()));
+                    return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?)));
                 }
                 Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration.into()),
                 Ok(Event::Eof) => return Ok(Token::Eof),
@@ -529,7 +540,15 @@ impl<'a> Walker<'a, '_> {
 
     /// A structure's members, up to (not including) its end.
     fn members(&mut self, members: &[Member], unknown: Unknown, node: &mut XmlNode) -> Result<(), BoundRefusal> {
-        let mut seen = vec![false; members.len()];
+        // Repeated rows usually have few fields. Avoid a heap allocation for each one.
+        let mut local = [false; 8];
+        let mut overflow;
+        let seen: &mut [bool] = if members.len() <= local.len() {
+            &mut local
+        } else {
+            overflow = vec![false; members.len()];
+            &mut overflow
+        };
         loop {
             let start = match self.peek()? {
                 Token::Start(_) => match self.next()? {
@@ -544,7 +563,7 @@ impl<'a> Walker<'a, '_> {
             };
             self.enter(&start)?;
             let name = start.name().into_inner();
-            match members.iter().position(|member| member.element == name) {
+            let child = match members.iter().position(|member| member.element == name) {
                 Some(index) => {
                     let member = &members[index];
                     if member.arity != Arity::Repeated && seen[index] {
@@ -555,18 +574,22 @@ impl<'a> Walker<'a, '_> {
                         Arity::One | Arity::Repeated => self.value(member.element, member.value, &start)?,
                         Arity::Wrapped(entry) => self.wrapped(member.element, entry, member.value)?,
                     };
-                    if member.kept {
-                        node.children.push(child);
-                    }
+                    member.kept.then_some(child)
                 }
                 None => match unknown {
-                    Unknown::Skip => self.skip()?,
+                    Unknown::Skip => {
+                        self.skip()?;
+                        None
+                    }
                     Unknown::Refuse => return refuse(Reason::UnknownElement),
                 },
-            }
+            };
             self.close()?;
+            if let Some(child) = child {
+                node.push_child(child, self.reader.get_ref());
+            }
         }
-        if members.iter().zip(&seen).any(|(member, seen)| member.required && !seen) {
+        if members.iter().zip(seen.iter()).any(|(member, seen)| member.required && !seen) {
             return refuse(Reason::Missing);
         }
         Ok(())
@@ -597,13 +620,13 @@ impl<'a> Walker<'a, '_> {
         match value {
             Value::Shape(index) => self.structure(element, index, start, false),
             Value::Text(kind) => {
-                let raw = self.text()?;
-                let text = match (self.scalar)(kind, &raw) {
+                let text = match (self.scalar)(kind, self.text()?) {
                     Ok(text) => text,
                     Err(ScalarRefusal::Unreadable) => return refuse(Reason::Unreadable),
                     Err(ScalarRefusal::Uncarriable) => {
+                        // Keep checking for later errors. This tree will never be returned.
                         self.uncarriable = true;
-                        raw
+                        String::new()
                     }
                 };
                 Ok(XmlNode {
@@ -645,16 +668,39 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// A scalar's text, up to (not including) its end. An element inside it refuses the document.
-    fn text(&mut self) -> Result<String, BoundRefusal> {
-        let mut text: Option<String> = None;
+    fn text(&mut self) -> Result<&str, BoundRefusal> {
+        self.joined.clear();
+        // Hold the first run until we know whether anything follows it.
+        let mut first = None;
         loop {
-            match self.peek()? {
-                Token::Text(_) => {
-                    if let Token::Text(chunk) = self.next()? {
-                        text.get_or_insert_with(String::new).push_str(&chunk);
+            match self.next()? {
+                Token::Text(Chunk::Raw(Cow::Borrowed(raw))) if first.is_none() && self.joined.is_empty() => first = Some(raw),
+                Token::Text(Chunk::Raw(raw)) => {
+                    if let Some(prefix) = first.take() {
+                        self.joined.push_str(prefix);
                     }
+                    self.joined.push_str(&raw);
                 }
-                Token::End => return Ok(text.unwrap_or_default()),
+                Token::Text(Chunk::Reference(ch)) => {
+                    if self.joined.is_empty() {
+                        let prefix = first.take().unwrap_or_default();
+                        let needed = prefix.len() + ch.len_utf8();
+                        if self.joined.capacity() < needed {
+                            let suffix = match self.peek()? {
+                                Token::Text(Chunk::Raw(raw)) => raw.len(),
+                                _ => 0,
+                            };
+                            self.joined.reserve(needed + suffix);
+                        }
+                        self.joined.push_str(prefix);
+                    }
+                    self.joined.push(ch);
+                }
+                Token::End => {
+                    // The caller closes the element and accounts for its depth.
+                    self.peeked = Some(Token::End);
+                    return Ok(first.unwrap_or(&self.joined));
+                }
                 Token::Start(_) => return refuse(Reason::UnexpectedElement),
                 Token::Eof => return refuse(Reason::Truncated),
             }

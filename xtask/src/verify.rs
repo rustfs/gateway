@@ -515,6 +515,8 @@ fn killed_steps(commands: &[GateCommand], cancelled: &[CancelledStep]) -> Vec<Ki
                 step: step.clone(),
                 command: rerun_command(program, args),
                 compiled_crates: cancelled.compiled_crates,
+                lock_waits: cancelled.lock_waits,
+                cargo_finished_in: cancelled.cargo_finished_in.clone(),
             })
         })
         .collect()

@@ -564,22 +564,19 @@ pub fn require_integrity(request: &MetaView<'_>) -> Result<(), CodecError> {
     if request.integrity_optional() || request.header(CONTENT_MD5).is_some() {
         return Ok(());
     }
-    // A header the view ignores as naming an unknown algorithm claims nothing, here as in the
-    // arbitration: it cannot stand in for the check this operation requires.
-    let ignored = |suffix: &str| {
-        request.unknown_checksum_algorithms_ignored()
-            && !matches!(suffix, "algorithm" | "type" | "mode")
-            && ChecksumAlgorithm::from_header_name(&format!("{CHECKSUM_PREFIX}{suffix}")).is_none()
-    };
-    if request
-        .headers_with_prefix(CHECKSUM_PREFIX)
-        .any(|(suffix, _)| !ignored(suffix))
-    {
+    // Algorithm, type and mode headers share the prefix but carry no digest.
+    // Match the original name so checking a claim does not allocate a new header string.
+    if request.headers().iter_text().any(|(name, value)| {
+        let name = name.as_str();
+        name.starts_with(CHECKSUM_PREFIX)
+            && (!value.is_empty() || !request.empty_headers_absent())
+            && ChecksumAlgorithm::from_header_name(name).is_some()
+    }) {
         return Ok(());
     }
     if request
         .header(TRAILER_HEADER)
-        .is_some_and(|value| value.to_ascii_lowercase().contains(CHECKSUM_PREFIX))
+        .is_some_and(|name| ChecksumAlgorithm::from_header_name(name.trim_matches([' ', '\t'])).is_some())
     {
         return Ok(());
     }

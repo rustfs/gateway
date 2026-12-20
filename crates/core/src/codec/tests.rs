@@ -44,6 +44,7 @@ mod empty_headers_absent;
 mod entry_capacity;
 mod fetch_owner;
 mod header_lists;
+mod integrity;
 mod metadata_and_url;
 mod negative_max_keys;
 mod page_size_ceiling;
@@ -265,8 +266,7 @@ fn n_refuses_a_multi_object_delete_with_no_integrity_header() {
 
 #[test]
 fn n_a_checksum_algorithm_selector_alone_is_not_an_integrity_claim() {
-    // `x-amz-sdk-checksum-algorithm` announces which algorithm the SDK would use; it carries no
-    // digest, so it is not the integrity check the operation requires.
+    // The SDK selector names an algorithm without carrying a digest.
     let request = accepted("POST", "/photos?delete", &[("x-amz-sdk-checksum-algorithm", "CRC32")]);
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
     let body = RequestBody::Buffered(Bytes::from_static(b"<Delete><Object><Key>a</Key></Object></Delete>"));

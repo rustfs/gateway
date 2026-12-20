@@ -269,8 +269,8 @@ for relative, wanted in expected.items():
                     "HandlerCancellationSource", ":", ":", "pair", "(", ")", ";",
                 ]
                 legacy_layered = ["run_layered", ":", ":", "<", "O", ",", "B", ">", "(", "&", "self", ".", "backend", ",", "layers", ",", "request", ",", "context", ")", ".", "await"]
-                contextual_backend = ["self", ".", "backend", ".", "call_with_context", "(", "request", ",", "context", ")", ".", "await"]
-                contextual_layered = ["run_layered", ":", ":", "<", "O", ",", "B", ">", "(", "&", "self", ".", "backend", ",", "layers", ",", "request", ",", "context", ")", ".", "await"]
+                contextual_backend = tokens("None => Either::Left(self.backend.call_with_context(request, context))")
+                contextual_layered = tokens("Some(layers) => Either::Right(run_layered::<O, B>(&self.backend, layers, request, context))")
                 if (
                     not contains_sequence(methods["call"], legacy_source)
                     or not contains_sequence(methods["call"], legacy_layered)

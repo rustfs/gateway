@@ -254,3 +254,47 @@ fn n_root_declares_namespace_inspects_only_root_start_tag() {
     let tiny = XmlLimits::new(8, 4, 4, 4, 4).expect("limits");
     assert_eq!(root_declares_namespace(b"<RestoreRequest/>", tiny), Err(XmlError::BodyTooLarge));
 }
+
+#[test]
+fn only_declared_prefixes_survive_plain_and_empty_siblings() {
+    let body = br#"<Root xmlns:p="outer">
+        <A><B/><C></C><D xmlns:p="inner" p:key="d"/><E p:key="e"/></A>
+        <F xmlns="default"><G><H xmlns:p="local"><I p:key="i"/></H><J p:key="j"/></G></F>
+        <K p:key="k"/>
+    </Root>"#;
+    let root = parse(body).expect("mixed namespace scopes");
+    let a = root.child("A").expect("A");
+    let g = root.child("F").and_then(|f| f.child("G")).expect("G");
+    let d = a.child("D").expect("D");
+    let i = g.child("H").and_then(|h| h.child("I")).expect("I");
+    assert_eq!(d.attribute_ns("inner", "key"), Some("d"));
+    assert_eq!(i.attribute_ns("local", "key"), Some("i"));
+    for (parent, name, expected) in [(a, "E", "e"), (g, "J", "j"), (&root, "K", "k")] {
+        let node = parent.child(name).expect("following sibling");
+        assert_eq!(node.attribute_ns("outer", "key"), Some(expected));
+        assert_eq!(node.attribute_ns("inner", "key"), None);
+        assert_eq!(node.attribute_ns("local", "key"), None);
+        assert_eq!(node.attribute_ns("default", "key"), None);
+    }
+}
+
+#[test]
+fn indented_single_children_use_one_slot_and_keep_the_parent_text() -> Result<(), XmlError> {
+    for leaf in ["<Key/>", "<Key>one</Key>"] {
+        let xml = format!("<Object>\n  {leaf}\n\t </Object>");
+        let object = parse(xml.as_bytes())?;
+        assert_eq!(object.text, "\n  \n\t ");
+        assert_eq!(object.children.capacity(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn n_indent_does_not_hide_the_next_child_or_a_mismatched_end_tag() -> Result<(), XmlError> {
+    let object = parse(b"<Object><Key/>\r\n  <VersionId>v</VersionId></Object>")?;
+    assert_eq!(object.children.len(), 2);
+    assert_eq!(object.child_text("VersionId"), Some("v"));
+    assert_eq!(parse(b"<Object><Key/>\n  </Wrong>"), Err(XmlError::Malformed));
+    assert_eq!(parse(b"<Object><Key>x</Key>\n  "), Err(XmlError::Malformed));
+    Ok(())
+}

@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The MinIO clients' checksum-less writes as the RustFS-profile launcher serves them
+//! The MinIO clients' checksum-less writes under the explicit MinIO waiver
 //! (rustfs/gateway#916, and rustfs/backlog#1677 ruling R5 for every other write).
 //!
 //! Responsible for: a `PutBucketPolicy` and a `PutBucketVersioning` with no integrity header —
 //! what minio-go, minio-js and `mc anonymous set` send — being stored, while a present
-//! `Content-MD5` is still verified; and the lifecycle and public-access-block writes, which every
-//! MinIO SDK checksums, being stored without one too, as legacy RustFS stores them.
+//! `Content-MD5` is still verified. Lifecycle and public access block writes still require a checksum.
 //! NOT responsible for: the default AWS-model requirement, which the conformance corpus pins
 //! (`c-bucketconfig-0039`), the MinIO waiver's own closed set (`rustfs_gateway::client_quirks`
 //! and `crates/gateway/tests/checksum_omissions.rs`), or the other checksum-required writes
@@ -53,7 +52,12 @@ async fn get(service: &S3Service, target: &str) -> WireResponse {
 
 async fn minio_bucket(root: &TestRoot) -> S3Service {
     let options = two_identity_options(root, &[]);
-    let (_backend, service) = assembled(&options);
+    let backend = Arc::new(open_backend(&options).expect("a usable data root"));
+    let profile = rustfs_gateway::ServiceBuilder::new()
+        .rustfs_profile()
+        .accept_minio_client_checksum_omissions();
+    let service = super::super::build_with_profile(&options, &backend, &Arc::new(BucketOwners::default()), profile)
+        .expect("an explicit MinIO-compatible assembly");
     assert_eq!(
         exchange(&service, as_main(http::Method::PUT, "/minio", Bytes::new()))
             .await
@@ -102,17 +106,9 @@ async fn a_present_but_wrong_checksum_is_still_refused() {
     assert_eq!(get(&service, "/minio?policy").await.status(), 404);
 }
 
-/// Positive — legacy RustFS requires a checksum on no write, so the lifecycle and
-/// public-access-block writes are stored without one as well.
-///
-/// This case asserted a `400 InvalidRequest` until rustfs/backlog#1677 ruling R5: that answer was
-/// the MinIO waiver's closed set, not RustFS's. Legacy RustFS reads no `Content-MD5` in either
-/// handler (rustfs/rustfs@e870a6d25b `rustfs/src/storage/ecfs.rs:1424`, `:1483`), and a legacy
-/// RustFS build answered both writes with no integrity header `200` and stored them. The waiver's
-/// closed set is still held, at the assembly, by `crates/gateway/tests/checksum_omissions.rs`
-/// (`n_the_two_client_waivers_alone_leave_every_other_write_required`).
+/// Neither lifecycle nor public access block is covered by the MinIO waiver.
 #[tokio::test]
-async fn other_checksum_required_writes_are_stored_without_a_checksum_as_legacy_rustfs_stores_them() {
+async fn lifecycle_and_public_access_block_require_a_checksum() {
     let root = TestRoot::new();
     let service = minio_bucket(&root).await;
 
@@ -120,7 +116,11 @@ async fn other_checksum_required_writes_are_stored_without_a_checksum_as_legacy_
         ("/minio?lifecycle", LIFECYCLE, "<ID>r</ID>"),
         ("/minio?publicAccessBlock", BLOCK, "<BlockPublicPolicy>true</BlockPublicPolicy>"),
     ] {
-        let written = put(&service, target, body, &[]).await;
+        let refused = put(&service, target, body, &[]).await;
+        assert_eq!(refused.status(), 400, "{target}");
+        assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"), "{target}");
+        let digest = content_md5(body.as_bytes());
+        let written = put(&service, target, body, &[("content-md5", &digest)]).await;
         assert_eq!(written.status(), 200, "{target}: {}", body_of(&written));
         let read = get(&service, target).await;
         assert!(body_of(&read).contains(stored), "{target}: {}", body_of(&read));

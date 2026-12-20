@@ -41,22 +41,43 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    let mut cases = Vec::new();
-    for (op, sample, baseline) in samples() {
-        for (variant, document) in perturbations(&baseline) {
-            let gateway = gateway(op, DocumentReading::RustFs, document.as_bytes());
-            let legacy = legacy(op, document.as_bytes());
-            cases.push(Case {
-                op,
-                sample,
-                variant,
-                document,
-                gateway,
-                legacy,
-            });
-        }
-    }
-    cases
+    const LANES: usize = 8;
+    const LANE_STACK_BYTES: usize = 2 * 1024 * 1024;
+    let baselines = samples();
+    let per_lane = baselines.len().div_ceil(LANES).max(1);
+    std::thread::scope(|scope| {
+        let lanes: Vec<_> = baselines
+            .chunks(per_lane)
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .name("goldens-doc-parity".to_owned())
+                    .stack_size(LANE_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        let mut out = Vec::new();
+                        for (op, sample, baseline) in chunk {
+                            for (variant, document) in perturbations(baseline) {
+                                let gateway = gateway(*op, DocumentReading::RustFs, document.as_bytes());
+                                let legacy = legacy(*op, document.as_bytes());
+                                out.push(Case {
+                                    op: *op,
+                                    sample,
+                                    variant,
+                                    document,
+                                    gateway,
+                                    legacy,
+                                });
+                            }
+                        }
+                        out
+                    })
+                    .expect("scoped doc-parity lane spawns")
+            })
+            .collect();
+        lanes
+            .into_iter()
+            .flat_map(|lane| lane.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    })
 }
 
 /// Positive — every baseline is accepted, and handed over alike, by both stacks.

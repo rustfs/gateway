@@ -7,7 +7,7 @@ description = "S3 scalar types, operation inputs/outputs and their generated cod
 # the root `rustfs-gateway-types` dependency requirement still matches it. Keep the numeric part
 # equal to that requirement, and move the date whenever `model/s3.json` is re-pinned — the value is
 # `model/PROVENANCE.md`'s "Pinned commit date".
-version = "0.50.0+aws.2026-12-10"
+version = "0.51.0+aws.2026-12-10"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -36,29 +36,28 @@ rustfs-gateway-stream = { workspace = true }
 bytes = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
+memchr = { workspace = true }
 percent-encoding = { workspace = true }
 sha2 = { workspace = true }
+simdutf8 = { workspace = true }
 unicode-normalization = { workspace = true }
-# Historical Lifecycle dates need RFC3339 validation; no workspace time entry is defined.
-time = { version = "0.3", features = ["parsing"] }
+# Historical Lifecycle dates need RFC3339 validation.
+time = { workspace = true, features = ["parsing", "std"] }
 # The three s3s revisions persistence migration is admitted against, each read from the
 # `Cargo.lock` of the RustFS build named beside it and listed in `compat::OracleRevision`.
 # Every alias is renamed so no crate
 # is called `s3s`: a forgotten `super::` in an adapter then fails to compile instead of silently
 # measuring the baseline twice.
 # Baseline: RustFS 1.0.0-rc.5-preview.2; the original P9-01 oracle every golden was measured against.
-s3s_baseline = { package = "s3s", git = "https://github.com/rustfs/s3s.git", rev = "9c4690d8e73fc8d184031a19b2c4539ebc77d180", version = "0.15.0", features = ["minio"], optional = true }
+s3s_baseline = { workspace = true, optional = true }
 # Rollback: RustFS 1.0.0-rc.6, the latest release and the build an operator rolls back to.
-s3s_rollback = { package = "s3s", git = "https://github.com/rustfs/s3s.git", rev = "bdcb6259339c41369f9f1c60e3a42b5ab8da607b", version = "0.15.0", features = ["minio"], optional = true }
+s3s_rollback = { workspace = true, optional = true }
 # Candidate: RustFS main at 528a3681, the production build persistence migration is a candidate
 # for, and the s3s release every persistence golden's candidate measurement was taken against.
-s3s_candidate = { package = "s3s", version = "0.17.0", features = ["minio"], optional = true }
+s3s_candidate = { workspace = true, optional = true }
 # The owned Select producer and the compatibility streaming-body adapters share this trait.
 futures-core = { workspace = true }
 
-# Pinned here rather than inherited, and each line states why. Hoisting them into
-# `[workspace.dependencies]` is a root-manifest change and belongs to whoever owns that file.
-#
 # `crc-fast` MUST keep `default-features = false`: the default set pulls in `ffi` (C bindings for
 # building a cdylib, which a server does not need) and `panic-handler` (which upstream advises
 # against when building a binary). Workspace inheritance cannot express the override, because a
@@ -71,7 +70,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 # DELETE BY: P9-09, with the historical RustFS codec measurements.
-s3s_wire_oracle = { package = "s3s", git = "https://github.com/s3s-project/s3s", rev = "5761ddfe4c509fcac87e3b99fd5bd9e176b442c0", features = ["minio"] }
+s3s_wire_oracle.workspace = true
 proptest = { workspace = true }
 serde_json = { workspace = true }
 

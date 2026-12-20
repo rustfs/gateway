@@ -73,6 +73,7 @@ crates/gateway/src/external_payload_execution/tests.rs | fn cancellation_before_
 crates/gateway/src/external_payload_execution/tests.rs | fn clones_share_one_accept_and_one_verification | assert_eq!(control.accepts.load(Ordering::SeqCst), 1);
 crates/gateway/src/external_payload_execution/tests.rs | fn dormant_input_never_polls_its_source | assert_eq!(control.accepts.load(Ordering::SeqCst), 0);
 crates/gateway/src/external_payload_execution/tests.rs | fn empty_input_still_requires_admission_and_verification | assert_eq!(control.accepts.load(Ordering::SeqCst), 1);
+crates/gateway/src/gate_empty_tests.rs | fn an_already_complete_body_needs_no_frame_poll | assert_eq!(polls.load(Ordering::Relaxed), 0, "already at EOF");
 crates/gateway/src/gate_pre_verification.rs | mod tests / fn n_an_oversized_sts_frame_is_refused_before_copying_its_buffer | assert_eq!(copied.load(Ordering::SeqCst), 3, "the control copied real source bytes");
 crates/gateway/src/gate_pre_verification.rs | mod tests / fn n_an_oversized_sts_frame_is_refused_before_copying_its_buffer | assert_eq!(copied.load(Ordering::SeqCst), 0, "the rejected frame was allocated before the bound");
 crates/gateway/src/gate_pre_verification.rs | mod tests / fn n_an_ordinary_frame_keeps_its_bound_before_copying | assert_eq!(copied.load(Ordering::SeqCst), 3, "the control copied real source bytes");
@@ -87,6 +88,8 @@ crates/gateway/src/logging.rs | impl Throttle / fn claim_at | let last = self.la
 crates/gateway/src/operation_mode.rs | mod tests / fn selected_entry_and_runtime_route_mismatch_is_fail_closed | assert_eq!(callbacks.load(Ordering::SeqCst), 0, "a callback ran before identity refusal");
 crates/gateway/src/probe.rs | impl BodyProgress / fn bytes_read | self.bytes_read.load(Ordering::SeqCst)
 crates/gateway/src/probe.rs | impl BodyProgress / fn is_exhausted | self.exhausted.load(Ordering::SeqCst)
+crates/gateway/src/request_body_tests.rs | fn a_pending_upload_registers_progress_and_terminal_wakes_before_yielding | assert!(wakes.0.load(Ordering::Relaxed) > 0);
+crates/gateway/src/request_body_tests.rs | fn an_upload_completed_inline_does_not_schedule_another_poll | assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 crates/gateway/src/request_config.rs | impl HandlerDeadlineReportSlot / fn outcome | match self.0.load(Ordering::Acquire) {
 crates/gateway/src/request_end.rs | impl RequestEnd / fn mark_unfinished | && !ended.load(Ordering::Acquire)
 crates/gateway/src/service/state.rs | impl core::fmt::Debug for S3Service / fn fmt | let snapshot = self.inner.config.load();
@@ -115,3 +118,4 @@ crates/gateway/src/unread_body_tests.rs | fn n_an_http2_body_is_released_not_dra
 crates/gateway/src/unread_body_tests.rs | fn n_an_idle_peer_is_let_go_after_the_idle_bound | assert!(!probe.dropped.load(Ordering::Acquire), "let go before the bound");
 crates/gateway/src/unread_body_tests.rs | fn n_a_self_held_transport_body_is_not_retained | assert!(probe.dropped.load(Ordering::Acquire), "self-held body must be released immediately");
 crates/gateway/src/unread_body_tests.rs | fn n_a_self_held_transport_body_is_not_retained | assert_eq!(probe.read.load(Ordering::Relaxed), 0);
+crates/gateway/src/wire_read.rs | impl ProgressSignal / fn delivered | self.delivered.load(Ordering::Acquire)

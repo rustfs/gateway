@@ -228,6 +228,125 @@ fn a_scalar_is_its_character_data_as_written() {
     assert_eq!(tree.child_text("Status"), Some("a&bABc\r\nd"));
 }
 
+#[test]
+fn repeated_rows_only_reserve_one_slot_for_a_single_child() {
+    let tree = bound("<Config><Status/><Rule><ID>a</ID></Rule><Rule><ID/> \n</Rule></Config>")
+        .expect("both forms of the required ID read");
+    let rows: Vec<_> = tree.children_named("Rule").map(|row| row.children.capacity()).collect();
+    assert_eq!(rows, [1, 1]);
+}
+
+#[test]
+fn n_repeated_rows_check_each_id_independently() {
+    refused("<Config><Status/><Rule><ID/></Rule><Rule/></Config>", Reason::Missing);
+    refused("<Config><Status/><Rule><ID/><ID/></Rule></Config>", Reason::Repeated);
+}
+
+#[test]
+fn n_wide_shapes_still_check_the_last_member() {
+    const fn field(name: &'static str) -> Member {
+        member(name, Arity::One, Value::Text(Scalar::Text), false)
+    }
+    static WIDE: Document = Document {
+        roots: &["Wide"],
+        shapes: &[Shape {
+            name: "Wide",
+            attribute: None,
+            content: Content::Members {
+                members: &[
+                    field("A"),
+                    field("B"),
+                    field("C"),
+                    field("D"),
+                    field("E"),
+                    field("F"),
+                    field("G"),
+                    field("H"),
+                    member("Last", Arity::One, Value::Text(Scalar::Text), true),
+                ],
+                unknown: Unknown::Refuse,
+            },
+        }],
+        empty: EmptyBody::Missing,
+    };
+    let parse = |body: &str| read(body.as_bytes(), &WIDE, XmlLimits::S3, &scalar);
+    assert_eq!(parse("<Wide><A/></Wide>"), Err(BoundRefusal::Document(Reason::Missing)));
+    assert_eq!(parse("<Wide><Last/><Last/></Wide>"), Err(BoundRefusal::Document(Reason::Repeated)));
+    assert!(parse("<Wide><Last/></Wide>").is_ok());
+}
+
+#[test]
+fn a_single_text_chunk_reaches_the_scalar_reader_without_a_copy() {
+    let body = "<Config><Status>queued</Status></Config>";
+    let status = "queued";
+    let start = body.find(status).expect("fixture contains the status");
+    let tree = read(body.as_bytes(), &DOCUMENT, XmlLimits::S3, &|kind, raw| {
+        assert!(std::ptr::eq(raw, &body[start..start + status.len()]));
+        scalar(kind, raw)
+    })
+    .expect("the document reads");
+    assert_eq!(tree.child_text("Status"), Some(status));
+}
+
+#[test]
+fn n_split_scalars_still_reach_the_scalar_reader_in_full() {
+    refused("<Config><Status>b<!--gap-->ad</Status></Config>", Reason::Unreadable);
+    refused("<Config><Status>b&#97;d</Status></Config>", Reason::Unreadable);
+    assert_eq!(bound("<Config><Status>&#119;ide</Status></Config>"), Err(BoundRefusal::Uncarriable));
+}
+
+#[test]
+fn adjacent_references_join_the_scalar_in_order() {
+    let tree = bound("<Config><Status>&amp;&#x1F41F;\u{4e2d}&#233;&lt;&gt;&quot;&apos;</Status></Config>")
+        .expect("named and numeric references can be adjacent");
+    assert_eq!(tree.child_text("Status"), Some("&🐟\u{4e2d}é<>\"'"));
+}
+
+#[test]
+fn n_invalid_references_in_ignored_text_still_refuse_the_document() {
+    for body in [
+        "<Config><Status>s</Status>&#xD800;</Config>",
+        "<Config><Status>s</Status><Extra>&amp;&unknown;</Extra></Config>",
+    ] {
+        refused(body, Reason::Reference);
+    }
+}
+
+#[test]
+fn joined_text_stays_with_its_own_scalar() {
+    let tree = bound(concat!(
+        "<Config><Status>first&amp;second</Status>",
+        "<Rule><ID>&#x1F41F;</ID><Note/></Rule>",
+        "<Rule><ID>plain</ID><Note>a<!--gap-->b&amp;c</Note></Rule></Config>",
+    ))
+    .expect("each field has its own text");
+    let rows: Vec<_> = tree
+        .children_named("Rule")
+        .map(|row| (row.child_text("ID"), row.child_text("Note")))
+        .collect();
+    assert_eq!(rows, [(Some("🐟"), Some("")), (Some("plain"), Some("ab&c"))]);
+}
+
+#[test]
+fn n_a_previous_value_cannot_mask_a_scalar_refusal() {
+    refused(
+        "<Config><Status>a&amp;b</Status><Rule><ID>b&#97;d</ID></Rule></Config>",
+        Reason::Unreadable,
+    );
+    assert_eq!(
+        bound("<Config><Status>&amp;</Status><Rule><ID>w<!--gap-->ide</ID></Rule></Config>"),
+        Err(BoundRefusal::Uncarriable)
+    );
+}
+
+#[test]
+fn n_a_later_invalid_scalar_takes_priority_over_an_uncarriable_one() {
+    refused(
+        "<Config><Status>w&#105;de</Status><Rule><ID>b<!--gap-->ad</ID></Rule></Config>",
+        Reason::Unreadable,
+    );
+}
+
 /// Positive — text between members, before the root and after it is ignored.
 #[test]
 fn text_outside_scalars_is_ignored() {
@@ -305,6 +424,7 @@ fn n_a_prefixed_name_is_not_the_member_it_ends_with() {
 fn n_an_element_inside_a_scalar_is_refused() {
     refused("<Config><Status><b/></Status></Config>", Reason::UnexpectedElement);
     refused("<Config><Status>s<b/></Status></Config>", Reason::UnexpectedElement);
+    refused("<Config><Status>&amp;<b/></Status></Config>", Reason::UnexpectedElement);
 }
 
 /// Negative — a union with no member, with two, or with one it does not declare.

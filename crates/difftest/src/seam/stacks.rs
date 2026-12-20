@@ -186,7 +186,7 @@ impl GatewaySeam {
             // `ServiceBuilder::rustfs_profile` turns on, less the identifiers and the legacy CORS
             // answers this diff replaces by design; `tests/seam.rs` holds this chain to the preset
             // (rustfs/backlog#2751).
-            .accept_all_checksum_omissions()
+            .accept_rustfs_checksum_omissions()
             .refuse_unsigned_amz_headers_before_routing()
             .leave_anonymous_streaming_payloads_undecoded()
             .sign_presigned_payloads_as_unsigned()

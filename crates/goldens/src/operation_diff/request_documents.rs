@@ -44,7 +44,10 @@ use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_types::dto;
 
 use super::put_object::md5_base64;
-use super::s3s::{Body as LegacyBody, S3, S3Request, S3Response, S3Result, service::S3ServiceBuilder};
+use super::s3s::{
+    Body as LegacyBody, S3, S3Request, S3Response, S3Result,
+    service::{S3Service, S3ServiceBuilder},
+};
 use super::seam::generated::ops;
 use super::{HOST, block_on, oracle};
 
@@ -355,20 +358,30 @@ recording! {
     update_object_encryption(UpdateObjectEncryptionInput) -> UpdateObjectEncryptionOutput: |_| ACCEPTED.to_owned();
 }
 
+thread_local! {
+    static LEGACY_SERVICE: (S3Service, Arc<Mutex<Option<String>>>) = {
+        let handed = Arc::new(Mutex::new(None));
+        let service = S3ServiceBuilder::new(Recording {
+            handed: Arc::clone(&handed),
+        })
+        .build();
+        (service, handed)
+    };
+}
+
 /// The document the legacy stack's service hands its handler, or the `<Code>` it refused with.
 pub(crate) fn legacy(op: Op, body: &[u8]) -> Handed {
-    let handed = Arc::new(Mutex::new(None));
-    let service = S3ServiceBuilder::new(Recording {
-        handed: Arc::clone(&handed),
-    })
-    .build();
     let request = head(op, body)
         .body(LegacyBody::from(Bytes::copy_from_slice(body)))
         .map_err(|error| format!("fixture head: {error}"))?;
-    let response = block_on(service.call(request)).map_err(|error| format!("legacy service: {error:?}"))?;
-    let (_, mut answer) = response.into_parts();
-    let answer = block_on(answer.store_all_limited(1 << 20)).map_err(|error| format!("legacy answer: {error}"))?;
-    let recorded = handed.lock().map_err(|_| "the recording slot is poisoned".to_owned())?.take();
+    let (answer, recorded) = LEGACY_SERVICE.with(|(service, handed)| -> Result<_, String> {
+        *handed.lock().map_err(|_| "the recording slot is poisoned".to_owned())? = None;
+        let response = block_on(service.call(request)).map_err(|error| format!("legacy service: {error:?}"))?;
+        let (_, mut answer) = response.into_parts();
+        let answer = block_on(answer.store_all_limited(1 << 20)).map_err(|error| format!("legacy answer: {error}"))?;
+        let recorded = handed.lock().map_err(|_| "the recording slot is poisoned".to_owned())?.take();
+        Ok((answer, recorded))
+    })?;
     recorded.ok_or_else(|| {
         let text = String::from_utf8_lossy(&answer).into_owned();
         text.split_once("<Code>")

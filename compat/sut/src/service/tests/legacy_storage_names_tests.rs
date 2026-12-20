@@ -250,11 +250,7 @@ async fn batch_bucket(service: &S3Service, bucket: &str, versioning: Option<&str
     assert_eq!(created.status(), 200, "{}", body_of(&created));
     if let Some(status) = versioning {
         let document = format!("<VersioningConfiguration><Status>{status}</Status></VersioningConfiguration>");
-        let set = exchange(
-            service,
-            as_main(http::Method::PUT, &format!("/{bucket}?versioning"), Bytes::from(document)),
-        )
-        .await;
+        let set = exchange(service, put_config_as_main(&format!("/{bucket}?versioning"), Bytes::from(document))).await;
         assert_eq!(set.status(), 200, "{}", body_of(&set));
     }
     for key in ["a/b", "ok"] {

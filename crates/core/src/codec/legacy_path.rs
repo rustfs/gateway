@@ -32,8 +32,11 @@
 //! decoded on its own, and the key half still reaches `ObjectKey::materialize` undecoded and is
 //! decoded there exactly once, keeping the spelling a signature covers.
 
-use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey};
+mod utf8;
 
+use rustfs_gateway_types::{BucketName, ErrorCode, NamePolicy, NameRejection, ObjectKey, PathLabelRejection};
+
+use self::utf8::decodable;
 use super::error::CodecError;
 use super::view::key_rejected;
 use crate::route::TargetKind;
@@ -53,10 +56,13 @@ fn legacy_split(path: &str) -> LegacySplit<'_> {
     if rest.is_empty() {
         return LegacySplit::Service;
     }
-    let separator = ["/", "%2F", "%2f"]
-        .into_iter()
-        .filter_map(|spelling| rest.find(spelling).map(|at| (at, spelling.len())))
-        .min_by_key(|&(at, _)| at);
+    // Stop at the first separator. Later slashes belong to the key, which can be
+    // much longer than the bucket. Both spellings start at an ASCII byte boundary.
+    let separator = rest.bytes().enumerate().find_map(|(at, byte)| match byte {
+        b'/' => Some((at, 1)),
+        b'%' if matches!(rest.as_bytes().get(at + 1..), Some([b'2', b'F' | b'f', ..])) => Some((at, 3)),
+        _ => None,
+    });
     match separator {
         None => LegacySplit::Bucket(rest),
         Some((at, len)) if rest[at + len..].is_empty() => LegacySplit::Bucket(&rest[..at]),
@@ -76,34 +82,33 @@ pub fn legacy_rustfs_decodable(path: &str) -> Result<(), CodecError> {
     decodable(path)
 }
 
-fn decodable(path: &str) -> Result<(), CodecError> {
-    rustfs_gateway_types::decode_once_cow(path)
-        .map(drop)
-        .map_err(|_| CodecError::new(ErrorCode::INVALID_URI, "Couldn't parse the specified URI."))
-}
-
-/// The key checks legacy RustFS makes before routing: its length once the slash rule has run, and
-/// nothing else. Every other rule — a NUL, and whatever the key floor refuses — is the view's,
+/// Before routing, check UTF-8 and the length once the slash rule has run.
+/// Every other rule — a NUL, and whatever the key floor refuses — is the view's,
 /// after routing, as RustFS's own storage refuses those keys after routing too.
-fn legacy_key_length(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
+fn legacy_key_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
     match ObjectKey::validate_encoded(label, names) {
+        // A custom validator can also return InvalidUtf8 for well-formed text.
+        // Only a decoding failure is an InvalidURI before routing.
+        Err(NameRejection::InvalidUtf8) => decodable(label),
         Err(NameRejection::TooLong) => Err(key_rejected(NameRejection::TooLong)),
         Ok(()) | Err(_) => Ok(()),
     }
 }
 
+fn invalid_bucket() -> CodecError {
+    CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket")
+}
+
 /// Validates a bucket label without allocating a [`BucketName`] before routing.
 fn legacy_bucket_valid(label: &str, names: &NamePolicy) -> Result<(), CodecError> {
-    let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
-    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
-    BucketName::validate(&decoded, names).map_err(|_| invalid())
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid_bucket())?;
+    BucketName::validate(&decoded, names).map_err(|_| invalid_bucket())
 }
 
 /// A bucket label, decoded, under the deployment's naming rules.
 fn legacy_bucket(label: &str, names: &NamePolicy) -> Result<BucketName, CodecError> {
-    let invalid = || CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket");
-    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid())?;
-    BucketName::materialize(&decoded, names).map_err(|_| invalid())
+    let decoded = rustfs_gateway_types::decode_once_cow(label).map_err(|_| invalid_bucket())?;
+    BucketName::materialize(&decoded, names).map_err(|_| invalid_bucket())
 }
 
 /// The target a RustFS-profile assembly routes a request under, and every refusal legacy RustFS
@@ -124,22 +129,38 @@ fn legacy_bucket(label: &str, names: &NamePolicy) -> Result<BucketName, CodecErr
 ///
 /// The [`CodecError`] legacy RustFS answers with, as above.
 pub fn legacy_rustfs_target(path: &str, host_named_bucket: bool, names: &NamePolicy) -> Result<TargetKind, CodecError> {
-    decodable(path)?;
     if host_named_bucket {
         let key = path.strip_prefix('/').unwrap_or(path);
         if key.is_empty() {
             return Ok(TargetKind::Bucket);
         }
-        legacy_key_length(key, names)?;
+        // The key is the entire path after the leading slash. Key validation
+        // already checks UTF-8. Keep the streaming check for oversized inputs
+        // so malformed paths can fail before the key decoder allocates.
+        if key.len() > 3 * 1024 {
+            decodable(key)?;
+        }
+        legacy_key_valid(key, names)?;
         return Ok(TargetKind::Object);
     }
     match legacy_split(path) {
         LegacySplit::Service => Ok(TargetKind::Service),
-        LegacySplit::Bucket(label) => legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket),
+        LegacySplit::Bucket(label) => {
+            decodable(label)?;
+            legacy_bucket_valid(label, names).map(|()| TargetKind::Bucket)
+        }
         LegacySplit::Object(bucket, key) => {
-            legacy_bucket_valid(bucket, names)?;
-            legacy_key_length(key, names)?;
-            Ok(TargetKind::Object)
+            // Each label decodes independently. A full escaped key still fits
+            // the key buffer even when the bucket pushes the path past 3072 bytes.
+            if bucket.len() > 3 * 1024 || key.len() > 3 * 1024 {
+                decodable(path)?;
+            }
+            match ObjectKey::validate_encoded_path(bucket, key, names) {
+                Err(PathLabelRejection::InvalidUtf8) => Err(utf8::invalid()),
+                Err(PathLabelRejection::Bucket(_)) => Err(invalid_bucket()),
+                Err(PathLabelRejection::Key(NameRejection::TooLong)) => Err(key_rejected(NameRejection::TooLong)),
+                Ok(()) | Err(PathLabelRejection::Key(_)) => Ok(TargetKind::Object),
+            }
         }
     }
 }

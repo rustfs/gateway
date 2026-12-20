@@ -53,6 +53,8 @@
 //! (rustfs/gateway#1107). It is named for what it does, set only through
 //! [`NamePolicy::with_legacy_rustfs_key_floor`], and reported by the start-up posture.
 
+mod buffer;
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -512,16 +514,11 @@ impl std::fmt::Debug for NamePolicy {
     }
 }
 
-/// Percent-decodes a label exactly once.
-///
-/// The single decode is the whole security property: decoding until the value stops changing is
-/// how `%252e%252e` becomes `..`, and there is no accessor anywhere that hands a caller a value
-/// it could feed back in.
+/// Decodes a label exactly once, so `%252e%252e` stays `%2e%2e`.
 ///
 /// # Errors
 ///
-/// [`NameRejection::InvalidUtf8`] when the decoded bytes are not UTF-8. Never lossy: replacing a
-/// bad byte with U+FFFD invents a key the client did not send.
+/// Returns [`NameRejection::InvalidUtf8`] rather than replacing invalid bytes with U+FFFD.
 pub fn decode_once(encoded: &str) -> Result<String, NameRejection> {
     decode_once_cow(encoded).map(std::borrow::Cow::into_owned)
 }
@@ -551,12 +548,8 @@ pub fn decode_once_cow(encoded: &str) -> Result<Cow<'_, str>, NameRejection> {
     Ok(Cow::Owned(decoded))
 }
 
-/// Whether a once-decoded value still spells a separator or a traversal in percent-encoding.
-///
-/// `%252e%252e` decodes once to `%2e%2e`. Accepting that as a literal key would leave a value in
-/// storage which any consumer that decoded one more time would read as `..`, and "one more time"
-/// is one careless helper away. Only the separator spellings are refused: `%25` on its own is an
-/// ordinary key byte and `100%done` stays a legal key.
+/// Refuse separator or traversal spellings that a second decode could expose,
+/// such as `%252e%252e` after one decode. An ordinary literal percent stays legal.
 fn has_encoded_separator(decoded: &str) -> bool {
     if RESIDUAL_ENCODED_DANGER_POLICY == ResidualEncodedDangerPolicy::Allow || !decoded.as_bytes().contains(&b'%') {
         return false;
@@ -716,26 +709,32 @@ fn is_ipv4_shaped(name: &str) -> bool {
     labels == 4
 }
 
-/// **The single normalisation.** Turns one percent-encoded path label into the key bytes every
-/// stage downstream reads.
-///
-/// Returns the normalised key. The caller keeps the encoded spelling separately, because the
-/// signature covers what arrived and not what this produced.
-///
-/// # Errors
-///
-/// The [`NameRejection`] naming the first rule that refused it, in the order documented at the top
-/// of this module.
-pub(crate) fn normalize_key<'a>(encoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
-    let decoded = decode_once_cow(encoded)?;
+// Keep the scratch space on the escaped path and never lend it beyond this call.
+#[inline]
+pub(super) fn with_decoded_key<T>(encoded: &str, apply: impl FnOnce(Cow<'_, str>) -> T) -> Result<T, NameRejection> {
+    let Some(at) = memchr::memchr(b'%', encoded.as_bytes()) else {
+        return Ok(apply(Cow::Borrowed(encoded)));
+    };
+    let strict = DECODED_UTF8_POLICY == DecodedUtf8Policy::Strict && PERCENT_DECODE_PASSES == PercentDecodePassesPolicy::Once;
+    let mut scratch = [0; MAX_KEY_BYTES];
+    let bounded = strict && encoded.len() <= 3 * MAX_KEY_BYTES;
+    let decoded = if bounded && let Some(key) = buffer::buffered_key(encoded, at, &mut scratch) {
+        Cow::Borrowed(simdutf8::basic::from_utf8(key).map_err(|_| NameRejection::InvalidUtf8)?)
+    } else {
+        decode_once_cow(encoded)?
+    };
+    Ok(apply(decoded))
+}
+
+#[inline]
+pub(super) fn normalize_key<'a>(decoded: Cow<'a, str>, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
     if policy.key_floor().refuses_residual_escapes() && has_encoded_separator(&decoded) {
         return Err(NameRejection::EncodedSeparator);
     }
     normalize_decoded_cow(decoded, policy)
 }
 
-/// Applies [`SlashPolicy`], the floor, and the validator to an already-decoded key without a
-/// second percent-decode.
+/// Apply [`SlashPolicy`], the floor, and the validator without decoding again.
 pub(crate) fn normalize_decoded_key<'a>(decoded: &'a str, policy: &NamePolicy) -> Result<Cow<'a, str>, NameRejection> {
     normalize_decoded_cow(Cow::Borrowed(decoded), policy)
 }
@@ -762,14 +761,7 @@ fn normalize_decoded_cow<'a>(decoded: Cow<'a, str>, policy: &NamePolicy) -> Resu
     Ok(normalised)
 }
 
-/// The single normalisation for a bucket label: floor, then validator.
-///
-/// A bucket label is not percent-decoded and no slash policy applies to it — one containing a
-/// slash is not a bucket label at all, which is a floor rule rather than a normalisation.
-///
-/// # Errors
-///
-/// The [`NameRejection`] naming the rule that refused it.
+/// Check the bucket floor and validator without percent decoding or slash folding.
 pub(crate) fn check_bucket(name: &str, policy: &NamePolicy) -> Result<(), NameRejection> {
     match VALIDATOR_AUTHORITY {
         ValidatorAuthorityPolicy::NarrowOnlyAfterFloor => {
