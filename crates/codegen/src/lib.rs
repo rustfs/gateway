@@ -210,6 +210,7 @@ pub struct GoldenResult {
 
 /// The rendered artefacts, in a stable order.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Artifacts {
     /// `(path, bytes)` pairs.
     pub files: Vec<(PathBuf, String)>,

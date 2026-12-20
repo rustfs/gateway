@@ -40,7 +40,6 @@ rustfs-gateway-stream = { workspace = true }
 
 # `http` supplies the request head this crate consumes and the `HeaderMap` its views borrow.
 http = { workspace = true }
-phf = { workspace = true }
 memchr = { workspace = true }
 # The legacy RustFS form grammar reads a POST Object part's header fields with this crate's field
 # grammar, at the version legacy RustFS reads them with: which bytes a field name and value may

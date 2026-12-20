@@ -77,6 +77,21 @@ fn requested_listing_encoding_matches_the_reference_for_every_ascii_byte() {
 }
 
 #[test]
+fn n_listing_encoding_never_skips_escapes_in_a_plain_run() {
+    for offset in 0..=32 {
+        let prefix = "a".repeat(offset);
+        for ch in (0..=127).map(char::from).chain(['é', '水', '🌍']) {
+            for suffix in ["", "0123456789abcdef%"] {
+                let text = format!("{prefix}{ch}{suffix}");
+                let encoded = rustfs_gateway_sig::percent_encode(text.as_bytes());
+                assert_eq!(url_encoded(&text, UrlEncoding::Requested), encoded.replace("%20", "+"));
+                assert_eq!(url_encoded(&text, UrlEncoding::RustFsMember), encoded.replace("%2F", "/"));
+            }
+        }
+    }
+}
+
+#[test]
 fn n_forces_url_encoding_for_del_even_though_xml_can_carry_it() {
     let request = accepted("GET", "/conf-list?list-type=2", &[]);
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");

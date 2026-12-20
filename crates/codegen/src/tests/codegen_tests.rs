@@ -19,6 +19,7 @@
 //! Upstream: the test harness and subject module. Downstream: the repository verification gate.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::{CodegenInput, CodegenOutput, generate, semantic, why};
 
@@ -30,7 +31,13 @@ pub(super) fn root() -> PathBuf {
         .to_path_buf()
 }
 
+// Generate the pinned fixture once. Tests that edit the IR or consume its fields own their copy.
 pub(super) fn artifacts() -> crate::Artifacts {
+    static FIXTURE: OnceLock<crate::Artifacts> = OnceLock::new();
+    FIXTURE.get_or_init(fresh_artifacts).clone()
+}
+
+fn fresh_artifacts() -> crate::Artifacts {
     let root = root();
     generate(&CodegenInput::at(&root), &CodegenOutput::at(&root)).expect("codegen runs against the pinned model")
 }
@@ -54,8 +61,9 @@ fn c_cg_0002_the_working_tree_matches_a_fresh_run() {
 
 #[test]
 fn c_cg_0004_two_runs_produce_identical_bytes() {
-    let first = artifacts();
-    let second = artifacts();
+    // Comparing two copies of the cached fixture would hide nondeterminism.
+    let first = fresh_artifacts();
+    let second = fresh_artifacts();
     assert_eq!(first.files.len(), second.files.len());
     for ((path_a, body_a), (path_b, body_b)) in first.files.iter().zip(second.files.iter()) {
         assert_eq!(path_a, path_b);
@@ -66,7 +74,12 @@ fn c_cg_0004_two_runs_produce_identical_bytes() {
 #[test]
 fn routing_query_bits_are_generated_from_the_lowered_selectors() {
     let text = body(&artifacts(), "generated/subresource_bits.rs");
-    assert!(text.contains("pub(crate) static SUBRESOURCE_BITS: phf::Map"), "{text}");
+    assert!(
+        text.contains("pub(crate) fn subresource_bit(key: &str) -> u64"),
+        "missing selector lookup"
+    );
+    assert!(text.contains("match key {"), "the lookup must use direct dispatch");
+    assert!(text.contains("_ => 0,"), "non-selectors must not set any bits");
     assert!(text.contains("\"analytics\" =>"), "{text}");
     assert!(text.contains("\"id\" =>"), "{text}");
     assert!(text.contains("\"list-type\" =>"), "{text}");

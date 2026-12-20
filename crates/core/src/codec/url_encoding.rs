@@ -121,6 +121,11 @@ fn percent_encoded(value: &str) -> Cow<'_, str> {
     Cow::Owned(rustfs_gateway_sig::percent_encode(value.as_bytes()))
 }
 
+// Keep the punctuation comparisons independent so the block scan can check all lanes at once.
+const fn unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() | (byte == b'-') | (byte == b'.') | (byte == b'_') | (byte == b'~')
+}
+
 /// Bytes outside the RFC 3986 unreserved set need a %XX escape, with one exception
 /// per layout: RustFS keeps a slash, while the model writes a space as a plus.
 const fn listing_escapes(exception: u8) -> [bool; 256] {
@@ -128,11 +133,22 @@ const fn listing_escapes(exception: u8) -> [bool; 256] {
     let (mut ascii, _) = table.split_at_mut(128);
     let mut byte = 0u8;
     while let Some((slot, rest)) = ascii.split_first_mut() {
-        *slot = !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') || byte == exception);
+        *slot = !(unreserved(byte) || byte == exception);
         ascii = rest;
         byte += 1;
     }
     table
+}
+
+// Only ASCII bytes pass, so a block never ends inside a UTF-8 character. A space must
+// stop the scan even in form mode, where it changes to '+' without increasing the size.
+fn plain_prefix<const FORM: bool, const WIDTH: usize>(value: &str) -> usize {
+    let (blocks, _) = value.as_bytes().as_chunks::<WIDTH>();
+    blocks
+        .iter()
+        .take_while(|block| block.iter().fold(true, |ok, &b| ok & (unreserved(b) | (!FORM & (b == b'/')))))
+        .count()
+        * WIDTH
 }
 
 /// Specialize the loop for the requested form spelling or the RustFS slash-preserving spelling.
@@ -142,12 +158,21 @@ fn encoded_member<const FORM: bool>(value: &str) -> Cow<'_, str> {
     const RUSTFS: [bool; 256] = listing_escapes(b'/');
     let table = if FORM { &MODEL } else { &RUSTFS };
     let escape = |byte: u8| table.get(usize::from(byte)).copied().unwrap_or(true);
-    let count = value.bytes().filter(|&byte| escape(byte)).count();
-    if count == 0 && !(FORM && value.as_bytes().contains(&b' ')) {
+    let plain = if value.len() < 16 {
+        plain_prefix::<FORM, 8>(value)
+    } else {
+        plain_prefix::<FORM, 16>(value)
+    };
+    let (prefix, rest) = value.split_at(plain);
+    let count = rest.bytes().filter(|&byte| escape(byte)).count();
+    if count == 0 && !(FORM && rest.as_bytes().contains(&b' ')) {
         return Cow::Borrowed(value);
     }
     let mut out = String::with_capacity(value.len() + 2 * count);
-    for byte in value.bytes() {
+    if !prefix.is_empty() {
+        out.push_str(prefix);
+    }
+    for byte in rest.bytes() {
         if escape(byte) {
             out.push_str(percent_encoding::percent_encode_byte(byte));
         } else if FORM && byte == b' ' {

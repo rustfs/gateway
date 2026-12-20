@@ -27,6 +27,7 @@ use rustfs_gateway_model::overlay::FieldCarrier;
 use super::codec::{Side, reachable_from};
 
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Carriers(BTreeMap<String, BTreeMap<String, FieldCarrier>>);
 
 impl Carriers {

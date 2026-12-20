@@ -78,6 +78,7 @@ pub const LICENSE: &str = "\
 
 /// What one dto run produced, for the codegen report and for the P9 ratchet.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct DtoReport {
     /// Input, Output and nested shape structs emitted.
     pub structs: usize,

@@ -48,7 +48,7 @@ const _: () = assert!(generated::SUBRESOURCE_COUNT <= u64::BITS as usize);
 /// Returns the generated routing bit for one query key, or zero when no route selector uses it.
 #[must_use]
 pub fn subresource_bit(key: &str) -> u64 {
-    generated::SUBRESOURCE_BITS.get(key).copied().unwrap_or(0)
+    generated::subresource_bit(key)
 }
 
 /// How many parameters an index holds before it reaches for the heap.
@@ -186,13 +186,12 @@ impl QueryIndex {
                 return Err(WireReject::LimitExceeded(LimitKind::QueryParams));
             }
 
-            let (key, value_start_relative) = match segment.find('=') {
+            // The first '=' ends the name. Percent signs after it belong to the raw value.
+            let (key, value_start_relative) = match memchr::memchr2(b'=', b'%', segment.as_bytes()) {
+                Some(at) if segment.as_bytes().get(at) == Some(&b'%') => return Err(WireReject::AmbiguousQueryParameterName),
                 Some(at) => (segment.get(..at).unwrap_or(""), at.saturating_add(1)),
                 None => (segment, segment.len()),
             };
-            if key.as_bytes().contains(&b'%') {
-                return Err(WireReject::AmbiguousQueryParameterName);
-            }
             if let Some((bit, name)) = single_valued_param(key) {
                 if seen_single & bit != 0 {
                     return Err(WireReject::DuplicateSingleValuedQuery(name));
@@ -380,6 +379,17 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_selectors_match_only_complete_case_sensitive_names() -> Result<(), WireReject> {
+        let limits = Limits::default();
+        let selectors = QueryIndex::parse("part&partNumber=1&uploadId=x&uploads", &limits)?;
+        assert_eq!(selectors.subresource_mask().count_ones(), 4);
+        for key in ["par", "partnumber", "partNumbers", "uploadID", "upload", "uploadsX"] {
+            assert_eq!(QueryIndex::parse(key, &limits)?.subresource_mask(), 0, "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn every_single_value_rejects_a_repeat_after_the_inline_capacity() {
         let limits = Limits::default();
         let all = SINGLE_VALUED_QUERY_PARAMS.join("=x&");
@@ -396,6 +406,18 @@ mod tests {
     #[test]
     fn empty_query_has_no_parameters_or_routing_bits() {
         assert_eq!(QueryIndex::parse("", &Limits::default()), Ok(QueryIndex::default()));
+    }
+
+    #[test]
+    fn only_the_name_rejects_percent_signs() -> Result<(), WireReject> {
+        let limits = Limits::default();
+        for raw in ["flag%", "x=1&é%20=y", "a%=%25", "prefix=x&%"] {
+            assert_eq!(QueryIndex::parse(raw, &limits), Err(WireReject::AmbiguousQueryParameterName), "{raw}");
+        }
+        let raw = "prefix=%25=a%2Fb";
+        let index = QueryIndex::parse(raw, &limits)?;
+        assert_eq!(QueryView::new(raw, &index).get("prefix"), Some("%25=a%2Fb"));
+        Ok(())
     }
 
     #[test]
