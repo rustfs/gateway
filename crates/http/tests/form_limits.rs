@@ -635,6 +635,29 @@ fn an_oversized_part_header_is_refused() {
     assert_eq!(drive_whole(&body, limits).err(), Some(FormReject::PartHeaderTooLarge));
 }
 
+/// The completed field owns the name parsed with its headers. Diagnostics keep that name
+/// until a new part supplies one, including when the new part is refused.
+#[test]
+fn a_completed_field_keeps_its_name_across_a_frame_boundary() {
+    let first = Form::default().field("key", b"photo.jpg");
+    let delimiter = format!("--{BOUNDARY}\r\n");
+    for (next, rejection) in [("key", FormReject::DuplicateField), ("policy", FormReject::TooManyFields)] {
+        let limits = FormLimits::default().with_max_field_count(1);
+        let mut reader = FormReader::new(&content_type(), limits).expect("a well-formed content type");
+        assert_eq!(reader.push(&first.body), Ok(FormStep::NeedMore));
+        let name = reader.current_field().expect("the first field name").as_ptr();
+        assert_eq!(reader.push(delimiter.as_bytes()), Ok(FormStep::NeedMore));
+        assert_eq!(reader.current_field(), Some("key"));
+        let field = reader.fields().first().expect("the completed field");
+        assert_eq!(field.name(), "key");
+        assert!(std::ptr::eq(field.name().as_ptr(), name), "the field name was copied");
+
+        let header = format!("Content-Disposition: form-data; name=\"{next}\"\r\n\r\n");
+        assert_eq!(reader.push(header.as_bytes()), Err(rejection));
+        assert_eq!(reader.current_field(), Some(next));
+    }
+}
+
 /// Negative — a repeated field name is refused rather than resolved.
 #[test]
 fn a_repeated_field_name_is_refused() {

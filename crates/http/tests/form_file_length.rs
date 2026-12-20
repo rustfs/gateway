@@ -110,15 +110,27 @@ fn n_a_declared_length_too_short_fixes_nothing() {
 fn file_bytes_stay_in_the_transport_frame_that_completed_the_headers() {
     let content = "p".repeat(16 * 1024);
     let body = form(&[field("key", "photo.jpg"), file("photo.jpg", &content)]);
+    assert_file_stays_in_frame(&body, &content);
+
+    // A field can span several read windows before the file header arrives.
+    let long = field("x-amz-meta-notes", &"n".repeat(1536));
+    let body = form(&[field("key", "photo.jpg"), long, file("photo.jpg", &content)]);
+    assert_file_stays_in_frame(&body, &content);
+}
+
+fn assert_file_stays_in_frame(body: &[u8], content: &str) {
     let start = body.windows(16).position(|w| w == b"pppppppppppppppp").expect("file start");
     let total = body.len() as u64;
-    for grammar in [
-        FormGrammar::Gateway,
-        LEGACY,
-        FormGrammar::LegacyRustfs { declared_length: false },
+    let streamed = FormGrammar::LegacyRustfs { declared_length: false };
+    for (grammar, limits) in [
+        (FormGrammar::Gateway, FormLimits::default()),
+        (LEGACY, FormLimits::default()),
+        (streamed, FormLimits::default()),
+        (LEGACY, FormLimits::legacy_rustfs()),
+        (streamed, FormLimits::legacy_rustfs()),
     ] {
+        let limits = limits.with_max_whole_stream_bytes(total);
         for split in 0..start {
-            let limits = FormLimits::default().with_max_whole_stream_bytes(total);
             let mut head = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
             assert_eq!(head.push(&body[..split]), Ok(FormStep::NeedMore));
             let expected = FormStep::FileReached { consumed: start - split };
@@ -154,8 +166,12 @@ fn the_returned_file_tail_still_counts_against_the_whole_stream_limit() {
 #[test]
 fn the_stream_ceiling_is_still_checked_before_the_short_prelude_is_returned() {
     let body = form(&[field("key", "k"), file("k", &"x".repeat(16 * 1024))]);
-    for grammar in [FormGrammar::Gateway, LEGACY] {
-        let limits = FormLimits::default().with_max_whole_stream_bytes(2048);
+    for (grammar, limits) in [
+        (FormGrammar::Gateway, FormLimits::default()),
+        (LEGACY, FormLimits::default()),
+        (LEGACY, FormLimits::legacy_rustfs()),
+    ] {
+        let limits = limits.with_max_whole_stream_bytes(2048);
         let mut reader = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
         assert_eq!(reader.push(&body), Err(rustfs_gateway_http::FormReject::WholeStreamTooLarge));
     }
