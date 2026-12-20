@@ -117,7 +117,7 @@ impl core::fmt::Debug for FormReader {
             .field("buffer_bytes", &self.buffer.len())
             .field("fields", &self.fields.len())
             .field("state", &self.state)
-            .field("current_field", &self.current_field.is_some())
+            .field("current_field", &self.current_field().is_some())
             .field("filename", &self.filename.is_some())
             .field("file_part_name", &self.file_part_name.is_some())
             .field("bytes_seen", &self.bytes_seen)
@@ -247,7 +247,10 @@ impl FormReader {
     /// [`crate::LimitKind`] gives: naming the ceiling that fired is a probe for the ceiling.
     #[must_use]
     pub fn current_field(&self) -> Option<&str> {
-        self.current_field.as_deref()
+        // A completed text field owns its name until the next header supplies one.
+        self.current_field
+            .as_deref()
+            .or_else(|| self.fields.last().map(FormField::name))
     }
 
     /// How many bytes of form this reader has consumed, for the whole-stream budget.
@@ -262,6 +265,10 @@ impl FormReader {
     ///
     /// Any [`FormReject`] the framing, the ceilings, or the field ordering produce.
     pub fn push(&mut self, input: &[u8]) -> Result<FormStep, FormReject> {
+        // Limit read-ahead only on large frames that fit the stream budget.
+        // When a frame crosses the limit keep the original refusal order.
+        let bounded = input.len() > PREAMBLE_WINDOW
+            && self.bytes_seen.saturating_add(input.len() as u64) <= self.limits.max_whole_stream_bytes();
         let mut offset = 0usize;
         loop {
             match self.state {
@@ -283,16 +290,12 @@ impl FormReader {
 
             let room = self.state_budget().saturating_sub(self.buffer.len());
             let remaining = input.len().saturating_sub(offset);
-            // Try a small window before filling a part's entire budget with file
-            // bytes. Keep the original read size for frames crossing the stream
-            // ceiling so a smaller window cannot change which refusal wins.
-            let take = if room < remaining
-                && self.buffer.len() < PREAMBLE_WINDOW
-                && self.bytes_seen.saturating_add(remaining as u64) <= self.limits.max_whole_stream_bytes()
-            {
-                room.min(PREAMBLE_WINDOW.saturating_sub(self.buffer.len()))
+            let available = room.min(remaining);
+            let take = if bounded {
+                let in_window = self.buffer.len() % PREAMBLE_WINDOW;
+                available.min(PREAMBLE_WINDOW.saturating_sub(in_window))
             } else {
-                room.min(remaining)
+                available
             };
             if take > 0 {
                 let Some(slice) = input.get(offset..offset.saturating_add(take)) else {
@@ -486,10 +489,10 @@ impl FormReader {
     /// Enters the part a header block named: the file part, where this reader stops, or a text
     /// field, which must be new and within the field count. `name` is already lowercased.
     fn enter_part(&mut self, name: String, filename: Option<String>, file_part_name: Option<String>) -> Result<bool, FormReject> {
-        let duplicate = self.fields.iter().any(|field| field.name() == name);
-        let full = self.fields.len() >= self.limits.max_field_count();
-        self.current_field = Some(name.clone());
-        if name == FORM_FILE_FIELD {
+        let is_file = name == FORM_FILE_FIELD;
+        let duplicate = !is_file && self.fields.iter().any(|field| field.name() == name);
+        self.current_field = Some(name);
+        if is_file {
             self.filename = filename;
             self.file_part_name = file_part_name;
             self.state = State::FileReached;
@@ -504,7 +507,7 @@ impl FormReader {
         if duplicate {
             return Err(FormReject::DuplicateField);
         }
-        if full {
+        if self.fields.len() >= self.limits.max_field_count() {
             return Err(FormReject::TooManyFields);
         }
         self.state = State::FieldValue;
@@ -636,7 +639,7 @@ impl FormReader {
         let Ok(value) = core::str::from_utf8(raw) else {
             return Err(FormReject::MalformedFieldValue);
         };
-        let Some(name) = self.current_field.clone() else {
+        let Some(name) = self.current_field.take() else {
             return Err(FormReject::MalformedPart);
         };
         self.fields.push(FormField::new(name, value.to_owned()));
@@ -670,8 +673,13 @@ fn large_frames_keep_a_small_header_window_and_leave_the_rest_in_the_frame() -> 
         "--browser\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n\r\n",
     );
     let body = format!("{front}{}\r\n--browser--\r\n", "x".repeat(64 * 1024));
-    for grammar in [FormGrammar::Gateway, FormGrammar::LegacyRustfs { declared_length: true }] {
-        let mut reader = FormReader::with_grammar("multipart/form-data; boundary=browser", FormLimits::default(), grammar)?;
+    let legacy = FormGrammar::LegacyRustfs { declared_length: true };
+    for (grammar, limits) in [
+        (FormGrammar::Gateway, FormLimits::default()),
+        (legacy, FormLimits::default()),
+        (legacy, FormLimits::legacy_rustfs()),
+    ] {
+        let mut reader = FormReader::with_grammar("multipart/form-data; boundary=browser", limits, grammar)?;
         assert_eq!(reader.push(body.as_bytes()), Ok(FormStep::FileReached { consumed: front.len() }));
         assert!(
             reader.buffer.capacity() <= PREAMBLE_WINDOW,
