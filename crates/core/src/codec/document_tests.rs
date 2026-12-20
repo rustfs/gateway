@@ -474,11 +474,11 @@ fn lifecycle_numbers_must_reach_the_decoder_in_full() {
         PutLifecycle::decode(&meta, RequestBody::Buffered(bytes::Bytes::from(xml)))
     };
 
-    for value in ["30.5", "1e3", "7days", "1&#x32;x", "+", "-", "2147483648"] {
+    for value in ["30.5", "1e3", "7days", "1&#x32;x", "+", "-", "2147483648", "30<![CDATA[.5]]>"] {
         let error = decode(value, "42").expect_err(value);
         assert_eq!((error.code(), error.member()), (&ErrorCode::INVALID_ARGUMENT, Some("Days")), "{value}");
     }
-    for value in ["1KiB", "65536.1", "1 2", "+", "9223372036854775808"] {
+    for value in ["1KiB", "65536.1", "1 2", "+", "9223372036854775808", "1<![CDATA[KiB]]>"] {
         let error = decode("30", value).expect_err(value);
         assert_eq!(
             (error.code(), error.member()),
@@ -492,10 +492,12 @@ fn lifecycle_numbers_must_reach_the_decoder_in_full() {
         assert_eq!(error.code(), &ErrorCode::MALFORMED_XML);
     }
 
-    let config = decode("+0030", "4294967296").unwrap().lifecycle_configuration.unwrap();
-    let rule = config.rules.first().unwrap();
-    assert_eq!(rule.expiration.as_ref().unwrap().days, Some(30));
-    assert_eq!(rule.filter.as_ref().unwrap().object_size_greater_than, Some(4294967296));
+    for (days, size) in [("+0030", "4294967296"), ("3<![CDATA[0]]>", "<![CDATA[4294967296]]>")] {
+        let config = decode(days, size).unwrap().lifecycle_configuration.unwrap();
+        let rule = config.rules.first().unwrap();
+        assert_eq!(rule.expiration.as_ref().unwrap().days, Some(30));
+        assert_eq!(rule.filter.as_ref().unwrap().object_size_greater_than, Some(4294967296));
+    }
 }
 
 #[test]

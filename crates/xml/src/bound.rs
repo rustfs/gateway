@@ -41,7 +41,7 @@
 //! * a scalar member holds text only — a child element inside it refuses the document — and its
 //!   text is the character data exactly as written (no line-end normalisation), with entity and
 //!   character references resolved and CDATA sections, comments and processing instructions left
-//!   out entirely;
+//!   out entirely, except for integer text in [`read_with_integer_cdata`];
 //! * every element's attributes are validated against [`XmlLimits`] (`max_attributes_per_element`,
 //!   `max_attribute_bytes`), XML 1.0 attribute parsing and entity normalization, and
 //!   `is_xml_representable`; only a structure's declared type attribute (`xsi:type` on `Grantee`),
@@ -265,7 +265,7 @@ pub type ScalarReading<'a> = &'a dyn Fn(Scalar, &str) -> Result<String, ScalarRe
 /// [`BoundRefusal`]: the reading refused the document, a limit was crossed, or the scalar reading
 /// found a value it cannot carry.
 pub fn read(body: &[u8], document: &Document, limits: XmlLimits, scalar: ScalarReading<'_>) -> Result<XmlNode, BoundRefusal> {
-    read_document(body, document, limits, scalar, false)
+    read_document(body, document, limits, scalar, Mode::Legacy)
 }
 
 /// Reads a bound document like [`read`], refusing unrecognized members at its root.
@@ -280,7 +280,28 @@ pub fn read_strict_root(
     limits: XmlLimits,
     scalar: ScalarReading<'_>,
 ) -> Result<XmlNode, BoundRefusal> {
-    read_document(body, document, limits, scalar, true)
+    read_document(body, document, limits, scalar, Mode::StrictRoot)
+}
+
+/// Like [`read`], but includes literal CDATA text in integer and long values.
+///
+/// # Errors
+///
+/// Returns [`BoundRefusal`] for the same failures as [`read`], including invalid characters
+/// in the additional text.
+pub fn read_with_integer_cdata(
+    body: &[u8],
+    document: &Document,
+    limits: XmlLimits,
+    scalar: ScalarReading<'_>,
+) -> Result<XmlNode, BoundRefusal> {
+    read_document(body, document, limits, scalar, Mode::IntegerCdata)
+}
+
+enum Mode {
+    Legacy,
+    StrictRoot,
+    IntegerCdata,
 }
 
 fn read_document(
@@ -288,7 +309,7 @@ fn read_document(
     document: &Document,
     limits: XmlLimits,
     scalar: ScalarReading<'_>,
-    strict_root: bool,
+    mode: Mode,
 ) -> Result<XmlNode, BoundRefusal> {
     if body.len() > limits.max_body_bytes() {
         return Err(XmlError::BodyTooLarge.into());
@@ -305,6 +326,7 @@ fn read_document(
         reader: Reader::from_str(text),
         peeked: None,
         joined: String::new(),
+        integer_cdata: matches!(mode, Mode::IntegerCdata),
         pending_end: false,
         depth: 0,
         elements: 0,
@@ -315,7 +337,7 @@ fn read_document(
     };
     walker.reader.config_mut().trim_text(false);
     walker.reader.config_mut().check_end_names = true;
-    let tree = walker.document_root(strict_root)?;
+    let tree = walker.document_root(matches!(mode, Mode::StrictRoot))?;
     if walker.uncarriable {
         return Err(BoundRefusal::Uncarriable);
     }
@@ -333,6 +355,7 @@ enum Token<'a> {
 /// Keep a resolved reference inline, including in text the reader will discard.
 enum Chunk<'a> {
     Raw(Cow<'a, str>),
+    Cdata(Cow<'a, str>),
     Reference(char),
 }
 
@@ -343,6 +366,7 @@ struct Walker<'a, 'f> {
     joined: String,
     /// An empty element was handed out as a start; its end is the next token.
     pending_end: bool,
+    integer_cdata: bool,
     depth: usize,
     elements: usize,
     /// A value the caller cannot carry was read; reported once the whole document has read.
@@ -357,8 +381,7 @@ fn refuse<T>(reason: Reason) -> Result<T, BoundRefusal> {
 }
 
 impl<'a> Walker<'a, '_> {
-    /// The next token, with comments, processing instructions, declarations and CDATA sections
-    /// left out and every reference resolved into text.
+    /// CDATA contributes literal text only when requested by the scalar reader.
     fn fetch(&mut self) -> Result<Token<'a>, BoundRefusal> {
         if self.pending_end {
             self.pending_end = false;
@@ -380,6 +403,7 @@ impl<'a> Walker<'a, '_> {
                     }
                     return Ok(Token::Text(Chunk::Raw(raw)));
                 }
+                Ok(Event::CData(text)) if self.integer_cdata => return Ok(Token::Text(Chunk::Cdata(text.into_inner()))),
                 Ok(Event::GeneralRef(reference)) => {
                     return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?)));
                 }
@@ -620,7 +644,7 @@ impl<'a> Walker<'a, '_> {
         match value {
             Value::Shape(index) => self.structure(element, index, start, false),
             Value::Text(kind) => {
-                let text = match (self.scalar)(kind, self.text()?) {
+                let text = match (self.scalar)(kind, self.text(kind)?) {
                     Ok(text) => text,
                     Err(ScalarRefusal::Unreadable) => return refuse(Reason::Unreadable),
                     Err(ScalarRefusal::Uncarriable) => {
@@ -668,14 +692,18 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// A scalar's text, up to (not including) its end. An element inside it refuses the document.
-    fn text(&mut self) -> Result<&str, BoundRefusal> {
+    fn text(&mut self, kind: Scalar) -> Result<&str, BoundRefusal> {
         self.joined.clear();
         // Hold the first run until we know whether anything follows it.
         let mut first = None;
         loop {
             match self.next()? {
+                Token::Text(Chunk::Cdata(_)) if !matches!(kind, Scalar::Integer | Scalar::Long) => continue,
+                Token::Text(Chunk::Cdata(ref raw)) if !is_xml_representable(raw) => {
+                    return Err(XmlError::ForbiddenCharacter.into());
+                }
                 Token::Text(Chunk::Raw(Cow::Borrowed(raw))) if first.is_none() && self.joined.is_empty() => first = Some(raw),
-                Token::Text(Chunk::Raw(raw)) => {
+                Token::Text(Chunk::Raw(raw) | Chunk::Cdata(raw)) => {
                     if let Some(prefix) = first.take() {
                         self.joined.push_str(prefix);
                     }
