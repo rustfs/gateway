@@ -86,8 +86,6 @@ pub struct FileReader {
     /// Bounded by the part-header budget on entry and by `closing.len() - 1` thereafter, so it is
     /// a function of the boundary length and never of the upload.
     carry: Vec<u8>,
-    /// Reused across pushes so that resolving the carry costs no allocation per frame.
-    scratch: Vec<u8>,
     file_bytes: u64,
     bytes_seen: u64,
     tail: Tail,
@@ -101,7 +99,6 @@ impl core::fmt::Debug for FileReader {
             .field("max_whole_stream_bytes", &self.max_whole_stream_bytes)
             .field("boundary_bytes", &self.closing.needle().len().saturating_sub(4))
             .field("carry_bytes", &self.carry.len())
-            .field("scratch_bytes", &self.scratch.len())
             .field("file_bytes", &self.file_bytes)
             .field("bytes_seen", &self.bytes_seen)
             .field("tail", &self.tail)
@@ -120,13 +117,11 @@ impl FileReader {
         bytes_seen: u64,
         grammar: FormGrammar,
     ) -> Self {
-        let scratch = Vec::with_capacity(carry.len().saturating_add(closing.len()).saturating_add(closing.len()));
         Self {
             ceiling,
             max_whole_stream_bytes,
             closing: Finder::new(closing).into_owned(),
             carry,
-            scratch,
             file_bytes: 0,
             bytes_seen,
             tail: Tail::Content,
@@ -196,10 +191,9 @@ impl FileReader {
                         }
                         (Some(b"--"), FormGrammar::LegacyRustfs { .. }) => {
                             // What followed `--` in the same frames is the start of the tail.
-                            let carried = self.carry.split_off(2);
-                            self.carry.clear();
+                            let carried = core::mem::take(&mut self.carry);
                             self.tail = Tail::Closing;
-                            self.read_closing(&carried)?;
+                            self.read_closing(carried.get(2..).unwrap_or_default())?;
                             self.read_closing(input.get(offset..).unwrap_or_default())?;
                             Ok(FileStep::NeedMore)
                         }
@@ -215,7 +209,7 @@ impl FileReader {
                     let rest = input.get(offset..).unwrap_or_default();
                     let consumed = self.scan_content(rest, sink)?;
                     offset = offset.saturating_add(consumed);
-                    if self.tail == Tail::Content && consumed == 0 {
+                    if self.tail == Tail::Content {
                         return Ok(FileStep::NeedMore);
                     }
                 }
@@ -267,56 +261,29 @@ impl FileReader {
         let hold = closing.saturating_sub(1);
 
         if !self.carry.is_empty() {
-            if input.len() < hold {
-                // Too little lookahead to decide where the carry ends. Absorb what there is, emit
-                // the prefix no delimiter can reach back into, and wait. The carry cannot grow
-                // past `hold` this way, so a peer sending one byte per frame does not accumulate.
-                self.carry.extend_from_slice(input);
-                let mut carry = core::mem::take(&mut self.carry);
-                let outcome = self.closing.find(&carry);
-                let split = match outcome {
-                    Some(at) => at,
-                    None => carry.len().saturating_sub(hold.min(carry.len())),
-                };
-                let emitted = self.emit_from(&carry, split, sink);
-                let drop_to = match outcome {
-                    Some(at) => at.saturating_add(closing).min(carry.len()),
-                    None => split,
-                };
-                carry.drain(..drop_to);
-                self.carry = carry;
-                if outcome.is_some() {
-                    self.tail = Tail::Marker;
-                }
-                emitted?;
-                return Ok(input.len());
-            }
-
-            // Enough lookahead to decide every position inside the carry: a delimiter beginning at
-            // carry index `p` needs at most `closing - 1` bytes beyond the carry to be recognised.
-            let carried = self.carry.len();
-            let mut scratch = core::mem::take(&mut self.scratch);
-            scratch.clear();
-            scratch.extend_from_slice(&self.carry);
-            scratch.extend_from_slice(input.get(..hold).unwrap_or_default());
-            if let Some(at) = self.closing.find(&scratch).filter(|at| *at < carried) {
-                let emitted = self.emit_from(&scratch, at, sink);
+            // At most closing.len() - 1 bytes can complete a delimiter that started in
+            // the carry. No complete delimiter can start in that lookahead alone.
+            let lookahead = input.get(..hold).unwrap_or(input);
+            let mut carry = core::mem::take(&mut self.carry);
+            carry.extend_from_slice(lookahead);
+            let boundary = self.closing.find(&carry);
+            let split = boundary.unwrap_or_else(|| carry.len().saturating_sub(hold));
+            let emitted = self.emit_from(&carry, split, sink);
+            if boundary.is_some() {
+                carry.drain(..split.saturating_add(closing));
                 self.tail = Tail::Marker;
-                self.carry.clear();
-                self.carry
-                    .extend_from_slice(scratch.get(at.saturating_add(closing)..).unwrap_or_default());
-                self.scratch = scratch;
-                emitted?;
-                return Ok(hold);
+            } else if lookahead.len() < hold {
+                // Keep the unresolved suffix until another frame arrives.
+                carry.drain(..split);
+            } else {
+                // Only the old carry was emitted. Scan all of input in place below.
+                carry.clear();
             }
-            self.scratch = scratch;
-            // No delimiter begins inside the carry, so all of it is content. The borrowed bytes
-            // were lookahead only: they stay in `input` and are scanned below.
-            let carry = core::mem::take(&mut self.carry);
-            let emitted = self.emit_from(&carry, carry.len(), sink);
             self.carry = carry;
-            self.carry.clear();
             emitted?;
+            if boundary.is_some() || lookahead.len() < hold {
+                return Ok(lookahead.len());
+            }
         }
 
         // A file can span thousands of frames. Reuse the same search plan
