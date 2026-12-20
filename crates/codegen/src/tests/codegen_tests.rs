@@ -66,7 +66,12 @@ fn c_cg_0004_two_runs_produce_identical_bytes() {
 #[test]
 fn routing_query_bits_are_generated_from_the_lowered_selectors() {
     let text = body(&artifacts(), "generated/subresource_bits.rs");
-    assert!(text.contains("pub(crate) static SUBRESOURCE_BITS: phf::Map"), "{text}");
+    assert!(
+        text.contains("pub(crate) fn subresource_bit(key: &str) -> u64"),
+        "missing selector lookup"
+    );
+    assert!(text.contains("match key {"), "the lookup must use direct dispatch");
+    assert!(text.contains("_ => 0,"), "non-selectors must not set any bits");
     assert!(text.contains("\"analytics\" =>"), "{text}");
     assert!(text.contains("\"id\" =>"), "{text}");
     assert!(text.contains("\"list-type\" =>"), "{text}");
