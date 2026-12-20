@@ -49,7 +49,7 @@ use rustfs_gateway_stream::ByteStream;
 use rustfs_gateway_types::dto::PostObjectInput;
 use rustfs_gateway_types::{BucketName, NamePolicy, NameRejection, ObjectKey, PathSplit};
 
-use crate::codec::document::DocumentReading;
+use crate::codec::document::{DocumentReading, RustFsDocumentPolicy};
 use crate::codec::error::CodecError;
 use crate::route::TargetKind;
 
@@ -100,7 +100,7 @@ pub struct MetaView<'a> {
     empty_headers_absent: bool,
     /// How this deployment reads an XML request document.
     document_reading: DocumentReading,
-    pub(super) strict_document_root: bool,
+    pub(super) rustfs_document_policy: RustFsDocumentPolicy,
     lifecycle_date_capture: lifecycle_dates::LifecycleDateCapture,
     retention_date_capture: Option<std::sync::Mutex<Option<i32>>>,
     /// Whether response documents are written in legacy RustFS's layout.
@@ -213,7 +213,7 @@ impl<'a> MetaView<'a> {
             body_literals: false,
             empty_headers_absent: false,
             document_reading: DocumentReading::Tree,
-            strict_document_root: false,
+            rustfs_document_policy: RustFsDocumentPolicy::Legacy,
             lifecycle_date_capture: None,
             retention_date_capture: None,
             rustfs_response_layout: false,
@@ -394,11 +394,11 @@ impl<'a> MetaView<'a> {
         self.rustfs_listing
     }
 
-    /// Selects the XML reader and restores its default root member policy.
+    /// Selects the XML reader and restores its default document policy.
     #[must_use]
     pub const fn with_document_reading(mut self, reading: DocumentReading) -> Self {
         self.document_reading = reading;
-        self.strict_document_root = false;
+        self.rustfs_document_policy = RustFsDocumentPolicy::Legacy;
         self
     }
 

@@ -33,7 +33,8 @@
 //! it read some values legacy RustFS reads differently (a CDATA section, a carriage return). A
 //! RustFS deployment reads every request document through [`rustfs_gateway_xml::bound`] instead,
 //! against the document's generated shape, so it refuses what legacy RustFS refuses, with its
-//! code, and hands its handlers exactly the values legacy RustFS would.
+//! code. The RustFS preset makes an exception for lifecycle numbers. A numeric prefix must
+//! not turn a typo into a different expiration time or object size filter.
 
 use rustfs_gateway_types::{ETag, ErrorCode, Timestamp, TimestampFormat};
 use rustfs_gateway_xml::XmlNode;
@@ -56,12 +57,28 @@ pub enum DocumentReading {
     RustFs,
 }
 
+/// Per-operation differences from explicit legacy replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RustFsDocumentPolicy {
+    Legacy,
+    StrictRoot,
+    Lifecycle,
+}
+
 impl MetaView<'_> {
+    /// Keeps the RustFS shape and date checks but parses complete lifecycle integers.
+    #[must_use]
+    pub const fn with_rustfs_lifecycle_document(self) -> Self {
+        let mut view = self.with_document_reading(DocumentReading::RustFs);
+        view.rustfs_document_policy = RustFsDocumentPolicy::Lifecycle;
+        view
+    }
+
     /// Applies the RustFS shape and scalar checks, rejecting unknown root members as well.
     #[must_use]
     pub const fn with_strict_rustfs_document(self) -> Self {
         let mut view = self.with_document_reading(DocumentReading::RustFs);
-        view.strict_document_root = true;
+        view.rustfs_document_policy = RustFsDocumentPolicy::StrictRoot;
         view
     }
 }
@@ -132,9 +149,19 @@ fn read_document(
             rustfs_gateway_xml::parse_with_limits(body, limits).map_err(|_| CodecError::malformed_xml(NOT_THE_DOCUMENT))
         }
         DocumentReading::RustFs => {
-            let capture_dates = request.captures_lifecycle_dates() && document.roots.first() == Some(&"LifecycleConfiguration");
+            let lifecycle = document.roots.first() == Some(&"LifecycleConfiguration");
+            let capture_dates = lifecycle && request.captures_lifecycle_dates();
+            let whole_numbers = lifecycle && request.rustfs_document_policy == RustFsDocumentPolicy::Lifecycle;
             let capture_retention = request.captures_retention_date() && document.roots.first() == Some(&"Retention");
             let read_scalar = |kind, raw: &str| match kind {
+                // Let the typed decoder parse the whole number once. Keep the RustFS
+                // rejection of leading whitespace, which the typed parser would trim.
+                Scalar::Integer | Scalar::Long if whole_numbers => {
+                    if raw.starts_with(char::is_whitespace) {
+                        return Err(ScalarRefusal::Unreadable);
+                    }
+                    Ok(raw.to_owned())
+                }
                 Scalar::DateTime if capture_dates || capture_retention => date_time(raw, true),
                 // Preserve the distinction between a bare wildcard and the literal tag "*".
                 Scalar::EntityTag if delete_objects && (raw == "*" || super::delete_objects::is_strong_empty_text(raw)) => {
@@ -142,7 +169,7 @@ fn read_document(
                 }
                 _ => rustfs_scalar(kind, raw),
             };
-            let read = if request.strict_document_root {
+            let read = if request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot {
                 bound::read_strict_root
             } else {
                 bound::read
@@ -194,8 +221,8 @@ pub fn rustfs_scalar(kind: Scalar, raw: &str) -> Result<String, ScalarRefusal> {
 
 /// An integer as legacy RustFS reads one: an optional sign, then the longest run of digits.
 ///
-/// Legacy-compat (rustfs/backlog#2684): legacy RustFS reads `<Days>30.5</Days>` as 30 and
-/// `<Days>+</Days>` as 0, and refuses `<Days> 30</Days>` — it takes a leading run of digits and
+/// Legacy-compat (rustfs/backlog#2684): the legacy reader takes `30.5` as 30 and
+/// `+` as 0, and refuses ` 30` — it takes a leading run of digits and
 /// ignores the rest of the text, and a lone sign is zero. A client's typo becomes a different
 /// rule rather than a refusal. The intended reading is a whole-text integer, refused otherwise.
 fn leading_integer(raw: &str, min: i128, max: i128) -> Result<String, ScalarRefusal> {

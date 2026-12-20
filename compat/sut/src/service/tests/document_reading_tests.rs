@@ -19,8 +19,8 @@
 //! nested structure does not know, a repeated member, a member name spelled with a prefix and a
 //! value its grammar does not read each refused with `400 MalformedXML` and nothing stored,
 //! replaced or deleted; unknown root settings refused for public access block and Object Lock,
-//! but skipped for lifecycle; a leading-digits integer read as legacy RustFS
-//! reads it; and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
+//! but skipped for lifecycle; invalid lifecycle numbers rejected with `InvalidArgument`;
+//! and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
 //! `InvalidArgument` for lifecycle and `MissingRequestBodyError` for the other required documents
 //! tested here. No empty write changes storage.
 //! NOT responsible for: proving each answer is legacy RustFS's (the `request_documents` parity
@@ -187,7 +187,7 @@ async fn n_an_unregistered_setting_preserves_the_public_access_block() {
 }
 
 /// Negative — inside a lifecycle rule, an unknown element, a repeated `Status`, a prefixed `Status`
-/// (legacy RustFS compares the name as spelled), an unreadable integer and an unreadable boolean
+/// (legacy RustFS compares the name as spelled), and an unreadable boolean
 /// are each `400 MalformedXML`, and the stored configuration is still the one written before them.
 #[tokio::test]
 async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_nothing() {
@@ -202,7 +202,6 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
         (LIFECYCLE_UNKNOWN_IN_RULE, LIFECYCLE_UNKNOWN_IN_RULE_MD5),
         (LIFECYCLE_REPEATED_STATUS, LIFECYCLE_REPEATED_STATUS_MD5),
         (LIFECYCLE_PREFIXED_STATUS, LIFECYCLE_PREFIXED_STATUS_MD5),
-        (LIFECYCLE_UNREADABLE_DAYS, LIFECYCLE_UNREADABLE_DAYS_MD5),
         (LIFECYCLE_UNREADABLE_BOOLEAN, LIFECYCLE_UNREADABLE_BOOLEAN_MD5),
     ] {
         refused_as_malformed(&send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await, document);
@@ -257,25 +256,30 @@ async fn an_unknown_element_under_the_root_is_skipped_and_the_document_stored() 
     assert!(!body.contains("FutureKnob"), "{body}");
 }
 
-/// Positive — Legacy-compat (rustfs/backlog#2684): an integer is read from its leading digits, as
-/// legacy RustFS reads it, so `7days` is stored as `7`.
+/// Non-numeric days and numeric prefixes must both leave the existing rule intact.
 #[tokio::test]
-async fn an_integer_is_read_from_its_leading_digits_as_legacy_rustfs_reads_it() {
+async fn n_invalid_lifecycle_numbers_never_replace_the_stored_rule() {
     let root = TestRoot::new();
     let service = bucket(&root).await;
+    let target = "/documents?lifecycle";
     accepted(
-        &send(
-            &service,
-            http::Method::PUT,
-            "/documents?lifecycle",
-            LIFECYCLE_LEADING_DIGITS,
-            LIFECYCLE_LEADING_DIGITS_MD5,
-        )
-        .await,
-        "leading digits",
+        &send(&service, http::Method::PUT, target, LIFECYCLE_KEPT, LIFECYCLE_KEPT_MD5).await,
+        "the kept configuration",
     );
-    let body = body_of(&get(&service, "/documents?lifecycle").await);
-    assert!(body.contains("<Days>7</Days>"), "{body}");
+    let before = get(&service, target).await;
+    accepted(&before, "the original rule");
+    for (document, md5) in [
+        (LIFECYCLE_UNREADABLE_DAYS, LIFECYCLE_UNREADABLE_DAYS_MD5),
+        (LIFECYCLE_LEADING_DIGITS, LIFECYCLE_LEADING_DIGITS_MD5),
+    ] {
+        let response = send(&service, http::Method::PUT, target, document, md5).await;
+        let body = body_of(&response);
+        assert_eq!(response.status(), 400, "{body}");
+        assert!(body.contains("<Code>InvalidArgument</Code>"), "{body}");
+        let after = get(&service, target).await;
+        accepted(&after, "the preserved rule");
+        assert_eq!(body_of(&after), body_of(&before));
+    }
 }
 
 /// Negative — a repeated `TagSet` and an unknown element inside a `Tag` are `400 MalformedXML`,
