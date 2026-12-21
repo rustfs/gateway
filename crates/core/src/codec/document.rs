@@ -33,7 +33,7 @@
 //! it read some values legacy RustFS reads differently (a CDATA section, a carriage return). A
 //! RustFS deployment reads every request document through [`rustfs_gateway_xml::bound`] instead,
 //! against the document's generated shape, so it refuses what legacy RustFS refuses, with its
-//! code. The RustFS preset makes an exception for lifecycle numbers. A numeric prefix must
+//! code. The RustFS preset checks lifecycle numbers and dates in full. A numeric prefix must
 //! not turn a typo into a different expiration time or object size filter.
 
 use rustfs_gateway_types::{ETag, ErrorCode, Timestamp, TimestampFormat};
@@ -66,7 +66,7 @@ pub(super) enum RustFsDocumentPolicy {
 }
 
 impl MetaView<'_> {
-    /// Keeps the RustFS shape and date checks but parses complete lifecycle integers.
+    /// Keeps RustFS shape checks and parses complete lifecycle integers and dates.
     #[must_use]
     pub const fn with_rustfs_lifecycle_document(self) -> Self {
         let mut view = self.with_document_reading(DocumentReading::RustFs);
@@ -151,17 +151,18 @@ fn read_document(
         DocumentReading::RustFs => {
             let lifecycle = document.roots.first() == Some(&"LifecycleConfiguration");
             let capture_dates = lifecycle && request.captures_lifecycle_dates();
-            let whole_numbers = lifecycle && request.rustfs_document_policy == RustFsDocumentPolicy::Lifecycle;
+            let lifecycle_preset = lifecycle && request.rustfs_document_policy == RustFsDocumentPolicy::Lifecycle;
             let capture_retention = request.captures_retention_date() && document.roots.first() == Some(&"Retention");
             let read_scalar = |kind, raw: &str| match kind {
                 // Let the typed decoder parse the whole number once. Keep the RustFS
                 // rejection of leading whitespace, which the typed parser would trim.
-                Scalar::Integer | Scalar::Long if whole_numbers => {
+                Scalar::Integer | Scalar::Long if lifecycle_preset => {
                     if raw.starts_with(char::is_whitespace) {
                         return Err(ScalarRefusal::Unreadable);
                     }
                     Ok(raw.to_owned())
                 }
+                Scalar::DateTime if lifecycle_preset => lifecycle_date(raw, capture_dates),
                 Scalar::DateTime if capture_dates || capture_retention => date_time(raw, true),
                 // Preserve the distinction between a bare wildcard and the literal tag "*".
                 Scalar::EntityTag if delete_objects && (raw == "*" || super::delete_objects::is_strong_empty_text(raw)) => {
@@ -169,14 +170,14 @@ fn read_document(
                 }
                 _ => rustfs_scalar(kind, raw),
             };
-            let read = if whole_numbers {
-                bound::read_with_integer_cdata
-            } else if request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot {
-                bound::read_strict_root
+            let strict_root = request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot;
+            let cdata: &[Scalar] = if lifecycle_preset {
+                &[Scalar::Integer, Scalar::Long, Scalar::DateTime]
             } else {
-                bound::read
+                &[]
             };
-            let root = read(body, document, limits, &read_scalar).map_err(|refusal| match refusal {
+            let document = bound::read_with_policy(body, document, limits, &read_scalar, strict_root, cdata);
+            let root = document.map_err(|refusal| match refusal {
                 BoundRefusal::Uncarriable => {
                     CodecError::invalid_argument("the request body carries a value this gateway cannot carry exactly")
                 }
@@ -277,6 +278,30 @@ fn days_in_month(year: u32, month: u32) -> u32 {
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
+    }
+}
+
+/// The preset must not turn an invalid separator or a sub-nanosecond instant into midnight.
+fn lifecycle_date(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
+    let bytes = raw.as_bytes();
+    let parsed = match bytes.get(10) {
+        Some(b'T' | b't') => date_time(raw, retain_offset),
+        _ => Err(ScalarRefusal::Unreadable),
+    };
+    match parsed {
+        // Fractions start at byte 20. Only zeroes beyond the nine stored digits are lossless.
+        Ok(_)
+            if bytes.get(19) == Some(&b'.')
+                && bytes
+                    .get(29..)
+                    .is_some_and(|tail| tail.iter().take_while(|b| b.is_ascii_digit()).any(|&b| b != b'0')) =>
+        {
+            Err(ScalarRefusal::Uncarriable)
+        }
+        // Let the typed decoder name the offending member after the shape checks.
+        // Never hand it a spelling it accepts but RustFS refuses, such as +0000.
+        Err(ScalarRefusal::Unreadable) if Timestamp::parse(raw.trim(), TimestampFormat::Iso8601).is_err() => Ok(raw.to_owned()),
+        result => result,
     }
 }
 
