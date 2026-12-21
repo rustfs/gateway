@@ -49,7 +49,7 @@ impl ServiceBuilder {
     ///
     /// Public access block and all three Object Lock writes reject unknown root elements
     /// while keeping the RustFS scalar and duplicate checks.
-    /// Lifecycle writes read integers and dates in full, including literal CDATA.
+    /// Lifecycle writes include literal CDATA in text, booleans, integers and dates.
     /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
     /// before storing rules. This does not change CORS preflight handling.
     /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
@@ -149,26 +149,84 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn the_preset_reports_unreadable_dates_without_relaxing_the_document() -> Result<(), String> {
+    fn decode_lifecycle(
+        builder: ServiceBuilder,
+        inner: &str,
+    ) -> Result<Result<dto::PutBucketLifecycleConfigurationInput, crate::CodecError>, String> {
         let request = http::Request::put("/bucket?lifecycle")
             .header("host", "s3.example")
             .header("x-amz-checksum-crc32", "AAAAAA==")
             .body(())
             .map_err(|e| e.to_string())?;
         let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
-        let decode = |builder: ServiceBuilder, inner: &str| -> Result<_, String> {
-            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
-            let meta = builder
-                .view_policy
-                .apply::<Full<Bytes>>("PutBucketLifecycleConfiguration", meta, None);
-            let xml = format!("<LifecycleConfiguration>{inner}</LifecycleConfiguration>");
-            Ok(dto::PutBucketLifecycleConfiguration::decode(
-                &meta,
-                RequestBody::Buffered(Bytes::from(xml)),
-            ))
+        let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+        let meta = builder
+            .view_policy
+            .apply::<Full<Bytes>>("PutBucketLifecycleConfiguration", meta, None);
+        let xml = format!("<LifecycleConfiguration>{inner}</LifecycleConfiguration>");
+        Ok(dto::PutBucketLifecycleConfiguration::decode(
+            &meta,
+            RequestBody::Buffered(Bytes::from(xml)),
+        ))
+    }
+
+    fn lifecycle_rule(prefix: &str, flag: &str) -> String {
+        format!(
+            "<Rule><Filter><Prefix>{prefix}</Prefix></Filter><Status>Enabled</Status>\
+             <Expiration><ExpiredObjectDeleteMarker>{flag}</ExpiredObjectDeleteMarker></Expiration></Rule>"
+        )
+    }
+
+    #[test]
+    fn lifecycle_cdata_keeps_the_filter_scope() -> Result<(), String> {
+        let prefix = |builder, raw| -> Result<_, String> {
+            let input = decode_lifecycle(builder, &lifecycle_rule(raw, "true"))?.map_err(|e| format!("{e:?}"))?;
+            Ok(input
+                .lifecycle_configuration
+                .and_then(|c| c.rules.into_iter().next())
+                .and_then(|r| r.filter)
+                .and_then(|f| f.prefix))
         };
-        let preset = |body: &str| decode(ServiceBuilder::new().rustfs_profile(), body);
+        let preset = || ServiceBuilder::new().rustfs_profile();
+        let whole = "<![CDATA[logs/archive/]]>";
+        let mixed = "logs/<![CDATA[&amp;]]>&amp;<![CDATA[archive/]]>";
+        assert_eq!(prefix(preset(), whole)?.as_deref(), Some("logs/archive/"));
+        assert_eq!(prefix(preset(), mixed)?.as_deref(), Some("logs/&amp;&archive/"));
+        assert_eq!(prefix(preset().read_request_documents_as_rustfs(), mixed)?.as_deref(), Some("logs/&"));
+        Ok(())
+    }
+
+    #[test]
+    fn lifecycle_cdata_contributes_to_marker_flags() -> Result<(), String> {
+        let body = lifecycle_rule("logs/", "tr<![CDATA[ue]]>");
+        let input = decode_lifecycle(ServiceBuilder::new().rustfs_profile(), &body)?.map_err(|e| format!("{e:?}"))?;
+        let rule = input
+            .lifecycle_configuration
+            .and_then(|config| config.rules.into_iter().next())
+            .ok_or("missing rule")?;
+        assert_eq!(rule.expiration.and_then(|e| e.expired_object_delete_marker), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn n_lifecycle_cdata_cannot_disappear_from_a_scalar() -> Result<(), String> {
+        for body in [
+            lifecycle_rule("<![CDATA[logs/\0]]>", "true"),
+            lifecycle_rule("logs/", "true<![CDATA[x]]>"),
+            lifecycle_rule("logs/", "<![CDATA[not-]]>false"),
+            lifecycle_rule("logs/", "false<![CDATA[\0]]>"),
+        ] {
+            let error = decode_lifecycle(ServiceBuilder::new().rustfs_profile(), &body)?
+                .err()
+                .ok_or("accepted invalid scalar")?;
+            assert_eq!(error.code(), &ErrorCode::MALFORMED_XML, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_preset_reports_unreadable_dates_without_relaxing_the_document() -> Result<(), String> {
+        let preset = |body: &str| decode_lifecycle(ServiceBuilder::new().rustfs_profile(), body);
         let rule = |action: &str| format!("<Rule><Filter/><Status>Enabled</Status>{action}</Rule>");
         let expiration = |date: &str| rule(&format!("<Expiration><Date>{date}</Date></Expiration>"));
 
@@ -201,7 +259,9 @@ mod tests {
             assert_eq!(error.code(), &ErrorCode::MALFORMED_XML, "{body}");
         }
         let legacy = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
-        let error = decode(legacy, &expiration("tomorrow"))?.err().ok_or("accepted legacy date")?;
+        let error = decode_lifecycle(legacy, &expiration("tomorrow"))?
+            .err()
+            .ok_or("accepted legacy date")?;
         assert_eq!(error.code(), &ErrorCode::MALFORMED_XML);
         let date = |raw: &str| -> Result<_, String> {
             let input = preset(&expiration(raw))?.map_err(|e| format!("{e:?}"))?;
@@ -219,23 +279,8 @@ mod tests {
 
     #[test]
     fn only_explicit_replay_truncates_lifecycle_days() -> Result<(), String> {
-        let body = Bytes::from_static(
-            b"<LifecycleConfiguration><Rule><Filter/><Status>Enabled</Status>\
-            <Expiration><Days>7days</Days></Expiration></Rule></LifecycleConfiguration>",
-        );
-        let request = http::Request::put("/bucket?lifecycle")
-            .header("host", "s3.example")
-            .header("x-amz-checksum-crc32", "AAAAAA==")
-            .body(())
-            .map_err(|e| e.to_string())?;
-        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
-        let decode = |builder: ServiceBuilder| -> Result<_, String> {
-            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
-            let meta = builder
-                .view_policy
-                .apply::<Full<Bytes>>("PutBucketLifecycleConfiguration", meta, None);
-            Ok(dto::PutBucketLifecycleConfiguration::decode(&meta, RequestBody::Buffered(body.clone())))
-        };
+        let body = "<Rule><Filter/><Status>Enabled</Status><Expiration><Days>7days</Days></Expiration></Rule>";
+        let decode = |builder| decode_lifecycle(builder, body);
         let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
         let input = decode(replay)?.map_err(|e| format!("{e:?}"))?;
         let rule = input
