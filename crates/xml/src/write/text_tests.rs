@@ -84,3 +84,17 @@ fn short_and_dense_tails_stay_on_the_scalar_path() {
         assert_eq!(split_edit_cluster(&tail, 0), None, "{tail:?}");
     }
 }
+
+#[test]
+fn separated_clusters_escape_every_edit_and_replace_noncharacters() {
+    for gap in 0..=32 {
+        for edit in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{fffe}', '\u{ffff}'] {
+            let key = format!("photos/<v1>/season-2026/{edit}{}<v2>/{}&end", "x".repeat(gap), "資料🦀".repeat(16));
+            let mut expected = String::from("<Key>");
+            escape_text_chars(&key, &mut expected);
+            let mut actual = String::from("<Key>");
+            escape_text(&key, &mut actual);
+            assert_eq!(actual, expected, "{key:?}");
+        }
+    }
+}

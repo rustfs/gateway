@@ -485,7 +485,9 @@ pub fn escape_text(text: &str, out: &mut String) {
 fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
     loop {
         let (plain, rest) = text.split_at(run);
-        out.push_str(plain);
+        if run != 0 {
+            out.push_str(plain);
+        }
         // Noncharacters need replacement. Finish in one pass rather than
         // searching the same tail again for every noncharacter.
         if rest.len() <= 8 || !rest.as_bytes()[0].is_ascii() {
@@ -500,12 +502,17 @@ fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
             out.push_str(text);
             return;
         }
-        // Check for a clean suffix once, without restarting the scan for every dense edit.
+        // Resume only after a plain run. Dense edits stay in a single scalar pass.
         if run < 8 {
             if let Some((edits, plain, rest)) = split_edit_cluster(text, run) {
                 escape_text_chars(edits, out);
                 out.push_str(plain);
                 text = rest;
+                if text.len() >= 32 {
+                    // The next byte is already known to need escaping.
+                    run = 0;
+                    continue;
+                }
             }
             escape_text_chars(text, out);
             return;
