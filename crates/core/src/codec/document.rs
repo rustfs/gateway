@@ -33,7 +33,8 @@
 //! it read some values legacy RustFS reads differently (a CDATA section, a carriage return). A
 //! RustFS deployment reads every request document through [`rustfs_gateway_xml::bound`] instead,
 //! against the document's generated shape, so it refuses what legacy RustFS refuses, with its
-//! code, and hands its handlers exactly the values legacy RustFS would.
+//! code. The RustFS preset reads lifecycle scalars in full. Dropping CDATA from a prefix can
+//! expand the rule to the whole bucket, and truncating a number can change its expiration time.
 
 use rustfs_gateway_types::{ETag, ErrorCode, Timestamp, TimestampFormat};
 use rustfs_gateway_xml::XmlNode;
@@ -56,12 +57,28 @@ pub enum DocumentReading {
     RustFs,
 }
 
+/// Per-operation differences from explicit legacy replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RustFsDocumentPolicy {
+    Legacy,
+    StrictRoot,
+    Lifecycle,
+}
+
 impl MetaView<'_> {
+    /// Keeps RustFS shape checks and reads lifecycle scalars in full, including CDATA.
+    #[must_use]
+    pub const fn with_rustfs_lifecycle_document(self) -> Self {
+        let mut view = self.with_document_reading(DocumentReading::RustFs);
+        view.rustfs_document_policy = RustFsDocumentPolicy::Lifecycle;
+        view
+    }
+
     /// Applies the RustFS shape and scalar checks, rejecting unknown root members as well.
     #[must_use]
     pub const fn with_strict_rustfs_document(self) -> Self {
         let mut view = self.with_document_reading(DocumentReading::RustFs);
-        view.strict_document_root = true;
+        view.rustfs_document_policy = RustFsDocumentPolicy::StrictRoot;
         view
     }
 }
@@ -132,9 +149,20 @@ fn read_document(
             rustfs_gateway_xml::parse_with_limits(body, limits).map_err(|_| CodecError::malformed_xml(NOT_THE_DOCUMENT))
         }
         DocumentReading::RustFs => {
-            let capture_dates = request.captures_lifecycle_dates() && document.roots.first() == Some(&"LifecycleConfiguration");
+            let lifecycle = document.roots.first() == Some(&"LifecycleConfiguration");
+            let capture_dates = lifecycle && request.captures_lifecycle_dates();
+            let lifecycle_preset = lifecycle && request.rustfs_document_policy == RustFsDocumentPolicy::Lifecycle;
             let capture_retention = request.captures_retention_date() && document.roots.first() == Some(&"Retention");
             let read_scalar = |kind, raw: &str| match kind {
+                // Let the typed decoder parse the whole number once. Keep the RustFS
+                // rejection of leading whitespace, which the typed parser would trim.
+                Scalar::Integer | Scalar::Long if lifecycle_preset => {
+                    if raw.starts_with(char::is_whitespace) {
+                        return Err(ScalarRefusal::Unreadable);
+                    }
+                    Ok(raw.to_owned())
+                }
+                Scalar::DateTime if lifecycle_preset => lifecycle_date(raw, capture_dates),
                 Scalar::DateTime if capture_dates || capture_retention => date_time(raw, true),
                 // Preserve the distinction between a bare wildcard and the literal tag "*".
                 Scalar::EntityTag if delete_objects && (raw == "*" || super::delete_objects::is_strong_empty_text(raw)) => {
@@ -142,12 +170,14 @@ fn read_document(
                 }
                 _ => rustfs_scalar(kind, raw),
             };
-            let read = if request.strict_document_root {
-                bound::read_strict_root
+            let strict_root = request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot;
+            let cdata: &[Scalar] = if lifecycle_preset {
+                &[Scalar::Text, Scalar::Boolean, Scalar::Integer, Scalar::Long, Scalar::DateTime]
             } else {
-                bound::read
+                &[]
             };
-            let root = read(body, document, limits, &read_scalar).map_err(|refusal| match refusal {
+            let document = bound::read_with_policy(body, document, limits, &read_scalar, strict_root, cdata);
+            let root = document.map_err(|refusal| match refusal {
                 BoundRefusal::Uncarriable => {
                     CodecError::invalid_argument("the request body carries a value this gateway cannot carry exactly")
                 }
@@ -194,8 +224,8 @@ pub fn rustfs_scalar(kind: Scalar, raw: &str) -> Result<String, ScalarRefusal> {
 
 /// An integer as legacy RustFS reads one: an optional sign, then the longest run of digits.
 ///
-/// Legacy-compat (rustfs/backlog#2684): legacy RustFS reads `<Days>30.5</Days>` as 30 and
-/// `<Days>+</Days>` as 0, and refuses `<Days> 30</Days>` — it takes a leading run of digits and
+/// Legacy-compat (rustfs/backlog#2684): the legacy reader takes `30.5` as 30 and
+/// `+` as 0, and refuses ` 30` — it takes a leading run of digits and
 /// ignores the rest of the text, and a lone sign is zero. A client's typo becomes a different
 /// rule rather than a refusal. The intended reading is a whole-text integer, refused otherwise.
 fn leading_integer(raw: &str, min: i128, max: i128) -> Result<String, ScalarRefusal> {
@@ -251,6 +281,30 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
+/// The preset must not turn an invalid separator or a sub-nanosecond instant into midnight.
+fn lifecycle_date(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
+    let bytes = raw.as_bytes();
+    let parsed = match bytes.get(10) {
+        Some(b'T' | b't') => date_time(raw, retain_offset),
+        _ => Err(ScalarRefusal::Unreadable),
+    };
+    match parsed {
+        // Fractions start at byte 20. Only zeroes beyond the nine stored digits are lossless.
+        Ok(_)
+            if bytes.get(19) == Some(&b'.')
+                && bytes
+                    .get(29..)
+                    .is_some_and(|tail| tail.iter().take_while(|b| b.is_ascii_digit()).any(|&b| b != b'0')) =>
+        {
+            Err(ScalarRefusal::Uncarriable)
+        }
+        // Let the typed decoder name the offending member after the shape checks.
+        // Never hand it a spelling it accepts but RustFS refuses, such as +0000.
+        Err(ScalarRefusal::Unreadable) if Timestamp::parse(raw.trim(), TimestampFormat::Iso8601).is_err() => Ok(raw.to_owned()),
+        result => result,
+    }
+}
+
 /// An RFC 3339 date-time as legacy RustFS reads one, spelled for the gateway's parser.
 ///
 /// Legacy RustFS takes any one byte between the date and the time, not only `T`; a fractional
@@ -291,17 +345,16 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
     let day = digits(&[*d1, *d2]).ok_or(unreadable)?;
     let hour = digits(&[*h1, *h2]).ok_or(unreadable)?;
     let minute = digits(&[*n1, *n2]).ok_or(unreadable)?;
-    let mut second = digits(&[*s1, *s2]).ok_or(unreadable)?;
+    let second = digits(&[*s1, *s2]).ok_or(unreadable)?;
     let mut rest = after;
-    let mut nanos = 0u32;
+    let mut subsecond = "";
     if let Some(fraction) = rest.strip_prefix(b".") {
         let run = fraction.iter().take_while(|byte| byte.is_ascii_digit()).count();
         if run == 0 {
             return Err(unreadable);
         }
-        for (place, digit) in (0..9u32).rev().zip(fraction.iter().take(run)) {
-            nanos += u32::from(digit - b'0') * 10u32.pow(place);
-        }
+        // Keep the first nine digits, but consume the whole fraction before checking the zone.
+        subsecond = raw.get(20..20 + run.min(9)).ok_or(unreadable)?;
         rest = fraction.get(run..).ok_or(unreadable)?;
     }
     let offset_minutes: i64 = match rest {
@@ -317,15 +370,10 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
         }
         _ => return Err(unreadable),
     };
-    let leap_second = second == 60;
-    if leap_second {
-        second = 59;
-        nanos = 999_999_999;
-    }
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 59 {
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 60 {
         return Err(unreadable);
     }
-    if leap_second {
+    if second == 60 {
         // The stand-in second must be the last one of a month in UTC.
         let local = i64::from(hour * 60 + minute) - offset_minutes;
         let (day_shift, utc) = (local.div_euclid(1440), local.rem_euclid(1440));
@@ -342,7 +390,21 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
     } else {
         "Z"
     };
-    let spelled = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{nanos:09}{zone}");
+    // The calendar and clock digits already have their final widths. Only the separator,
+    // leap second, fractional precision and zone spelling can change.
+    let mut spelled = String::with_capacity(29 + zone.len());
+    spelled.push_str(raw.get(..10).ok_or(unreadable)?);
+    spelled.push('T');
+    if second == 60 {
+        spelled.push_str(raw.get(11..17).ok_or(unreadable)?);
+        spelled.push_str("59.999999999");
+    } else {
+        spelled.push_str(raw.get(11..19).ok_or(unreadable)?);
+        spelled.push('.');
+        spelled.push_str(subsecond);
+        spelled.push_str(&"000000000"[subsecond.len()..]);
+    }
+    spelled.push_str(zone);
     Timestamp::parse(&spelled, TimestampFormat::Iso8601).map_err(|_| ScalarRefusal::Uncarriable)?;
     Ok(spelled)
 }

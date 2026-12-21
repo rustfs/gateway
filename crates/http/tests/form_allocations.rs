@@ -33,7 +33,7 @@
 
 use std::process::Command;
 
-use rustfs_gateway_http::{FileStep, FormLimits, FormReader, FormStep};
+use rustfs_gateway_http::{FileStep, FormGrammar, FormLimits, FormReader, FormStep};
 
 /// The profiler needs to be the global allocator for `dhat::HeapStats` to mean anything.
 #[global_allocator]
@@ -303,4 +303,37 @@ fn fragmented_fields_do_not_allocate_per_push() {
     // but the identical terminator must not be rebuilt for each of the 8,192 field bytes.
     assert!(split_blocks <= whole_blocks + 16, "field fragmentation allocated per push");
     assert!(split_bytes <= whole_bytes + 32 * 1024, "field fragmentation rebuilt the terminator");
+}
+
+/// A split delimiter needs the owned search pattern, but no separate lookahead buffer.
+#[test]
+fn a_split_file_delimiter_does_not_allocate_a_second_buffer() {
+    const TEST: &str = "a_split_file_delimiter_does_not_allocate_a_second_buffer";
+    if let Some(len) = std::env::var_os(PROBE_ENV) {
+        let len: usize = len.to_string_lossy().parse().expect("a file size");
+        let input = body(len);
+        let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
+        let grammar = FormGrammar::LegacyRustfs { declared_length: true };
+        let mut head = FormReader::with_grammar(&content_type, FormLimits::default(), grammar).expect("a valid boundary");
+        let FormStep::FileReached { consumed } = head.push(&input).expect("the head parses") else {
+            panic!("missing file part");
+        };
+        // Split the delimiter so the lookahead includes both the marker and the final CRLF.
+        let (first, last) = input[consumed..].split_at(len + 5);
+        let mut delivered = Vec::with_capacity(len);
+        let mut sink = |bytes: &[u8]| delivered.extend_from_slice(bytes);
+        let profiler = dhat::Profiler::builder().testing().build();
+        let mut file = head.into_file(len as u64).expect("file reached");
+        file.push(first, &mut sink).expect("file content");
+        file.push(last, &mut sink).expect("split close");
+        let stats = dhat::HeapStats::get();
+        drop(profiler);
+        assert_eq!(file.finish(), Ok(len as u64));
+        assert!(delivered == input[consumed..consumed + len], "file bytes changed at the split");
+        println!("\n{PROBE_SENTINEL}{} {}", stats.total_blocks, stats.total_bytes);
+        return;
+    }
+
+    let (blocks, bytes) = measure_probe(SMALL, TEST);
+    assert_eq!(blocks, 1, "expected only the owned delimiter, measured {blocks} blocks and {bytes} bytes");
 }

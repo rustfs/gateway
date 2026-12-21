@@ -675,3 +675,32 @@ fn n_signed_numeric_character_references_are_refused() {
         .expect("unsigned numeric character references remain valid");
     assert_eq!(valid.child_text("Status"), Some("AB"));
 }
+
+#[test]
+fn integer_cdata_does_not_change_other_fields_or_legacy_replay() {
+    let parse = |body: &str| super::read_with_integer_cdata(body.as_bytes(), &DOCUMENT, XmlLimits::S3, &scalar);
+    let body = "<Config><Status>a<![CDATA[b]]></Status><Days>1&#51;<![CDATA[2]]></Days></Config>";
+    let tree = parse(body).unwrap();
+    assert_eq!(tree.child_text("Status"), Some("a"));
+    assert_eq!(tree.child_text("Days"), Some("132"));
+    assert_eq!(bound(body).unwrap().child_text("Days"), Some("13"));
+    assert_eq!(
+        parse("<Config><Status/><Days>1<![CDATA[&#50;]]></Days></Config>"),
+        Err(BoundRefusal::Document(Reason::Unreadable))
+    );
+    assert_eq!(
+        parse("<Config><Status/><Days>1<![CDATA[\0]]></Days></Config>"),
+        Err(BoundRefusal::Xml(XmlError::ForbiddenCharacter))
+    );
+}
+
+#[test]
+fn contiguous_cdata_reaches_the_scalar_reader_without_a_copy() {
+    let xml = "<Config><Status><![CDATA[logs/&amp;]]></Status></Config>";
+    let read = |kind, raw: &str| {
+        assert!(xml.as_bytes().as_ptr_range().contains(&raw.as_ptr()));
+        scalar(kind, raw)
+    };
+    let tree = super::read_with_policy(xml.as_bytes(), &DOCUMENT, XmlLimits::S3, &read, false, &[Scalar::Text]).unwrap();
+    assert_eq!(tree.child_text("Status"), Some("logs/&amp;"));
+}

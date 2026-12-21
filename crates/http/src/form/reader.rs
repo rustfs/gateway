@@ -15,7 +15,7 @@
 //! The half of the form that comes before the file, and the door to the half that comes after.
 //!
 //! Responsible for: the boundary delimiters, each part's header block, the bounded text fields,
-//! and stopping at the `file` part header with no file byte consumed — under either
+//! and stopping at the `file` part header before delivering any file bytes — under either
 //! [`FormGrammar`]: the gateway's own, or the legacy RustFS one, which adds a preamble before the
 //! first boundary and transport padding after a boundary line.
 //! NOT responsible for: file content — that is `super::file`, reachable only through
@@ -44,10 +44,10 @@ const PADDING_WINDOW: usize = 64;
 pub enum FormStep {
     /// Everything offered was consumed and the `file` part has not started.
     NeedMore,
-    /// The `file` part's header block has been read and **no file byte has been consumed**.
+    /// The `file` header is complete. The reader may already hold bytes from the same frame.
     ///
-    /// `consumed` counts the bytes of this push the reader took. Everything after it is file
-    /// content and belongs to the [`FileReader`] that [`FormReader::into_file`] produces.
+    /// After [`FormReader::into_file`], pass `&input[consumed..]` to [`FileReader::push`] even
+    /// when that slice is empty. This delivers any buffered bytes under the file ceiling.
     FileReached {
         /// How many bytes of the offered slice the reader consumed.
         consumed: usize,
