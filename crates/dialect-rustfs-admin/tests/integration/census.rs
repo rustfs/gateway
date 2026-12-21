@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 431 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 434 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        431
+        434
     );
 
     let status = native::ROUTES
@@ -695,6 +695,37 @@ fn native_tier_mutations_preserve_permissions_and_compat_aliases() {
             assert_eq!(resolve(method, &target), Some(row.operation));
             assert_ne!(resolve(wrong_method, &target), Some(row.operation));
             assert_ne!(resolve(method, &target.replace("/COLD%2FTEST/", "/")), Some(row.operation));
+        }
+    }
+}
+
+#[test]
+fn native_delete_residue_routes_require_heal_and_only_discard_reads_a_body() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = super::resolver(Some(&dialect));
+    for (method, path, body, rejected) in [
+        ("GET", "/rustfs/admin/v4/heal/delete-residue", BodyKind::NotRead, "POST"),
+        ("GET", "/rustfs/admin/v4/heal/delete-residue/inspect", BodyKind::NotRead, "POST"),
+        ("POST", "/rustfs/admin/v4/heal/delete-residue/discard", BodyKind::Buffered, "GET"),
+    ] {
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.method == method && row.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        let alias = path.replacen("/rustfs/", "/minio/", 1);
+        assert_eq!(row.alias, Some(alias.as_str()));
+        assert_eq!(row.action, "admin:Heal");
+        assert_eq!(row.request_body, body);
+        assert_eq!(row.response_body, BodyKind::Buffered);
+        assert!(!row.anonymous);
+        assert!(!row.caller_secret);
+        assert!(row.bucket.is_none());
+        for spelling in [path, &alias] {
+            assert_eq!(resolve(method, spelling), Some(row.operation));
+            assert_ne!(resolve(rejected, spelling), Some(row.operation));
+            assert_ne!(resolve(method, &format!("{spelling}/extra")), Some(row.operation));
         }
     }
 }
