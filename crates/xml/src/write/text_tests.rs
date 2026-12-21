@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Checks which parts of listing keys can be copied verbatim during XML escaping.
-//! Compares the writer with its scalar loop, independent of object listing layout.
+//! Responsible for: comparing XML text escaping with the scalar loop on listing keys.
+//! NOT responsible for: the layout of object listings.
+//! Upstream: the text writer and its scalar reference loop.
+//! Downstream: XML writer regression tests.
 
 use super::{escape_text, escape_text_chars, plain_text_run, split_edit_cluster};
 
@@ -54,7 +56,7 @@ fn runs_never_copy_a_noncharacter_before_or_after_an_edit() {
 #[test]
 fn closely_spaced_edits_leave_a_plain_suffix_to_copy() {
     for gap in 0..8 {
-        let text = format!("{}>{}", "a".repeat(gap), "照片/🦀/".repeat(14));
+        let text = format!("{}>{}", "a".repeat(gap), "\u{7167}\u{7247}/🦀/".repeat(14));
         for end in ["", "&more", "<", "\u{fffe}"] {
             let key = format!("{text}{end}");
             let (edits, plain) = text.split_at(text.floor_char_boundary(8));
@@ -89,7 +91,11 @@ fn short_and_dense_tails_stay_on_the_scalar_path() {
 fn separated_clusters_escape_every_edit_and_replace_noncharacters() {
     for gap in 0..=32 {
         for edit in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{fffe}', '\u{ffff}'] {
-            let key = format!("photos/<v1>/season-2026/{edit}{}<v2>/{}&end", "x".repeat(gap), "資料🦀".repeat(16));
+            let key = format!(
+                "photos/<v1>/season-2026/{edit}{}<v2>/{}&end",
+                "x".repeat(gap),
+                "\u{8cc7}\u{6599}🦀".repeat(16)
+            );
             let mut expected = String::from("<Key>");
             escape_text_chars(&key, &mut expected);
             let mut actual = String::from("<Key>");
