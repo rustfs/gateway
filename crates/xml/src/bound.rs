@@ -405,9 +405,7 @@ impl<'a> Walker<'a, '_> {
                     return Ok(Token::Text(Chunk::Raw(raw)));
                 }
                 Ok(Event::CData(text)) if !self.cdata.is_empty() => return Ok(Token::Text(Chunk::Cdata(text.into_inner()))),
-                Ok(Event::GeneralRef(reference)) => {
-                    return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?)));
-                }
+                Ok(Event::GeneralRef(reference)) => return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?))),
                 Ok(Event::DocType(_)) => return Err(XmlError::DocTypeDeclaration.into()),
                 Ok(Event::Eof) => return Ok(Token::Eof),
                 Ok(_) => {}
@@ -719,8 +717,10 @@ impl<'a> Walker<'a, '_> {
                         let prefix = first.take().unwrap_or_default();
                         let needed = prefix.len() + ch.len_utf8();
                         if self.joined.capacity() < needed {
+                            let cdata = self.cdata;
                             let suffix = match self.peek()? {
                                 Token::Text(Chunk::Raw(raw)) => raw.len(),
+                                Token::Text(Chunk::Cdata(raw)) if cdata.contains(&kind) => raw.len(),
                                 _ => 0,
                             };
                             self.joined.reserve(needed + suffix);
