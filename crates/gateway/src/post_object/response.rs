@@ -113,6 +113,7 @@ impl PostObjectResponsePlan {
         security: TransportSecurity,
         host: &str,
         origin: TargetOrigin,
+        preserve_storage_headers: bool,
     ) -> Result<(), HandlerError> {
         let legacy = self.legacy;
         match self.action {
@@ -167,7 +168,7 @@ impl PostObjectResponsePlan {
                 encoded.body = ResponseBody::Empty;
             }
         }
-        if legacy {
+        if legacy && !(preserve_storage_headers && encoded.status.is_success()) {
             encoded.headers.remove(header::ETAG);
             encoded.headers.remove("x-amz-version-id");
         }

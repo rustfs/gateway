@@ -187,6 +187,7 @@ impl ResponseLayout {
 
 impl ServiceBuilder {
     /// Selects the response layout of [`Self::rustfs_profile`] without its request policies.
+    /// Direct POST Object successes keep the stored ETag and version ID when available.
     /// Use [`Self::write_responses_as_rustfs`] for the legacy layout on every operation.
     #[must_use]
     pub fn write_rustfs_profile_responses(mut self) -> Self {
