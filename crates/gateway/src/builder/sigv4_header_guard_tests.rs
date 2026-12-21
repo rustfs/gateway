@@ -401,6 +401,17 @@ fn n_sigv4_header_coverage_matches_exact_signed_headers_and_rejects_near_misses(
 }
 
 #[test]
+fn n_signature_requires_an_exact_hex_field_before_trailing_whitespace() {
+    let value = authorization(SIGV4_ALGORITHM, SIGNED_ALL);
+    let text = value.to_str().expect("ASCII fixture");
+    let short = &text[..text.len() - 1];
+    for suffix in ["", " ", "00", "0 a", "0\u{000c}", "é"] {
+        assert!(SigV4HeaderCoverage::parse(&format!("{short}{suffix}")).is_none());
+    }
+    assert!(SigV4HeaderCoverage::parse(&format!("{text} \t\r\n")).is_some());
+}
+
+#[test]
 fn query_scan_borrows_plain_names_and_leaves_values_encoded() {
     let raw = "prefix=photos%2F2026+trip&delimiter=%2F";
     let (name, value) = form_pairs(raw).next().expect("prefix");
