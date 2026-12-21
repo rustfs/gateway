@@ -704,3 +704,15 @@ fn contiguous_cdata_reaches_the_scalar_reader_without_a_copy() {
     let tree = super::read_with_policy(xml.as_bytes(), &DOCUMENT, XmlLimits::S3, &read, false, &[Scalar::Text]).unwrap();
     assert_eq!(tree.child_text("Status"), Some("logs/&amp;"));
 }
+
+#[test]
+fn n_bound_attribute_noncharacters_keep_the_xml_refusal() {
+    for body in [
+        "<Config a='&#xFFFE;'><Status>s</Status></Config>",
+        "<Config xmlns='&#65535;'><Status>s</Status></Config>",
+        "<Config><Future xmlns:p='&#xFFFF;'/><Status>s</Status></Config>",
+        "<Config><Status>s</Status><Grantee xsi:type='&#65534;'/></Config>",
+    ] {
+        assert_eq!(bound(body), Err(BoundRefusal::Xml(XmlError::ForbiddenCharacter)), "{body}");
+    }
+}
