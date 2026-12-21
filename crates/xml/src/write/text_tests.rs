@@ -98,3 +98,20 @@ fn separated_clusters_escape_every_edit_and_replace_noncharacters() {
         }
     }
 }
+
+#[test]
+fn eight_byte_tails_keep_the_first_edit_across_byte_boundaries() {
+    for start in [0, 16, 32] {
+        for offset in 0..=8 {
+            for edit in ['&', '\r', '\0', '\u{fffe}', '\u{ffff}', '\u{ff0c}', '🦀'] {
+                for end in ["", "<"] {
+                    let text = format!("{}{edit}{}{end}", "p".repeat(start + offset), "a".repeat(8 - offset));
+                    let first = text
+                        .find(['&', '\r', '\0', '\u{fffe}', '\u{ffff}', '<'])
+                        .unwrap_or(text.len());
+                    assert_eq!(plain_text_run(&text), first, "{text:?}");
+                }
+            }
+        }
+    }
+}
