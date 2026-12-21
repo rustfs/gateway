@@ -693,3 +693,14 @@ fn integer_cdata_does_not_change_other_fields_or_legacy_replay() {
         Err(BoundRefusal::Xml(XmlError::ForbiddenCharacter))
     );
 }
+
+#[test]
+fn contiguous_cdata_reaches_the_scalar_reader_without_a_copy() {
+    let xml = "<Config><Status><![CDATA[logs/&amp;]]></Status></Config>";
+    let read = |kind, raw: &str| {
+        assert!(xml.as_bytes().as_ptr_range().contains(&raw.as_ptr()));
+        scalar(kind, raw)
+    };
+    let tree = super::read_with_policy(xml.as_bytes(), &DOCUMENT, XmlLimits::S3, &read, false, &[Scalar::Text]).unwrap();
+    assert_eq!(tree.child_text("Status"), Some("logs/&amp;"));
+}
