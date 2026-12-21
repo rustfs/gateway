@@ -147,26 +147,20 @@ fn n_the_golden_tells_the_profile_from_the_default_assembly() {
     let plain = posture(&assembled(&root, false));
     let expected = fs::read_to_string(golden_path()).expect("the golden exists; regenerate with UPDATE_GOLDEN=1");
     assert_ne!(plain, expected);
-    for prefix in [
-        "SECURITY_POSTURE ",
-        "NAMING_POSTURE ",
-        "PROFILE_POSTURE ",
-        "credential negative cache: ",
-    ] {
+    for prefix in ["SECURITY_POSTURE ", "NAMING_POSTURE ", "PROFILE_POSTURE "] {
         assert_ne!(posture_line(&plain, prefix), posture_line(&expected, prefix), "{prefix}");
     }
     assert_eq!(posture_line(&plain, "PROFILE_POSTURE "), "PROFILE_POSTURE switches=[]");
     assert!(!plain.contains("PRESIGNED_EXPIRY_POSTURE"), "{plain}");
-    assert!(expected.contains("\nPRESIGNED_EXPIRY_POSTURE rule=legacy-rustfs\n"), "{expected}");
+    assert!(expected.contains("\nPRESIGNED_EXPIRY_POSTURE rule=rustfs\n"), "{expected}");
     assert!(
         posture_line(&expected, "PROFILE_POSTURE ").contains(",select_operations_as_legacy_rustfs,"),
         "{expected}"
     );
-    assert!(
-        posture_line(&expected, "credential negative cache: ")
-            .contains("unlimited pre-authentication layers: aggregate, credential lookup, CORS preflight, unauthenticated"),
-        "{expected}"
-    );
+    let meters = posture_line(&expected, "credential negative cache: ");
+    assert_eq!(meters, posture_line(&plain, "credential negative cache: "));
+    assert!(meters.contains("per-IP bucket: bounded"), "{meters}");
+    assert!(!expected.contains("unlimited pre-authentication layers"), "{expected}");
     assert!(!plain.contains("unlimited pre-authentication layers"), "{plain}");
 }
 

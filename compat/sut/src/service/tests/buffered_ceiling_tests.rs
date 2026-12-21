@@ -116,7 +116,7 @@ async fn a_batch_delete_past_two_mebibytes_deletes() {
     delete.push_str(&" ".repeat(3 * MIB));
     delete.push_str("</Delete>");
     assert!(delete.len() > 3 * MIB);
-    let deleted = exchange(&service, as_main(http::Method::POST, "/ceiling?delete", Bytes::from(delete))).await;
+    let deleted = exchange(&service, checked_as_main(http::Method::POST, "/ceiling?delete", Bytes::from(delete))).await;
     assert_eq!(deleted.status(), 200, "{}", body_of(&deleted));
     for index in [0, 999] {
         let target = format!("/ceiling/{}", key(index));

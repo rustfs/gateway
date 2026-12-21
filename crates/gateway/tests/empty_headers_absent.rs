@@ -172,3 +172,73 @@ async fn n_under_the_switch_a_value_is_still_checked() {
     assert_eq!(handed.len(), 1);
     assert_eq!(handed[0].expected_owner.as_deref(), Some(OWNER));
 }
+
+#[tokio::test]
+async fn decisions_empty_owner_and_unverifiable_integrity_never_dispatch() {
+    let records = Records::default();
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .bucket_owner_source(Owner)
+        .register::<dto::PutObject, _>(Arc::new(Backend(Arc::clone(&records))))
+        .build()
+        .expect("valid service");
+    for (headers, expected, code) in [
+        (&[("x-amz-expected-bucket-owner", "")][..], 403, "AccessDenied"),
+        (&[("x-amz-expected-bucket-owner", "other")][..], 403, "AccessDenied"),
+        (&[("content-md5", "")][..], 400, "InvalidDigest"),
+        (&[("x-amz-checksum-crc32", "bad")][..], 400, "InvalidDigest"),
+        (&[("x-amz-checksum-crc32", "AAAAAA==")][..], 400, "BadDigest"),
+        (&[("x-amz-checksum-unknown", "unknown")][..], 400, "InvalidRequest"),
+        (&[("x-amz-checksum-algorithm", "UNKNOWN")][..], 400, "InvalidRequest"),
+        (&[("x-amz-checksum-algorithm", "")][..], 400, "InvalidRequest"),
+        (&[("x-amz-checksum-type", "")][..], 400, "InvalidRequest"),
+        (
+            &[("x-amz-checksum-algorithm", "SHA1"), ("x-amz-checksum-crc32", "NhCmhg==")][..],
+            400,
+            "BadDigest",
+        ),
+        (&[("x-amz-sdk-checksum-algorithm", "CRC32")][..], 400, "InvalidRequest"),
+        (
+            &[("x-amz-sdk-checksum-algorithm", "SHA1"), ("x-amz-checksum-crc32", "NhCmhg==")][..],
+            400,
+            "BadDigest",
+        ),
+    ] {
+        let (status, body) = put(&service, headers).await;
+        assert_eq!(status.as_u16(), expected, "{headers:?}: {body}");
+        assert_eq!(support::element_text(&body, "Code"), Some(code), "{headers:?}: {body}");
+    }
+    assert_eq!(put(&service, &[]).await.0, http::StatusCode::OK);
+    assert_eq!(
+        put(
+            &service,
+            &[
+                ("x-amz-sdk-checksum-algorithm", "CRC32"),
+                ("x-amz-checksum-crc32", "NhCmhg==")
+            ]
+        )
+        .await
+        .0,
+        http::StatusCode::OK
+    );
+    assert_eq!(records.lock().expect("records").len(), 2);
+}
+
+#[tokio::test]
+async fn only_the_explicit_empty_header_switch_skips_blank_checksum_selectors() {
+    let records = Records::default();
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .read_empty_headers_as_absent()
+        .register::<dto::PutObject, _>(Arc::new(Backend(Arc::clone(&records))))
+        .build()
+        .expect("valid service");
+    for header in ["x-amz-checksum-type", "x-amz-checksum-algorithm"] {
+        let (status, body) = put(&service, &[(header, "")]).await;
+        assert_eq!(status, http::StatusCode::OK, "{header}: {body}");
+        let (status, body) = put(&service, &[(header, "UNKNOWN")]).await;
+        assert_eq!(status, http::StatusCode::BAD_REQUEST, "{header}: {body}");
+        assert_eq!(support::element_text(&body, "Code"), Some("InvalidRequest"));
+    }
+    assert_eq!(records.lock().expect("records").len(), 2);
+}

@@ -12,15 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! An anonymous aws-chunked upload as the RustFS-profile launcher serves it (rustfs/gateway#1060).
+//! A public-write bucket accepts an anonymous unsigned stream only after checking its trailers.
 //!
-//! Responsible for: proving the launcher turns on the RustFS profile's switch that leaves an
-//! anonymous aws-chunked body undecoded, so a public-write bucket refuses an anonymous
-//! `STREAMING-UNSIGNED-PAYLOAD-TRAILER` upload and stores nothing, as legacy RustFS does, while an
-//! ordinary anonymous write the same policy allows is stored.
-//! NOT responsible for: the decode the generic gateway applies, or the switch itself
-//! (`crates/gateway/tests/anonymous_chunked_upload.rs`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::policy_tests::{policed, put_policy};
 use super::*;
@@ -43,11 +38,9 @@ fn anonymous_put(target: &str, headers: &[(&str, &str)], body: &'static [u8]) ->
     request.body(Bytes::from_static(body)).expect("a valid unsigned request")
 }
 
-/// Negative — a public-write bucket refuses an anonymous unsigned-trailer upload and stores no
-/// object, as legacy RustFS does; the plain anonymous write beside it proves the policy admits
-/// anonymous writes, so the refusal is the undecoded framing and not the policy.
+/// A public write must store only the decoded file and must verify its trailer.
 #[tokio::test]
-async fn n_an_anonymous_unsigned_trailer_upload_is_refused_and_stores_nothing() {
+async fn anonymous_unsigned_trailers_are_checked_before_publication() {
     let root = TestRoot::new();
     let options = two_identity_options(&root, &[]);
     let (_backend, service) = assembled(&options);
@@ -72,9 +65,24 @@ async fn n_an_anonymous_unsigned_trailer_upload_is_refused_and_stores_nothing() 
         ),
     )
     .await;
-    assert_eq!(chunked.status(), 400, "{}", body_of(&chunked));
+    assert_eq!(chunked.status(), 200, "{}", body_of(&chunked));
 
     let stored = exchange(&service, as_main(http::Method::GET, "/policed/chunked", Bytes::new())).await;
-    assert_eq!(stored.status(), 404, "{}", body_of(&stored));
-    assert!(body_of(&stored).contains("<Code>NoSuchKey</Code>"), "{}", body_of(&stored));
+    assert_eq!(stored.status(), 200, "{}", body_of(&stored));
+    assert_eq!(stored.body().as_ref(), b"hello world");
+    let invalid = anonymous_put(
+        "/policed/invalid",
+        &[
+            ("content-encoding", "aws-chunked"),
+            ("x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER"),
+            ("x-amz-trailer", "x-amz-checksum-crc32"),
+            ("x-amz-decoded-content-length", "11"),
+        ],
+        b"b\r\nhello world\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n",
+    );
+    let refused = exchange(&service, invalid).await;
+    assert_eq!(refused.status(), 400, "{}", body_of(&refused));
+    assert!(body_of(&refused).contains("<Code>BadDigest</Code>"));
+    let missing = exchange(&service, as_main(http::Method::GET, "/policed/invalid", Bytes::new())).await;
+    assert_eq!(missing.status(), 404);
 }

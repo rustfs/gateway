@@ -149,3 +149,47 @@ async fn n_a_bodyless_read_declaring_the_empty_digest_is_served_either_way() {
         assert_eq!(recorded.reads.load(Ordering::SeqCst), 1, "{legacy}");
     }
 }
+
+#[tokio::test]
+async fn decisions_bodyless_digest_must_match_empty_bytes() {
+    let recorded = Arc::new(Recorded::default());
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .register::<dto::GetObject, _>(Arc::new(Backend(Arc::clone(&recorded))))
+        .build()
+        .expect("valid service");
+    for (declared, expected) in [(b"another payload".as_slice(), 400), (b"".as_slice(), 200)] {
+        let (status, body) = support::exchange(&service, signed(http::Method::GET, b"", declared)).await;
+        assert_eq!(status.as_u16(), expected, "{body}");
+        if expected == 400 {
+            assert!(body.contains("<Code>XAmzContentSHA256Mismatch</Code>"), "{body}");
+        }
+    }
+    assert_eq!(recorded.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn decisions_reads_ignore_unparseable_http_condition_dates() {
+    let recorded = Arc::new(Recorded::default());
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .register::<dto::GetObject, _>(Arc::new(Backend(Arc::clone(&recorded))))
+        .build()
+        .expect("valid service");
+    for date in [
+        "not-a-date",
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov  6 08:49:37 1994",
+    ] {
+        let request = support::signed_target_with_body_and_headers(
+            http::Method::GET,
+            "/bkt/key",
+            &[("if-modified-since", date)],
+            Bytes::new(),
+        );
+        let (status, body) = support::exchange(&service, request).await;
+        assert_eq!(status.as_u16(), 200, "{date}: {body}");
+    }
+    assert_eq!(recorded.reads.load(Ordering::SeqCst), 4);
+}

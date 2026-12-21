@@ -434,7 +434,7 @@ fn message(body: &str) -> Option<String> {
 /// Positive — every size RustFS's suite sends, with and without a matching `Content-MD5`, on both
 /// upload operations: `400 XAmzContentSHA256Mismatch` in RustFS's words, nothing stored.
 #[tokio::test]
-async fn a_body_that_misses_its_signed_digest_is_answered_as_legacy_rustfs() {
+async fn a_body_that_misses_its_signed_digest_names_the_payload_header() {
     for size in [0, 24, 2 * 1024 * 1024, 17 * 1024 * 1024] {
         let object = vec![b'a'; size];
         let md5 = base64(&md5_digest(&object));
@@ -444,7 +444,11 @@ async fn a_body_that_misses_its_signed_digest_is_answered_as_legacy_rustfs() {
                 let (status, body) = answer(&service, tampered(target, object.clone(), &extra)).await;
                 assert_eq!(
                     (status, code(&body), message(&body).as_deref()),
-                    (400, Some("XAmzContentSHA256Mismatch"), Some(SHA256_MISMATCH_SENTENCE)),
+                    (
+                        400,
+                        Some("XAmzContentSHA256Mismatch"),
+                        Some("the request body does not match x-amz-content-sha256")
+                    ),
                     "{size} {target} {extra:?}: {body}"
                 );
                 assert!(stored.0.lock().expect("not poisoned").is_empty(), "{size} {target}");
@@ -477,13 +481,13 @@ async fn n_checksum_and_md5_mismatches_stay_bad_digest_under_the_profile() {
             PUT,
             "x-amz-checksum-crc32",
             wrong_crc.as_str(),
-            "The Content-Md5 you specified did not match what we received.",
+            "The CRC32 you specified did not match the calculated checksum.",
         ),
         (
             PART,
             "content-md5",
             wrong_md5.as_str(),
-            "The Content-Md5 you specified did not match what we received.",
+            "The Content-MD5 you specified did not match what we received",
         ),
         (
             PART,

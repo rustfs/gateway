@@ -672,6 +672,7 @@ impl S3Service {
             None => head_view,
         };
         let signed_head = crate::builder::view_policy::header_signatures::SignedHead {
+            validate_scope: self.inner.view_policy.validate_sigv4_scope,
             implicit_payload_services: config.config().implicit_payload_services(claimed, wire.raw_path().as_str()),
             method: wire.method(),
             headers: &headers,
@@ -1091,9 +1092,12 @@ impl S3Service {
             let framed = ingest.is_some();
             let is_ordinary = !accepted_body.is_post();
             let (body, body_monitor) = match accepted_body {
-                // Released unpolled, where it would have been read: no claim about it is judged
-                // and no byte of it is held (`builder/bodyless_bodies.rs`).
+                // The operation consumes no bytes. Check any signed digest without polling
+                // or buffering an unexpected body (`builder/bodyless_bodies.rs`).
                 AcceptedBody::Ordinary(sealed) if view_policy.bodyless_bodies.leaves_unread(request_body_mode) => {
+                    if crate::payload_header::empty_payload_mismatch(body_digest) {
+                        return Err(crate::gate::content_sha256_mismatch());
+                    }
                     drop(sealed);
                     (rustfs_gateway_core::RequestBody::None, None)
                 }

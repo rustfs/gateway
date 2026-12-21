@@ -12,25 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Checksum declarations as the RustFS-profile launcher reads them (rustfs/gateway#1349).
+//! The SDK algorithm, checksum type and concrete checksum must describe one verifiable claim.
 //!
-//! Responsible for: the declarations legacy RustFS ignores being served — an
-//! `x-amz-sdk-checksum-algorithm` it never reads, an `x-amz-checksum-type` it ignores — and the
-//! ones it refuses being refused with its `BadDigest`, nothing stored; the value header present
-//! being compared whatever the declarations say; and two value headers staying refused.
-//! NOT responsible for: the rule (`rustfs-gateway-types`' `legacy_rustfs_request_checksum`), a
-//! repeated `x-amz-checksum-algorithm` (`checksum_declaration_tests`), or `Content-MD5`
-//! (`bad_digest_tests`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
-//!
-//! Legacy behaviour, measured on a native build of rustfs/rustfs `95268a3b9` with signed raw
-//! requests (`hello` uploaded each time): `x-amz-sdk-checksum-algorithm: CRC32` alone `200`, beside
-//! a right SHA-256 `200`, beside a wrong one `400 BadDigest`; `x-amz-checksum-type: FOO` alone or
-//! beside a right CRC-32 `200`, beside `x-amz-checksum-algorithm: CRC32` `400 BadDigest`;
-//! `COMPOSITE` beside a plain CRC-32 `200`; `FULL_OBJECT` beside SHA-256 `400 BadDigest`;
-//! `x-amz-checksum-algorithm: FOO` `400 BadDigest`; `x-amz-checksum-algorithm: CRC32` beside a
-//! wrong SHA-256 `200` (stored unchecked); PutObjectTagging `200` whatever its checksum headers say;
-//! CRC-32 and SHA-256 both right `200`.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -87,68 +72,42 @@ fn assert_refused(response: &WireResponse, code: &str, what: &str) {
 /// Positive — `x-amz-sdk-checksum-algorithm` is not read: alone it is served, and beside another
 /// algorithm's right value it is served.
 #[tokio::test]
-async fn the_sdk_algorithm_header_is_not_read() {
+async fn the_sdk_algorithm_requires_a_matching_value() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
-    for (key, extra) in [("sdk-alone", &[SDK_CRC32][..]), ("sdk-beside", &[SDK_CRC32, SHA256][..])] {
-        let stored = put(&service, key, extra).await;
-        assert_eq!(stored.status(), 200, "{key}: {}", body_of(&stored));
-        assert_stored(&service, key).await;
+    for (key, extra, code) in [
+        ("sdk-alone", &[SDK_CRC32][..], "InvalidRequest"),
+        ("sdk-beside", &[SDK_CRC32, SHA256][..], "BadDigest"),
+        ("sdk-wrong", &[SDK_CRC32, WRONG_SHA256][..], "BadDigest"),
+        ("algorithm-wrong", &[ALGORITHM_CRC32, WRONG_SHA256][..], "BadDigest"),
+        ("algorithm-other", &[ALGORITHM_CRC32, SHA256][..], "BadDigest"),
+    ] {
+        assert_refused(&put(&service, key, extra).await, code, key);
+        assert_absent(&service, key).await;
     }
+    let right = put(&service, "matched", &[SDK_CRC32, CRC32]).await;
+    assert_eq!(right.status(), 200, "{}", body_of(&right));
+    assert_stored(&service, "matched").await;
 }
 
-/// Positive — a checksum type legacy ignores is served: an unknown one alone or beside a right
-/// value, and `COMPOSITE` beside a plain CRC-32.
 #[tokio::test]
-async fn a_checksum_type_legacy_ignores_is_served() {
+async fn invalid_checksum_types_and_unknown_algorithms_do_not_store_objects() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     for (key, extra) in [
         ("type-alone", &[("x-amz-checksum-type", "FOO")][..]),
         ("type-beside", &[("x-amz-checksum-type", "FOO"), CRC32][..]),
+        ("type-wrong", &[("x-amz-checksum-type", "FOO"), WRONG_SHA256][..]),
         ("composite-plain", &[("x-amz-checksum-type", "COMPOSITE"), CRC32][..]),
-    ] {
-        let stored = put(&service, key, extra).await;
-        assert_eq!(stored.status(), 200, "{key}: {}", body_of(&stored));
-        assert_stored(&service, key).await;
-    }
-}
-
-/// Negative — the declarations legacy RustFS refuses on an upload are `400 BadDigest` and store
-/// nothing: an algorithm it does not know, a type beside an algorithm it cannot read, and a
-/// full-object type on an algorithm that cannot be combined.
-#[tokio::test]
-async fn n_declarations_legacy_refuses_store_nothing() {
-    let root = TestRoot::new();
-    let service = with_bucket(&root).await;
-    for (key, extra) in [
         ("algorithm-unknown", &[("x-amz-checksum-algorithm", "FOO")][..]),
         ("algorithm-type", &[ALGORITHM_CRC32, ("x-amz-checksum-type", "FOO")][..]),
-        ("full-sha256", &[("x-amz-checksum-type", "FULL_OBJECT"), SHA256][..]),
     ] {
-        assert_refused(&put(&service, key, extra).await, "BadDigest", key);
+        assert_refused(&put(&service, key, extra).await, "InvalidRequest", key);
         assert_absent(&service, key).await;
     }
-}
-
-/// Negative — the value header present is compared whatever the declarations beside it say: a
-/// wrong SHA-256 beside an SDK algorithm, an ignored type, or an upload algorithm naming CRC-32
-/// (which legacy RustFS would store unchecked) stores nothing.
-#[tokio::test]
-async fn n_a_wrong_value_is_compared_whatever_the_declarations_say() {
-    let root = TestRoot::new();
-    let service = with_bucket(&root).await;
-    for (key, extra) in [
-        ("sdk-wrong", &[SDK_CRC32, WRONG_SHA256][..]),
-        ("type-wrong", &[("x-amz-checksum-type", "FOO"), WRONG_SHA256][..]),
-        ("algorithm-wrong", &[ALGORITHM_CRC32, WRONG_SHA256][..]),
-    ] {
-        assert_refused(&put(&service, key, extra).await, "BadDigest", key);
-        assert_absent(&service, key).await;
-    }
-    let right = put(&service, "algorithm-other", &[ALGORITHM_CRC32, SHA256]).await;
-    assert_eq!(right.status(), 200, "{}", body_of(&right));
-    assert_stored(&service, "algorithm-other").await;
+    let full = put(&service, "full-sha256", &[("x-amz-checksum-type", "FULL_OBJECT"), SHA256]).await;
+    assert_eq!(full.status(), 200, "{}", body_of(&full));
+    assert_stored(&service, "full-sha256").await;
 }
 
 /// Negative — two value headers that both match stay refused before the body is read, and store
@@ -163,10 +122,9 @@ async fn n_two_matching_value_headers_stay_refused() {
     assert_absent(&service, "both").await;
 }
 
-/// Positive — off an upload `x-amz-checksum-algorithm` is not read, so a name legacy refuses on an
-/// upload is applied on a tagging write, as legacy RustFS applies it.
+/// Tagging also rejects an unsupported checksum selector.
 #[tokio::test]
-async fn a_tagging_write_does_not_read_the_algorithm_header() {
+async fn a_tagging_write_rejects_an_unverifiable_algorithm() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     assert_eq!(put(&service, "tagged", &[]).await.status(), 200);
@@ -182,7 +140,7 @@ async fn a_tagging_write_does_not_read_the_algorithm_header() {
         ),
     )
     .await;
-    assert_eq!(tagging.status(), 200, "{}", body_of(&tagging));
+    assert_refused(&tagging, "InvalidRequest", "tagging");
     let tags = exchange(&service, as_main(http::Method::GET, "/claims/tagged?tagging", Bytes::new())).await;
-    assert!(body_of(&tags).contains("<Key>k</Key>"), "{}", body_of(&tags));
+    assert!(!body_of(&tags).contains("<Key>k</Key>"), "{}", body_of(&tags));
 }

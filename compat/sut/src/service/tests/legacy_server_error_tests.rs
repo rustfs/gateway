@@ -17,7 +17,7 @@
 //! `rd-err-0013`, `rd-body-0011`), and nothing stored.
 //!
 //! Responsible for: an UploadPart whose `Content-MD5` is not base64 (`400 InvalidDigest`, no part);
-//! a trailer checksum whose value is not base64 (`400 BadDigest`, no object); and a PutObjectTagging
+//! a trailer checksum whose value is not base64 (`400 InvalidDigest`, no object); and a PutObjectTagging
 //! body that does not hash to its signed `x-amz-content-sha256` (`400 XAmzContentSHA256Mismatch`, no
 //! tags).
 //! NOT responsible for: the PutObject and CreateBucket forms of the first and third, which
@@ -77,15 +77,15 @@ async fn n_an_unreadable_content_md5_on_a_part_is_invalid_digest() {
     assert!(!listed.contains("<PartNumber>"), "{listed}");
 }
 
-/// Negative — a trailer checksum whose value is not base64 is `400 BadDigest`, the code legacy
+/// Negative — a trailer checksum whose value is not base64 is `400 InvalidDigest`, the code legacy
 /// RustFS gives every other unreadable checksum, and the object is not stored.
 #[tokio::test]
-async fn n_an_unreadable_trailer_checksum_is_bad_digest() {
+async fn n_an_unreadable_trailer_checksum_is_invalid_digest() {
     let root = TestRoot::new();
     let service = served(&root).await;
     let body = framed(b"hello", "x-amz-checksum-crc32:not base64!\r\n");
     let request = streaming_put("/servererrors/trailed", 5, "x-amz-checksum-crc32", body);
-    assert_code(&exchange(&service, request).await, 400, "BadDigest");
+    assert_code(&exchange(&service, request).await, 400, "InvalidDigest");
     let head = exchange(&service, as_main(http::Method::HEAD, "/servererrors/trailed", Bytes::new())).await;
     assert_eq!(head.status(), 404);
 }

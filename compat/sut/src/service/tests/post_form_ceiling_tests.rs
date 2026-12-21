@@ -12,20 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A browser form read under legacy RustFS's ceilings by the RustFS-profile launcher
-//! (rustfs/gateway#1173), read back from the object.
+//! Browser uploads enforce the field count, individual field size and total non-file budget.
 //!
-//! Responsible for: a form past the gateway's own ceilings — more than 64 fields, a field past
-//! 8 KiB — stored exactly as sent, and one past legacy RustFS's — a field past 1 MiB, a thousandth
-//! field — refused with legacy RustFS's `400 MalformedPOSTRequest` and nothing stored.
-//! NOT responsible for: the ceilings at their byte edges (`rustfs-gateway-http`'s
-//! `form_legacy_limits.rs`) or the members a form sets (`post_object_field_tests.rs`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
-//!
-//! Evidence: RustFS leaves its legacy stack's form limits at their defaults
-//! (`rustfs/src/server/http.rs:166-173` at rustfs/rustfs@95268a3b9) — 1 MiB per field, 20 MiB of
-//! field values, 1000 parts — and that stack answers every form it cannot read
-//! `400 MalformedPOSTRequest`.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -125,32 +115,21 @@ async fn refused(service: &S3Service, key: &str, fields: &[(String, String)]) {
     assert_eq!(head(service, key).await.status(), 404, "a refused form stored an object");
 }
 
-/// Positive — seventy metadata fields, past the gateway's own 64, are all stored.
+/// Refuse excessive counts and keep a small set of metadata intact.
 #[tokio::test]
-async fn a_form_past_sixty_four_fields_is_stored_whole() {
+async fn a_form_past_sixty_four_fields_is_refused() {
     let (_root, service) = public_bucket().await;
-    let posted = post_form(&service, "many", &metadata(70)).await;
+    refused(&service, "many", &metadata(70)).await;
+    let posted = post_form(&service, "bounded", &metadata(32)).await;
     assert_eq!(posted.status(), 204, "{}", body_of(&posted));
-    let head = head(&service, "many").await;
-    assert_eq!(head.status(), 200);
-    for index in [0, 63, 64, 69] {
-        assert_eq!(
-            header(&head, &format!("x-amz-meta-m{index}")),
-            Some(index.to_string().as_bytes()),
-            "x-amz-meta-m{index}"
-        );
-    }
+    let stored = head(&service, "bounded").await;
+    assert_eq!(header(&stored, "x-amz-meta-m31"), Some(b"31".as_slice()));
 }
 
-/// Positive — a 16 KiB `Cache-Control` field, past the gateway's own 8 KiB, is stored as sent.
 #[tokio::test]
-async fn a_field_past_eight_kibibytes_is_stored_as_sent() {
+async fn a_field_past_eight_kibibytes_is_refused() {
     let (_root, service) = public_bucket().await;
-    let value = format!("max-age=60, x={}", "a".repeat(16 * 1024));
-    let posted = post_form(&service, "wide", &[("Cache-Control".to_owned(), value.clone())]).await;
-    assert_eq!(posted.status(), 204, "{}", body_of(&posted));
-    let head = head(&service, "wide").await;
-    assert_eq!(header(&head, "cache-control"), Some(value.as_bytes()));
+    refused(&service, "wide", &[("Cache-Control".to_owned(), "a".repeat(8193))]).await;
 }
 
 /// Negative — a field past 1 MiB is refused and stores nothing.
@@ -160,16 +139,14 @@ async fn n_a_field_past_one_mebibyte_is_refused() {
     refused(&service, "huge", &[("Cache-Control".to_owned(), "a".repeat(MIB + 1))]).await;
 }
 
-/// Negative — a thousandth field, the form's 1001st part with the key and the file, is refused and
-/// stores nothing; 998 metadata fields beside the key are the most a form may carry.
+/// Very large field counts must also fail without publishing the file.
 #[tokio::test]
 async fn n_a_thousandth_field_is_refused() {
     let (_root, service) = public_bucket().await;
     refused(&service, "crowded", &metadata(999)).await;
 }
 
-/// Negative — the gateway's own ceilings no longer refuse, but a form past legacy RustFS's field
-/// values together is still refused: twenty-one fields of 1 MiB.
+/// Many large fields fail before the file can be published.
 #[tokio::test]
 async fn n_field_values_past_twenty_mebibytes_are_refused() {
     let (_root, service) = public_bucket().await;

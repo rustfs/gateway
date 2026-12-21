@@ -221,7 +221,7 @@ fn presigned_signed_headers(query: &str) -> Option<Vec<String>> {
 
 /// Decode form names but leave values borrowed and encoded. Only a unique signed-header
 /// list on a presigned request needs its value decoded.
-fn form_pairs(query: &str) -> impl Iterator<Item = (Cow<'_, str>, &str)> + '_ {
+pub(super) fn form_pairs(query: &str) -> impl Iterator<Item = (Cow<'_, str>, &str)> + '_ {
     query.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         (form_decode(name), value)

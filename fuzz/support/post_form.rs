@@ -95,7 +95,9 @@ impl<'a> Case<'a> {
             _ => FormGrammar::Gateway,
         };
         let content_type = CONTENT_TYPES[usize::from((selector >> 2) & 0b111)];
-        let limits = if selector & 0b10_0000 == 0 {
+        let limits = if selector & 0b11 == 3 {
+            FormLimits::rustfs()
+        } else if selector & 0b10_0000 == 0 {
             FormLimits::default()
         } else {
             tight_limits()

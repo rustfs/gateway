@@ -12,22 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The credential scopes the RustFS-profile launcher refuses with legacy RustFS's answers
-//! (rustfs/gateway#1130): a scope date other than the signed day, and a region outside legacy
-//! RustFS's grammar.
+//! Scope dates and region syntax are checked consistently across header, query and form authentication.
 //!
-//! Responsible for: pinning, through the served assembly and on every signing surface (header,
-//! presigned, browser `POST`), that each is answered with legacy RustFS's status, code and sentence
-//! and changes nothing in storage; that a wrong signature over a region the gateway reads is still
-//! `SignatureDoesNotMatch` first, as legacy RustFS answers it; and the one order that differs from
-//! legacy RustFS's (`rd-loc-0011`): a region the gateway cannot read is refused before any key is
-//! derived, whatever else is wrong with the request, where legacy RustFS verifies the signature
-//! first.
-//! NOT responsible for: a header signature's pre-lookup refusals (`header_signature_tests.rs`),
-//! which regions are verified (`signing_region_tests.rs`), or the default answers
-//! (`crates/gateway/tests/scope_refusals.rs`).
-//! Upstream: the parent module's two-identity assembly and [`super::hand_signer`]. Downstream:
-//! nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::hand_signer::HandSigned;
 use super::*;
@@ -64,15 +52,16 @@ fn fits_a_field(region: &str) -> bool {
     !region.contains('\u{7f}')
 }
 
-/// Whether the gateway's parsers read `region` in a presigned URL or a form: a comma, which is
-/// ASCII-graphic, is read there and refused after the signature.
-fn is_read_outside_a_header(region: &str) -> bool {
-    region == "us,east"
-}
-
-/// Legacy RustFS's sentence for `region`, as the error document carries it.
-fn region_sentence(region: &str) -> String {
-    format!("invalid credential region: invalid region: {region:?}").replace('"', "&quot;")
+fn invalid_scope(answer: &WireResponse, query: bool) {
+    let body = body_of(answer);
+    let code = if query {
+        "AuthorizationQueryParametersError"
+    } else {
+        "AuthorizationHeaderMalformed"
+    };
+    assert_eq!(answer.status(), 400, "{body}");
+    assert!(body.contains(&format!("<Code>{code}</Code>")), "{body}");
+    assert!(!body.contains("<Region>"), "{body}");
 }
 
 fn refused(answer: &WireResponse, status: u16, code: &str, sentence: &str) {
@@ -136,37 +125,34 @@ async fn n_a_scope_date_other_than_the_signed_day_is_answered_as_legacy_rustfs_a
     }
 }
 
-/// Negative — a region outside legacy RustFS's grammar is `400 InvalidRequest` naming it, on each
-/// surface: the regions the gateway cannot read, and an uppercase one it reads and verifies first.
+/// Malformed regions must fail consistently for valid signatures, incorrect signatures and unknown identities.
 #[tokio::test]
-async fn n_a_region_outside_the_legacy_grammar_is_answered_as_legacy_rustfs_answers_it() {
+async fn invalid_regions_are_refused_before_credential_resolution() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
     for region in UNREADABLE.into_iter().chain(["US-EAST-1"]) {
-        let sentence = region_sentence(region);
-        if fits_a_field(region) {
-            refused(
-                &exchange(&service, get().in_region(region).request()).await,
-                400,
-                "InvalidRequest",
-                &sentence,
-            );
+        for signer in [
+            get().in_region(region),
+            get().in_region(region).forged(),
+            get().in_region(region).under_an_unknown_key(),
+        ] {
+            if fits_a_field(region) {
+                invalid_scope(&exchange(&service, signer.request()).await, false);
+            }
+            invalid_scope(&exchange(&service, signer.presigned()).await, true);
         }
-        refused(
-            &exchange(&service, get().in_region(region).presigned()).await,
-            400,
-            "InvalidRequest",
-            &sentence,
-        );
         if fits_a_field(region) {
-            refused(
-                &exchange(&service, form().in_region(region).posted("regioned", "form body")).await,
-                400,
-                "InvalidRequest",
-                &sentence,
-            );
+            for signer in [
+                form().in_region(region),
+                form().in_region(region).forged(),
+                form().in_region(region).under_an_unknown_key(),
+            ] {
+                invalid_scope(&exchange(&service, signer.posted("regioned", "form body")).await, false);
+            }
         }
     }
+    let absent = exchange(&service, as_main(http::Method::GET, "/scopes/regioned", Bytes::new())).await;
+    assert_eq!(absent.status(), 404);
 }
 
 /// Negative — a refused scope stores nothing: a new key stays absent and an overwrite leaves the
@@ -199,61 +185,4 @@ async fn n_a_refused_scope_stores_nothing() {
     assert_eq!(absent.status(), 404, "{}", body_of(&absent));
     let kept = exchange(&service, as_main(http::Method::GET, "/scopes/k", Bytes::new())).await;
     assert_eq!((kept.status().as_u16(), body_of(&kept).as_str()), (200, "stored"));
-}
-
-/// Negative — a wrong signature over a region the gateway reads is `403 SignatureDoesNotMatch`,
-/// not the region refusal: the signature is verified first, as legacy RustFS verifies it.
-#[tokio::test]
-async fn n_a_wrong_signature_over_a_region_the_gateway_reads_is_signature_does_not_match() {
-    let root = TestRoot::new();
-    let service = with_object(&root).await;
-    let uppercase = get().in_region("US-EAST-1").forged();
-    for request in [uppercase.request(), uppercase.presigned()] {
-        let answer = exchange(&service, request).await;
-        assert_eq!(answer.status(), 403, "{}", body_of(&answer));
-        assert!(body_of(&answer).contains("<Code>SignatureDoesNotMatch</Code>"), "{}", body_of(&answer));
-    }
-    for region in UNREADABLE.into_iter().filter(|region| is_read_outside_a_header(region)) {
-        let forged = get().in_region(region).forged();
-        let answer = exchange(&service, forged.presigned()).await;
-        assert_eq!(answer.status(), 403, "{region}: {}", body_of(&answer));
-        let posted = exchange(&service, form().in_region(region).forged().posted("forged", "x")).await;
-        assert_eq!(posted.status(), 403, "{region}: {}", body_of(&posted));
-        assert!(body_of(&posted).contains("<Code>SignatureDoesNotMatch</Code>"), "{}", body_of(&posted));
-    }
-}
-
-/// Negative — the registered order (`rd-loc-0011`): a region the gateway cannot read is refused
-/// before any key is derived, so a wrong signature or an unknown key over it gets the same `400
-/// InvalidRequest` naming the region, where legacy RustFS answers `403 SignatureDoesNotMatch` and
-/// `403 InvalidAccessKeyId`. Either way nothing is served.
-#[tokio::test]
-async fn n_a_region_the_gateway_cannot_read_is_refused_before_any_key_is_derived() {
-    let root = TestRoot::new();
-    let service = with_object(&root).await;
-    for region in UNREADABLE {
-        let sentence = region_sentence(region);
-        for signer in [
-            get().in_region(region).forged(),
-            get().in_region(region).under_an_unknown_key(),
-        ] {
-            if fits_a_field(region) {
-                refused(&exchange(&service, signer.request()).await, 400, "InvalidRequest", &sentence);
-            }
-            if !is_read_outside_a_header(region) {
-                refused(&exchange(&service, signer.presigned()).await, 400, "InvalidRequest", &sentence);
-            }
-        }
-        if fits_a_field(region) && !is_read_outside_a_header(region) {
-            let posted = exchange(&service, form().in_region(region).forged().posted("forged", "x")).await;
-            refused(&posted, 400, "InvalidRequest", &sentence);
-            let unknown = form().in_region(region).under_an_unknown_key();
-            refused(
-                &exchange(&service, unknown.posted("unknown", "x")).await,
-                400,
-                "InvalidRequest",
-                &sentence,
-            );
-        }
-    }
 }

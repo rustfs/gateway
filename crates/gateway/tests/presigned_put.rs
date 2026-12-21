@@ -130,7 +130,8 @@ fn presigned_request_on_host(
     let stamp = AmzDate::parse(support::SIGNED_AT_STAMP).expect("a SigV4 stamp");
     let scope = SigningScope::new(stamp.day(), "us-east-1", SigService::S3).expect("a well-formed scope");
     let mut signer = SigV4Signer::new(credentials, scope);
-    let signing = SigningRequest::new(&method, path, "", &headers, &host, payload, stamp);
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let signing = SigningRequest::new(&method, path, query, &headers, &host, payload, stamp);
     let signed = signer.presign(&signing, 900).expect("a signable request");
 
     // boto3 signs the URL before its HTTP client knows the request-body framing. The sender adds
@@ -362,4 +363,57 @@ async fn c_sig_0596_a_header_signed_put_with_a_tampered_exact_payload_is_never_c
     assert!(body.contains("<Code>XAmzContentSHA256Mismatch</Code>"), "{body}");
     assert_eq!(calls.put_entries.load(Ordering::SeqCst), 1, "the payload obligation was never exercised");
     assert_eq!(calls.put_commits.load(Ordering::SeqCst), 0, "a mismatched payload was committed");
+}
+
+#[tokio::test]
+async fn decisions_presigned_queries_bind_an_explicit_digest_and_keep_unsigned_puts() {
+    let commits = Arc::new(AtomicUsize::new(0));
+    let backend = Arc::new(Backend {
+        put_entries: Arc::new(AtomicUsize::new(0)),
+        put_commits: Arc::clone(&commits),
+        delete_calls: Arc::new(AtomicUsize::new(0)),
+    });
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .register::<dto::PutObject, _>(backend)
+        .build()
+        .expect("profile");
+    let digest = exact_payload(b"payload").canonical_payload_token();
+    let target = format!("/bucket/key?x-amz-content-sha256={digest}");
+    for (path, bytes, status) in [
+        ("/bucket/key", "arbitrary", 200),
+        (target.as_str(), "payload", 200),
+        (target.as_str(), "different", 400),
+    ] {
+        let request = presigned_request(
+            http::Method::PUT,
+            path,
+            Bytes::from_static(bytes.as_bytes()),
+            PayloadMode::Unsigned,
+            "AKIDEXAMPLE",
+        );
+        let (actual, answer) = support::exchange(&service, request).await;
+        assert_eq!(actual.as_u16(), status, "{answer}");
+        if status == 400 {
+            assert!(answer.contains("XAmzContentSHA256Mismatch"), "{answer}");
+        }
+    }
+    let duplicate = format!("{target}&X-Amz-Content-Sha256={digest}");
+    for (path, header) in [(target.as_str(), true), (duplicate.as_str(), false), ("/bucket/key", true)] {
+        let mut request = presigned_request(
+            http::Method::PUT,
+            path,
+            Bytes::from_static(b"payload"),
+            PayloadMode::Unsigned,
+            "AKIDEXAMPLE",
+        );
+        if header {
+            request
+                .headers_mut()
+                .insert("x-amz-content-sha256", digest.as_str().parse().expect("digest"));
+        }
+        let (status, answer) = support::exchange(&service, request).await;
+        assert!(status.is_client_error(), "{answer}");
+    }
+    assert_eq!(commits.load(Ordering::SeqCst), 2);
 }

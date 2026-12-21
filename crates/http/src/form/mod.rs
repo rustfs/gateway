@@ -227,9 +227,26 @@ pub struct FormLimits {
     max_whole_stream_bytes: u64,
     max_file_bytes: u64,
     max_fields_bytes: Option<u64>,
+    max_non_file_bytes: Option<u64>,
 }
 
 impl FormLimits {
+    /// S3 POST permits 20 KiB for all fields, MIME headers and boundaries combined.
+    /// The file is streamed separately under the policy and deployment ceilings.
+    #[must_use]
+    pub fn rustfs() -> Self {
+        Self {
+            max_non_file_bytes: Some(20 * 1024),
+            ..Self::default()
+        }
+    }
+
+    /// Combined MIME overhead limit, including the closing delimiter and epilogue.
+    #[must_use]
+    pub const fn max_non_file_bytes(&self) -> Option<u64> {
+        self.max_non_file_bytes
+    }
+
     /// The most text fields a form may carry.
     ///
     /// A POST form's five required fields plus `key`, `bucket`, an ACL, a redirect, a cache
@@ -313,6 +330,7 @@ impl FormLimits {
             max_whole_stream_bytes: 0,
             max_file_bytes: Self::DEFAULT_MAX_FILE_BYTES,
             max_fields_bytes: Some(Self::LEGACY_RUSTFS_MAX_FIELDS_BYTES),
+            max_non_file_bytes: None,
         };
         // Everything before the file at every ceiling, the file at its own, and the closing line:
         // derived, so the whole-form budget never shadows a ceiling it contains.
@@ -448,6 +466,7 @@ impl Default for FormLimits {
             max_whole_stream_bytes: Self::DEFAULT_MAX_WHOLE_STREAM_BYTES,
             max_file_bytes: Self::DEFAULT_MAX_FILE_BYTES,
             max_fields_bytes: None,
+            max_non_file_bytes: None,
         }
     }
 }
@@ -489,7 +508,7 @@ impl FormField {
 }
 
 /// Extracts the boundary from a `multipart/form-data` content type.
-fn parse_boundary(content_type: &str) -> Result<String, FormReject> {
+fn parse_boundary(content_type: &str, rustfs: bool) -> Result<String, FormReject> {
     let bytes = content_type.as_bytes();
     let media_end = bytes.iter().position(|&byte| byte == b';').unwrap_or(bytes.len());
     let media = content_type.get(..media_end).unwrap_or_default();
@@ -517,9 +536,15 @@ fn parse_boundary(content_type: &str) -> Result<String, FormReject> {
             at = at.saturating_add(1);
         }
         if bytes.get(at) != Some(&b'=') {
+            if rustfs {
+                return Err(FormReject::MalformedContentType);
+            }
             continue;
         }
         let name = content_type.get(name_start..at).unwrap_or_default().trim();
+        if rustfs && !mime_token(name) {
+            return Err(FormReject::MalformedContentType);
+        }
         at = at.saturating_add(1);
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at = at.saturating_add(1);
@@ -550,7 +575,11 @@ fn parse_boundary(content_type: &str) -> Result<String, FormReject> {
                 }
                 at = at.saturating_add(1);
             }
-            content_type.get(start..at).unwrap_or_default().trim()
+            let value = content_type.get(start..at).unwrap_or_default().trim();
+            if rustfs && !mime_token(value) {
+                return Err(FormReject::MalformedContentType);
+            }
+            value
         };
         if !name.eq_ignore_ascii_case("boundary") {
             continue;
@@ -566,6 +595,9 @@ fn parse_boundary(content_type: &str) -> Result<String, FormReject> {
     if boundary.is_empty() || boundary.len() > MAX_BOUNDARY_BYTES {
         return Err(FormReject::MalformedContentType);
     }
+    if rustfs && (boundary.ends_with(' ') || !boundary.bytes().all(legacy::is_bchar)) {
+        return Err(FormReject::MalformedContentType);
+    }
     if !boundary.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ') {
         return Err(FormReject::MalformedContentType);
     }
@@ -573,7 +605,7 @@ fn parse_boundary(content_type: &str) -> Result<String, FormReject> {
 }
 
 /// Reads `name` and `filename` out of one part's header block.
-fn parse_disposition(block: &[u8]) -> Result<(String, Option<String>), FormReject> {
+fn parse_disposition(block: &[u8], rustfs: bool) -> Result<(String, Option<String>), FormReject> {
     let Ok(text) = core::str::from_utf8(block) else {
         return Err(FormReject::MalformedPart);
     };
@@ -585,6 +617,9 @@ fn parse_disposition(block: &[u8]) -> Result<(String, Option<String>), FormRejec
         let Some((name, value)) = line.split_once(':') else {
             return Err(FormReject::MalformedPart);
         };
+        if rustfs && (!mime_token(name) || crate::text::contains_forbidden_control(value.as_bytes())) {
+            return Err(FormReject::MalformedPart);
+        }
         if name.trim().eq_ignore_ascii_case("content-disposition") {
             if disposition.is_some() {
                 return Err(FormReject::MalformedPart);
@@ -595,37 +630,42 @@ fn parse_disposition(block: &[u8]) -> Result<(String, Option<String>), FormRejec
     let Some(disposition) = disposition else {
         return Err(FormReject::MalformedPart);
     };
-    let mut parameters = disposition.split(';');
-    let Some(kind) = parameters.next() else {
-        return Err(FormReject::MalformedPart);
-    };
+    let (kind, mut rest) = disposition.split_once(';').ok_or(FormReject::MalformedPart)?;
     if !kind.trim().eq_ignore_ascii_case("form-data") {
         return Err(FormReject::MalformedPart);
     }
     let mut field = None;
     let mut filename = None;
-    for parameter in parameters {
-        let Some((key, value)) = parameter.trim().split_once('=') else {
+    loop {
+        let (name, tail) = rest.split_once('=').ok_or(FormReject::MalformedPart)?;
+        let name = name.trim();
+        if (rustfs && !mime_token(name)) || name.contains(';') {
             return Err(FormReject::MalformedPart);
-        };
-        let Some(value) = value.trim().strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
-            return Err(FormReject::MalformedPart);
-        };
-        match key.trim().to_ascii_lowercase().as_str() {
-            "name" => {
-                if field.is_some() {
-                    return Err(FormReject::MalformedPart);
-                }
-                field = Some(value.to_ascii_lowercase());
-            }
-            "filename" => {
-                if filename.is_some() {
-                    return Err(FormReject::MalformedPart);
-                }
-                filename = Some(value.to_owned());
-            }
-            _ => {}
         }
+        let is_filename = name.eq_ignore_ascii_case("filename");
+        let (value, tail) = if rustfs {
+            disposition_value(tail.trim_start(), is_filename)?
+        } else {
+            // The default grammar only accepts a quoted parameter without semicolons.
+            let (value, tail) = tail.split_at(tail.find(';').unwrap_or(tail.len()));
+            let value = value
+                .trim()
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .ok_or(FormReject::MalformedPart)?;
+            (value.to_owned(), tail)
+        };
+        if name.eq_ignore_ascii_case("name") {
+            if field.replace(value.to_ascii_lowercase()).is_some() {
+                return Err(FormReject::MalformedPart);
+            }
+        } else if is_filename && filename.replace(value).is_some() {
+            return Err(FormReject::MalformedPart);
+        }
+        if tail.trim_start().is_empty() {
+            break;
+        }
+        rest = tail.trim_start().strip_prefix(';').ok_or(FormReject::MalformedPart)?;
     }
     let Some(field) = field else {
         return Err(FormReject::MalformedPart);
@@ -634,6 +674,42 @@ fn parse_disposition(block: &[u8]) -> Result<(String, Option<String>), FormRejec
         return Err(FormReject::MalformedPart);
     }
     Ok((field, filename))
+}
+
+fn mime_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !br#"()<>@,;:\"/[]?="#.contains(&b))
+}
+
+/// Consume one parameter without treating quoted semicolons or escaped quotes as delimiters.
+fn disposition_value(input: &str, filename: bool) -> Result<(String, &str), FormReject> {
+    let Some(quoted) = input.strip_prefix('"') else {
+        let end = input.find(';').unwrap_or(input.len());
+        let (value, tail) = input.split_at(end);
+        let value = value.trim_end();
+        return mime_token(value)
+            .then(|| (value.to_owned(), tail))
+            .ok_or(FormReject::MalformedPart);
+    };
+    let mut chars = quoted.chars();
+    let mut value = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Ok((value, chars.as_str())),
+            '\\' => {
+                let escaped = chars.next().ok_or(FormReject::MalformedPart)?;
+                // Some browsers submit Windows paths with literal directory separators.
+                if filename && !matches!(escaped, '"' | '\\') {
+                    value.push('\\');
+                }
+                value.push(escaped);
+            }
+            _ => value.push(ch),
+        }
+    }
+    Err(FormReject::MalformedPart)
 }
 
 /// The first position at which `needle` occurs in `haystack`.

@@ -12,17 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The s3cmd ACL checksum waiver as the RustFS-profile launcher serves it (rustfs/gateway#912).
+//! An ACL document requires a checksum. An empty canned ACL request can omit it.
 //!
-//! Responsible for: the `PutObjectAcl` that `s3cmd cp` sends after copying and the
-//! `PutBucketAcl`/`PutObjectAcl` of `s3cmd setacl` — an `AccessControlPolicy` body with no
-//! integrity header — reaching the backend and getting RustFS's own answer, while a present
-//! `Content-MD5` is still verified. The ACL waiver does not cover lifecycle writes.
-//! NOT responsible for: the default AWS-model requirement, which the conformance corpus pins,
-//! the s3cmd waiver's own closed set (`rustfs_gateway::client_quirks` and
-//! `crates/gateway/tests/checksum_omissions.rs`), or what the backend does with an ACL
-//! (`rustfs_gateway_fs::acl`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -58,18 +51,17 @@ async fn s3cmd_object(root: &TestRoot) -> S3Service {
     service
 }
 
-/// Positive — the ACL documents s3cmd sends with no integrity header reach the backend and get
-/// RustFS's `501 NotImplemented`, which `s3cmd cp` tolerates, instead of the codec's `400`.
+/// Sending an ACL document requires a checksum even if this backend cannot store it.
 #[tokio::test]
-async fn an_acl_document_without_a_checksum_reaches_the_backend() {
+async fn an_acl_document_without_a_checksum_is_refused_before_the_backend() {
     let root = TestRoot::new();
     let service = s3cmd_object(&root).await;
 
     for target in ["/s3cmd/k?acl", "/s3cmd?acl"] {
         let answered = put(&service, target, POLICY_DOCUMENT, &[XML]).await;
-        assert_eq!(answered.status(), 501, "{target}: {}", body_of(&answered));
+        assert_eq!(answered.status(), 400, "{target}: {}", body_of(&answered));
         assert!(
-            body_of(&answered).contains("<Code>NotImplemented</Code>"),
+            body_of(&answered).contains("<Code>InvalidRequest</Code>"),
             "{target}: {}",
             body_of(&answered)
         );
@@ -102,7 +94,7 @@ async fn n_a_present_but_wrong_checksum_is_still_refused() {
     }
 }
 
-/// A checksum-less ACL write is allowed, but that exception does not cover lifecycle writes.
+/// The canned ACL exception does not cover lifecycle writes.
 #[tokio::test]
 async fn lifecycle_requires_a_checksum_even_when_acl_writes_do_not() {
     let root = TestRoot::new();

@@ -99,6 +99,7 @@ pub(crate) enum HeaderRefusals {
 
 /// The request head the refusals are read from.
 pub(crate) struct SignedHead<'a> {
+    pub(crate) validate_scope: bool,
     /// Signing services opted into hashing the received body on this claimed path.
     pub(crate) implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     /// The request method.
@@ -134,6 +135,14 @@ impl HeaderRefusals {
             return None;
         }
         let (code, sentence) = legacy_refusal(head, expected_service)?;
+        if code == ErrorCode::AUTHORIZATION_HEADER_MALFORMED {
+            return Some(crate::render::from_auth_context(
+                AuthError::AuthorizationHeaderMalformed,
+                rustfs_gateway_core::ErrorContext::authorization_scope_malformed(),
+                response,
+                body_owed,
+            ));
+        }
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS answers these before it has
         // authenticated anything, with sentences that tell a forged request which of its fields
         // was wrong, and one that echoes the requested service. The intended future behaviour is
@@ -176,10 +185,19 @@ fn sigv4_refusal(
         return None;
     }
     let non_s3 = crate::service::is_non_s3_service(expected_service);
+    if head.validate_scope
+        && !credential.scope.region.is_empty()
+        && !rustfs_gateway_sig::RegionSet::is_region_name(credential.scope.region)
+    {
+        return Some((ErrorCode::AUTHORIZATION_HEADER_MALFORMED, "Invalid signing region.".to_owned()));
+    }
     if !non_s3
         && !SIGNING_SERVICES.contains(&credential.scope.service)
         && !matches!(credential.scope.service, "s3vectors" | "s3express")
     {
+        if head.validate_scope {
+            return Some((ErrorCode::AUTHORIZATION_HEADER_MALFORMED, "Invalid signing service.".to_owned()));
+        }
         let service = credential.scope.service;
         let expected = SIGNING_SERVICES.join(", ");
         return Some((
@@ -220,8 +238,10 @@ fn sigv4_refusal(
         }
         None if !matches!(
             (credential.scope.service, expected_service),
-            ("sts", None | Some(rustfs_gateway_sig::SigService::S3))
-                | ("s3vectors", Some(rustfs_gateway_sig::SigService::S3Vectors))
+            (
+                "sts",
+                None | Some(rustfs_gateway_sig::SigService::S3 | rustfs_gateway_sig::SigService::Sts)
+            ) | ("s3vectors", Some(rustfs_gateway_sig::SigService::S3Vectors))
                 | ("s3tables", Some(rustfs_gateway_sig::SigService::S3Tables))
         ) =>
         {

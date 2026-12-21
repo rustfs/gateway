@@ -98,6 +98,8 @@ pub(crate) enum BufferedLengths {
     /// Read and decoded whatever its framing, as the core reads every body.
     #[default]
     Read,
+    /// Require a length and trust the decoder to check framed and decoded lengths independently.
+    Sized,
     /// Refused where legacy RustFS refuses it.
     LegacyRustfs,
 }
@@ -119,14 +121,14 @@ impl BufferedLengths {
         transport: Option<u64>,
     ) -> Option<S3Error> {
         let lengthless = declared.is_none() && transport.is_none();
-        (self == Self::LegacyRustfs && buffered(mode) && !framed && signed == SignedLength::Demanded && lengthless)
+        (self != Self::Read && buffered(mode) && !framed && signed == SignedLength::Demanded && lengthless)
             .then(|| refusal(ErrorCode::MISSING_CONTENT_LENGTH, SIGNED_LENGTH_MISSING))
     }
 
     /// The refusal owed once a buffered body holding `body` has been read: one that holds anything
     /// and arrived decoded from aws-chunked framing, or with no `Content-Length`.
     pub(crate) fn after_read(self, mode: RequestBodyMode, framed: bool, declared: Option<u64>, body: &Bytes) -> Option<S3Error> {
-        if self != Self::LegacyRustfs || !buffered(mode) || body.is_empty() {
+        if self == Self::Read || !buffered(mode) || body.is_empty() {
             return None;
         }
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS measures a decoded aws-chunked body
@@ -136,6 +138,7 @@ impl BufferedLengths {
         // so nothing is stored that legacy RustFS would not store; the intended future behaviour is
         // the core's, which reads either body and decodes it.
         match (framed, declared) {
+            (true, Some(_)) if self == Self::Sized => None,
             (true, Some(_)) => Some(refusal(ErrorCode::INCOMPLETE_BODY, BODY_LENGTH_MISMATCH)),
             (_, None) => Some(refusal(ErrorCode::MISSING_CONTENT_LENGTH, BODY_LENGTH_MISSING)),
             (false, Some(_)) => None,
@@ -150,6 +153,12 @@ fn refusal(code: ErrorCode, sentence: &'static str) -> S3Error {
 }
 
 impl ServiceBuilder {
+    /// Preserve the outer length requirement without comparing framed bytes with decoded XML.
+    pub(crate) fn require_sized_buffered_bodies(mut self) -> Self {
+        self.view_policy.buffered_lengths = BufferedLengths::Sized;
+        self
+    }
+
     /// Refuses a buffered request body legacy RustFS cannot size, as legacy RustFS refuses it
     /// (rustfs/gateway#1173): a signed request whose body has no length before it is read is
     /// `411 MissingContentLength`, and a buffered body that holds anything is refused after it is

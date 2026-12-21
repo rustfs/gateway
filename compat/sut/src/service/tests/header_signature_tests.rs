@@ -74,13 +74,11 @@ fn refused(answer: &WireResponse, status: u16, code: &str, sentence: &str) {
 async fn a_request_legacy_rustfs_reads_is_still_served() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
-    for request in [
-        get().request(),
-        get().in_service("sts").without_payload_declaration().request(),
-    ] {
-        let answer = exchange(&service, request).await;
-        assert_eq!((answer.status().as_u16(), body_of(&answer).as_str()), (200, "stored"));
-    }
+    let answer = exchange(&service, get().request()).await;
+    assert_eq!((answer.status().as_u16(), body_of(&answer).as_str()), (200, "stored"));
+    let other = exchange(&service, get().in_service("sts").without_payload_declaration().request()).await;
+    assert_eq!(other.status(), 400);
+    assert!(body_of(&other).contains("<Code>AuthorizationHeaderMalformed</Code>"));
 }
 
 /// Negative — each pre-lookup refusal alone is answered with legacy RustFS's status, code and
@@ -195,7 +193,8 @@ async fn n_two_faults_are_answered_in_legacy_rustfs_order() {
     let service = with_object(&root).await;
     let service_and_date = get().in_service("foo").undated().request();
     let answer = exchange(&service, service_and_date).await;
-    assert_eq!(answer.status(), 501, "{}", body_of(&answer));
+    assert_eq!(answer.status(), 400, "{}", body_of(&answer));
+    assert!(body_of(&answer).contains("<Code>AuthorizationHeaderMalformed</Code>"));
     let date_and_payload = get().undated().declaring("garbage").request();
     refused(
         &exchange(&service, date_and_payload).await,

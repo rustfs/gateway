@@ -119,7 +119,8 @@ impl SigV4Authenticator {
             .scope()
             .service()
             .is_some_and(|service| request.implicit_payload_services.contains(&service));
-        let bounded_payload = vectors || tables || claimed_payload;
+        let sts = request.sealed().expected_service() == rustfs_gateway_sig::SigService::Sts;
+        let bounded_payload = sts || vectors || tables || claimed_payload;
         if (!bounded_payload && !legacy_sts)
             || request.sealed().marker().location() != SigLocation::Header
             || request.sealed().view().headers().contains_key("x-amz-content-sha256")

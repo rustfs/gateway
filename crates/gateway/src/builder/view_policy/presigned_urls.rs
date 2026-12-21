@@ -111,7 +111,22 @@ fn legacy_refusal(head: &SignedHead<'_>) -> Option<(ErrorCode, &'static str)> {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("multipart/form-data"));
-    let signed_url = query.decoded_value(X_AMZ_SIGNATURE).is_ok_and(|value| value.is_some());
+    let signature = query.decoded_value(X_AMZ_SIGNATURE);
+    let signed_url = matches!(signature, Ok(Some(_)));
+    if head.validate_scope
+        && !signed_url
+        && !is_form
+        && !head.headers.contains_key(AUTHORIZATION)
+        && (signature.is_err()
+            || ["X-Amz-Algorithm", "X-Amz-Credential"]
+                .iter()
+                .any(|name| !matches!(query.decoded_value(name), Ok(None))))
+    {
+        return Some((
+            ErrorCode::AUTHORIZATION_QUERY_PARAMETERS_ERROR,
+            "Invalid presigned authentication parameters.",
+        ));
+    }
     let sigv2_url = query.decoded_value("Signature").is_ok_and(|value| value.is_some());
     if is_form || !signed_url || sigv2_url || head.headers.contains_key(AUTHORIZATION) {
         return None;
@@ -141,6 +156,13 @@ fn legacy_refusal(head: &SignedHead<'_>) -> Option<(ErrorCode, &'static str)> {
     let Some(scope) = read_scope(&credential) else {
         return unreadable();
     };
+    if head.validate_scope
+        && ((!scope.region.is_empty() && !rustfs_gateway_sig::RegionSet::is_region_name(scope.region))
+            || !expires.bytes().all(|byte| byte.is_ascii_digit())
+            || expires.bytes().all(|byte| byte == b'0'))
+    {
+        return unreadable();
+    }
     let expires = expires
         .parse::<u32>()
         .ok()

@@ -126,7 +126,7 @@ pub(crate) const VERSION_ID: &str = crate::samples::VERSION_ID;
 
 /// One wire difference between the two answers that no register entry (`known-diffs.toml`) holds,
 /// because the encode matrix does not answer the operation: the gateway writer and the legacy writer
-/// spell the same output differently. Each is presentation only — the containment check
+/// spell the output differently or select a different success status. The containment check
 /// (`AnswerDiff::lost`) proves no value of the output is lost with it — and each is pinned here and
 /// reported for a ruling (rustfs/gateway#1076), not accepted.
 #[derive(Clone, Copy, Debug)]
@@ -217,6 +217,14 @@ pub(crate) const ANSWER_FINDINGS: &[AnswerFinding] = &[
         gateway: "application/json",
         legacy: "<absent>",
         reason: "The RustFS preset preserves the encoder's JSON media type for the policy document. The legacy writer omits it.",
+    },
+    AnswerFinding {
+        id: "sa-0008",
+        operation: "RestoreObject",
+        item: "status",
+        gateway: "202",
+        legacy: "200",
+        reason: "A newly admitted restore is asynchronous. The RustFS profile preserves 202 while the legacy writer always returns 200.",
     },
 ];
 
