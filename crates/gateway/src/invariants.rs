@@ -237,6 +237,17 @@ fn reconcile_length(response: &mut Response<Body>) {
     }
 }
 
+// A short response can rule out both long names without parsing and hashing
+// them. Bound the scan so a large metadata map still takes two lookups.
+fn could_contain_customer_keys(headers: &http::HeaderMap) -> bool {
+    headers.keys_len() > 32
+        || headers.keys().any(|key| {
+            rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE
+                .iter()
+                .any(|name| key.as_str().len() == name.len())
+        })
+}
+
 /// Removes every header naming a customer-provided encryption key.
 ///
 /// One `remove` per name, and that is enough: `HeaderMap::remove` drops **every** value stored
@@ -248,6 +259,9 @@ fn reconcile_length(response: &mut Response<Body>) {
 /// lines are gone" is the property — it is now pinned against a rewrite to `get_mut` or `entry`,
 /// which would keep the second line.
 fn strip_customer_keys(headers: &mut http::HeaderMap) {
+    if !could_contain_customer_keys(headers) {
+        return;
+    }
     for name in rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE {
         headers.remove(*name);
     }
@@ -445,6 +459,41 @@ mod tests {
             enforce(&mut twice, &method);
             assert_eq!(once.body().is_empty(), twice.body().is_empty());
             assert_eq!(length_of(&once), length_of(&twice));
+        }
+    }
+
+    #[test]
+    fn short_response_names_need_no_customer_key_lookups() {
+        let mut headers = http::HeaderMap::new();
+        assert!(!could_contain_customer_keys(&headers));
+        headers.insert(CONTENT_LENGTH, http::HeaderValue::from_static("5"));
+        headers.insert(http::header::ETAG, http::HeaderValue::from_static("tag"));
+        assert!(!could_contain_customer_keys(&headers));
+        headers.insert(
+            "x-amz-meta-a-much-longer-name-than-either-of-the-two-forbidden-names",
+            http::HeaderValue::from_static("v"),
+        );
+        assert!(!could_contain_customer_keys(&headers));
+    }
+
+    #[test]
+    fn customer_key_removal_checks_each_name_in_small_and_large_responses() {
+        use http::{HeaderMap, HeaderName, HeaderValue};
+        for count in [0, 7, 30, 31, 32, 33, 96] {
+            let mut expected = HeaderMap::new();
+            for i in 0..count {
+                let name = HeaderName::from_bytes(format!("x-amz-meta-field-{i}").as_bytes()).unwrap();
+                expected.insert(name, HeaderValue::from_static("value"));
+            }
+            for &blocked in rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE {
+                let mixed_case = HeaderName::from_bytes(blocked.to_ascii_uppercase().as_bytes()).unwrap();
+                let mut actual = expected.clone();
+                actual.append(mixed_case.clone(), HeaderValue::from_static("first"));
+                actual.append(mixed_case, HeaderValue::from_static("second"));
+                assert!(could_contain_customer_keys(&actual));
+                strip_customer_keys(&mut actual);
+                assert_eq!(actual, expected);
+            }
         }
     }
 
