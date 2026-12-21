@@ -412,6 +412,11 @@ impl ViewPolicy {
         }
     }
 
+    /// The RustFS preset keeps the storage result on successful browser uploads.
+    pub(crate) fn preserves_post_storage_headers(self) -> bool {
+        self.response_layout == super::rustfs_profile::ResponseLayout::RustFs
+    }
+
     /// The settled answer to `operation`, with this assembly's heads (`super::legacy_heads`).
     pub(crate) fn settle(self, operation: &str, encoded: &mut EncodedResponse) {
         self.answer_heads.settle(operation, encoded);

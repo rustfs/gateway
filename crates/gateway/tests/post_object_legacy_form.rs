@@ -102,6 +102,10 @@ impl Handler<PostObject> for Backend {
 
 /// The service, with an authorizer that allows every request or refuses every request.
 fn service_authorizing(backend: Arc<Backend>, allow: bool) -> S3Service {
+    form_builder(backend, allow).build().expect("complete POST Object service")
+}
+
+fn form_builder(backend: Arc<Backend>, allow: bool) -> ServiceBuilder {
     let credentials =
         Arc::new(StaticCredentials::new().with(Credentials::new("AKIDEXAMPLE", b"secret").expect("valid credentials")));
     ServiceBuilder::new()
@@ -112,8 +116,6 @@ fn service_authorizing(backend: Arc<Backend>, allow: bool) -> S3Service {
         ))
         .authorizer(rustfs_gateway::allow_when(move |_| allow))
         .legacy_rustfs_post_forms()
-        .build()
-        .expect("complete POST Object service")
 }
 
 /// Posts `body` under `content_type`, with a `Content-Length` unless `chunked`.
@@ -218,6 +220,50 @@ async fn a_browser_form_stores_its_key_content_type_metadata_and_bytes() {
             clean_end: true,
         }
     );
+}
+
+#[tokio::test]
+async fn rustfs_profile_returns_storage_headers_only_on_direct_post_success() {
+    for (name, value, expected) in [
+        ("success_action_status", "200", StatusCode::OK),
+        ("success_action_status", "201", StatusCode::CREATED),
+        ("success_action_status", "204", StatusCode::NO_CONTENT),
+        ("success_action_status", "202", StatusCode::BAD_REQUEST),
+        ("success_action_status", "invalid", StatusCode::BAD_REQUEST),
+        ("success_action_status", "65536", StatusCode::BAD_REQUEST),
+        ("success_action_redirect", "https://example.org/done", StatusCode::SEE_OTHER),
+    ] {
+        let body = form(&[
+            field("key", "uploads/report.txt"),
+            field(name, value),
+            part("Content-Disposition: form-data; name=\"file\"; filename=\"report.txt\"", "content"),
+        ]);
+        let request = Request::builder()
+            .method("POST")
+            .uri("http://host.invalid/example-bucket")
+            .header("host", "host.invalid")
+            .header("content-type", content_type())
+            .body(Bytes::from(body))
+            .unwrap();
+        let response = form_builder(Arc::new(Backend::default()), true)
+            .rustfs_profile()
+            .build()
+            .unwrap()
+            .call_bytes(request)
+            .await;
+        assert_eq!(response.status(), expected, "{value}");
+        let headers = response.headers();
+        assert_eq!(
+            headers.get("etag").map(|v| v.as_bytes()),
+            expected.is_success().then_some(b"\"storage-etag\"".as_slice()),
+            "{value}"
+        );
+        assert_eq!(
+            headers.get("x-amz-version-id").map(|v| v.as_bytes()),
+            expected.is_success().then_some(b"stored-version".as_slice()),
+            "{value}"
+        );
+    }
 }
 
 #[tokio::test]
