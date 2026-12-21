@@ -33,8 +33,8 @@
 //! it read some values legacy RustFS reads differently (a CDATA section, a carriage return). A
 //! RustFS deployment reads every request document through [`rustfs_gateway_xml::bound`] instead,
 //! against the document's generated shape, so it refuses what legacy RustFS refuses, with its
-//! code. The RustFS preset checks lifecycle numbers and dates in full. A numeric prefix must
-//! not turn a typo into a different expiration time or object size filter.
+//! code. The RustFS preset reads lifecycle scalars in full. Dropping CDATA from a prefix can
+//! expand the rule to the whole bucket, and truncating a number can change its expiration time.
 
 use rustfs_gateway_types::{ETag, ErrorCode, Timestamp, TimestampFormat};
 use rustfs_gateway_xml::XmlNode;
@@ -66,7 +66,7 @@ pub(super) enum RustFsDocumentPolicy {
 }
 
 impl MetaView<'_> {
-    /// Keeps RustFS shape checks and parses complete lifecycle integers and dates.
+    /// Keeps RustFS shape checks and reads lifecycle scalars in full, including CDATA.
     #[must_use]
     pub const fn with_rustfs_lifecycle_document(self) -> Self {
         let mut view = self.with_document_reading(DocumentReading::RustFs);
@@ -172,7 +172,7 @@ fn read_document(
             };
             let strict_root = request.rustfs_document_policy == RustFsDocumentPolicy::StrictRoot;
             let cdata: &[Scalar] = if lifecycle_preset {
-                &[Scalar::Integer, Scalar::Long, Scalar::DateTime]
+                &[Scalar::Text, Scalar::Boolean, Scalar::Integer, Scalar::Long, Scalar::DateTime]
             } else {
                 &[]
             };
