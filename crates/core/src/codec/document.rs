@@ -345,17 +345,16 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
     let day = digits(&[*d1, *d2]).ok_or(unreadable)?;
     let hour = digits(&[*h1, *h2]).ok_or(unreadable)?;
     let minute = digits(&[*n1, *n2]).ok_or(unreadable)?;
-    let mut second = digits(&[*s1, *s2]).ok_or(unreadable)?;
+    let second = digits(&[*s1, *s2]).ok_or(unreadable)?;
     let mut rest = after;
-    let mut nanos = 0u32;
+    let mut subsecond = "";
     if let Some(fraction) = rest.strip_prefix(b".") {
         let run = fraction.iter().take_while(|byte| byte.is_ascii_digit()).count();
         if run == 0 {
             return Err(unreadable);
         }
-        for (place, digit) in (0..9u32).rev().zip(fraction.iter().take(run)) {
-            nanos += u32::from(digit - b'0') * 10u32.pow(place);
-        }
+        // Keep the first nine digits, but consume the whole fraction before checking the zone.
+        subsecond = raw.get(20..20 + run.min(9)).ok_or(unreadable)?;
         rest = fraction.get(run..).ok_or(unreadable)?;
     }
     let offset_minutes: i64 = match rest {
@@ -371,15 +370,10 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
         }
         _ => return Err(unreadable),
     };
-    let leap_second = second == 60;
-    if leap_second {
-        second = 59;
-        nanos = 999_999_999;
-    }
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 59 {
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 60 {
         return Err(unreadable);
     }
-    if leap_second {
+    if second == 60 {
         // The stand-in second must be the last one of a month in UTC.
         let local = i64::from(hour * 60 + minute) - offset_minutes;
         let (day_shift, utc) = (local.div_euclid(1440), local.rem_euclid(1440));
@@ -396,7 +390,21 @@ fn date_time(raw: &str, retain_offset: bool) -> Result<String, ScalarRefusal> {
     } else {
         "Z"
     };
-    let spelled = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{nanos:09}{zone}");
+    // The calendar and clock digits already have their final widths. Only the separator,
+    // leap second, fractional precision and zone spelling can change.
+    let mut spelled = String::with_capacity(29 + zone.len());
+    spelled.push_str(raw.get(..10).ok_or(unreadable)?);
+    spelled.push('T');
+    if second == 60 {
+        spelled.push_str(raw.get(11..17).ok_or(unreadable)?);
+        spelled.push_str("59.999999999");
+    } else {
+        spelled.push_str(raw.get(11..19).ok_or(unreadable)?);
+        spelled.push('.');
+        spelled.push_str(subsecond);
+        spelled.push_str(&"000000000"[subsecond.len()..]);
+    }
+    spelled.push_str(zone);
     Timestamp::parse(&spelled, TimestampFormat::Iso8601).map_err(|_| ScalarRefusal::Uncarriable)?;
     Ok(spelled)
 }
