@@ -486,14 +486,13 @@ fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
     loop {
         let (plain, rest) = text.split_at(run);
         out.push_str(plain);
-        if rest.len() <= 8 {
+        // Noncharacters need replacement. Finish in one pass rather than
+        // searching the same tail again for every noncharacter.
+        if rest.len() <= 8 || !rest.as_bytes()[0].is_ascii() {
             escape_text_chars(rest, out);
             return;
         }
-        let Some(ch) = rest.chars().next() else {
-            return;
-        };
-        let (edit, tail) = rest.split_at(ch.len_utf8());
+        let (edit, tail) = rest.split_at(1);
         escape_text_chars(edit, out);
         text = tail;
         run = plain_text_run(text);
@@ -501,12 +500,30 @@ fn escape_text_runs(mut text: &str, mut run: usize, out: &mut String) {
             out.push_str(text);
             return;
         }
-        // Closely spaced escapes cost less in one character pass.
+        // Check for a clean suffix once, without restarting the scan for every dense edit.
         if run < 8 {
+            if let Some((edits, plain, rest)) = split_edit_cluster(text, run) {
+                escape_text_chars(edits, out);
+                out.push_str(plain);
+                text = rest;
+            }
             escape_text_chars(text, out);
             return;
         }
     }
+}
+
+// The next edit is within eight bytes. Look for one more plain run after this
+// cluster, but keep short or densely escaped tails on the scalar path.
+fn split_edit_cluster(text: &str, run: usize) -> Option<(&str, &str, &str)> {
+    if text.len() >= 32 && text.as_bytes()[run].is_ascii() {
+        let (edits, suffix) = text.split_at(text.floor_char_boundary(8));
+        let (plain, rest) = suffix.split_at(plain_text_run(suffix));
+        if plain.len() >= 8 {
+            return Some((edits, plain, rest));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -565,7 +582,7 @@ fn plain_text_run(text: &str) -> usize {
                 .count()
     };
     if flags & CHECK_NONCHARACTERS != 0 && (text[..end].contains('\u{fffe}') || text[..end].contains('\u{ffff}')) {
-        return 0;
+        return text[..end].find(['\u{fffe}', '\u{ffff}']).unwrap_or(0);
     }
     end
 }
@@ -646,39 +663,8 @@ fn representable(character: char) -> char {
     if is_xml_char(character) { character } else { UNREPRESENTABLE }
 }
 
-#[test]
-fn a_late_edit_keeps_the_plain_prefix_in_one_run() {
-    for padding in 0..16 {
-        let prefix = format!("photos/\u{ff0c}/\u{1f980}/{}", "a".repeat(padding));
-        for edit in ['&', '<', '>', '"', '\'', '\r', '\0', '\u{1f}'] {
-            for tail in ["", "more-text-and-another&edit"] {
-                let text = format!("{prefix}{edit}{tail}");
-                assert_eq!(plain_text_run(&text), prefix.len(), "{text:?}");
-                let mut expected = String::from("<Key>");
-                escape_text_chars(&text, &mut expected);
-                let mut actual = String::from("<Key>");
-                escape_text(&text, &mut actual);
-                assert_eq!(actual, expected, "{text:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn runs_never_copy_a_noncharacter_before_or_after_an_edit() {
-    for ch in ['\u{fffe}', '\u{ffff}'] {
-        for text in [
-            format!("photos/long/{ch}name&tail"),
-            format!("photos/long/&another/long/{ch}name"),
-        ] {
-            let mut expected = String::new();
-            escape_text_chars(&text, &mut expected);
-            let mut actual = String::new();
-            escape_text(&text, &mut actual);
-            assert_eq!(actual, expected, "{text:?}");
-        }
-    }
-}
+#[cfg(test)]
+mod text_tests;
 
 #[test]
 fn plain_multilingual_keys_can_be_copied_without_skipping_xml_edits() {
