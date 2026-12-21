@@ -49,7 +49,7 @@ impl ServiceBuilder {
     ///
     /// Public access block and all three Object Lock writes reject unknown root elements
     /// while keeping the RustFS scalar and duplicate checks.
-    /// Lifecycle writes require complete integers for days, counts and object sizes.
+    /// Lifecycle writes read integers and dates in full, including literal CDATA.
     /// The CORS model skips unknown XML members. The handler must still call [`crate::validate_cors`]
     /// before storing rules. This does not change CORS preflight handling.
     /// Call [`Self::read_request_documents_as_rustfs`] afterwards to replay the legacy reader.
@@ -146,6 +146,74 @@ mod tests {
         let replay = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
         assert_eq!(decode(preset)?, Some(ErrorCode::MALFORMED_XML));
         assert_eq!(decode(replay)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_preset_reports_unreadable_dates_without_relaxing_the_document() -> Result<(), String> {
+        let request = http::Request::put("/bucket?lifecycle")
+            .header("host", "s3.example")
+            .header("x-amz-checksum-crc32", "AAAAAA==")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let wire = WireRequest::accept(request, &Limits::default()).map_err(|e| format!("{e:?}"))?;
+        let decode = |builder: ServiceBuilder, inner: &str| -> Result<_, String> {
+            let meta = MetaView::of(&wire, TargetKind::Bucket).map_err(|e| format!("{e:?}"))?;
+            let meta = builder
+                .view_policy
+                .apply::<Full<Bytes>>("PutBucketLifecycleConfiguration", meta, None);
+            let xml = format!("<LifecycleConfiguration>{inner}</LifecycleConfiguration>");
+            Ok(dto::PutBucketLifecycleConfiguration::decode(
+                &meta,
+                RequestBody::Buffered(Bytes::from(xml)),
+            ))
+        };
+        let preset = |body: &str| decode(ServiceBuilder::new().rustfs_profile(), body);
+        let rule = |action: &str| format!("<Rule><Filter/><Status>Enabled</Status>{action}</Rule>");
+        let expiration = |date: &str| rule(&format!("<Expiration><Date>{date}</Date></Expiration>"));
+
+        for (body, member) in [
+            (expiration("tomorrow"), "Date"),
+            (expiration("2031-02-29T00:00:00Z"), "Date"),
+            (expiration("2031-01-01T00:00:00Z<![CDATA[.5]]>"), "Date"),
+            (
+                rule("<Transition><Date>tomorrow</Date><StorageClass>GLACIER</StorageClass></Transition>"),
+                "Date",
+            ),
+            (
+                format!("<ExpiryUpdatedAt>tomorrow</ExpiryUpdatedAt>{}", expiration("2031-01-01T00:00:00Z")),
+                "ExpiryUpdatedAt",
+            ),
+        ] {
+            let error = preset(&body)?.err().ok_or_else(|| format!("accepted {body}"))?;
+            assert_eq!((error.code(), error.member()), (&ErrorCode::INVALID_ARGUMENT, Some(member)), "{body}");
+        }
+        for value in ["2031-01-01T00:00:00.0000000001Z", "2031-01-01X00:00:00Z"] {
+            let error = preset(&expiration(value))?.err().ok_or_else(|| format!("accepted {value}"))?;
+            assert_eq!(error.code(), &ErrorCode::INVALID_ARGUMENT, "{value}");
+        }
+        for body in [
+            expiration("2031-01-01T00:00:00+0000"),
+            expiration("tomorrow</Date><Date>2031-01-01T00:00:00Z"),
+            expiration("<Unexpected/>"),
+        ] {
+            let error = preset(&body)?.err().ok_or_else(|| format!("accepted {body}"))?;
+            assert_eq!(error.code(), &ErrorCode::MALFORMED_XML, "{body}");
+        }
+        let legacy = ServiceBuilder::new().rustfs_profile().read_request_documents_as_rustfs();
+        let error = decode(legacy, &expiration("tomorrow"))?.err().ok_or("accepted legacy date")?;
+        assert_eq!(error.code(), &ErrorCode::MALFORMED_XML);
+        let date = |raw: &str| -> Result<_, String> {
+            let input = preset(&expiration(raw))?.map_err(|e| format!("{e:?}"))?;
+            let rule = input
+                .lifecycle_configuration
+                .and_then(|config| config.rules.into_iter().next());
+            rule.and_then(|r| r.expiration)
+                .and_then(|e| e.date)
+                .ok_or_else(|| format!("missing date for {raw}"))
+        };
+        assert_eq!(date("2031-01-01T00:00:00.0000000000Z")?, date("2031-01-01T00:00:00Z")?);
+        assert_eq!(date("203<![CDATA[1]]>-01-01T00:00:00Z")?, date("2031-01-01T00:00:00Z")?);
         Ok(())
     }
 

@@ -41,7 +41,7 @@
 //! * a scalar member holds text only — a child element inside it refuses the document — and its
 //!   text is the character data exactly as written (no line-end normalisation), with entity and
 //!   character references resolved and CDATA sections, comments and processing instructions left
-//!   out entirely, except for integer text in [`read_with_integer_cdata`];
+//!   out entirely, unless the caller includes CDATA for a scalar in [`read_with_policy`];
 //! * every element's attributes are validated against [`XmlLimits`] (`max_attributes_per_element`,
 //!   `max_attribute_bytes`), XML 1.0 attribute parsing and entity normalization, and
 //!   `is_xml_representable`; only a structure's declared type attribute (`xsi:type` on `Grantee`),
@@ -265,7 +265,7 @@ pub type ScalarReading<'a> = &'a dyn Fn(Scalar, &str) -> Result<String, ScalarRe
 /// [`BoundRefusal`]: the reading refused the document, a limit was crossed, or the scalar reading
 /// found a value it cannot carry.
 pub fn read(body: &[u8], document: &Document, limits: XmlLimits, scalar: ScalarReading<'_>) -> Result<XmlNode, BoundRefusal> {
-    read_document(body, document, limits, scalar, Mode::Legacy)
+    read_with_policy(body, document, limits, scalar, false, &[])
 }
 
 /// Reads a bound document like [`read`], refusing unrecognized members at its root.
@@ -280,7 +280,7 @@ pub fn read_strict_root(
     limits: XmlLimits,
     scalar: ScalarReading<'_>,
 ) -> Result<XmlNode, BoundRefusal> {
-    read_document(body, document, limits, scalar, Mode::StrictRoot)
+    read_with_policy(body, document, limits, scalar, true, &[])
 }
 
 /// Like [`read`], but includes literal CDATA text in integer and long values.
@@ -295,21 +295,22 @@ pub fn read_with_integer_cdata(
     limits: XmlLimits,
     scalar: ScalarReading<'_>,
 ) -> Result<XmlNode, BoundRefusal> {
-    read_document(body, document, limits, scalar, Mode::IntegerCdata)
+    read_with_policy(body, document, limits, scalar, false, &[Scalar::Integer, Scalar::Long])
 }
 
-enum Mode {
-    Legacy,
-    StrictRoot,
-    IntegerCdata,
-}
-
-fn read_document(
+/// Read a bound document, including literal CDATA for the selected scalar kinds.
+/// With `strict_root`, unknown root members are refused as in [`read_strict_root`].
+///
+/// # Errors
+///
+/// Returns [`BoundRefusal`] as in [`read`], also checking the additional text for invalid characters.
+pub fn read_with_policy(
     body: &[u8],
     document: &Document,
     limits: XmlLimits,
     scalar: ScalarReading<'_>,
-    mode: Mode,
+    strict_root: bool,
+    cdata: &[Scalar],
 ) -> Result<XmlNode, BoundRefusal> {
     if body.len() > limits.max_body_bytes() {
         return Err(XmlError::BodyTooLarge.into());
@@ -326,7 +327,7 @@ fn read_document(
         reader: Reader::from_str(text),
         peeked: None,
         joined: String::new(),
-        integer_cdata: matches!(mode, Mode::IntegerCdata),
+        cdata,
         pending_end: false,
         depth: 0,
         elements: 0,
@@ -337,7 +338,7 @@ fn read_document(
     };
     walker.reader.config_mut().trim_text(false);
     walker.reader.config_mut().check_end_names = true;
-    let tree = walker.document_root(matches!(mode, Mode::StrictRoot))?;
+    let tree = walker.document_root(strict_root)?;
     if walker.uncarriable {
         return Err(BoundRefusal::Uncarriable);
     }
@@ -366,7 +367,7 @@ struct Walker<'a, 'f> {
     joined: String,
     /// An empty element was handed out as a start; its end is the next token.
     pending_end: bool,
-    integer_cdata: bool,
+    cdata: &'f [Scalar],
     depth: usize,
     elements: usize,
     /// A value the caller cannot carry was read; reported once the whole document has read.
@@ -403,7 +404,7 @@ impl<'a> Walker<'a, '_> {
                     }
                     return Ok(Token::Text(Chunk::Raw(raw)));
                 }
-                Ok(Event::CData(text)) if self.integer_cdata => return Ok(Token::Text(Chunk::Cdata(text.into_inner()))),
+                Ok(Event::CData(text)) if !self.cdata.is_empty() => return Ok(Token::Text(Chunk::Cdata(text.into_inner()))),
                 Ok(Event::GeneralRef(reference)) => {
                     return Ok(Token::Text(Chunk::Reference(resolve(reference.as_ref())?)));
                 }
@@ -698,7 +699,7 @@ impl<'a> Walker<'a, '_> {
         let mut first = None;
         loop {
             match self.next()? {
-                Token::Text(Chunk::Cdata(_)) if !matches!(kind, Scalar::Integer | Scalar::Long) => continue,
+                Token::Text(Chunk::Cdata(_)) if !self.cdata.contains(&kind) => continue,
                 Token::Text(Chunk::Cdata(ref raw)) if !is_xml_representable(raw) => {
                     return Err(XmlError::ForbiddenCharacter.into());
                 }
