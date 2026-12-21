@@ -299,9 +299,8 @@ impl<'a> SigV4HeaderCoverage<'a> {
         let list_end = rest.find(',')?;
         let (signed, rest) = rest.split_at(list_end);
         let rest = skip_spaces(rest.strip_prefix(',')?).strip_prefix("Signature=")?;
-        let signature_end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
-        let (signature, rest) = rest.split_at(signature_end);
-        if !skip_spaces(rest).is_empty() || !is_lowercase_sha256_hex(signature) {
+        let signature = rest.trim_end_matches([' ', '\t', '\r', '\n']);
+        if !is_lowercase_sha256_hex(signature) {
             return None;
         }
         Some(Self { algorithm, signed })
