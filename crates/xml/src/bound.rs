@@ -695,17 +695,21 @@ impl<'a> Walker<'a, '_> {
     /// A scalar's text, up to (not including) its end. An element inside it refuses the document.
     fn text(&mut self, kind: Scalar) -> Result<&str, BoundRefusal> {
         self.joined.clear();
-        // Hold the first run until we know whether anything follows it.
-        let mut first = None;
+        let mut first = None; // Borrow the first run until another follows.
         loop {
             match self.next()? {
                 Token::Text(Chunk::Cdata(_)) if !self.cdata.contains(&kind) => continue,
                 Token::Text(Chunk::Cdata(ref raw)) if !is_xml_representable(raw) => {
                     return Err(XmlError::ForbiddenCharacter.into());
                 }
-                Token::Text(Chunk::Raw(Cow::Borrowed(raw))) if first.is_none() && self.joined.is_empty() => first = Some(raw),
+                Token::Text(Chunk::Raw(Cow::Borrowed(raw)) | Chunk::Cdata(Cow::Borrowed(raw)))
+                    if first.is_none() && self.joined.is_empty() =>
+                {
+                    first = Some(raw);
+                }
                 Token::Text(Chunk::Raw(raw) | Chunk::Cdata(raw)) => {
                     if let Some(prefix) = first.take() {
+                        self.joined.reserve(prefix.len() + raw.len());
                         self.joined.push_str(prefix);
                     }
                     self.joined.push_str(&raw);
@@ -726,8 +730,7 @@ impl<'a> Walker<'a, '_> {
                     self.joined.push(ch);
                 }
                 Token::End => {
-                    // The caller closes the element and accounts for its depth.
-                    self.peeked = Some(Token::End);
+                    self.peeked = Some(Token::End); // The caller closes the element and accounts for its depth.
                     return Ok(first.unwrap_or(&self.joined));
                 }
                 Token::Start(_) => return refuse(Reason::UnexpectedElement),
