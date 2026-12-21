@@ -545,7 +545,7 @@ fn plain_text_run(text: &str) -> usize {
     const EDIT: u8 = 1;
     const CHECK_NONCHARACTERS: u8 = 2;
     // Keep the chunk's byte tests independent so the compiler can vectorize
-    // them. The short tail and the search for the first edit use the table.
+    // them. Use the table for up to seven trailing bytes and to locate the first edit.
     const fn flags_for(b: u8) -> u8 {
         let edit = (b < b' ') | (b == b'&') | (b == b'<') | (b == b'>') | (b == b'"') | (b == b'\'');
         (edit as u8) | (((b == 0xef) as u8) << 1)
@@ -571,7 +571,12 @@ fn plain_text_run(text: &str) -> usize {
         start += chunk.len();
     }
     if flags & EDIT == 0 {
-        for &b in tail {
+        let mut rest = tail;
+        if let Some((chunk, end)) = tail.split_first_chunk::<8>() {
+            flags |= chunk.iter().fold(0, |mask, &b| mask | flags_for(b));
+            rest = end;
+        }
+        for &b in rest {
             flags |= FLAGS[usize::from(b)];
         }
     }
