@@ -249,6 +249,13 @@ pub enum Reason {
     Reference,
 }
 
+fn attribute_error(error: quick_xml::Error) -> BoundRefusal {
+    match crate::error::reference_error(error) {
+        XmlError::ForbiddenCharacter => XmlError::ForbiddenCharacter.into(),
+        _ => BoundRefusal::Document(Reason::Attribute),
+    }
+}
+
 impl From<XmlError> for BoundRefusal {
     fn from(error: XmlError) -> Self {
         Self::Xml(error)
@@ -446,23 +453,18 @@ impl<'a> Walker<'a, '_> {
     /// Validates every attribute on an element start tag against the configured ceilings, XML 1.0
     /// attribute entity normalization, and XML 1.0 character representability.
     fn validate_attributes(&self, start: &BytesStart<'_>) -> Result<(), BoundRefusal> {
-        let mut count = 0usize;
-        for parsed in start.attributes() {
+        for (index, parsed) in start.attributes().enumerate() {
             let parsed = parsed.map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
-            count = count.saturating_add(1);
-            if count > self.limits.max_attributes_per_element() {
+            if index >= self.limits.max_attributes_per_element() {
                 return Err(XmlError::TooManyAttributes.into());
             }
             if parsed.value.as_ref().len() > self.limits.max_attribute_bytes() {
                 return Err(XmlError::AttributeTooLong.into());
             }
-            let key = parsed.key.as_ref();
-            if !is_xml_representable(key) {
+            if !is_xml_representable(parsed.key.as_ref()) {
                 return Err(XmlError::ForbiddenCharacter.into());
             }
-            let value = parsed
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
+            let value = parsed.normalized_value(XmlVersion::Implicit1_0).map_err(attribute_error)?;
             if !is_xml_representable(&value) {
                 return Err(XmlError::ForbiddenCharacter.into());
             }
@@ -554,9 +556,7 @@ impl<'a> Walker<'a, '_> {
         for parsed in start.attributes() {
             let parsed = parsed.map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
             if parsed.key.as_ref() == attribute.key {
-                let value = parsed
-                    .normalized_value(XmlVersion::Implicit1_0)
-                    .map_err(|_| BoundRefusal::Document(Reason::Attribute))?;
+                let value = parsed.normalized_value(XmlVersion::Implicit1_0).map_err(attribute_error)?;
                 return Ok(Some(value.into_owned()));
             }
         }
