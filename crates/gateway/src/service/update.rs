@@ -74,7 +74,7 @@ impl S3Service {
         let routing = Arc::new(builder.into_routing_with_selection(self.inner.selection)?);
         crate::builder::post_object_handler::validate_staged_post(
             &routing,
-            self.inner.view_policy.post_forms.is_legacy_rustfs(),
+            self.inner.view_policy.post_forms.carries_rustfs_fields(),
             self.inner.monomorphic,
         )?;
         self.check_service_scope(&routing.router)?;
@@ -108,7 +108,7 @@ impl S3Service {
     pub fn replace_assembly(&self, update: AssemblyUpdate) -> Result<(), AssemblyError> {
         let snapshot = update.into_snapshot_with_selection(
             self.inner.selection,
-            self.inner.view_policy.post_forms.is_legacy_rustfs(),
+            self.inner.view_policy.post_forms.carries_rustfs_fields(),
             self.inner.monomorphic,
         )?;
         self.check_service_scope(&snapshot.runtime().routing.router)?;

@@ -104,6 +104,7 @@ impl S3Service {
         now: RequestNow,
     ) -> SignedHead<'a> {
         SignedHead {
+            validate_scope: self.inner.view_policy.validate_sigv4_scope,
             implicit_payload_services: config.implicit_payload_services(claimed, wire.raw_path().as_str()),
             method: wire.method(),
             headers,

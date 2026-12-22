@@ -72,6 +72,13 @@ pub(crate) fn covers(operation: &str) -> bool {
     STRICT_DATE_CONDITION_HEADERS.iter().any(|(covered, _)| *covered == operation)
 }
 
+impl super::ViewPolicy {
+    pub(super) fn strict_dates_for(self, operation: &str) -> bool {
+        (self.strict_date_conditions && covers(operation))
+            || (self.strict_copy_dates && matches!(operation, "CopyObject" | "UploadPartCopy"))
+    }
+}
+
 /// The refusal legacy RustFS answers `operation`'s date conditions with, if any.
 ///
 /// `headers` is the accepted head the codec binds from.

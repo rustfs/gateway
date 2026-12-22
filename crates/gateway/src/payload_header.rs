@@ -132,6 +132,11 @@ fn legacy_presigned_payload(headers: &HeaderMap) -> Result<(PayloadMode, BodyDig
     let declared = value
         .to_str()
         .map_err(|_| PayloadRefusal::Unauthenticated(AuthError::SignatureDoesNotMatch))?;
+    presigned_declaration(declared)
+}
+
+pub(crate) fn presigned_declaration(declared: &str) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+    let unsigned = (PayloadMode::Unsigned, BodyDigestObligation::None);
     if [
         STREAMING_SIGNED,
         STREAMING_SIGNED_TRAILER,
@@ -146,11 +151,8 @@ fn legacy_presigned_payload(headers: &HeaderMap) -> Result<(PayloadMode, BodyDig
     if declared == UNSIGNED_PAYLOAD {
         return Ok(unsigned);
     }
-    // Legacy-compat (rustfs/backlog#2684): legacy RustFS leaves a presigned upload's declared
-    // digest out of the signature and verifies it against the body instead, where AWS signs it;
-    // the declaration can then be swapped without invalidating the URL. Kept so the presigned
-    // uploads RustFS accepts today (rustfs/rustfs#2379) keep working; the intended future
-    // behaviour is the core's reading, which signs the declared digest.
+    // The profile requires this header in SignedHeaders. Query declarations are
+    // covered by the canonical query, independently of the payload line.
     match PayloadMode::parse(declared, TrailerSet::None) {
         Ok(PayloadMode::ExactSha256(digest) | PayloadMode::Base64Sha256(digest)) => {
             Ok((PayloadMode::Unsigned, BodyDigestObligation::Sha256(digest)))
@@ -272,6 +274,11 @@ fn declared_trailers(headers: &HeaderMap) -> Result<TrailerSet, S3Error> {
 
 fn ordinary_refusal(code: ErrorCode, message: &'static str) -> S3Error {
     from_handler(HandlerError::new(code, message), ResponseKind::Other, ConnectionIntent::MayKeepAlive)
+}
+
+/// An operation that consumes no bytes can still have a signed payload declaration.
+pub(crate) fn empty_payload_mismatch(digest: BodyDigestObligation) -> bool {
+    matches!(digest, BodyDigestObligation::Sha256(expected) if expected != EMPTY_PAYLOAD_SHA256)
 }
 
 #[cfg(test)]

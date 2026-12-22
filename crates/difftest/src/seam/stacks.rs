@@ -32,9 +32,9 @@ use std::sync::{Arc, Mutex};
 use http_body_util::BodyExt;
 use rustfs_gateway::{
     Credentials, GovernorRates, Handler, HandlerError, HandlerResult, PlaintextCustomerKeyAck, Rate, Req, Resp, S3Service,
-    ServiceBuilder, SigV4Authenticator, SlashPolicy, SseConfig, StaticCredentials, Unlimited,
+    ServiceBuilder, SigV4Authenticator, SseConfig, StaticCredentials, Unlimited,
 };
-use rustfs_gateway_sig::{PresignedExpiryRule, RegionSet, SecurityFloor};
+use rustfs_gateway_sig::RegionSet;
 use rustfs_gateway_types::ErrorCode;
 use rustfs_gateway_types::compat::ConversionError;
 
@@ -139,19 +139,8 @@ impl GatewaySeam {
         let credentials =
             Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).map_err(|error| format!("credential: {error:?}"))?;
         let regions = RegionSet::new([REGION]).map_err(|error| format!("regions: {error:?}"))?;
-        // The RustFS profile's scope handling, switch for switch what `SigV4Authenticator::rustfs_profile`
-        // applies; `tests/seam.rs` holds this chain to the preset (rustfs/backlog#2751).
-        let authenticator = SigV4Authenticator::new(Arc::new(StaticCredentials::new().with(credentials)), regions)
-            .accept_any_signing_region()
-            .accept_empty_signing_region()
-            .refuse_unreadable_signing_regions_after_verification()
-            .accept_signing_regions_of_any_length()
-            .verify_paths_as_legacy_rustfs()
-            .accept_legacy_rustfs_signing_services()
-            .answer_credential_scope_refusals_as_legacy_rustfs()
-            .read_signed_headers_as_legacy_rustfs()
-            .accept_unsigned_cloudfront_id_as_legacy_rustfs()
-            .answer_credential_store_faults_as_unavailable();
+        let authenticator =
+            SigV4Authenticator::new(Arc::new(StaticCredentials::new().with(credentials)), regions).rustfs_profile();
         let slot: Slot = Arc::new(Mutex::new(None));
         let routed: Routed = Arc::new(Mutex::new(None));
         let answer: Queued = Arc::new(Mutex::new(None));
@@ -160,7 +149,9 @@ impl GatewaySeam {
             answer: Arc::clone(&answer),
         });
         let unbounded = Rate::new(u32::MAX, u32::MAX);
+        // Exercise the launcher's exact preset, then remove load as a source of nondeterminism.
         let builder = builder
+            .rustfs_profile()
             .framework_governor_rates(GovernorRates {
                 aggregate: unbounded,
                 per_ip: unbounded,
@@ -172,74 +163,11 @@ impl GatewaySeam {
             .governor(Unlimited)
             .authenticator(authenticator)
             .authorizer(AllowEveryStage)
-            .security_floor(
-                SecurityFloor::new()
-                    .delegate_anonymous_to_authorizer_after_listing_in_the_posture_report()
-                    .enable_sigv2_presigned_compatibility()
-                    .with_presigned_expiry_rule(PresignedExpiryRule::LegacyRustfs)
-                    .admit_presigned_on_every_standard_operation_after_listing_in_the_posture_report()
-                    .recognize_signatures_as_legacy_rustfs(),
-            )
             .bucket_owner_source(FixtureOwner)
-            // The RustFS profile: the seam is only ever reached behind it, so its decode choices
-            // are what the RustFS app layer is handed — switch for switch what
-            // `ServiceBuilder::rustfs_profile` turns on, less the identifiers and the legacy CORS
-            // answers this diff replaces by design; `tests/seam.rs` holds this chain to the preset
-            // (rustfs/backlog#2751).
-            .accept_rustfs_checksum_omissions()
-            .refuse_unsigned_amz_headers_before_routing()
-            .leave_anonymous_streaming_payloads_undecoded()
-            .sign_presigned_payloads_as_unsigned()
-            .answer_head_refusals_without_content_length()
-            .answer_not_modified_with_legacy_rustfs_headers()
-            .sign_base64_payload_digests_as_hex()
-            .answer_header_signatures_as_legacy_rustfs()
-            .answer_presigned_urls_as_legacy_rustfs()
-            .answer_checksum_failures_with_bad_digest()
-            .ignore_unknown_checksum_algorithms()
-            .read_checksums_as_legacy_rustfs()
-            .accept_mismatched_payload_digests_without_a_body()
-            .leave_bodies_of_bodyless_operations_unread()
-            .refuse_unsized_buffered_bodies_as_legacy_rustfs()
-            .read_aws_chunks_as_legacy_rustfs()
-            .accept_an_empty_line_before_aws_chunk_trailers()
-            .bound_aws_chunk_trailers_as_legacy_rustfs()
-            .answer_aws_chunk_refusals_as_legacy_rustfs()
-            .bound_claimed_route_bodies_as_legacy_rustfs()
-            .bound_buffered_bodies_as_legacy_rustfs()
-            .answer_body_refusals_with_legacy_rustfs_sentences()
-            .answer_credential_refusals_with_legacy_rustfs_sentences()
-            .answer_denials_with_legacy_rustfs_sentence()
-            .slash_policy(SlashPolicy::RustfsLegacy)
-            .accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report()
-            // Reached only through a transport entry, which the seam's in-process calls are not;
-            // turned on so the seam runs the profile `compat/sut` spells.
-            .drain_unread_request_bodies(rustfs_gateway::UnreadBodyDrain::with_idle_timeout(std::time::Duration::from_secs(300)))
-            .address_paths_as_legacy_rustfs()
-            .select_operations_as_legacy_rustfs()
-            .accept_empty_uploads_without_content_length()
-            .refuse_unreadable_date_conditions()
-            .read_checksum_declarations_as_legacy_rustfs()
-            .url_encode_listings_like_rustfs()
-            .legacy_rustfs_post_forms()
-            .enforce_unsigned_post_policies_as_legacy_rustfs()
-            .answer_heads_as_rustfs()
-            .read_empty_headers_as_absent()
-            .authorize_versions_as_legacy_rustfs()
-            .authorize_header_permissions_as_legacy_rustfs()
-            .refuse_copy_source_arns_as_not_implemented()
-            // RustFS's default transport posture, TLS not required for customer keys: no key is
-            // refused over cleartext, so every request reaches the hand-over this diff measures.
-            // `compat/sut` runs the TLS-required posture, where the gate answers before routing
-            // (rustfs/backlog#1677, R11; rustfs/gateway#1349); the gate's own answers are pinned
-            // there, and a request it refuses is handed over by neither stack.
+            // Exercise the hand-off over the in-process transport. The launcher covers TLS enforcement.
             .sse_config(SseConfig::allowing_customer_keys_over_plaintext(
                 PlaintextCustomerKeyAck::i_understand_customer_keys_will_be_sent_in_the_clear(),
             ))
-            .refuse_plaintext_customer_keys_before_routing()
-            .answer_customer_key_refusals_as_legacy_rustfs()
-            .read_rustfs_profile_documents()
-            .write_rustfs_profile_responses()
             .host_resolver(Resolver::new(false))
             .observer(RouteObserver {
                 routed: Arc::clone(&routed),
@@ -270,7 +198,19 @@ impl GatewaySeam {
         if take(&self.answer).is_some() {
             return Err(format!("the gateway never reached the handler (status {})", response.status().as_u16()));
         }
-        let (parts, body) = response.into_parts();
+        let (mut parts, body) = response.into_parts();
+        // Compare the canonical ID once after checking the host alias. Unlike the ID itself,
+        // the RustFS-specific alias has no counterpart on the legacy S3 service.
+        if parts.headers.get_all("x-request-id").iter().count() != 1
+            || parts.headers.get_all("x-amz-request-id").iter().count() != 1
+            || parts
+                .headers
+                .get("x-request-id")
+                .is_none_or(|id| id.is_empty() || Some(id) != parts.headers.get("x-amz-request-id"))
+        {
+            return Err("the RustFS request ID must equal the S3 request ID".to_owned());
+        }
+        parts.headers.remove("x-request-id");
         let body = block_on(body.collect())
             .map_err(|_| "the gateway response body failed".to_owned())?
             .to_bytes();

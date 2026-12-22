@@ -50,7 +50,7 @@ impl ViewPolicy {
     /// Adds the name of every legacy reading this policy's state selects to `into`.
     pub(crate) fn legacy_switches(&self, into: &mut BTreeSet<&'static str>) {
         into.extend(self.checksum_waiver.profile_switch());
-        let readings: [(bool, &'static str); 47] = [
+        let readings: [(bool, &'static str); 48] = [
             (
                 self.chunk_reading.empty_line_before_trailers,
                 "accept_an_empty_line_before_aws_chunk_trailers",
@@ -141,6 +141,7 @@ impl ViewPolicy {
                 self.buffered_lengths == BufferedLengths::LegacyRustfs,
                 "refuse_unsized_buffered_bodies_as_legacy_rustfs",
             ),
+            (self.buffered_lengths == BufferedLengths::Sized, "require_sized_buffered_bodies"),
             (self.base64_digests_as_hex, "sign_base64_payload_digests_as_hex"),
             (self.presigned_payload_unsigned, "sign_presigned_payloads_as_unsigned"),
             (self.rustfs_listings, "url_encode_listings_like_rustfs"),

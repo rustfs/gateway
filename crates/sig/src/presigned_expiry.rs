@@ -57,7 +57,9 @@ pub enum PresignedExpiryRule {
     /// second; SigV2's `Expires` a strict decimal at most seven days ahead.
     #[default]
     Aws,
-    /// Legacy RustFS's reading, for the RustFS profile only (see the module documentation).
+    /// Strict SigV4 durations with existing absolute SigV2 expiration timestamps.
+    Rustfs,
+    /// Original host behavior, for explicit legacy replay.
     LegacyRustfs,
 }
 
@@ -68,6 +70,7 @@ impl PresignedExpiryRule {
         match self {
             Self::Aws => "aws",
             Self::LegacyRustfs => "legacy-rustfs",
+            Self::Rustfs => "rustfs",
         }
     }
 
@@ -80,7 +83,7 @@ impl PresignedExpiryRule {
     /// lifetime has passed.
     pub fn enforce(self, view: &WireView<'_>, clock: ClockChecked) -> Result<PresignExpiry, AuthError> {
         match self {
-            Self::Aws => enforce_presign_expiry(view, clock),
+            Self::Aws | Self::Rustfs => enforce_presign_expiry(view, clock),
             Self::LegacyRustfs => {
                 // Legacy-compat (rustfs/backlog#2684): legacy RustFS reads `X-Amz-Expires` as
                 // Rust's `u32` (`+5` and `0005` are five) and takes `0` as a lifetime that has
@@ -109,7 +112,7 @@ impl PresignedExpiryRule {
                 .decoded_value(SIGV2_EXPIRES_PARAM)
                 .map_err(|_| AuthError::AuthorizationQueryParametersError)?
                 .ok_or(AuthError::AuthorizationQueryParametersError)?,
-            Self::LegacyRustfs => legacy_form_value(view, SIGV2_EXPIRES_PARAM)?,
+            Self::LegacyRustfs | Self::Rustfs => legacy_form_value(view, SIGV2_EXPIRES_PARAM)?,
         };
         self.sigv2_expires(&raw, now)
     }
@@ -122,12 +125,10 @@ impl PresignedExpiryRule {
     pub fn sigv2_expires(self, raw: &str, now: RequestNow) -> Result<u64, AuthError> {
         match self {
             Self::Aws => crate::sig_v2::parse_presigned_expires(raw, now),
-            Self::LegacyRustfs => {
+            Self::LegacyRustfs | Self::Rustfs => {
                 // Legacy-compat (rustfs/backlog#2684): legacy RustFS accepts a SigV2 presigned URL
-                // that expires any time before the year 10000, where AWS refuses one more than
-                // seven days ahead; a leaked link therefore stays valid for as long as its signer
-                // chose. Kept so the long-lived links RustFS users mint today keep working; the
-                // intended future behaviour is the AWS seven-day ceiling.
+                // that expires any time before the year 10000, with an absolute Unix timestamp. Existing
+                // SigV2 links are independent of the SigV4 signing-key lifetime.
                 let expires = legacy_sigv2_expires(raw).ok_or(AuthError::AuthorizationQueryParametersError)?;
                 let now = u64::try_from(now.unix_seconds()).map_err(|_| AuthError::AuthorizationQueryParametersError)?;
                 if expires <= now {
@@ -143,7 +144,7 @@ impl PresignedExpiryRule {
     pub(crate) fn sigv2_expires_spelling(self, raw: &str) -> Result<(), AuthError> {
         match self {
             Self::Aws => crate::sig_v2::parse_expires_digits(raw).map(|_| ()),
-            Self::LegacyRustfs => legacy_sigv2_expires(raw)
+            Self::LegacyRustfs | Self::Rustfs => legacy_sigv2_expires(raw)
                 .map(|_| ())
                 .ok_or(AuthError::AuthorizationQueryParametersError),
         }
@@ -383,5 +384,36 @@ mod tests {
                 "{raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn decisions_rustfs_v4_is_bounded_independently_of_v2() {
+        let rule = PresignedExpiryRule::Rustfs;
+        let headers = HeaderMap::new();
+        for (raw, seconds) in [
+            ("0005", Some(5)),
+            ("1", Some(1)),
+            ("604800", Some(604800)),
+            ("604801", None),
+            ("0", None),
+            ("%2B5", None),
+            ("+5", None),
+            ("-1", None),
+            ("18446744073709551616", None),
+            ("5&X-Amz-Expires=5", None),
+        ] {
+            let query = format!("X-Amz-Expires={raw}");
+            let view = WireView::new(&headers, RawQuery::new(&query));
+            assert_eq!(
+                rule.enforce(&view, clock_at(SIGNED_AT))
+                    .ok()
+                    .map(|expiry| expiry.expires_in_seconds()),
+                seconds,
+                "{raw}"
+            );
+        }
+        let now = RequestNow::from_unix_seconds(1_000_000);
+        assert_eq!(rule.sigv2_expires("1604801", now), Ok(1_604_801));
+        assert_eq!(rule.sigv2_expires("999999", now), Err(AuthError::RequestExpired));
     }
 }

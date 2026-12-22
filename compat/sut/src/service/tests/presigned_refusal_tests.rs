@@ -12,20 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Presigned URLs recognised, and refused, by the RustFS-profile launcher as legacy RustFS
-//! recognises and refuses them (rustfs/gateway#1130).
+//! Incomplete presigned requests fail before anonymous authorization, including on public objects.
 //!
-//! Responsible for: pinning, through the served assembly, that a query string carrying presigned
-//! parameters but no `X-Amz-Signature` is an anonymous request — served where the bucket admits
-//! anonymous reads, `403 AccessDenied` otherwise, storing nothing; and that a presigned URL legacy
-//! RustFS refuses before its credential lookup is answered with legacy RustFS's status, code and
-//! sentence — one that does not read, another algorithm, an instant that does not exist — storing
-//! nothing. (The clock rules are pinned by the unit suite, which holds the clock still.)
-//! NOT responsible for: the credential scope's date and region (`scope_refusal_tests.rs`), the
-//! headers a presigned URL must sign (`signed_header_reading_tests.rs`), or presigned uploads'
-//! payload declarations (`presigned_payload_tests.rs`).
-//! Upstream: the parent module's two-identity assembly, [`super::hand_signer`] and
-//! [`super::policy_tests`]. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::hand_signer::HandSigned;
 use super::policy_tests::{policed, put_policy};
@@ -93,35 +83,24 @@ async fn public_read(root: &TestRoot) -> S3Service {
     service
 }
 
-/// Positive — presigned parameters without `X-Amz-Signature` are an anonymous request: a public
-/// object is served, as legacy RustFS serves it, however many of the other parameters it carries.
+/// A partial presign cannot fall back to anonymous access even on a public bucket.
 #[tokio::test]
-async fn a_url_without_its_signature_is_anonymous_and_reads_a_public_object() {
+async fn missing_signatures_are_refused_on_public_and_private_objects() {
     let root = TestRoot::new();
     let service = public_read(&root).await;
     let url = || HandSigned::new(http::Method::GET, "/policed/open", Bytes::new()).presigned();
+    let read = HandSigned::new(http::Method::GET, "/private/k", Bytes::new()).presigned();
+    let write = HandSigned::new(http::Method::PUT, "/private/new", Bytes::from_static(b"written")).presigned();
     for request in [
         rewritten(url(), |pairs| remove(pairs, "X-Amz-Signature")),
         rewritten(url(), |pairs| pairs.retain(|(name, _)| name == "X-Amz-Algorithm")),
+        rewritten(read, |pairs| remove(pairs, "X-Amz-Signature")),
+        rewritten(write, |pairs| remove(pairs, "X-Amz-Signature")),
     ] {
         let answer = exchange(&service, request).await;
-        assert_eq!((answer.status().as_u16(), body_of(&answer).as_str()), (200, "open"));
+        assert_eq!(answer.status(), 400, "{}", body_of(&answer));
+        assert!(body_of(&answer).contains("<Code>AuthorizationQueryParametersError</Code>"));
     }
-}
-
-/// Negative — the same anonymous request is `403 AccessDenied` on a private object, and an
-/// anonymous write stores nothing.
-#[tokio::test]
-async fn n_a_url_without_its_signature_is_denied_where_anonymous_access_is() {
-    let root = TestRoot::new();
-    let service = public_read(&root).await;
-    let read = HandSigned::new(http::Method::GET, "/private/k", Bytes::new()).presigned();
-    let answer = exchange(&service, rewritten(read, |pairs| remove(pairs, "X-Amz-Signature"))).await;
-    assert_eq!(answer.status(), 403, "{}", body_of(&answer));
-    assert!(body_of(&answer).contains("<Code>AccessDenied</Code>"), "{}", body_of(&answer));
-    let write = HandSigned::new(http::Method::PUT, "/private/new", Bytes::from_static(b"written")).presigned();
-    let answer = exchange(&service, rewritten(write, |pairs| remove(pairs, "X-Amz-Signature"))).await;
-    assert_eq!(answer.status(), 403, "{}", body_of(&answer));
     let stored = exchange(&service, as_main(http::Method::GET, "/private/new", Bytes::new())).await;
     assert_eq!(stored.status(), 404, "{}", body_of(&stored));
 }

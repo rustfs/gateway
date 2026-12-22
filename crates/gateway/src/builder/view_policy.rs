@@ -232,7 +232,7 @@ pub(crate) struct ViewPolicy {
     /// Which identifiers an answer carries (`super::identifiers`).
     pub(super) identification: Identification,
     clamp_max_keys: bool,
-    integrity_codes: IntegrityCodes,
+    pub(crate) integrity_codes: IntegrityCodes,
     document_reading: RequestDocuments,
     pub(super) response_layout: super::rustfs_profile::ResponseLayout,
     /// Whether and how an unread HTTP/1 request body is read after its answer
@@ -245,6 +245,9 @@ pub(crate) struct ViewPolicy {
     rustfs_listings: bool,
     /// Whether date conditions are read in legacy RustFS's one spelling (`date_conditions`).
     pub(super) strict_date_conditions: bool,
+    pub(super) strict_copy_dates: bool,
+    pub(crate) validate_listing_encoding: bool,
+    pub(crate) validate_sigv4_scope: bool,
     /// Whether a checksum-algorithm declaration is read as legacy RustFS reads it
     /// (`checksum_declarations`).
     pub(super) legacy_checksum_declarations: bool,
@@ -321,7 +324,9 @@ impl ViewPolicy {
     /// `body` is the request body before anything reads it, consulted only for the length the
     /// transport already knows it has.
     pub(crate) fn apply<'a, B: http_body::Body>(self, operation: &str, meta: MetaView<'a>, body: Option<&B>) -> MetaView<'a> {
-        let meta = self.checksum_waiver.apply(operation, meta);
+        let meta = self
+            .checksum_waiver
+            .apply(operation, meta, body.is_some_and(|body| body.size_hint().exact() == Some(0)));
         let meta = self.document_reading.apply(operation, meta);
         let meta = self.buffered_ceiling.apply(meta);
         // The core classifies the source of the Copy operations only, so the mark is inert elsewhere.
@@ -344,15 +349,12 @@ impl ViewPolicy {
         } else {
             meta
         };
-        // Legacy-compat (rustfs/backlog#2684): legacy RustFS silently lowers an oversized
-        // `max-keys` to 1000 on every listing. Opt-in only: the RustFS profile no longer sets it,
-        // because live S3 accepts and echoes a larger requested value (rustfs/gateway#1715).
         let meta = if self.clamp_max_keys && CLAMPED_MAX_KEYS_OPERATIONS.contains(&operation) {
             meta.with_page_size_ceiling(MAX_KEYS)
         } else {
             meta
         };
-        let meta = if self.strict_date_conditions && date_conditions::covers(operation) {
+        let meta = if self.strict_dates_for(operation) {
             meta.with_strict_date_conditions()
         } else {
             meta
@@ -376,12 +378,8 @@ impl ViewPolicy {
         };
         let meta = match self.integrity_codes {
             IntegrityCodes::RustFs | IntegrityCodes::RustFsPart(_) => meta.with_checksum_failures_as_bad_digest(),
-            IntegrityCodes::Model => meta,
+            IntegrityCodes::Model | IntegrityCodes::Classified(_) => meta,
         };
-        // Legacy-compat (rustfs/backlog#2684): legacy RustFS ignores a checksum header naming an
-        // algorithm it does not implement, so a client sending one gets no answer about it and the
-        // body is stored unverified. Kept because nothing such a header claims can be verified, so
-        // storing the body damages nothing; the intended future behaviour is the core's refusal.
         let meta = if self.unknown_checksum_algorithms_ignored {
             meta.with_unknown_checksum_algorithms_ignored()
         } else {
@@ -455,7 +453,7 @@ impl ViewPolicy {
         {
             return Some(refusal);
         }
-        if self.strict_date_conditions {
+        if self.strict_dates_for(operation) {
             date_conditions::refusal(operation, headers)
         } else {
             None

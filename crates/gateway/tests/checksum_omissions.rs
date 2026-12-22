@@ -389,7 +389,17 @@ async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch()
         ] {
             assert_eq!(
                 config_write(&service, target, body, headers).await,
-                (400, Some("InvalidRequest".into())),
+                (
+                    400,
+                    Some(
+                        if matches!(headers, [("content-md5" | "x-amz-checksum-crc32", "")]) {
+                            "InvalidDigest"
+                        } else {
+                            "InvalidRequest"
+                        }
+                        .into()
+                    )
+                ),
                 "{operation} {headers:?}"
             );
         }
@@ -449,4 +459,27 @@ async fn rustfs_minio_checksum_opt_in_is_narrow_in_either_order() {
         }
         assert_eq!(reached.load(Ordering::SeqCst), 2);
     }
+}
+
+#[tokio::test]
+async fn decisions_rustfs_requires_integrity_on_all_xml_writes() {
+    let (service, reached) = service(ServiceBuilder::rustfs_profile);
+    for (operation, status, code) in send_all(&service, &[]).await {
+        let expected = if matches!(operation, "PutBucketAcl" | "PutObjectAcl") {
+            (200, None)
+        } else {
+            (400, Some("InvalidRequest"))
+        };
+        assert_eq!((status, code.as_deref()), expected, "{operation}");
+    }
+    for target in ["/bucket?acl", "/bucket/key?acl"] {
+        for headers in [&[][..], &[("x-amz-acl", "private")][..]] {
+            assert_eq!(
+                config_write(&service, target, "<AccessControlPolicy/>", headers).await,
+                (400, Some("InvalidRequest".into())),
+                "{target}"
+            );
+        }
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 2);
 }

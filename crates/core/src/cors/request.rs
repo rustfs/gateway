@@ -69,6 +69,11 @@ pub struct RequestedHeaders<'a> {
     raw: Option<&'a str>,
 }
 
+// HTTP optional whitespace is SP / HTAB. Unicode whitespace is part of the field name.
+fn trim_ows(value: &str) -> &str {
+    value.trim_matches([' ', '\t'])
+}
+
 impl<'a> RequestedHeaders<'a> {
     /// The list a preflight that declared no headers carries.
     #[must_use]
@@ -89,13 +94,13 @@ impl<'a> RequestedHeaders<'a> {
     /// written back into `Access-Control-Allow-Headers`, so anything that is not a field name is
     /// refused before either happens.
     pub fn parse(value: &'a str) -> Result<Self, HeadersRejected> {
-        let trimmed = value.trim();
+        let trimmed = trim_ows(value);
         if trimmed.is_empty() {
             return Ok(Self::empty());
         }
         let mut count = 0usize;
         for element in trimmed.split(',') {
-            let name = element.trim();
+            let name = trim_ows(element);
             count += 1;
             if count > MAX_REQUESTED_HEADERS {
                 return Err(HeadersRejected);
@@ -109,7 +114,7 @@ impl<'a> RequestedHeaders<'a> {
 
     /// The names, trimmed, in the order the caller wrote them.
     pub fn names(&self) -> impl Iterator<Item = &'a str> {
-        self.raw.into_iter().flat_map(|raw| raw.split(',').map(str::trim))
+        self.raw.into_iter().flat_map(|raw| raw.split(',').map(trim_ows))
     }
 
     /// Whether the preflight declared no header at all.
@@ -194,8 +199,10 @@ pub fn classify<'a>(method: &Method, headers: &HeaderView<'a>) -> PreflightClass
     if !is_plausible_origin(origin) || !is_method_token(requested_method) {
         return PreflightClass::Malformed;
     }
-    let headers = match headers.get_str(&ACCESS_CONTROL_REQUEST_HEADERS) {
-        Some(value) => match RequestedHeaders::parse(value) {
+    // get_str would collapse a present, unreadable list into an absent one.
+    let headers = match headers.get_bytes(&ACCESS_CONTROL_REQUEST_HEADERS).map(str::from_utf8) {
+        Some(Err(_)) => return PreflightClass::Malformed,
+        Some(Ok(value)) => match RequestedHeaders::parse(value) {
             Ok(parsed) => parsed,
             Err(HeadersRejected) => return PreflightClass::Malformed,
         },
@@ -299,7 +306,7 @@ mod tests {
     /// Positive — the declared header list is split, trimmed and kept in order.
     #[test]
     fn the_requested_header_list_is_split_and_trimmed() {
-        let parsed = RequestedHeaders::parse(" x-amz-acl ,  x-amz-meta-a ").expect("a readable list");
+        let parsed = RequestedHeaders::parse(" \tx-amz-acl , \tx-amz-meta-a ").expect("a readable list");
         assert_eq!(parsed.names().collect::<Vec<_>>(), vec!["x-amz-acl", "x-amz-meta-a"]);
     }
 
@@ -312,6 +319,27 @@ mod tests {
     }
 
     // ── negative ─────────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn n_opaque_requested_headers_are_not_an_absent_list() {
+        let mut map = HeaderMap::new();
+        map.insert(ORIGIN, http::HeaderValue::from_static("https://a.invalid"));
+        map.insert(ACCESS_CONTROL_REQUEST_METHOD, http::HeaderValue::from_static("PUT"));
+        for bytes in [b"\xff".as_slice(), b"x-one,\xff"] {
+            map.insert(
+                ACCESS_CONTROL_REQUEST_HEADERS,
+                http::HeaderValue::from_bytes(bytes).expect("opaque bytes"),
+            );
+            assert_eq!(classify(&Method::OPTIONS, &HeaderView::new(&map)), PreflightClass::Malformed);
+        }
+    }
+
+    #[test]
+    fn n_unicode_whitespace_is_not_http_padding() {
+        for value in ["\u{a0}", "\u{a0}x-one", "x-one,\u{a0}x-two"] {
+            assert_eq!(RequestedHeaders::parse(value), Err(HeadersRejected));
+        }
+    }
 
     /// Negative — a `GET` carrying an `Origin` is not a preflight. It is the ordinary request the
     /// browser makes after one, and it must be served.

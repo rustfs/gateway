@@ -165,11 +165,11 @@ fn judge(name: &str, diff: &SeamDiff, expect: &Expect) -> Vec<String> {
                 if finding.class == SeamClass::FailClosed && finding.path == *member && finding.operation == operation => {}
             other => problem(format!("expected the seam to refuse the member of {id}, got {other:?}")),
         },
-        Expect::RequiresXml(expected) | Expect::RequiresChecksum(expected) => {
-            let code = if matches!(expect, Expect::RequiresXml(_)) {
-                "MalformedXML"
-            } else {
-                "InvalidRequest"
+        Expect::RequiresXml(expected) | Expect::RequiresChecksum(expected) | Expect::ChecksumConflict(expected) => {
+            let code = match expect {
+                Expect::RequiresXml(_) => "MalformedXML",
+                Expect::ChecksumConflict(_) => "BadDigest",
+                _ => "InvalidRequest",
             };
             match (&diff.verdict.gateway, &diff.verdict.s3s) {
                 (SeamVerdict::Refused(error), SeamVerdict::Handed)
@@ -553,7 +553,9 @@ fn n_a_refused_conversion_is_never_identical() {
 /// independently of which fixture the general empty-header probe picks first.
 #[test]
 fn n_an_empty_sdk_algorithm_does_not_select_the_legacy_header() {
-    let differ = SeamDiffer::new().expect("both stacks assemble");
+    let profile = SeamDiffer::new().expect("both stacks assemble");
+    let differ = SeamDiffer::with_builder(rustfs_gateway::ServiceBuilder::new().read_empty_headers_as_absent())
+        .expect("legacy empty-header replay");
     let rows = seam_rows();
     for name in [
         "put-bucket-versioning-algorithm-in-the-legacy-header",
@@ -561,6 +563,11 @@ fn n_an_empty_sdk_algorithm_does_not_select_the_legacy_header() {
     ] {
         let row = rows.iter().find(|row| row.name == name).expect("a checked XML write");
         let blank = row.request.clone().header("x-amz-sdk-checksum-algorithm", "");
+        let strict = profile.diff(&blank).expect("both stacks answer");
+        assert!(
+            matches!(&strict.verdict.gateway, SeamVerdict::Refused(error) if error.status == 400 && error.code.as_deref() == Some("InvalidRequest")),
+            "{name}: {strict:?}"
+        );
         let diff = differ.diff(&blank).expect("both stacks answer");
         let problems = judge(name, &diff, &row.expect);
         assert!(problems.is_empty(), "{problems:?}");
@@ -596,12 +603,12 @@ fn optional_headers(operation: &str) -> Vec<String> {
 /// For every optional header of every covered operation, sent empty on a request that is otherwise
 /// handed over identically: whenever the gateway handler is reached, the RustFS body is handed the
 /// same input on both stacks, but for a registered finding. A gateway that refuses the empty value
-/// before its handler is a request-acceptance divergence, and is counted, not compared: the RustFS
-/// profile reads the empty line as absent (rustfs/gateway#1087), so what it still refuses is the
-/// request without that header.
+/// before its handler is counted separately. This compatibility test exercises the explicit
+/// empty-as-absent switch, which is no longer enabled for RustFS S3.
 #[test]
-fn every_empty_optional_header_is_handed_over_as_absent() {
-    let differ = SeamDiffer::new().expect("both stacks assemble");
+fn every_empty_optional_header_is_handed_over_as_absent_under_the_legacy_switch() {
+    let differ = SeamDiffer::with_builder(rustfs_gateway::ServiceBuilder::new().read_empty_headers_as_absent())
+        .expect("legacy empty-header replay");
     let rows = seam_rows();
     let mut problems = Vec::new();
     let (mut compared, mut refused_by_the_gateway) = (0_usize, 0_usize);
@@ -640,7 +647,7 @@ fn every_empty_optional_header_is_handed_over_as_absent() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     // Counts measured on 2026-09-30, so a probe that silently stopped reaching the handlers cannot
     // pass: 295 empty headers compared, 14 refused by the gateway before its handler. Both may
-    // only move the right way. Under the RustFS profile an empty line is absent
+    // only move the right way. Under this explicit legacy switch an empty line is absent
     // (rustfs/gateway#1087); the 14 are one blanked header of an SSE-C trio or of a KMS request,
     // whose remaining headers the gateway refuses before any handler as an incomplete trio or a
     // KMS qualifier without its algorithm, where the legacy decoder leaves them to the RustFS body.

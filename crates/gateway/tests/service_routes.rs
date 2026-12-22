@@ -455,9 +455,9 @@ async fn n_s3vectors_under_rustfs_profile_still_refuses_other_services_and_unkno
 }
 
 /// Negative — an ordinary S3 service assembled with `rustfs_profile()` still refuses an
-/// `s3vectors`-scoped signature with `501 NotImplemented` and the legacy expected-service list.
+/// `s3vectors`-scoped signature as a malformed credential scope.
 #[tokio::test]
-async fn n_s3_service_under_rustfs_profile_still_refuses_s3vectors_scope_with_501() {
+async fn n_s3_service_under_rustfs_profile_refuses_s3vectors_scope() {
     let credentials =
         Arc::new(StaticCredentials::new().with(Credentials::new("AKIDEXAMPLE", b"secret").expect("test credentials")));
     let s3_service = ServiceBuilder::new()
@@ -475,9 +475,8 @@ async fn n_s3_service_under_rustfs_profile_still_refuses_s3vectors_scope_with_50
     *request.method_mut() = Method::GET;
     *request.uri_mut() = "/".parse().expect("root uri");
     let (status, body) = support::exchange(&s3_service, request).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-    assert!(
-        body.contains("unknown service &apos;s3vectors&apos; in credential scope; expected one of: s3, sts, s3tables, s3express"),
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("signing scope"), "{body}");
+    assert!(!body.contains("region is wrong"), "{body}");
+    assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
 }

@@ -12,16 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Request-checksum refusals as the RustFS-profile launcher answers them (rustfs/gateway#1057).
+//! Malformed digests, mismatches and conflicting claims have distinct errors. Failed writes leave storage unchanged.
 //!
-//! Responsible for: an unreadable or mismatched `x-amz-checksum-*` claim, and a streamed body that
-//! does not match its signed payload hash, being answered `400 BadDigest` as legacy RustFS answers
-//! them — and every one of them leaving storage exactly as legacy leaves it: no new object, no
-//! overwritten object, no stored part, no completed upload. And the refusals legacy answers with
-//! other codes keeping theirs.
-//! NOT responsible for: the default codes, which the conformance corpus pins, or the digest
-//! comparison itself (`rustfs_gateway_http::BodyIntegrity`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -76,15 +70,15 @@ async fn a_matching_checksum_is_stored() {
 }
 
 /// Negative — a value that is not valid for its algorithm and a digest that does not match are
-/// both `400 BadDigest`, and neither creates the object.
+/// distinct errors, and neither creates the object.
 #[tokio::test]
-async fn n_an_unreadable_or_mismatched_checksum_is_bad_digest_and_stores_nothing() {
+async fn n_an_unreadable_or_mismatched_checksum_has_a_distinct_error_and_stores_nothing() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     for (key, value) in [("unreadable", "bad"), ("short", "AAAA"), ("mismatched", OTHER_CRC32)] {
         let target = format!("/digests/{key}");
         let refused = put(&service, &target, b"hello", &[("x-amz-checksum-crc32", value)]).await;
-        assert_code(&refused, 400, "BadDigest");
+        assert_code(&refused, 400, if key == "mismatched" { "BadDigest" } else { "InvalidDigest" });
         assert_code(&get(&service, &target).await, 404, "NoSuchKey");
     }
 }
@@ -121,11 +115,9 @@ async fn n_a_streamed_body_that_does_not_match_its_payload_hash_is_a_payload_dig
     assert_code(&get(&service, "/digests/swapped").await, 404, "NoSuchKey");
 }
 
-/// Negative — a part whose checksum does not match is `BadDigest` and is not stored, and a
-/// completion carrying an unreadable object checksum (s3-tests `test_multipart_checksum_sha256`)
-/// is `BadDigest` and completes nothing: the upload is still in progress and no object exists.
+/// A part mismatch is BadDigest. A malformed completion digest is InvalidDigest. Neither publishes an object.
 #[tokio::test]
-async fn n_multipart_checksum_failures_are_bad_digest_and_complete_nothing() {
+async fn n_multipart_checksum_failures_complete_nothing() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     let created = exchange(&service, as_main(http::Method::POST, "/digests/multi?uploads", Bytes::new())).await;
@@ -155,15 +147,27 @@ async fn n_multipart_checksum_failures_are_bad_digest_and_complete_nothing() {
         .to_owned();
     let completion =
         format!("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag></Part></CompleteMultipartUpload>");
-    let complete = signed(
-        MAIN_KEY,
-        MAIN_SECRET,
-        http::Method::POST,
-        &format!("/digests/multi?uploadId={upload_id}"),
-        Bytes::from(completion),
-        &[("x-amz-checksum-sha256", "bad")],
-    );
-    assert_code(&exchange(&service, complete).await, 400, "BadDigest");
+    for (headers, code) in [
+        (&[("x-amz-checksum-sha256", "bad")][..], "InvalidDigest"),
+        (
+            &[("x-amz-checksum-crc32", "bad"), ("x-amz-checksum-type", "COMPOSITE")][..],
+            "InvalidDigest",
+        ),
+        (
+            &[("x-amz-checksum-crc32", HELLO_CRC32), ("x-amz-checksum-type", "COMPOSITE")][..],
+            "InvalidRequest",
+        ),
+    ] {
+        let complete = signed(
+            MAIN_KEY,
+            MAIN_SECRET,
+            http::Method::POST,
+            &format!("/digests/multi?uploadId={upload_id}"),
+            Bytes::copy_from_slice(completion.as_bytes()),
+            headers,
+        );
+        assert_code(&exchange(&service, complete).await, 400, code);
+    }
     let uploads = exchange(&service, as_main(http::Method::GET, "/digests?uploads", Bytes::new())).await;
     assert!(body_of(&uploads).contains(&upload_id), "{}", body_of(&uploads));
     assert_code(&get(&service, "/digests/multi").await, 404, "NoSuchKey");

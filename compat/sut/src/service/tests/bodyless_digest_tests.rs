@@ -12,16 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The signed `x-amz-content-sha256` of a request without a body, as the RustFS-profile launcher
-//! reads it (rustfs/gateway#1099).
+//! Bodyless operations verify concrete payload declarations against the empty digest.
 //!
-//! Responsible for: legacy RustFS's answers to a header-signed request that declares the digest of
-//! some other payload — `GetObject`, `HeadObject`, `ListObjectsV2` and `DeleteObject` are served
-//! (the delete deletes, as legacy's does), and every operation that takes a body still refuses it
-//! and stores nothing.
-//! NOT responsible for: the switch's mechanics (`rustfs-gateway`'s
-//! `tests/bodyless_payload_digest.rs`) or the sentence of a body refusal (`body_refusal_tests.rs`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -88,25 +82,28 @@ async fn with_object(root: &TestRoot, key: &str) -> S3Service {
     service
 }
 
-/// Positive — a read, a listing and a delete declaring another payload's digest are served as
-/// legacy RustFS serves them: the object comes back, the listing names it, and the delete removes
-/// it.
+/// Bodyless operations compare any concrete declaration with the empty digest before dispatch.
 #[tokio::test]
-async fn a_bodyless_request_declaring_another_digest_is_served() {
+async fn a_bodyless_request_declaring_another_digest_cannot_read_or_delete() {
     let root = TestRoot::new();
     let service = with_object(&root, "k").await;
-    let read = exchange(&service, signed_with_other_digest(http::Method::GET, "/digests/k", b"")).await;
-    assert_eq!(read.status(), 200, "{}", body_of(&read));
-    assert_eq!(body_of(&read), "stored");
-    let head = exchange(&service, signed_with_other_digest(http::Method::HEAD, "/digests/k", b"")).await;
-    assert_eq!(head.status(), 200);
-    let listing = exchange(&service, signed_with_other_digest(http::Method::GET, "/digests?list-type=2", b"")).await;
-    assert_eq!(listing.status(), 200, "{}", body_of(&listing));
-    assert!(body_of(&listing).contains("<Key>k</Key>"), "{}", body_of(&listing));
-    let deleted = exchange(&service, signed_with_other_digest(http::Method::DELETE, "/digests/k", b"")).await;
-    assert_eq!(deleted.status(), 204, "{}", body_of(&deleted));
-    let gone = exchange(&service, as_main(http::Method::GET, "/digests/k", Bytes::new())).await;
-    assert_eq!(gone.status(), 404, "the delete removed the object, as legacy's does");
+    for (method, target) in [
+        (http::Method::GET, "/digests/k"),
+        (http::Method::HEAD, "/digests/k"),
+        (http::Method::GET, "/digests?list-type=2"),
+        (http::Method::DELETE, "/digests/k"),
+    ] {
+        let response = exchange(&service, signed_with_other_digest(method.clone(), target, b"")).await;
+        assert_eq!(response.status(), 400, "{method} {target}");
+        if method == http::Method::HEAD {
+            assert!(response.body().is_empty());
+        } else {
+            assert!(body_of(&response).contains("<Code>XAmzContentSHA256Mismatch</Code>"));
+        }
+    }
+    let kept = exchange(&service, as_main(http::Method::GET, "/digests/k", Bytes::new())).await;
+    assert_eq!(kept.status(), 200);
+    assert_eq!(body_of(&kept), "stored");
 }
 
 /// Negative — an upload declaring another payload's digest is still refused, `400

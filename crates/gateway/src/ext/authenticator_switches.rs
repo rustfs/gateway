@@ -63,6 +63,8 @@ pub(super) struct ScopePolicy {
     pub(super) any_length: bool,
     /// Every service legacy RustFS verifies, on every operation (rustfs/gateway#1130).
     pub(super) legacy_services: bool,
+    /// Validate the scope against the routed service before credential resolution.
+    pub(super) rustfs_route_scopes: bool,
     /// Legacy RustFS's answers to a scope date and a region it refuses (rustfs/gateway#1130).
     pub(super) legacy_scope_refusals: bool,
 }
@@ -98,7 +100,7 @@ impl ScopePolicy {
         } else {
             RegionLength::Bounded
         };
-        let services = if self.legacy_services {
+        let services = if self.legacy_services || self.rustfs_route_scopes {
             ServiceReading::AnyName
         } else {
             ServiceReading::Known
@@ -205,6 +207,15 @@ impl ScopePolicy {
         }
         let view = sealed.view();
         let refused = |scope: LegacyScope<'_>, signed: Option<&str>| {
+            if self.rustfs_route_scopes
+                && !scope.region.is_empty()
+                && !rustfs_gateway_sig::RegionSet::is_region_name(scope.region)
+            {
+                return Some((
+                    AuthError::AuthorizationHeaderMalformed,
+                    LegacyRefusal::new(ErrorCode::AUTHORIZATION_HEADER_MALFORMED, "Invalid signing region."),
+                ));
+            }
             if let Some(refusal) = signed.and_then(|stamp| self.scope_date_refusal(scope.date, stamp.get(..8)?)) {
                 return Some(refusal);
             }
@@ -245,6 +256,12 @@ impl ScopePolicy {
 }
 
 impl SigV4Authenticator {
+    /// Enforce route scopes. Only configured catalog prefixes can use the S3 Tables alias.
+    pub(crate) fn with_rustfs_route_scopes(mut self) -> Self {
+        self.scope_policy.rustfs_route_scopes = true;
+        self
+    }
+
     /// The request's `SignedHeaders` list, read and held to the completeness rules: verbatim, as
     /// legacy RustFS reads a list AWS would call malformed, under
     /// [`read_signed_headers_as_legacy_rustfs`](Self::read_signed_headers_as_legacy_rustfs).
@@ -640,6 +657,7 @@ impl core::fmt::Debug for SigV4Authenticator {
             .field("accepts_empty_signing_region", &self.scope_policy.empty_region)
             .field("verifies_unreadable_signing_regions", &self.scope_policy.any_spelling)
             .field("reads_signing_regions_of_any_length", &self.scope_policy.any_length)
+            .field("rustfs_route_scopes", &self.scope_policy.rustfs_route_scopes)
             .field("accepts_legacy_rustfs_signing_services", &self.scope_policy.legacy_services)
             .field("answers_scope_refusals_as_legacy_rustfs", &self.scope_policy.legacy_scope_refusals)
             .field("raw_path_fallback", &self.raw_path)

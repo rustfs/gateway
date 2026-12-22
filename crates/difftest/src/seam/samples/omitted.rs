@@ -17,7 +17,7 @@
 //!
 //! Responsible for: one row per operation the pinned model marks `httpChecksumRequired`, with no
 //! `Content-MD5`, no `x-amz-checksum-*` and no algorithm header. The RustFS preset requires a
-//! checksum for selected configuration writes. The explicit legacy waiver must still match every old input.
+//! checksum for document writes, including ACL documents. Empty canned ACLs are exempt. The explicit legacy waiver must still match every old input.
 //! NOT responsible for: judging (`tests/seam.rs`), or a claim that does not match its body, which
 //! the gateway refuses and the legacy stack does not (`compat/sut`'s `checksum_omission_tests.rs`).
 //! Upstream: none. Downstream: `super`.
@@ -65,7 +65,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket?delete",
                 "<Delete><Object><Key>a b</Key></Object><Quiet>true</Quiet></Delete>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("DeleteObjects"),
         ),
         row(
             "omitted-put-bucket-acl",
@@ -166,7 +166,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
         row(
             "omitted-put-object-legal-hold",
             bare(put(), "/bucket/k?legal-hold", "<LegalHold><Status>ON</Status></LegalHold>"),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutObjectLegalHold"),
         ),
         row(
             "omitted-put-object-lock-configuration",
@@ -184,7 +184,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket/k?retention",
                 "<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>2099-01-01T00:00:00.000Z</RetainUntilDate></Retention>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutObjectRetention"),
         ),
         row(
             "omitted-put-object-tagging",
@@ -193,7 +193,7 @@ pub(crate) fn rows() -> Vec<SeamRow> {
                 "/bucket/k?tagging",
                 "<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag></TagSet></Tagging>",
             ),
-            Expect::Identical,
+            Expect::RequiresChecksum("PutObjectTagging"),
         ),
         row(
             "omitted-put-public-access-block",

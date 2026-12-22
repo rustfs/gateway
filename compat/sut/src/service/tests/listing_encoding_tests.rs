@@ -12,15 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Listings under `encoding-type=url` as the RustFS-profile launcher renders them
-//! (rustfs/gateway#1059).
+//! Listings accept only encoding-type=url and keep continuation tokens opaque.
 //!
-//! Responsible for: each listing encoding the RustFS profile's selected members, `/` literal,
-//! only for exactly `url`, with legacy's echo — and every cursor it hands out working when a client
-//! sends it back without decoding it, which is what the AWS SDKs do with continuation tokens.
-//! NOT responsible for: the default encoding, which the core's codec suite and the conformance
-//! corpus pin, or how the backend pages (`rustfs_gateway_fs::listing`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -176,12 +171,16 @@ async fn n_list_multipart_uploads_encodes_with_slashes_literal_and_list_parts_st
     assert!(parts.contains("<Key>dir/with space.txt</Key>"), "{parts}");
 }
 
-/// Negative — a spelling other than exactly `url` encodes nothing and is echoed as sent.
+/// Any other spelling is rejected before returning listing data.
 #[tokio::test]
-async fn n_a_spelling_other_than_exactly_url_encodes_nothing() {
+async fn n_a_spelling_other_than_exactly_url_is_refused() {
     let root = TestRoot::new();
     let service = with_objects(&root, &["dir/with space.txt"]).await;
-    let body = list(&service, "/encoded?list-type=2&encoding-type=URL").await;
-    assert!(body.contains("<Key>dir/with space.txt</Key>"), "{body}");
-    assert!(body.contains("<EncodingType>URL</EncodingType>"), "{body}");
+    let response = exchange(
+        &service,
+        as_main(http::Method::GET, "/encoded?list-type=2&encoding-type=URL", Bytes::new()),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert!(body_of(&response).contains("<Code>InvalidArgument</Code>"));
 }

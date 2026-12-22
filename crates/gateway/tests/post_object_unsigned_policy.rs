@@ -228,13 +228,12 @@ async fn the_profile_stores_an_anonymous_form_its_unsigned_policy_admits() {
     assert_anonymous(&outcome.authenticated);
 }
 
-/// Positive and negative — credential fields without a signature authenticate nobody: an access
-/// key the store holds (exempt from the policy, as legacy RustFS exempts it) and the SigV4 fields
-/// the policy names both reach authorization anonymous.
+/// An incomplete credential must not dispatch as an anonymous upload. Keep the
+/// request timestamp inside the clock window so expiry cannot mask that decision.
 #[tokio::test]
-async fn n_credential_fields_without_a_signature_authenticate_nobody() {
+async fn n_credential_fields_without_a_signature_do_not_become_anonymous_uploads() {
     let sigv4 = live(
-        r#"{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20990101/us-east-1/s3/aws4_request"},{"x-amz-date":"20990101T000000Z"}"#,
+        r#"{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}"#,
     );
     let plain = live("");
     let cases: [(&str, Vec<(&str, &str)>); 2] = [
@@ -245,16 +244,16 @@ async fn n_credential_fields_without_a_signature_authenticate_nobody() {
                 &sigv4,
                 &[
                     ("x-amz-algorithm", "AWS4-HMAC-SHA256"),
-                    ("x-amz-credential", "AKIDEXAMPLE/20990101/us-east-1/s3/aws4_request"),
-                    ("x-amz-date", "20990101T000000Z"),
+                    ("x-amz-credential", "AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"),
+                    ("x-amz-date", "20260102T030405Z"),
                 ],
             ),
         ),
     ];
     for (case, fields) in cases {
         let outcome = post(Assembly::Profile, &fields, "hello").await;
-        assert_eq!(outcome.status, StatusCode::NO_CONTENT, "{case}: {}", outcome.body);
-        assert_anonymous(&outcome.authenticated);
+        assert_refused(&outcome, StatusCode::FORBIDDEN, "AccessDenied", "<Message>");
+        assert!(outcome.authenticated.is_empty(), "{case}");
     }
 }
 
@@ -278,13 +277,13 @@ async fn n_a_named_signature_field_makes_the_form_a_signed_one() {
             "empty signature",
             fields(&encoded, &[("signature", ""), ("AWSAccessKeyId", "AKIDEXAMPLE")]),
             StatusCode::FORBIDDEN,
-            "SignatureDoesNotMatch",
+            "AccessDenied",
         ),
         (
             "signature without an access key",
             fields(&encoded, &[("signature", "c2lnbmF0dXJl")]),
-            StatusCode::BAD_REQUEST,
-            "InvalidRequest",
+            StatusCode::FORBIDDEN,
+            "AccessDenied",
         ),
     ];
     for (case, form, status, code) in cases {
@@ -570,4 +569,15 @@ async fn n_other_repeated_fields_stay_malformed() {
             "the POST form was not accepted",
         );
     }
+}
+
+#[tokio::test]
+async fn decisions_empty_form_file_is_distinct_from_a_missing_or_undersized_file() {
+    let encoded = live("");
+    let accepted = post(Assembly::Profile, &fields(&encoded, &[]), "").await;
+    assert_eq!(accepted.status, StatusCode::NO_CONTENT, "{}", accepted.body);
+    assert_eq!(accepted.stored, Some((KEY.to_owned(), Vec::new())));
+    let positive = live(r#"["content-length-range",1,20]"#);
+    let rejected = post(Assembly::Profile, &fields(&positive, &[]), "").await;
+    assert_refused(&rejected, StatusCode::BAD_REQUEST, "EntityTooSmall", "<Message>");
 }

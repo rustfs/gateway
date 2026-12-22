@@ -80,7 +80,7 @@ fn requested_listing_encoding_matches_the_reference_for_every_ascii_byte() {
 fn n_listing_encoding_never_skips_escapes_in_a_plain_run() {
     for offset in 0..=32 {
         let prefix = "a".repeat(offset);
-        for ch in (0..=127).map(char::from).chain(['é', '水', '🌍']) {
+        for ch in (0..=127).map(char::from).chain(['é', '\u{6c34}', '🌍']) {
             for suffix in ["", "0123456789abcdef%"] {
                 let text = format!("{prefix}{ch}{suffix}");
                 let encoded = rustfs_gateway_sig::percent_encode(text.as_bytes());

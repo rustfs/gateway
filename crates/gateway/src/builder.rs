@@ -582,7 +582,7 @@ impl ServiceBuilder {
 
         let routing = assemble_routing(self.router, self.pending, self.op_layers)?;
         let selection = routing.router.selection();
-        post_object_handler::validate_staged_post(&routing, self.view_policy.post_forms.is_legacy_rustfs(), monomorphic)?;
+        post_object_handler::validate_staged_post(&routing, self.view_policy.post_forms.carries_rustfs_fields(), monomorphic)?;
 
         if self.dangerous_allow_all_authorizer {
             logging::allow_all_authorizer_assembled();

@@ -526,11 +526,24 @@ impl SigV4Authenticator {
             &request.post_form,
         ) else {
             if let Some((error, refusal)) = self.scope_policy.unreadable_scope_refusal(sealed, location) {
-                let _ = request.legacy_refusal.set(refusal);
+                if error != AuthError::AuthorizationHeaderMalformed {
+                    let _ = request.legacy_refusal.set(refusal);
+                }
                 return Err(error.into());
             }
             return Err(AuthError::InvalidAccessKeyId.into());
         };
+        // A form credential can parse before the region's deployment grammar is applied.
+        // Refuse malformed names without suggesting a different configured region.
+        let region = presented.scope().region();
+        if self.scope_policy.rustfs_route_scopes && !region.is_empty() && !RegionSet::is_region_name(region) {
+            return Err(if location == SigLocation::Query {
+                AuthError::AuthorizationQueryParametersError
+            } else {
+                AuthError::AuthorizationHeaderMalformed
+            }
+            .into());
+        }
         // Legacy RustFS refuses a presigned URL's or a form's scope date before its service; a
         // header signature's service comes first, and the header refusals answer both earlier.
         // Read only under the switch, so the default path does no more work than before.
@@ -551,13 +564,36 @@ impl SigV4Authenticator {
 
         // H5, and the only public producer of the `VerifiedScope` the derivation takes. A scope
         // the client chose therefore cannot seed a signing key.
-        let base_expected = if sealed.also_accepts_s3_express() {
+        // The S3 admin dialect also claims Iceberg REST routes. A catalog alias
+        // requires both a claimed prefix and the host's explicit signing-service list.
+        let catalog = self.scope_policy.rustfs_route_scopes
+            && service == SigService::S3
+            && request.claimed
+            && location == SigLocation::Header
+            && request.implicit_payload_services.contains(&SigService::S3)
+            && request.implicit_payload_services.contains(&SigService::S3Tables);
+        let express_target = request.host_class() == rustfs_gateway_core::HostClass::S3Express
+            || request
+                .bucket()
+                .is_some_and(|bucket| bucket.ends_with("--x-s3") || bucket.ends_with("--xa-s3"));
+        let base_expected = if sealed.also_accepts_s3_express() && (!self.scope_policy.rustfs_route_scopes || express_target) {
             ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
         } else {
             ExpectedScope::new(service, &self.regions)
         };
         let expected = self.scope_policy.apply(base_expected);
-        let verified = enforce_scope(presented.scope(), sealed.clock(), &expected).map_err(VerificationFailure::Scope)?;
+        let expected = if catalog {
+            expected.accepting_services(&["s3", "s3tables"])
+        } else {
+            expected
+        };
+        let verified = enforce_scope(presented.scope(), sealed.clock(), &expected).map_err(|rejection| {
+            if self.scope_policy.rustfs_route_scopes && location == SigLocation::Query {
+                VerificationFailure::Ordinary(AuthError::AuthorizationQueryParametersError)
+            } else {
+                VerificationFailure::Scope(rejection)
+            }
+        })?;
         let verified_service = SigService::parse(verified.service()).unwrap_or(service);
         let (session_token, session_surface) = presented.presented_session(sealed, location);
         let lookup_ctx = CredentialLookupContext {

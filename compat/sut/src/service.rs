@@ -163,7 +163,7 @@ pub(crate) fn build_service(
     let assembly = ServiceBuilder::new()
         // The whole RustFS profile, in one reviewable place (rustfs/backlog#2751): every
         // legacy RustFS reading of a request, a credential scope and an answer, the security
-        // floor's delegation and presigned widenings, and the lifted framework governor. What
+        // floor's delegation and presigned widenings, and bounded framework governors. What
         // each switch keeps, and where rustfs/backlog#2684 registers it, is the table in
         // `rustfs-gateway`'s `builder/rustfs_profile.rs` and `docs/rustfs-profile.md`; the
         // posture this assembly reports is held to the gateway's golden by

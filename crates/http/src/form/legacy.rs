@@ -147,7 +147,7 @@ fn token_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// An RFC 2046 `bchars` byte.
-fn is_bchar(byte: u8) -> bool {
+pub(super) fn is_bchar(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&byte)
 }
 

@@ -12,20 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A buffered write legacy RustFS cannot size, as the RustFS-profile launcher answers it
-//! (rustfs/gateway#1173).
+//! Buffered writes require a wire length. Framed requests verify wire and decoded lengths separately.
 //!
-//! Responsible for: legacy RustFS's answers to a bucket tag-set write carried by a chunked
-//! transfer (signed or presigned) or decoded from aws-chunked framing — each refused, with the
-//! stored tag set left as it was — and the controls that a sized write, an aws-chunked upload and a
-//! sized batch delete are applied as before.
-//! NOT responsible for: the rules' mechanics (`rustfs-gateway`'s `tests/buffered_lengths.rs`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
-//!
-//! Legacy behaviour, observed against a legacy RustFS build (rustfs/rustfs `3268c42e00`): a
-//! signed `PutBucketTagging` over a chunked transfer is `411` "missing header: content-length",
-//! empty or not; as unsigned aws-chunked framing it is `400 IncompleteBody` under a
-//! `Content-Length` and `411` under a chunked transfer; the stored tag set is unchanged each time.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::bodyless_body_tests::{Counted, answer};
 use super::*;
@@ -187,15 +177,6 @@ async fn assert_tags_kept(service: &S3Service) {
     );
 }
 
-fn code(response: &WireResponse) -> String {
-    body_of(response)
-        .split("<Code>")
-        .nth(1)
-        .and_then(|rest| rest.split("</Code>").next())
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// Positive — a signed tag-set write over a chunked transfer is `411` before it is read, and the
 /// stored tag set is unchanged.
 #[tokio::test]
@@ -215,17 +196,16 @@ async fn a_chunked_transfer_of_a_signed_buffered_write_is_length_required() {
     assert_tags_kept(&service).await;
 }
 
-/// Positive — a tag-set write decoded from aws-chunked framing under a `Content-Length` is
-/// `400 IncompleteBody`, and the stored tag set is unchanged.
+/// A verified trailer authenticates the decoded XML even though the wire length includes framing.
 #[tokio::test]
-async fn an_aws_chunked_buffered_write_under_a_length_is_incomplete() {
+async fn an_aws_chunked_buffered_write_under_a_length_is_applied() {
     let root = TestRoot::new();
     let service = with_kept_tags(&root).await;
     let (request, _polled) = send(framed_head("/lengths", "tagging", Some(FRAMED_TAGGING.len() as u64)), FRAMED_TAGGING);
     let response = answer(&service, request).await;
-    assert_eq!(response.status(), 400, "{}", body_of(&response));
-    assert_eq!(code(&response), "IncompleteBody");
-    assert_tags_kept(&service).await;
+    assert_eq!(response.status(), 200, "{}", body_of(&response));
+    let tags = exchange(&service, as_main(http::Method::GET, "/lengths?tagging", Bytes::new())).await;
+    assert!(body_of(&tags).contains("<Key>a</Key>"), "{}", body_of(&tags));
 }
 
 /// Positive — the same write under a chunked transfer is `411`, and the stored tag set is
@@ -293,7 +273,7 @@ async fn n_a_sized_batch_delete_deletes() {
         signed_head(
             http::Method::POST,
             "/lengths?delete",
-            &[],
+            &[("content-md5", &content_md5(delete))],
             PayloadMode::Unsigned,
             Some(delete.len() as u64),
             None,

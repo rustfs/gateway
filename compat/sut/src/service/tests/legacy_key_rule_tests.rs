@@ -193,7 +193,12 @@ async fn n_a_segment_too_long_for_rustfs_s_disk_is_refused_and_nothing_is_stored
         ];
         for (method, target, body) in requests {
             let label = format!("{method} {}", &target[..target.len().min(40)]);
-            assert_refused(&exchange(&service, as_main(method, &target, body)).await, &label);
+            let request = if method == http::Method::PUT && target.ends_with("?tagging") {
+                put_config_as_main(&target, body)
+            } else {
+                as_main(method, &target, body)
+            };
+            assert_refused(&exchange(&service, request).await, &label);
         }
         let acl = as_main_with(http::Method::PUT, &format!("{target}?acl"), Bytes::new(), &[("x-amz-acl", "private")]);
         assert_refused(&exchange(&service, acl).await, "PUT ?acl");
@@ -218,7 +223,12 @@ async fn n_a_segment_too_long_for_rustfs_s_disk_is_refused_and_nothing_is_stored
             (http::Method::GET, format!("{target}?uploadId=bm9uZQ")),
             (http::Method::DELETE, format!("{target}?uploadId=bm9uZQ")),
         ] {
-            let answered = exchange(&service, as_main(method.clone(), &target, Bytes::from_static(b"p"))).await;
+            let payload = if method == http::Method::PUT {
+                Bytes::from_static(b"p")
+            } else {
+                Bytes::new()
+            };
+            let answered = exchange(&service, as_main(method.clone(), &target, payload)).await;
             let body = body_of(&answered);
             assert_eq!(answered.status(), 404, "{method} on an upload: {body}");
             assert!(body.contains("<Code>NoSuchUpload</Code>"), "{method} on an upload: {body}");
@@ -287,7 +297,7 @@ async fn n_a_long_segment_is_refused_as_a_part_copy_source_and_in_a_batch_delete
         "x".repeat(256),
         "x".repeat(256)
     );
-    let deleted = exchange(&service, as_main(http::Method::POST, "/keys?delete", Bytes::from(batch))).await;
+    let deleted = exchange(&service, checked_as_main(http::Method::POST, "/keys?delete", Bytes::from(batch))).await;
     let body = body_of(&deleted);
     assert_eq!(deleted.status(), 200, "{body}");
     assert_eq!(body.matches("<Deleted>").count(), 1, "{body}");

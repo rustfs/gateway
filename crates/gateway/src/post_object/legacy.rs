@@ -105,7 +105,9 @@ pub(super) fn object_fields(fields: &[(&str, &str)]) -> Result<(PostObjectFields
     let base = PostObjectFields {
         acl: text("x-amz-acl").map(Acl::custom),
         cache_control: text("cache-control"),
-        checksum_algorithm: text("x-amz-sdk-checksum-algorithm").map(ChecksumAlgorithm::custom),
+        checksum_algorithm: text("x-amz-sdk-checksum-algorithm")
+            .or_else(|| text("x-amz-checksum-algorithm"))
+            .map(ChecksumAlgorithm::custom),
         checksum_crc32: text("x-amz-checksum-crc32"),
         checksum_crc32c: text("x-amz-checksum-crc32c"),
         checksum_crc64nvme: text("x-amz-checksum-crc64nvme"),
@@ -148,6 +150,40 @@ fn read<T>(fields: &[(&str, &str)], name: &'static str, parse: impl Fn(&str) -> 
     field(fields, name)
         .map(|value| parse(value).ok_or_else(|| unreadable(name, value)))
         .transpose()
+}
+
+/// Refuse partial authentication before a credential lookup and keep checksum selectors unambiguous.
+pub(super) fn validate_declarations(fields: &[(&str, &str)]) -> Result<(), HandlerError> {
+    let has = |name| field(fields, name).is_some();
+    let v4 = has("x-amz-credential") || has("x-amz-algorithm");
+    if (v4 && !has("x-amz-signature")) || (has("awsaccesskeyid") && !has("signature")) {
+        return Err(HandlerError::new(ErrorCode::ACCESS_DENIED, "Missing POST signature"));
+    }
+    if (has("x-amz-checksum-algorithm") && has("x-amz-sdk-checksum-algorithm"))
+        || fields.iter().any(|&(name, value)| {
+            rustfs_gateway_types::names_unknown_checksum_algorithm(name, value)
+                || (name == "x-amz-checksum-algorithm"
+                    && rustfs_gateway_types::ChecksumAlgorithm::from_wire_name(value).is_none())
+        })
+    {
+        return Err(HandlerError::new(ErrorCode::INVALID_REQUEST, "Invalid POST checksum declaration"));
+    }
+    Ok(())
+}
+
+/// The storage fields carry a single entity tag. Do not join a list into one tag.
+pub(super) fn invalid_condition<'a>(fields: &[(&str, &'a str)]) -> Option<(&'static str, &'a str)> {
+    for name in ["if-match", "if-none-match"] {
+        if let Some(value) = field(fields, name) {
+            let tag = value.strip_prefix("W/").unwrap_or(value);
+            if let Some(inner) = tag.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+                && inner.bytes().any(|byte| byte == b'"' || byte <= b' ' || byte == 0x7f)
+            {
+                return Some((name, value));
+            }
+        }
+    }
+    None
 }
 
 /// Whether legacy RustFS reads `value` as an entity-tag condition: `*`; a tag in double quotes,

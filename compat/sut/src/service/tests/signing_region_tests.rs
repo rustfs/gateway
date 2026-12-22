@@ -12,14 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The signing regions the RustFS-profile launcher verifies (rustfs/backlog#1677, R2).
+//! Legacy clients can still sign with an empty region. A malformed region never reaches credential lookup.
 //!
-//! Responsible for: a request signed for an empty region — RustFS's replication client — or for a
-//! region the launcher does not serve being verified and answered, while the signature is still
-//! checked over the presented bytes and a region legacy RustFS refuses is still refused.
-//! NOT responsible for: the default refusal of either, which the conformance corpus pins
-//! (`c-location-0005`), or the scope rules themselves (`rustfs_gateway_sig::enforce_scope`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -156,42 +152,19 @@ async fn n_an_empty_region_does_not_waive_the_signature() {
     assert_eq!(missing.status(), 404, "{}", body_of(&missing));
 }
 
-/// Negative — a region legacy RustFS refuses (outside its region grammar) is still refused, and as
-/// legacy refuses it: after the signature, with `400 InvalidRequest` (rustfs/gateway#1075). Until
-/// #1075 this asserted the scope check's `AuthorizationHeaderMalformed`; the goldens differential
-/// `a_scope_region_outside_the_legacy_grammar_is_refused_by_both_stacks_with_different_codes`
-/// measures legacy's `InvalidRequest`, which is why the expectation moved.
+/// Region syntax is checked before the signature and never grants a write.
 #[tokio::test]
-async fn n_a_region_outside_the_grammar_is_still_refused() {
+async fn invalid_regions_cannot_be_used_for_reads_or_writes() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
-
     for region in ["US-EAST-1", "rustfs_local", "eu.west.1"] {
-        let refused = exchange(&service, signed_for(Some(region), MAIN_SECRET, http::Method::GET, "/regions?location")).await;
-        assert_eq!(refused.status(), 400, "{region}: {}", body_of(&refused));
-        assert!(
-            body_of(&refused).contains("<Code>InvalidRequest</Code>"),
-            "{region}: {}",
-            body_of(&refused)
-        );
-        assert!(!body_of(&refused).contains("<Region>"), "{region}: {}", body_of(&refused));
+        for secret in [MAIN_SECRET, ALT_SECRET] {
+            let refused = exchange(&service, signed_for(Some(region), secret, http::Method::GET, "/regions?location")).await;
+            assert_eq!(refused.status(), 400, "{region}: {}", body_of(&refused));
+            assert!(body_of(&refused).contains("<Code>AuthorizationHeaderMalformed</Code>"));
+            assert!(!body_of(&refused).contains(region));
+        }
     }
-}
-
-/// Negative — the signature over such a region is checked first, as legacy checks it: a wrong
-/// secret is `403 SignatureDoesNotMatch`, not the region refusal, and a write stores nothing.
-#[tokio::test]
-async fn n_a_wrong_signature_over_an_unreadable_region_is_signature_does_not_match() {
-    let root = TestRoot::new();
-    let service = with_bucket(&root).await;
-
-    let forged = exchange(
-        &service,
-        signed_for(Some("US-EAST-1"), ALT_SECRET, http::Method::GET, "/regions?location"),
-    )
-    .await;
-    assert_eq!(forged.status(), 403, "{}", body_of(&forged));
-    assert!(body_of(&forged).contains("<Code>SignatureDoesNotMatch</Code>"), "{}", body_of(&forged));
     let put = signed_in(
         Some("US-EAST-1"),
         MAIN_KEY,
@@ -285,15 +258,12 @@ fn signed_by_hand(
     request.body(body).expect("a valid hand-signed request")
 }
 
-/// Positive — a region of the grammar longer than any real one is verified and served, in the
-/// header and in a presigned URL, as legacy RustFS serves it; `us-east-1` is the control that
-/// proves the hand-made signature is one the gateway verifies at all.
+/// Exercise the exact byte boundary on all three authentication surfaces.
 #[tokio::test]
-async fn a_region_of_the_grammar_past_the_ceiling_is_verified_and_served() {
+async fn a_region_of_exactly_sixty_four_bytes_is_verified() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
-
-    for region in ["us-east-1".to_owned(), "a".repeat(65), "us-east-1-".repeat(400)] {
+    for region in ["us-east-1".to_owned(), "a".repeat(64)] {
         let put = signed_by_hand(&region, MAIN_SECRET, http::Method::PUT, "/regions/long", Bytes::from_static(b"l"), false);
         let stored = exchange(&service, put).await;
         assert_eq!(stored.status(), 200, "{}: {}", region.len(), body_of(&stored));
@@ -313,40 +283,27 @@ async fn a_region_of_the_grammar_past_the_ceiling_is_verified_and_served() {
     }
 }
 
-/// Negative — past the ceiling the signature is still checked first and the grammar still holds:
-/// a wrong secret is `403 SignatureDoesNotMatch`, a region outside the grammar is refused after the
-/// signature with `400 InvalidRequest`, and neither stores anything.
 #[tokio::test]
-async fn n_a_region_past_the_ceiling_keeps_the_signature_and_the_grammar() {
+async fn overlong_regions_are_refused_before_verification() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
-    let long = "a".repeat(65);
-    let shouted = "A".repeat(65);
-
-    for presigned in [false, true] {
-        let forged = exchange(
-            &service,
-            signed_by_hand(&long, ALT_SECRET, http::Method::GET, "/regions/absent", Bytes::new(), presigned),
-        )
-        .await;
-        assert_eq!(forged.status(), 403, "{}", body_of(&forged));
-        assert!(body_of(&forged).contains("<Code>SignatureDoesNotMatch</Code>"), "{}", body_of(&forged));
-        let refused = exchange(
-            &service,
-            signed_by_hand(&shouted, MAIN_SECRET, http::Method::GET, "/regions/absent", Bytes::new(), presigned),
-        )
-        .await;
-        assert_eq!(refused.status(), 400, "{}", body_of(&refused));
-        assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"), "{}", body_of(&refused));
-    }
-    for (region, secret, status, code) in [
-        (long.as_str(), ALT_SECRET, 403, "SignatureDoesNotMatch"),
-        (shouted.as_str(), MAIN_SECRET, 400, "InvalidRequest"),
-    ] {
-        let put = signed_by_hand(region, secret, http::Method::PUT, "/regions/never", Bytes::from_static(b"n"), false);
-        let refused = exchange(&service, put).await;
-        assert_eq!(refused.status(), status, "{}", body_of(&refused));
-        assert!(body_of(&refused).contains(&format!("<Code>{code}</Code>")), "{}", body_of(&refused));
+    for region in ["a".repeat(65), "A".repeat(65), "us-east-1-".repeat(400)] {
+        for secret in [MAIN_SECRET, ALT_SECRET] {
+            for presigned in [false, true] {
+                let response = exchange(
+                    &service,
+                    signed_by_hand(&region, secret, http::Method::PUT, "/regions/never", Bytes::from_static(b"n"), presigned),
+                )
+                .await;
+                let code = if presigned {
+                    "AuthorizationQueryParametersError"
+                } else {
+                    "AuthorizationHeaderMalformed"
+                };
+                assert_eq!(response.status(), 400, "{}", body_of(&response));
+                assert!(body_of(&response).contains(&format!("<Code>{code}</Code>")), "{}", body_of(&response));
+            }
+        }
     }
     let missing = exchange(&service, as_main(http::Method::GET, "/regions/never", Bytes::new())).await;
     assert_eq!(missing.status(), 404, "{}", body_of(&missing));
@@ -427,24 +384,25 @@ fn posted_by_hand(region: &str, secret: &str, key: &str, file: &str) -> http::Re
         .expect("a valid form request")
 }
 
-/// Positive — a browser `POST` whose policy is signed under a region past the ceiling is verified,
-/// read again when the form is resolved, and stored, as legacy RustFS stores it; `us-east-1` is the
-/// control. A wrong secret under the same region stores nothing.
 #[tokio::test]
-async fn a_post_policy_signed_past_the_ceiling_is_verified_and_stored() {
+async fn post_policy_respects_the_same_region_limit() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
-
-    for (region, key) in [("us-east-1".to_owned(), "control"), ("a".repeat(65), "long")] {
-        let posted = exchange(&service, posted_by_hand(&region, MAIN_SECRET, key, "f")).await;
-        assert_eq!(posted.status(), 204, "{}: {}", region.len(), body_of(&posted));
+    for (length, secret, key) in [
+        (64, MAIN_SECRET, "control"),
+        (65, MAIN_SECRET, "long"),
+        (65, ALT_SECRET, "forged"),
+    ] {
+        let posted = exchange(&service, posted_by_hand(&"a".repeat(length), secret, key, "f")).await;
         let read = exchange(&service, as_main(http::Method::GET, &format!("/regions/{key}"), Bytes::new())).await;
-        assert_eq!(read.status(), 200, "{}: {}", region.len(), body_of(&read));
-        assert_eq!(read.body().as_ref(), b"f");
+        if length == 64 {
+            assert_eq!(posted.status(), 204, "{}", body_of(&posted));
+            assert_eq!(read.status(), 200);
+            assert_eq!(read.body().as_ref(), b"f");
+        } else {
+            assert_eq!(posted.status(), 400, "{}", body_of(&posted));
+            assert!(body_of(&posted).contains("<Code>AuthorizationHeaderMalformed</Code>"));
+            assert_eq!(read.status(), 404);
+        }
     }
-    let forged = exchange(&service, posted_by_hand(&"a".repeat(65), ALT_SECRET, "forged", "x")).await;
-    assert_eq!(forged.status(), 403, "{}", body_of(&forged));
-    assert!(body_of(&forged).contains("<Code>SignatureDoesNotMatch</Code>"), "{}", body_of(&forged));
-    let missing = exchange(&service, as_main(http::Method::GET, "/regions/forged", Bytes::new())).await;
-    assert_eq!(missing.status(), 404, "{}", body_of(&missing));
 }

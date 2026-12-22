@@ -66,7 +66,7 @@
 //! legacy RustFS build, all eighteen writes with no integrity header are answered `200`/`204`
 //! and stored (PutBucketReplication's `400` names its replication target, not a checksum).
 //!
-//! The RustFS preset retains the s3cmd waiver and selected legacy writes. The explicit
+//! The RustFS preset permits header-only canned ACLs. The explicit
 //! [`ServiceBuilder::accept_all_checksum_omissions`] switch preserves the old behaviour.
 //! Neither switch waives verification of a supplied checksum.
 
@@ -134,22 +134,18 @@ impl ChecksumWaiver {
         match self.scope {
             Scope::ClientsOnly => self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation),
             // Keep the RustFS exceptions closed so new model requirements apply by default.
-            Scope::RustFs => matches!(
-                operation,
-                "DeleteObjects"
-                    | "PutBucketAcl"
-                    | "PutObjectAcl"
-                    | "PutObjectLegalHold"
-                    | "PutObjectRetention"
-                    | "PutObjectTagging"
-            ),
+            Scope::RustFs => self.s3cmd && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation),
             Scope::All => CHECKSUM_REQUIRED_OPERATIONS.contains(&operation),
         }
     }
 
     /// Apply only the checksum waiver selected for the routed operation.
-    pub(crate) fn apply<'a>(self, operation: &str, meta: MetaView<'a>) -> MetaView<'a> {
-        if self.waives(operation) {
+    pub(crate) fn apply<'a>(self, operation: &str, meta: MetaView<'a>, empty_body: bool) -> MetaView<'a> {
+        let canned = self.scope == Scope::RustFs
+            && S3CMD_CHECKSUM_OPTIONAL_OPERATIONS.contains(&operation)
+            && empty_body
+            && meta.header("x-amz-acl").is_some_and(|value| !value.is_empty());
+        if canned || self.waives(operation) {
             meta.with_integrity_optional()
         } else {
             meta
@@ -184,8 +180,8 @@ impl ServiceBuilder {
         self
     }
 
-    /// Accepts missing checksums on bulk deletes, ACLs, object tagging,
-    /// object legal holds and retention. Other modelled checksum requirements still apply.
+    /// Accepts missing checksums only on empty canned ACL writes. A body with an ACL
+    /// document requires integrity even when it carries a canned ACL header.
     /// This is the policy selected by [`Self::rustfs_profile`]. An explicit
     /// [`Self::accept_all_checksum_omissions`] takes precedence in either order.
     #[must_use]

@@ -29,7 +29,7 @@ use rustfs_gateway_sig::SigService;
 
 use super::extension_guards::resolve_host_safely;
 use crate::ext::{HostResolver, ResolvedHost, target_of_path};
-use crate::integrity::{Integrity, resolve_in};
+use crate::integrity::{Integrity, IntegrityCodes, resolve_in};
 use crate::render::S3Error;
 use crate::trace::RequestTrace;
 
@@ -63,9 +63,10 @@ pub(crate) fn resolve_integrity_for_service(
     headers: &HeaderView<'_>,
     method: &Method,
     operation: &str,
+    codes: IntegrityCodes,
 ) -> Result<Integrity, S3Error> {
     if is_non_s3_service(signing_service) {
         return Ok(Integrity::from(BodyIntegrity::NONE));
     }
-    resolve_in(meta, headers, method, operation)
+    resolve_in(meta, headers, method, operation, codes)
 }
