@@ -268,11 +268,11 @@ mod document {
 
     pub(super) static DOCUMENT: Document = Document { roots: &["SelectObjectContentRequest", "SelectRequest"], empty: EmptyBody::Missing, shapes: &[
         Shape { name: "SelectObjectContent", attribute: None, content: Content::Members { unknown: Unknown::Skip, members: &[
-            Member { element: "Expression", arity: Arity::One, value: Value::Text(Scalar::Text), required: true, kept: true },
-            Member { element: "ExpressionType", arity: Arity::One, value: Value::Text(Scalar::Text), required: true, kept: true },
+            Member { element: "Expression", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
+            Member { element: "ExpressionType", arity: Arity::One, value: Value::Text(Scalar::Text), required: false, kept: true },
             Member { element: "RequestProgress", arity: Arity::One, value: Value::Shape(1), required: false, kept: true },
-            Member { element: "InputSerialization", arity: Arity::One, value: Value::Shape(2), required: true, kept: true },
-            Member { element: "OutputSerialization", arity: Arity::One, value: Value::Shape(3), required: true, kept: true },
+            Member { element: "InputSerialization", arity: Arity::One, value: Value::Shape(2), required: false, kept: true },
+            Member { element: "OutputSerialization", arity: Arity::One, value: Value::Shape(3), required: false, kept: true },
             Member { element: "ScanRange", arity: Arity::One, value: Value::Shape(4), required: false, kept: true },
         ] } },
         Shape { name: "RequestProgress", attribute: None, content: Content::Members { unknown: Unknown::Refuse, members: &[

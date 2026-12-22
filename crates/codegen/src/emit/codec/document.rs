@@ -209,10 +209,12 @@ fn scalar(ty: &Type, operation: &str, member: &str) -> Result<&'static str, Stri
 fn member<'a>(ir: &'a OperationIr, plan: &mut Plan<'a>, owner: &str, field: &Field) -> Result<String, String> {
     let op = &ir.operation;
     let wire = field.wire_name.clone().unwrap_or_else(|| field.name.clone());
-    // Let the typed decoder reject a missing flattened Rule list with the same Rules
-    // resource as the tree reader. Nested rule members still use the bound reader.
+    // The typed decoder names the missing member in the error response. Keep nested
+    // Select and lifecycle fields under the bound reader's requiredness checks.
     let member = (owner, field.name.as_str());
-    let required = field.required && !OPTIONAL.contains(&member) && member != ("BucketLifecycleConfiguration", "Rules");
+    let checked_by_decoder =
+        member == ("BucketLifecycleConfiguration", "Rules") || (op == "SelectObjectContent" && owner.is_empty());
+    let required = field.required && !OPTIONAL.contains(&member) && !checked_by_decoder;
     let (element, arity, value) = match &field.ty {
         Type::List {
             member: entry,
