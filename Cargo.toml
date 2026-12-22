@@ -62,7 +62,7 @@ httparse = "1.10"
 hyper = { version = "1.13", default-features = false }
 hyper-util = { version = "0.1.22", default-features = false }
 # Build-time only: validates the frozen IR contract without network or file retrieval.
-jsonschema = { version = "0.66.1", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 md-5 = "0.11"                                       # entity tags, single-part and multipart alike
 memchr = "2.8"
 nix = { version = "0.32", default-features = false, features = ["poll", "zerocopy"] }
@@ -72,7 +72,7 @@ percent-encoding = "2.3"
 pin-project-lite = "0.2"
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "process-group", "job-object"] }
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
-quick-xml = "0.42"                                  # never expands entities; DOCTYPE must be rejected by us
+quick-xml = "0.43"                                  # never expands entities; DOCTYPE must be rejected by us
 quote = "1.0"
 rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
@@ -89,7 +89,7 @@ syn = { version = "3.0", features = ["full", "extra-traits", "visit"] }
 thiserror = "2.0"
 time = { version = "0.3.55", default-features = false }
 # Keep Tokio features on consumers so stream can use io-util without a runtime.
-tokio = { version = "1.54.2", default-features = false }
+tokio = { version = "1.55.0", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 toml = "1.2"
 unicode-normalization = "0.1"
@@ -120,7 +120,7 @@ prettyplease = "0.3"                                # renders the macro expansio
 proptest = "1.12"
 trybuild = "1.0"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
-zip = { version = "9.9.0", default-features = false }
+zip = { version = "9.10.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -303,6 +303,26 @@ fn adjacent_references_join_the_scalar_in_order() {
 }
 
 #[test]
+fn reference_before_cdata_respects_the_scalar_policy() {
+    let parse = |body: &str| super::read_with_policy(body.as_bytes(), &DOCUMENT, XmlLimits::S3, &scalar, false, &[Scalar::Text]);
+    let xml = "<Config><Status>logs&amp;<![CDATA[archive/&amp;]]></Status></Config>";
+    assert_eq!(parse(xml).unwrap().child_text("Status"), Some("logs&archive/&amp;"));
+    assert_eq!(bound(xml).unwrap().child_text("Status"), Some("logs&"));
+    assert_eq!(
+        parse("<Config><Status>b&#97;<![CDATA[d]]></Status></Config>"),
+        Err(BoundRefusal::Document(Reason::Unreadable))
+    );
+    assert_eq!(
+        parse("<Config><Status>&amp;<![CDATA[\0]]></Status></Config>"),
+        Err(BoundRefusal::Xml(XmlError::ForbiddenCharacter))
+    );
+    assert_eq!(
+        parse("<Config><Status>&#119;<![CDATA[ide]]></Status></Config>"),
+        Err(BoundRefusal::Uncarriable)
+    );
+}
+
+#[test]
 fn n_invalid_references_in_ignored_text_still_refuse_the_document() {
     for body in [
         "<Config><Status>s</Status>&#xD800;</Config>",
@@ -703,4 +723,16 @@ fn contiguous_cdata_reaches_the_scalar_reader_without_a_copy() {
     };
     let tree = super::read_with_policy(xml.as_bytes(), &DOCUMENT, XmlLimits::S3, &read, false, &[Scalar::Text]).unwrap();
     assert_eq!(tree.child_text("Status"), Some("logs/&amp;"));
+}
+
+#[test]
+fn n_bound_attribute_noncharacters_keep_the_xml_refusal() {
+    for body in [
+        "<Config a='&#xFFFE;'><Status>s</Status></Config>",
+        "<Config xmlns='&#65535;'><Status>s</Status></Config>",
+        "<Config><Future xmlns:p='&#xFFFF;'/><Status>s</Status></Config>",
+        "<Config><Status>s</Status><Grantee xsi:type='&#65534;'/></Config>",
+    ] {
+        assert_eq!(bound(body), Err(BoundRefusal::Xml(XmlError::ForbiddenCharacter)), "{body}");
+    }
 }

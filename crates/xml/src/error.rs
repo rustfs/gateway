@@ -95,3 +95,14 @@ impl fmt::Display for XmlError {
 }
 
 impl core::error::Error for XmlError {}
+
+/// Preserve the gateway's classification when quick-xml rejects a noncharacter before validation.
+pub(crate) fn reference_error(error: quick_xml::Error) -> XmlError {
+    use quick_xml::escape::{EscapeError, ParseCharRefError};
+    match error {
+        quick_xml::Error::Escape(EscapeError::InvalidCharRef(ParseCharRefError::IllegalCharacter(0xFFFE | 0xFFFF))) => {
+            XmlError::ForbiddenCharacter
+        }
+        _ => XmlError::UnsupportedEntity,
+    }
+}

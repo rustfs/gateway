@@ -298,3 +298,15 @@ fn n_indent_does_not_hide_the_next_child_or_a_mismatched_end_tag() -> Result<(),
     assert_eq!(parse(b"<Object><Key>x</Key>\n  "), Err(XmlError::Malformed));
     Ok(())
 }
+
+#[test]
+fn n_noncharacters_keep_their_error_in_text_attributes_and_namespaces() {
+    for body in [
+        "<Root>&#65535;</Root>",
+        "<Root attr='&#xFFFE;'/>",
+        "<Root xmlns='&#65535;'/>",
+        "<Root xmlns:p='&#xFFFF;'/>",
+    ] {
+        assert_eq!(parse(body.as_bytes()), Err(XmlError::ForbiddenCharacter), "{body:?}");
+    }
+}

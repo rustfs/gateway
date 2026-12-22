@@ -489,7 +489,7 @@ fn parse_with_text_reading(body: &[u8], limits: XmlLimits, text_reading: TextRea
                 let resolved = match reference.resolve_char_ref() {
                     Ok(Some(character)) => character,
                     Ok(None) => predefined_entity(reference.as_ref()).ok_or(XmlError::UnsupportedEntity)?,
-                    Err(_) => return Err(XmlError::UnsupportedEntity),
+                    Err(error) => return Err(crate::error::reference_error(error)),
                 };
                 if !is_xml_char(resolved) {
                     return Err(XmlError::ForbiddenCharacter);
@@ -549,12 +549,12 @@ fn declarations(start: &BytesStart<'_>, limits: XmlLimits) -> Result<Vec<(String
         if prefix == Some("xmlns") {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|_| XmlError::UnsupportedEntity)?;
+                .map_err(crate::error::reference_error)?;
             declared.push((local.to_owned(), Arc::from(representable(value.as_ref())?)));
         } else if prefix.is_none() && local == "xmlns" {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|_| XmlError::UnsupportedEntity)?;
+                .map_err(crate::error::reference_error)?;
             representable(value.as_ref())?;
         }
     }
@@ -580,7 +580,7 @@ fn read_attributes(
         }
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|_| XmlError::UnsupportedEntity)?;
+            .map_err(crate::error::reference_error)?;
         representable(value.as_ref())?;
         let namespace = match prefix {
             // An undeclared prefix names a namespace the document never bound. Storing it with

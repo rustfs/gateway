@@ -181,7 +181,13 @@ impl S3Service {
         match dispatched {
             StaticDispatchOutcome::Settled(mut encoded) => {
                 if let Some(response) = post_response
-                    && let Err(error) = response.apply(&mut encoded, connection, wire.host().as_str(), target_origin)
+                    && let Err(error) = response.apply(
+                        &mut encoded,
+                        connection,
+                        wire.host().as_str(),
+                        target_origin,
+                        self.inner.view_policy.preserves_post_storage_headers(),
+                    )
                 {
                     return outcome.refuse_handler(error);
                 }

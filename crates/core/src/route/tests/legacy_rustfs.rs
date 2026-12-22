@@ -778,3 +778,37 @@ fn legacy_bucket_deletes_use_only_opted_in_configuration_routes() -> Result<(), 
     }
     Ok(())
 }
+
+/// The host registers the operation and supplies its codec. Only the bucket POST selector
+/// opts in, before form uploads and ordinary S3 subresources.
+#[test]
+fn bucket_engine_operation_requires_the_registered_bucket_post_selector() {
+    const ENGINE: &str = "rustfs:BucketEngineOperation";
+    const QUERY: &str = "x-rustfs-engine-op=placement-view";
+    let post = |query| select_handling(&[ENGINE], Method::POST, TargetKind::Bucket, query, &[]);
+    let form = [("content-type", "multipart/form-data; boundary=x")];
+
+    assert_eq!(post(QUERY), op(ENGINE));
+    assert_eq!(post("delete&x-rustfs-engine-op=prefix-query&x-id=DeleteObjects"), op(ENGINE));
+    assert_eq!(select_handling(&[ENGINE], Method::POST, TargetKind::Bucket, QUERY, &form), op(ENGINE));
+    assert_eq!(select(Method::POST, TargetKind::Bucket, QUERY, &[]), LegacySelection::Unknown);
+    assert_eq!(select(Method::POST, TargetKind::Bucket, QUERY, &form), op("PostObject"));
+    assert_eq!(
+        select(Method::POST, TargetKind::Bucket, "delete&x-rustfs-engine-op=x", &[]),
+        op("DeleteObjects")
+    );
+    assert_eq!(post("delete"), op("DeleteObjects"));
+    assert_eq!(post("x-rustfs-engine-op-extra=x"), LegacySelection::Unknown);
+    assert_eq!(post("x-id=rustfs:BucketEngineOperation"), LegacySelection::Undeclared);
+    for (method, target) in [
+        (Method::POST, TargetKind::Object),
+        (Method::POST, TargetKind::Service),
+        (Method::GET, TargetKind::Bucket),
+        (Method::PUT, TargetKind::Bucket),
+    ] {
+        assert_eq!(
+            select_handling(&[ENGINE], method.clone(), target, QUERY, &[]),
+            select(method, target, QUERY, &[])
+        );
+    }
+}
