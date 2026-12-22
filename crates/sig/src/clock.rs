@@ -17,7 +17,7 @@
 //! Responsible for: [`RequestNow`] (the per-request snapshot), [`RequestClock`] and
 //! [`SystemClock`] (where a snapshot comes from), [`SkewWindow`] (the accepted distance between
 //! the signed timestamp and that snapshot, capped at fifteen minutes), [`enforce_clock_skew`] and
-//! its presigned counterpart `enforce_presigned_clock_skew`, the [`ClockChecked`] receipt both
+//! its future-only counterpart `enforce_future_clock_skew`, the [`ClockChecked`] receipt both
 //! produce, and [`enforce_expiry`] — the checked arithmetic behind a presigned URL's lifetime.
 //! NOT responsible for: reading `X-Amz-Expires` off the wire (that is [`crate::presigned_expiry`],
 //! because it is a query-parsing rule), deciding which operations accept a presigned request
@@ -50,8 +50,11 @@
 //! revision RustFS runs all accept it, and refusing it was rustfs/gateway#723. So the presigned
 //! path keeps the window's future bound — a URL dated beyond it would start working at a time of
 //! the signer's choosing — and takes its past bound from [`enforce_expiry`], whose ceiling is a
-//! constant no configuration reaches. `enforce_presigned_clock_skew` is crate-private, and
+//! constant no configuration reaches. `enforce_future_clock_skew` is crate-private, and
 //! [`crate::floor`] runs the expiry check on its receipt before the receipt leaves the floor.
+//!
+//! A POST policy signs its own lifetime too, as its `expiration` (rustfs/rustfs#10856). The floor
+//! keeps the future bound; [`crate::PostPolicy::parse_with`] enforces the `expiration`.
 
 use core::time::Duration;
 
@@ -239,12 +242,12 @@ impl ClockChecked {
     }
 }
 
-/// H1 — the clock-skew window, both bounds: the header and POST-policy signing paths.
+/// H1 — the clock-skew window, both bounds: the header signing path.
 ///
 /// The caller passes the snapshot, so the header path, the presigned path and the POST-policy path
 /// are all judged against one present. There is no variant of this function that takes a clock.
-/// The presigned path uses `enforce_presigned_clock_skew`, which keeps the future bound and leaves
-/// the past bound to the URL's signed lifetime (see the module documentation).
+/// The presigned and POST-policy paths use `enforce_future_clock_skew`, which keeps the future bound
+/// and leaves the past bound to the signed lifetime (see the module documentation).
 ///
 /// # Errors
 ///
@@ -258,18 +261,19 @@ pub fn enforce_clock_skew(signed_at: &AmzDate, now: RequestNow, window: SkewWind
     check_skew(signed_at, now, Some(window.past()), window.future())
 }
 
-/// H1 on the presigned path — the future bound only.
+/// H1 on the presigned and POST-policy paths — the future bound only.
 ///
 /// Crate-private because the receipt it returns has had no past bound applied: a caller outside
 /// [`crate::floor`] could otherwise obtain a [`ClockChecked`] for a URL of any age. The floor is
-/// the only caller, and it passes the receipt straight to [`enforce_expiry`], which refuses any
-/// URL older than its lifetime and any lifetime longer than seven days.
+/// the only caller, and it passes a presigned receipt straight to [`enforce_expiry`], which refuses
+/// any URL older than its lifetime and any lifetime longer than seven days. A form's age is bounded
+/// by its policy's `expiration`, which [`crate::PostPolicy::parse_with`] enforces.
 ///
 /// # Errors
 ///
 /// [`AuthError::RequestTimeTooSkewed`] when the timestamp is further in the future than
 /// [`SkewWindow::future`], names an impossible calendar date, or has an unrepresentable distance.
-pub(crate) fn enforce_presigned_clock_skew(
+pub(crate) fn enforce_future_clock_skew(
     signed_at: &AmzDate,
     now: RequestNow,
     window: SkewWindow,
@@ -573,7 +577,7 @@ mod tests {
                 Some(AuthError::RequestTimeTooSkewed)
             );
             assert_eq!(
-                enforce_presigned_clock_skew(&date(invalid), now, SkewWindow::DEFAULT).err(),
+                enforce_future_clock_skew(&date(invalid), now, SkewWindow::DEFAULT).err(),
                 Some(AuthError::RequestTimeTooSkewed)
             );
         }
