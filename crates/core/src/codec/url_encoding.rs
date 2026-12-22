@@ -140,15 +140,15 @@ const fn listing_escapes(exception: u8) -> [bool; 256] {
     table
 }
 
+fn plain_block<const FORM: bool>(block: &[u8]) -> bool {
+    block.iter().fold(true, |ok, &b| ok & (unreserved(b) | (!FORM & (b == b'/'))))
+}
+
 // Only ASCII bytes pass, so a block never ends inside a UTF-8 character. A space must
 // stop the scan even in form mode, where it changes to '+' without increasing the size.
 fn plain_prefix<const FORM: bool, const WIDTH: usize>(value: &str) -> usize {
     let (blocks, _) = value.as_bytes().as_chunks::<WIDTH>();
-    blocks
-        .iter()
-        .take_while(|block| block.iter().fold(true, |ok, &b| ok & (unreserved(b) | (!FORM & (b == b'/')))))
-        .count()
-        * WIDTH
+    blocks.iter().take_while(|block| plain_block::<FORM>(*block)).count() * WIDTH
 }
 
 /// Specialize the loop for the requested form spelling or the RustFS slash-preserving spelling.
@@ -164,6 +164,15 @@ fn encoded_member<const FORM: bool>(value: &str) -> Cow<'_, str> {
         plain_prefix::<FORM, 16>(value)
     };
     let (prefix, rest) = value.split_at(plain);
+    // An escaped directory can precede a long plain filename. With at least
+    // two blocks left, keep plain trailing blocks out of both scalar passes.
+    let (rest, suffix) = if rest.len() >= 32 {
+        let (_, blocks) = rest.as_bytes().as_rchunks::<16>();
+        let plain = blocks.iter().rev().take_while(|block| plain_block::<FORM>(*block)).count() * 16;
+        rest.split_at(rest.len() - plain)
+    } else {
+        (rest, "")
+    };
     let count = rest.bytes().filter(|&byte| escape(byte)).count();
     if count == 0 && !(FORM && rest.as_bytes().contains(&b' ')) {
         return Cow::Borrowed(value);
@@ -180,6 +189,9 @@ fn encoded_member<const FORM: bool>(value: &str) -> Cow<'_, str> {
         } else {
             out.push(char::from(byte));
         }
+    }
+    if !suffix.is_empty() {
+        out.push_str(suffix);
     }
     Cow::Owned(out)
 }

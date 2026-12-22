@@ -66,7 +66,24 @@ fn check_xml_blocks<const WIDTH: usize>(value: &str) -> bool {
     }
     // The byte boundary may split a multibyte character.
     let start = value.floor_char_boundary(checked * WIDTH);
-    value[start..].chars().all(is_xml_char)
+    let rest = &value[start..];
+    if rest.len() < 128 {
+        return rest.chars().all(is_xml_char);
+    }
+    check_long_remainder(rest)
+}
+
+// A tab or fullwidth punctuation can precede a long plain run. Check the
+// suspect block first so an illegal character still fails immediately.
+fn check_long_remainder(rest: &str) -> bool {
+    let end = rest.ceil_char_boundary(XML_BLOCK);
+    if !rest[..end].chars().all(is_xml_char) {
+        return false;
+    }
+    let rest = &rest[end..];
+    let (blocks, _) = rest.as_bytes().as_chunks::<XML_BLOCK>();
+    let plain = blocks.iter().take_while(|block| plain_xml_block(block)).count() * XML_BLOCK;
+    rest[rest.floor_char_boundary(plain)..].chars().all(is_xml_char)
 }
 
 const XML_BLOCK: usize = 16;
@@ -204,6 +221,18 @@ fn a_split_scalar_before_a_forbidden_character_cannot_hide_it() {
                 for suffix in ["", "more text"] {
                     assert!(!is_xml_representable(&format!("{prefix}{ch}{suffix}")));
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn resuming_after_an_allowed_control_or_fullwidth_character_still_checks_later_blocks() {
+    for prefix in ["a\t", "test\n\r", "abc\u{ff1a}", "0123456789abcde\u{fffd}"] {
+        for gap in 0..160 {
+            for ch in ['\0', '\u{b}', '\u{1f}', '\u{fffe}', '\u{ffff}', '\u{fffd}', '\u{10ffff}'] {
+                let value = format!("{prefix}{}\u{1f30d}{ch}{}", "x".repeat(gap), "z".repeat(165 - gap));
+                assert_eq!(is_xml_representable(&value), is_xml_char(ch), "{prefix:?} gap {gap} {ch:?}");
             }
         }
     }
