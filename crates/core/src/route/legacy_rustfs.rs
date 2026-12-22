@@ -491,6 +491,16 @@ pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl
     }) {
         return LegacySelection::Selected(extension.op);
     }
+    // The host supplies this dialect row. Its discriminator takes precedence over form
+    // uploads and standard bucket POSTs, but x-id alone must never select an engine.
+    const ENGINE: &str = "rustfs:BucketEngineOperation";
+    if *parts.method == Method::POST
+        && parts.target == TargetKind::Bucket
+        && parts.query.contains("x-rustfs-engine-op")
+        && handles(ENGINE)
+    {
+        return LegacySelection::Selected(ENGINE);
+    }
     if is_form_post(parts) {
         return match parts.target {
             TargetKind::Bucket => LegacySelection::Selected("PostObject"),
