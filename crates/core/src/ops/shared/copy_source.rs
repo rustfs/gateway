@@ -659,16 +659,10 @@ fn key_has_unsafe_path(value: &str) -> bool {
     rustfs_gateway_types::floor_check_key(value).is_err()
 }
 
-/// Validates the bucket half of the path form, under the deployment's bucket rules when it reads
-/// paths as legacy RustFS does.
-///
-/// Legacy-compat (rustfs/backlog#2684): legacy RustFS reads a copy source's bucket by its own
-/// bucket rules, so an object in a bucket it created under a prefix or suffix the AWS rules reserve
-/// (`sthree-x`, `abc-s3alias`) can be copied (measured on a legacy build: `x-amz-copy-source:
-/// sthree-x/obj` copies). Kept, under the RustFS profile's path addressing only, so no object
-/// RustFS stores stops being a copy source; the intended future behaviour is the AWS rules.
+/// A copy source refers to an existing bucket. RustFS can keep its bucket validator while
+/// switching to literal path boundaries and the standard version query grammar.
 fn path_bucket_of(name: &str, names: &NamePolicy) -> Result<BucketName, CopySourceRejection> {
-    if names.path_split() == PathSplit::RustfsLegacy {
+    if names.uses_bucket_validator_for_copy_sources() {
         return BucketName::materialize(name, names).map_err(|_| invalid_bucket());
     }
     bucket_of(name)

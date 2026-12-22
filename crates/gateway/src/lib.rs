@@ -149,7 +149,7 @@ pub use crate::builder::view_policy::{
 };
 pub use crate::builder::{
     AssemblyUpdate, CHECKSUM_REQUIRED_OPERATIONS, DEFAULT_MAX_BUFFERED_BODY_BYTES, MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS,
-    S3CMD_CHECKSUM_OPTIONAL_OPERATIONS, ServiceBuilder,
+    RustfsStrictCheck, S3CMD_CHECKSUM_OPTIONAL_OPERATIONS, ServiceBuilder,
 };
 pub use crate::classify::Classification;
 pub use crate::clock::{

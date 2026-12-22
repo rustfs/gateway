@@ -21,7 +21,7 @@
 //! replaced or deleted; unknown root settings refused for public access block and Object Lock,
 //! but skipped for lifecycle; invalid lifecycle numbers rejected with `InvalidArgument`;
 //! and the preset's empty-body errors: `MalformedXML` for CORS and multipart completion,
-//! `InvalidArgument` for lifecycle and `MissingRequestBodyError` for the other required documents
+//! `MissingRequestBodyError` for lifecycle and the other required documents
 //! tested here. No empty write changes storage.
 //! NOT responsible for: proving each answer is legacy RustFS's (the `request_documents` parity
 //! battery in `crates/goldens` does, over every perturbation of every request document) or the
@@ -206,6 +206,21 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
     ] {
         refused_as_malformed(&send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await, document);
     }
+
+    let ruleless = send(
+        &service,
+        http::Method::PUT,
+        "/documents?lifecycle",
+        "<LifecycleConfiguration/>",
+        "j9VfG/p/L54O4f1X84gDLQ==",
+    )
+    .await;
+    refused_as_malformed(&ruleless, "missing rules");
+    let body = body_of(&ruleless);
+    assert!(
+        body.contains("<Message>the body carries no entry for a member that requires one</Message><Resource>Rules</Resource>"),
+        "{body}"
+    );
 
     let read = get(&service, "/documents?lifecycle").await;
     let body = body_of(&read);
@@ -504,11 +519,9 @@ async fn n_an_empty_multipart_completion_is_malformed_and_completes_nothing() {
     assert_eq!(get(&service, "/documents/parts").await.status(), 404, "an object was written");
 }
 
-/// Negative — Legacy-compat (rustfs/backlog#2684): an empty lifecycle write is `400
-/// InvalidArgument` with legacy RustFS's "Invalid argument." — legacy RustFS reads the document
-/// as optional and its handler refuses none — and the stored configuration stays.
+/// A missing lifecycle body is distinct from a document with no rules. Neither clears the policy.
 #[tokio::test]
-async fn n_an_empty_lifecycle_write_is_the_handlers_invalid_argument_and_replaces_nothing() {
+async fn n_an_empty_lifecycle_write_reports_a_missing_body_and_replaces_nothing() {
     let root = TestRoot::new();
     let service = bucket(&root).await;
     accepted(
@@ -518,8 +531,8 @@ async fn n_an_empty_lifecycle_write_is_the_handlers_invalid_argument_and_replace
     let response = send(&service, http::Method::PUT, "/documents?lifecycle", "", EMPTY_MD5).await;
     let body = body_of(&response);
     assert_eq!(response.status(), 400, "{body}");
-    assert!(body.contains("<Code>InvalidArgument</Code>"), "{body}");
-    assert!(body.contains("<Message>Invalid argument.</Message>"), "{body}");
+    assert!(body.contains("<Code>MissingRequestBodyError</Code>"), "{body}");
+    assert!(body.contains("<Message>Request body is empty.</Message>"), "{body}");
     let read = get(&service, "/documents?lifecycle").await;
     assert!(body_of(&read).contains("<ID>kept</ID>"), "{}", body_of(&read));
 }

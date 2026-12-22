@@ -494,3 +494,12 @@ fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
         );
     }
 }
+
+#[test]
+fn strict_profile_only_resolves_buckets_under_configured_domains() {
+    let resolver = measured().configured_domains_only();
+    assert_eq!(read(&resolver, Method::GET, "/a", "bucket.example.com").0.as_deref(), Some("bucket"));
+    for host in ["another.test", "bucket.notexample.com"] {
+        assert_eq!(read(&resolver, Method::GET, "/a", host).2, Some(HostRefusal::UnusableHost));
+    }
+}

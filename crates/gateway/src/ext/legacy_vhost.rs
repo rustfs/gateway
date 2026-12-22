@@ -85,6 +85,7 @@ impl std::error::Error for LegacyDomainError {}
 pub struct LegacyRustfsVirtualHosts {
     /// As configured, ports kept, in order, a later repeat of a name dropped.
     domains: Box<[Box<str>]>,
+    configured_only: bool,
     /// Legacy RustFS's bucket rules, which a host-named bucket is materialised under.
     names: NamePolicy,
 }
@@ -188,8 +189,17 @@ impl LegacyRustfsVirtualHosts {
         }
         Ok(Self {
             domains: kept.into_boxed_slice(),
+            configured_only: false,
             names: NamePolicy::default().with_validator(Arc::new(LegacyRustfsNameValidator)),
         })
+    }
+
+    /// Refuse an unknown domain instead of inferring a CNAME bucket from it.
+    /// Without configured domains all requests remain path-style.
+    #[must_use]
+    pub fn configured_domains_only(mut self) -> Self {
+        self.configured_only = true;
+        self
     }
 
     /// The configured domains, as kept.
@@ -233,6 +243,9 @@ impl LegacyRustfsVirtualHosts {
                 return Some(reading);
             }
         }
+        if self.configured_only && !self.domains.is_empty() {
+            return None;
+        }
         match_express_suffix(host_lower, &BUILTIN_EXPRESS_DOMAINS)
     }
 
@@ -266,7 +279,7 @@ impl LegacyRustfsVirtualHosts {
         if self.domains.is_empty() {
             return Reading::Path;
         }
-        if !is_domain(host) {
+        if self.configured_only || !is_domain(host) {
             return Reading::Unusable;
         }
         let lower = host.to_ascii_lowercase();

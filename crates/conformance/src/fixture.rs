@@ -3527,10 +3527,8 @@ impl Stub {
     ) -> HandlerResult<dto::PutBucketLifecycleConfiguration> {
         let mut fixture = self.borrow()?;
         require_bucket(&fixture, &input.bucket)?;
-        // The generated decoder always hands a document; the guard covers a caller that builds
-        // the input by hand, and answers what an absent body deserves.
         let Some(configuration) = input.lifecycle_configuration.as_ref() else {
-            return Err(HandlerError::new(ErrorCode::MALFORMED_XML, "the request carries no lifecycle document"));
+            return Err(HandlerError::new(ErrorCode::MISSING_REQUEST_BODY, "Request body is empty."));
         };
         validate_lifecycle(configuration).map_err(|rejection| HandlerError::new(rejection.code(), rejection.reason()))?;
         fixture.set_lifecycle(

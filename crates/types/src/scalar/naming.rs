@@ -54,6 +54,7 @@
 //! [`NamePolicy::with_legacy_rustfs_key_floor`], and reported by the start-up posture.
 
 mod buffer;
+mod path;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -398,13 +399,14 @@ impl NameValidator for PermissiveNameValidator {
 /// The slash policy, the key floor and the validator, together: everything the single
 /// normalisation point needs.
 ///
-/// Cloning is two enum copies and one refcount bump, which is what lets the request path hold it
+/// Cloning copies the policy flags and bumps one refcount, which lets the request path hold it
 /// by value without the service becoming generic over the validator.
 #[derive(Clone)]
 pub struct NamePolicy {
     slash: SlashPolicy,
     key_floor: KeyFloor,
     path_split: PathSplit,
+    copy_bucket_validator: bool,
     validator: Arc<dyn NameValidator>,
 }
 
@@ -416,6 +418,7 @@ impl NamePolicy {
             slash,
             key_floor: KeyFloor::Unconditional,
             path_split: PathSplit::Literal,
+            copy_bucket_validator: false,
             validator,
         }
     }
@@ -438,22 +441,6 @@ impl NamePolicy {
     #[must_use]
     pub fn key_floor(&self) -> KeyFloor {
         self.key_floor
-    }
-
-    /// The same policy with legacy RustFS's path split ([`PathSplit::RustfsLegacy`]): the path is
-    /// decoded as a whole before the bucket is split from it.
-    #[must_use]
-    pub fn with_legacy_rustfs_path_split(self) -> Self {
-        Self {
-            path_split: PathSplit::RustfsLegacy,
-            ..self
-        }
-    }
-
-    /// Where a path-style request's bucket ends.
-    #[must_use]
-    pub fn path_split(&self) -> PathSplit {
-        self.path_split
     }
 
     /// The same policy with a different slash rule.
@@ -499,6 +486,7 @@ impl Default for NamePolicy {
             slash,
             key_floor: KeyFloor::Unconditional,
             path_split: PathSplit::Literal,
+            copy_bucket_validator: false,
             validator,
         }
     }
@@ -510,6 +498,7 @@ impl std::fmt::Debug for NamePolicy {
             .field("slash", &self.slash)
             .field("key_floor", &self.key_floor)
             .field("path_split", &self.path_split)
+            .field("copy_bucket_validator", &self.copy_bucket_validator)
             .finish_non_exhaustive()
     }
 }
