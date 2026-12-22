@@ -769,3 +769,6 @@ mod express_fuzz_replay;
 
 #[path = "s3_express_runtime/s3_express_protocol.rs"]
 mod s3_express_protocol;
+
+#[path = "s3_express_runtime/sigv2_refusal.rs"]
+mod sigv2_refusal;
