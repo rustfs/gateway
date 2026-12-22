@@ -12789,6 +12789,61 @@ expect_fail check_generated_dto_packaged.sh \
     'a generated mount inside an inline seam module escaping the crate directory' \
     mut_nested_generated_mount_escaping_the_crate
 
+# The same boundary, crossed by `include!` instead of `#[path]`. Six includes spelled this way
+# compiled in every workspace checkout and left three crates without their generated tables in a
+# `cargo vendor` directory; the guard read `#[path]` alone, so nothing went red.
+mut_escaping_generated_include() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/scalar/error_code.rs")
+text = path.read_text()
+old = 'include!("../../generated-root/error_status.rs");'
+if text.count(old) != 1:
+    raise SystemExit("the generated status table must be included exactly once")
+path.write_text(text.replace(old, 'include!("../../../../generated/error_status.rs");'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include! reaching the generated tree from outside the package directory' \
+    mut_escaping_generated_include \
+    'include!("../../../../generated/error_status.rs") resolves to generated/error_status.rs, outside the crate directory crates/types'
+
+mut_include_mount_copy_instead_of_symlink() {
+    rm -f crates/http/generated
+    mkdir crates/http/generated
+    cp generated/subresource_bits.rs crates/http/generated/subresource_bits.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include mount replaced by a real directory (a second copy of generated output)' \
+    mut_include_mount_copy_instead_of_symlink \
+    'crates/http/generated: is a real directory'
+
+mut_include_mount_missing() {
+    rm -f crates/sig/generated
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include whose mount is gone' \
+    mut_include_mount_missing \
+    'crates/sig/generated: missing'
+
+mut_include_mount_symlink_as_text() {
+    rm -f crates/types/generated-root
+    printf '../../generated' >crates/types/generated-root
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include mount materialised as a text file, as on Windows without core.symlinks' \
+    mut_include_mount_symlink_as_text \
+    'crates/types/generated-root: exists but is not a symlink'
+
+mut_include_mount_outside_the_generated_tree() {
+    rm -f crates/core/generated
+    ln -s ../../spec crates/core/generated
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include mount resolving outside the generated tree' \
+    mut_include_mount_outside_the_generated_tree \
+    'crates/core/generated -> ../../spec resolves to spec, expected generated'
+
 
 # -----------------------------------------------------------------------------
 # ADR-0004's SemVer policy was prose until now. These guards are what make
@@ -24354,7 +24409,7 @@ import pathlib
 
 path = pathlib.Path("crates/types/src/scalar/error_code.rs")
 text = path.read_text()
-old = 'include!("../../../../generated/error_status.rs");'
+old = 'include!("../../generated-root/error_status.rs");'
 if old not in text:
     raise SystemExit("include mutation subject is missing")
 path.write_text(text.replace(old, '// ' + old, 1))

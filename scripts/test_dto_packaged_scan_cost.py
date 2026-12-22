@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     # silently change that lexical contract while selecting the same candidate files.
     source.write_text('// #[path = "../../../outside.rs"]\n')
     check("outside the crate directory")
+    # `include!` crosses the same boundary; it resolves from the file's directory, not a module's.
+    source.write_text('mod inline {\n    include!("../../../outside.rs");\n}\n')
+    check('crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs')
+    source.write_text('include!("../generated-root/table.rs");\n')
+    check("crates/types/generated-root: missing")
     source.write_text(valid)
     nested = repo / "crates/types/src/nested space/probe.rs"
     nested.parent.mkdir()
