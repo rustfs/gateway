@@ -204,7 +204,10 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
         (LIFECYCLE_PREFIXED_STATUS, LIFECYCLE_PREFIXED_STATUS_MD5),
         (LIFECYCLE_UNREADABLE_BOOLEAN, LIFECYCLE_UNREADABLE_BOOLEAN_MD5),
     ] {
-        refused_as_malformed(&send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await, document);
+        let response = send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await;
+        refused_as_malformed(&response, document);
+        let body = body_of(&response);
+        assert!(!body.contains("<Resource>LifecycleConfiguration</Resource>"), "{body}");
     }
 
     for (document, md5) in [
@@ -222,6 +225,21 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
         let body = body_of(&response);
         assert!(
             body.contains("<Message>the body omits a member the schema requires</Message><Resource>Key</Resource>"),
+            "{body}"
+        );
+    }
+
+    for (document, md5) in [
+        ("<BucketLifecycleConfiguration/>", "ZCsaxoGabV0d5LTJETKU5A=="),
+        ("<Other/>", "TMiNJ0k9JkrBHC0kaxl7CQ=="),
+    ] {
+        let response = send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await;
+        refused_as_malformed(&response, document);
+        let body = body_of(&response);
+        assert!(
+            body.contains(
+                "<Message>the request body has the wrong root element</Message><Resource>LifecycleConfiguration</Resource>"
+            ),
             "{body}"
         );
     }
