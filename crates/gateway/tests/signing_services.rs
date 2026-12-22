@@ -184,6 +184,7 @@ async fn n_the_default_verifies_only_the_routed_service() {
         ("sts", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
         ("s3control", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
         ("s3tables", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
+        ("s3express", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
         ("foo", http::StatusCode::FORBIDDEN, "InvalidAccessKeyId"),
     ] {
         let (service, calls) = service(false);

@@ -363,6 +363,9 @@ pub trait HostResolver: Send + Sync + 'static {
     /// This is a candidate for an ordinary S3 request. After dispatch, a declared route
     /// discards it and signs its own path without a host-derived bucket (ADR-0044).
     fn signing_bucket(&self, _query: &HostQuery<'_>, resolved: &ResolvedHost) -> Option<String> {
+        if resolved.host_class == HostClass::S3Express {
+            return None;
+        }
         resolved.bucket().map(|bucket| bucket.as_str().to_owned())
     }
 }

@@ -76,7 +76,8 @@
 
 use rustfs_gateway_core::TargetKind;
 use rustfs_gateway_types::{
-    BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, parse_directory_access_point_az, parse_directory_bucket_az,
+    BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, is_valid_directory_bucket_name, parse_directory_access_point_az,
+    parse_directory_bucket_az,
 };
 
 use crate::ext::host::{HostQuery, HostRefusal, HostResolver, ResolvedHost, is_ipv4_literal, target_of_path, vhost_hint};
@@ -338,8 +339,11 @@ impl HostResolver for VirtualHostStyle {
                 let Some(prefix) = domain.prefix_of(host) else {
                     continue;
                 };
-                return matches!(parse_express_prefix(prefix), Some(ExpressPrefix::MalformedExpress))
-                    .then_some(HostRefusal::UnusableHost);
+                return match parse_express_prefix(prefix) {
+                    Some(ExpressPrefix::MalformedExpress) => Some(HostRefusal::UnusableHost),
+                    Some(ExpressPrefix::RegionalControl) => regional_control_target(query.path).err(),
+                    _ => None,
+                };
             }
         }
         None
@@ -428,9 +432,30 @@ pub(crate) fn parse_express_prefix(prefix: &str) -> Option<ExpressPrefix<'_>> {
     }
 }
 
+/// Target kind legal on `s3express-control.<region>.<domain>`: `/` (`TargetKind::Service`) or
+/// `/{bucket}` / `/{bucket}/` where `{bucket}` is a syntactically valid directory bucket name
+/// (`TargetKind::Bucket`). Non-directory bucket paths fail with [`HostRefusal::RefusedBucket`]
+/// (`400 InvalidBucketName`), and object or malformed paths fail with [`HostRefusal::UnusableHost`]
+/// (`400 InvalidRequest`) so callers never classify general-purpose targets as `HostClass::S3Express`.
+pub(crate) fn regional_control_target(path: &str) -> Result<TargetKind, HostRefusal> {
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    if trimmed.is_empty() {
+        return Ok(TargetKind::Service);
+    }
+    match trimmed.split_once('/') {
+        None => is_valid_directory_bucket_name(trimmed)
+            .then_some(TargetKind::Bucket)
+            .ok_or(HostRefusal::RefusedBucket),
+        Some((bucket, rest)) if rest.is_empty() && !bucket.is_empty() => is_valid_directory_bucket_name(bucket)
+            .then_some(TargetKind::Bucket)
+            .ok_or(HostRefusal::RefusedBucket),
+        Some(_) => Err(HostRefusal::UnusableHost),
+    }
+}
+
 fn resolved_host_from_express(express: ExpressPrefix<'_>, path: &str) -> Option<ResolvedHost> {
     match express {
-        ExpressPrefix::RegionalControl => Some(ResolvedHost::s3_express_control(target_of_path(path))),
+        ExpressPrefix::RegionalControl => regional_control_target(path).ok().map(ResolvedHost::s3_express_control),
         ExpressPrefix::ZonalData { bucket, zone_id, region } => {
             let bucket = BucketName::new(bucket).ok()?;
             Some(ResolvedHost::s3_express_zonal(

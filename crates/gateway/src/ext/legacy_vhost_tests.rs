@@ -264,7 +264,7 @@ fn builtin_aws_express_suffixes_resolve_without_configured_domains() {
         assert_eq!(resolved.region(), Some("us-east-1"), "{zonal}");
         assert_eq!(resolved.target, TargetKind::Object, "{zonal}");
         assert_eq!(refusal, None, "{zonal}");
-        assert_eq!(signing.as_deref(), Some("app--use1-az1--x-s3"), "{zonal}");
+        assert_eq!(signing, None, "{zonal}");
 
         let ap = format!("myap--use1-az1--xa-s3.s3express-use1-az1.us-east-1.{suffix}");
         let (resolved, refusal, signing) = resolve(Method::HEAD, "/", &ap);
@@ -279,7 +279,23 @@ fn builtin_aws_express_suffixes_resolve_without_configured_domains() {
         );
         assert_eq!(resolved.bucket().map(BucketName::as_str), Some("myap--use1-az1--xa-s3"), "{ap}");
         assert_eq!(refusal, None, "{ap}");
-        assert_eq!(signing.as_deref(), Some("myap--use1-az1--xa-s3"), "{ap}");
+        assert_eq!(signing, None, "{ap}");
+
+        // RegionalControl fails closed on general-purpose buckets / malformed directory names
+        // (RefusedBucket) and object paths (UnusableHost).
+        for (bad_path, expected_refusal) in [
+            ("/gp-bucket", HostRefusal::RefusedBucket),
+            ("/gp-bucket/", HostRefusal::RefusedBucket),
+            ("/bad--x-s3", HostRefusal::RefusedBucket),
+            ("/gp-bucket/k", HostRefusal::UnusableHost),
+            ("/app--use1-az1--x-s3/k", HostRefusal::UnusableHost),
+        ] {
+            let (resolved, refusal, signing) = resolve(Method::GET, bad_path, &control);
+            assert_eq!(resolved.host_class, rustfs_gateway_core::HostClass::Standard, "{control} {bad_path}");
+            assert_eq!(resolved.express_endpoint, None, "{control} {bad_path}");
+            assert_eq!(refusal, Some(expected_refusal), "{control} {bad_path}");
+            assert_eq!(signing, None, "{control} {bad_path}");
+        }
     }
 
     // Non-Express AWS hosts remain path-style when no domains are configured.
@@ -358,7 +374,7 @@ fn mixed_case_express_hosts_match_while_preserving_raw_for_signing() {
         assert_eq!(resolved.bucket().map(BucketName::as_str), Some("app--use1-az1--x-s3"), "{zonal}");
         assert_eq!(resolved.region(), Some("us-east-1"), "{zonal}");
         assert_eq!(resolver.refusal(&query), None, "{zonal}");
-        assert_eq!(resolver.signing_bucket(&query, &resolved).as_deref(), Some("app--use1-az1--x-s3"));
+        assert_eq!(resolver.signing_bucket(&query, &resolved), None, "{zonal}");
 
         let ap = format!("MyAp--USE1-AZ1--xa-s3.S3EXPRESS-USE1-AZ1.US-EAST-1.{domain}");
         let req = http::Request::builder()

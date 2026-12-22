@@ -110,7 +110,7 @@ use bytes::Bytes;
 use http::{Method, Request, Response};
 use rustfs_gateway_core::cors::CorsPolicy;
 use rustfs_gateway_core::{
-    Decision, ErrorContext, HandlerError, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
+    Decision, ErrorContext, HandlerError, HostClass, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
     RouteRequestParts, SseConfig, TransportSecurity,
     dispatch::{NO_ROUTE_MESSAGE, NOT_REGISTERED_MESSAGE, SERVICE_NOT_REGISTERED_MESSAGE},
 };
@@ -717,7 +717,13 @@ impl S3Service {
         {
             return outcome.refuse(refusal);
         }
-        let (admission, prepared_sealed, replacement_verdict) = match self.inner.floor.admit(view, M::floor(&op), now) {
+        // S3 Express endpoints refuse SigV2 under every policy, including across all shared S3 ops.
+        let effective_floor = if resolved.host_class == HostClass::S3Express {
+            M::floor(&op).refuse_sigv2_under_every_policy()
+        } else {
+            *M::floor(&op)
+        };
+        let (admission, prepared_sealed, replacement_verdict) = match self.inner.floor.admit(view, &effective_floor, now) {
             Ok(Admission::Sealed(sealed)) => {
                 let prepared = match self
                     .prepare_sealed_payload(
@@ -761,7 +767,7 @@ impl S3Service {
                 authenticate::AuthStageInput {
                     auth_started,
                     operation,
-                    operation_floor: M::floor(&op),
+                    operation_floor: &effective_floor,
                     request_body_mode,
                     declared_length,
                     external_bound,

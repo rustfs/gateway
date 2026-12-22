@@ -572,11 +572,7 @@ impl SigV4Authenticator {
             && location == SigLocation::Header
             && request.implicit_payload_services.contains(&SigService::S3)
             && request.implicit_payload_services.contains(&SigService::S3Tables);
-        let express_target = request.host_class() == rustfs_gateway_core::HostClass::S3Express
-            || request
-                .bucket()
-                .is_some_and(|bucket| bucket.ends_with("--x-s3") || bucket.ends_with("--xa-s3"));
-        let base_expected = if sealed.also_accepts_s3_express() && (!self.scope_policy.rustfs_route_scopes || express_target) {
+        let base_expected = if sealed.also_accepts_s3_express() && is_express_signing_target(request) {
             ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
         } else {
             ExpectedScope::new(service, &self.regions)
@@ -796,6 +792,20 @@ impl Authenticator for SigV4Authenticator {
 
     fn credential_guard_config(&self) -> Option<CredentialGuardConfig> {
         Some(*self.credentials.config())
+    }
+}
+
+/// Whether a request targets an S3 Express resource eligible for non-session `s3express` signing
+/// on shared S3 operations. Whenever a bucket is addressed it must be a syntactically valid
+/// directory bucket (`--<az>--x-s3`) or directory access-point alias (`--<az>--xa-s3`);
+/// bucketless requests are eligible only on [`HostClass::S3Express`] endpoints.
+pub(super) fn is_express_signing_target(request: &Authentication<'_>) -> bool {
+    match request.bucket() {
+        Some(bucket) => {
+            rustfs_gateway_types::is_valid_directory_bucket_name(bucket)
+                || rustfs_gateway_types::is_valid_directory_access_point_alias(bucket)
+        }
+        None => request.host_class() == rustfs_gateway_core::HostClass::S3Express,
     }
 }
 

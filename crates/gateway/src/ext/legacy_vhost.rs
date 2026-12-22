@@ -46,7 +46,7 @@ use std::sync::Arc;
 use rustfs_gateway_types::{BucketName, LegacyRustfsNameValidator, NamePolicy};
 
 use crate::ext::host::{HostQuery, HostRefusal, HostResolver, ResolvedHost, target_of_path, vhost_hint};
-use crate::ext::vhost::{ExpressPrefix, parse_express_prefix, target_of_vhost_path};
+use crate::ext::vhost::{ExpressPrefix, parse_express_prefix, regional_control_target, target_of_vhost_path};
 
 /// Why a domain list cannot be what legacy RustFS reads hosts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -281,7 +281,10 @@ impl LegacyRustfsVirtualHosts {
 impl HostResolver for LegacyRustfsVirtualHosts {
     fn resolve(&self, query: &HostQuery<'_>) -> ResolvedHost {
         match self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())) {
-            Reading::ExpressControl => ResolvedHost::s3_express_control(target_of_path(query.path)),
+            Reading::ExpressControl => match regional_control_target(query.path) {
+                Ok(target) => ResolvedHost::s3_express_control(target),
+                Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            },
             Reading::ExpressZonal { bucket, zone_id, region } => match BucketName::materialize(&bucket, &self.names) {
                 Ok(bucket) => ResolvedHost::s3_express_zonal(
                     target_of_vhost_path(query.path),
@@ -316,18 +319,24 @@ impl HostResolver for LegacyRustfsVirtualHosts {
     }
 
     fn refusal(&self, query: &HostQuery<'_>) -> Option<HostRefusal> {
-        self.bucket_from_reading(self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())))
-            .err()
+        let reading = self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port()));
+        if matches!(reading, Reading::ExpressControl) {
+            return regional_control_target(query.path).err();
+        }
+        self.bucket_from_reading(reading).err()
     }
 
     // The label even when `refusal` refuses it: legacy RustFS signs what its host reading found,
-    // and a form claim answers before the refusal (Legacy-compat on the trait method).
+    // and a form claim answers before the refusal (Legacy-compat on the trait method). S3 Express
+    // hosts never accept SigV2 and therefore never emit a SigV2 signing bucket.
     fn signing_bucket(&self, query: &HostQuery<'_>, _resolved: &ResolvedHost) -> Option<String> {
         match self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())) {
             Reading::Bucket(label) => Some(label.into_owned()),
-            Reading::ExpressZonal { bucket, .. } => Some(bucket),
-            Reading::ExpressAccessPoint { alias, .. } => Some(alias),
-            Reading::Unusable | Reading::Path | Reading::ExpressControl => None,
+            Reading::Unusable
+            | Reading::Path
+            | Reading::ExpressControl
+            | Reading::ExpressZonal { .. }
+            | Reading::ExpressAccessPoint { .. } => None,
         }
     }
 }

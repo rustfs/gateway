@@ -323,6 +323,12 @@ impl S3Service {
             // No payload mode and no framed body: SigV2 has neither, so `framing_mode` stays
             // `None` and the body read at the bottom is a plain one.
             Ok(Admission::SealedSigV2(sealed)) => {
+                if host_class == HostClass::S3Express {
+                    self.hold_auth_failure_floor(auth_started).await;
+                    return Err(
+                        outcome.refuse_at(Refused::Authentication, from_auth(AuthError::AccessDenied, response_kind, body_owed))
+                    );
+                }
                 let question = SigV2Authentication::new(&sealed, wire.method(), wire.raw_path().as_str(), vhost_bucket)
                     .with_post_policy_limits(post_policy_limits);
                 let auth = self.inner.authenticator.as_ref();

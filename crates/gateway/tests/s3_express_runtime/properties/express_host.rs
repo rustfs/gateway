@@ -236,6 +236,10 @@ pub fn check(input: &[u8]) -> HostCheckOutcome {
             assert_eq!(resolved.host_class, HostClass::S3Express);
             assert_eq!(resolved.addressing, Addressing::Path);
             assert!(resolved.bucket().is_none(), "regional control host must never be virtual-hosted");
+            assert!(
+                matches!(resolved.target, TargetKind::Service | TargetKind::Bucket),
+                "regional control host must never classify object targets"
+            );
         }
         Some(ExpressEndpointKind::ZonalData { zone_id }) => {
             assert_eq!(resolved.host_class, HostClass::S3Express);

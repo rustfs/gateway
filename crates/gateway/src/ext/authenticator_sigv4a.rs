@@ -185,11 +185,7 @@ impl SigV4Authenticator {
         let presented = PresentedSigV4a::read(sealed, location, services)?;
 
         // H5 — cross-check scope day, region set, and service before any verification.
-        let express_target = request.host_class() == rustfs_gateway_core::HostClass::S3Express
-            || request
-                .bucket()
-                .is_some_and(|bucket| bucket.ends_with("--x-s3") || bucket.ends_with("--xa-s3"));
-        let base_expected = if sealed.also_accepts_s3_express() && (!self.scope_policy.rustfs_route_scopes || express_target) {
+        let base_expected = if sealed.also_accepts_s3_express() && super::is_express_signing_target(request) {
             ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
         } else {
             ExpectedScope::new(service, &self.regions)
