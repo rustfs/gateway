@@ -83,11 +83,15 @@ pub(crate) fn signed_payload(
     headers: &HeaderMap,
     location: SigLocation,
     presigned_unsigned: bool,
+    require_hex: bool,
 ) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
     if presigned_unsigned && location.is_presigned() {
-        return legacy_presigned_payload(headers);
+        return legacy_presigned_payload(headers, require_hex);
     }
     let payload = payload_mode(headers, location).map_err(PayloadRefusal::Head)?;
+    if require_hex && matches!(payload, PayloadMode::Base64Sha256(_)) {
+        return Err(non_hex_digest());
+    }
     let obligation = body_digest_obligation(&payload, location).map_err(|_| PayloadRefusal::StreamingPresigned)?;
     Ok((payload, obligation))
 }
@@ -124,7 +128,10 @@ pub(crate) fn unframed_upload_with_signed_trailers(headers: &HeaderMap) -> Optio
 
 /// A presigned request's declaration as legacy RustFS reads it: always signed as
 /// `UNSIGNED-PAYLOAD`, with a declared digest verified against the body.
-fn legacy_presigned_payload(headers: &HeaderMap) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+fn legacy_presigned_payload(
+    headers: &HeaderMap,
+    require_hex: bool,
+) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
     let unsigned = (PayloadMode::Unsigned, BodyDigestObligation::None);
     let Some(value) = headers.get("x-amz-content-sha256") else {
         return Ok(unsigned);
@@ -132,10 +139,20 @@ fn legacy_presigned_payload(headers: &HeaderMap) -> Result<(PayloadMode, BodyDig
     let declared = value
         .to_str()
         .map_err(|_| PayloadRefusal::Unauthenticated(AuthError::SignatureDoesNotMatch))?;
-    presigned_declaration(declared)
+    presigned_declaration(declared, require_hex)
 }
 
-pub(crate) fn presigned_declaration(declared: &str) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+fn non_hex_digest() -> PayloadRefusal {
+    PayloadRefusal::Head(ordinary_refusal(
+        ErrorCode::INVALID_REQUEST,
+        "A concrete x-amz-content-sha256 digest must use lowercase hexadecimal.",
+    ))
+}
+
+pub(crate) fn presigned_declaration(
+    declared: &str,
+    require_hex: bool,
+) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
     let unsigned = (PayloadMode::Unsigned, BodyDigestObligation::None);
     if [
         STREAMING_SIGNED,
@@ -154,6 +171,7 @@ pub(crate) fn presigned_declaration(declared: &str) -> Result<(PayloadMode, Body
     // The profile requires this header in SignedHeaders. Query declarations are
     // covered by the canonical query, independently of the payload line.
     match PayloadMode::parse(declared, TrailerSet::None) {
+        Ok(PayloadMode::Base64Sha256(_)) if require_hex => Err(non_hex_digest()),
         Ok(PayloadMode::ExactSha256(digest) | PayloadMode::Base64Sha256(digest)) => {
             Ok((PayloadMode::Unsigned, BodyDigestObligation::Sha256(digest)))
         }
@@ -315,7 +333,7 @@ mod tests {
     #[test]
     fn the_legacy_presigned_reading_signs_unsigned_and_keeps_the_declared_digest() {
         for value in [HEX, BASE64] {
-            let read = signed_payload(&declaring(value), SigLocation::Query, true);
+            let read = signed_payload(&declaring(value), SigLocation::Query, true, false);
             assert!(
                 matches!(read, Ok((PayloadMode::Unsigned, BodyDigestObligation::Sha256(bytes))) if bytes == digest()),
                 "{value}"
@@ -323,7 +341,7 @@ mod tests {
         }
         for headers in [HeaderMap::new(), declaring("UNSIGNED-PAYLOAD")] {
             assert!(matches!(
-                signed_payload(&headers, SigLocation::Query, true),
+                signed_payload(&headers, SigLocation::Query, true, false),
                 Ok((PayloadMode::Unsigned, BodyDigestObligation::None))
             ));
         }
@@ -340,7 +358,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    signed_payload(&declaring(value), SigLocation::Query, true),
+                    signed_payload(&declaring(value), SigLocation::Query, true, false),
                     Err(PayloadRefusal::Unauthenticated(AuthError::SignatureDoesNotMatch))
                 ),
                 "{value:?}"
@@ -355,7 +373,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    signed_payload(&declaring(value), SigLocation::Query, true),
+                    signed_payload(&declaring(value), SigLocation::Query, true, false),
                     Err(PayloadRefusal::StreamingPresigned)
                 ),
                 "{value}"
@@ -370,14 +388,14 @@ mod tests {
             (SigLocation::Header, true),
             (SigLocation::Header, false),
         ] {
-            let read = signed_payload(&declaring(HEX), location, switch);
+            let read = signed_payload(&declaring(HEX), location, switch, false);
             assert!(
                 matches!(read, Ok((PayloadMode::ExactSha256(bytes), BodyDigestObligation::Sha256(obligation))) if bytes == digest() && obligation == digest()),
                 "{location:?} {switch}"
             );
         }
         assert!(matches!(
-            signed_payload(&declaring("invalid-sha256"), SigLocation::Query, false),
+            signed_payload(&declaring("invalid-sha256"), SigLocation::Query, false, false),
             Err(PayloadRefusal::Head(_))
         ));
     }
@@ -399,11 +417,11 @@ mod tests {
             0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
         ];
         assert!(matches!(
-            signed_payload(&HeaderMap::new(), SigLocation::Header, false),
+            signed_payload(&HeaderMap::new(), SigLocation::Header, false, false),
             Ok((PayloadMode::Empty, BodyDigestObligation::Sha256(digest))) if digest == expected
         ));
         assert!(matches!(
-            signed_payload(&HeaderMap::new(), SigLocation::Query, false),
+            signed_payload(&HeaderMap::new(), SigLocation::Query, false, false),
             Ok((PayloadMode::Unsigned, BodyDigestObligation::None))
         ));
     }

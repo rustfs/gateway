@@ -240,7 +240,7 @@ pub(crate) struct ViewPolicy {
     pub(super) unread_body_drain: Option<crate::unread_body::UnreadBodyDrain>,
     presigned_payload_unsigned: bool,
     defer_unframed_upload_trailers: bool,
-    base64_digests_as_hex: bool,
+    pub(super) base64_digests_as_hex: bool,
     empty_uploads_without_length: bool,
     rustfs_listings: bool,
     /// Whether date conditions are read in legacy RustFS's one spelling (`date_conditions`).
@@ -248,6 +248,8 @@ pub(crate) struct ViewPolicy {
     pub(super) strict_copy_dates: bool,
     pub(crate) validate_listing_encoding: bool,
     pub(crate) validate_sigv4_scope: bool,
+    pub(crate) require_hex_payload: bool,
+    pub(crate) literal_paths: bool,
     /// Whether a checksum-algorithm declaration is read as legacy RustFS reads it
     /// (`checksum_declarations`).
     pub(super) legacy_checksum_declarations: bool,

@@ -214,3 +214,12 @@ fn an_already_selected_host_names_a_bucket_or_path_style() {
     let none = LegacyRustfsVirtualHosts::new([] as [&str; 0]).expect("an empty list");
     assert_eq!(none.bucket_for_host_header("vhb.example.com"), Ok(None));
 }
+
+#[test]
+fn strict_profile_only_resolves_buckets_under_configured_domains() {
+    let resolver = measured().configured_domains_only();
+    assert_eq!(read(&resolver, Method::GET, "/a", "bucket.example.com").0.as_deref(), Some("bucket"));
+    for host in ["another.test", "bucket.notexample.com"] {
+        assert_eq!(read(&resolver, Method::GET, "/a", host).2, Some(HostRefusal::UnusableHost));
+    }
+}

@@ -197,3 +197,19 @@ async fn n_a_presigned_upload_with_an_unreadable_or_streaming_declaration_is_ref
         assert_eq!(stored(&service, &target).await.status(), 404, "{key}");
     }
 }
+
+#[tokio::test]
+async fn strict_profile_rejects_a_presigned_base64_declaration_but_keeps_hex() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "presigned-uploads").await;
+    let target = "/presigned-uploads/strict";
+    for (digest, expected) in [(base64_digest(BODY), 400), (hex_digest(BODY), 200)] {
+        let request = presigned_put(target, Some(&digest), PayloadMode::Unsigned, BODY);
+        let response = exchange(&service, request).await;
+        assert_eq!(response.status(), expected, "{}", body_of(&response));
+        if expected == 400 {
+            assert_eq!(stored(&service, target).await.status(), 404);
+        }
+    }
+    assert_eq!(stored(&service, target).await.body().as_ref(), BODY);
+}
