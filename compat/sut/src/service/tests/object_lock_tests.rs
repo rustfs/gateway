@@ -81,12 +81,45 @@ async fn object_lock_lifecycle_and_owner_isolation_through_compat_sut() {
     assert_eq!(put.status(), 200, "{}", body_of(&put));
     let ver = version_id(&put);
 
+    // A wrong document root and an unknown member of the correct root are distinct errors.
+    let target = format!("/sut-lock/obj?retention&versionId={ver}");
+    let before = exchange(&service, as_main(http::Method::GET, &target, Bytes::new())).await;
+    assert_eq!(before.status(), 200, "{}", body_of(&before));
+    for (xml, wrong_root) in [
+        (
+            "<ObjectLockRetention><Mode>GOVERNANCE</Mode><RetainUntilDate>2100-01-01T00:00:00Z</RetainUntilDate></ObjectLockRetention>",
+            true,
+        ),
+        ("<Retention><Unknown/></Retention>", false),
+    ] {
+        let refused = exchange(
+            &service,
+            signed(
+                MAIN_KEY,
+                MAIN_SECRET,
+                http::Method::PUT,
+                &target,
+                Bytes::copy_from_slice(xml.as_bytes()),
+                &[("content-md5", &content_md5(xml.as_bytes()))],
+            ),
+        )
+        .await;
+        let body = body_of(&refused);
+        assert_eq!(refused.status(), 400, "{body}");
+        assert!(body.contains("<Code>MalformedXML</Code>"), "{body}");
+        assert_eq!(
+            body.contains("<Message>the request body has the wrong root element</Message>"),
+            wrong_root,
+            "{body}"
+        );
+        assert_eq!(body.contains("<Resource>Retention</Resource>"), wrong_root, "{body}");
+        let after = exchange(&service, as_main(http::Method::GET, &target, Bytes::new())).await;
+        assert_eq!(after.status(), 200, "{}", body_of(&after));
+        assert_eq!(body_of(&after), body_of(&before));
+    }
+
     // Non-owner cannot inspect or mutate lock state.
-    let alt_get = exchange(
-        &service,
-        as_alt(http::Method::GET, &format!("/sut-lock/obj?retention&versionId={ver}"), Bytes::new()),
-    )
-    .await;
+    let alt_get = exchange(&service, as_alt(http::Method::GET, &target, Bytes::new())).await;
     assert_eq!(alt_get.status(), 403, "{}", body_of(&alt_get));
 
     // Protected version resists delete without bypass and with bypass while legal hold is ON.
