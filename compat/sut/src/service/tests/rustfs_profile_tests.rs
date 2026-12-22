@@ -43,3 +43,53 @@ fn the_served_assembly_reports_the_rustfs_profiles_golden_posture() {
         "the served assembly's posture is not the RustFS profile's golden; one of the two moved without the other"
     );
 }
+
+#[tokio::test]
+async fn strict_profile_never_rewrites_a_key_or_lets_x_id_select_another_write() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "example").await;
+    let path = "/example/a/b";
+    let put = as_main(http::Method::PUT, "/example/a/b?x-id=PutObject", Bytes::from_static(b"held"));
+    assert_eq!(exchange(&service, put).await.status(), 200);
+    for target in [
+        "/example//a//b",
+        "/example%2Fa/b",
+        "/example/a/b?tagging&x-id=PutObject",
+        "/example/a/b?x-id=PutObject&x-id=PutObject",
+    ] {
+        // The signer itself rejects duplicate operation hints. Send that wire shape directly.
+        let put = if target.matches("x-id=").count() > 1 {
+            http::Request::put(target)
+                .header("host", "localhost")
+                .body(Bytes::from_static(b"new"))
+                .unwrap()
+        } else {
+            as_main(http::Method::PUT, target, Bytes::from_static(b"new"))
+        };
+        let answer = exchange(&service, put).await;
+        assert_eq!(answer.status(), 400, "{target}: {}", body_of(&answer));
+        let get = exchange(&service, as_main(http::Method::GET, path, Bytes::new())).await;
+        assert_eq!(get.status(), 200);
+        assert_eq!(get.body().as_ref(), b"held");
+    }
+}
+
+#[tokio::test]
+async fn strict_profile_does_not_pass_a_rooted_batch_key_to_legacy_storage() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "example").await;
+    let seed = as_main(http::Method::PUT, "/example/a/b", Bytes::from_static(b"held"));
+    assert_eq!(exchange(&service, seed).await.status(), 200);
+    let delete = signed(
+        MAIN_KEY,
+        MAIN_SECRET,
+        http::Method::POST,
+        "/example?delete",
+        Bytes::from_static(b"<Delete><Object><Key>/a/b</Key></Object></Delete>"),
+        &[("content-md5", "oN97mGqz2ChRg/jG1GL9Ag==")],
+    );
+    let response = exchange(&service, delete).await;
+    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    let get = exchange(&service, as_main(http::Method::GET, "/example/a/b", Bytes::new())).await;
+    assert_eq!(get.body().as_ref(), b"held");
+}

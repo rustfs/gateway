@@ -179,13 +179,29 @@ fn build_with_profile(
     owners: &Arc<BucketOwners>,
     profile: ServiceBuilder,
 ) -> Result<S3Service, Box<dyn std::error::Error>> {
+    build_with_checks(options, backend, owners, profile, &[])
+}
+
+fn build_with_checks(
+    options: &Options,
+    backend: &Arc<FsBackend>,
+    owners: &Arc<BucketOwners>,
+    profile: ServiceBuilder,
+    checks: &[rustfs_gateway::RustfsStrictCheck],
+) -> Result<S3Service, Box<dyn std::error::Error>> {
     let mut credentials = StaticCredentials::new();
     for account in options.accounts.all() {
         credentials = credentials.with(Credentials::new(&account.access_key, account.secret_key.as_bytes())?);
     }
     let supported = capability_names(backend);
+    let verifier = SigV4Authenticator::new(Arc::new(credentials), RegionSet::new([options.region.clone()])?);
+    let verifier = if checks.is_empty() {
+        verifier.rustfs_profile()
+    } else {
+        verifier.rustfs_profile_with_checks(checks)
+    };
     let assembly = profile
-        .authenticator(SigV4Authenticator::new(Arc::new(credentials), RegionSet::new([options.region.clone()])?).rustfs_profile())
+        .authenticator(verifier)
         // Not an allow-all, and not a bare operation-set filter either: the matrix must see a
         // refusal for anything outside the reference backend's registered set, and the
         // external suites must see one identity refused on another identity's bucket, unless

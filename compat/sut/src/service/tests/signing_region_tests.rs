@@ -406,3 +406,25 @@ async fn post_policy_respects_the_same_region_limit() {
         }
     }
 }
+
+#[tokio::test]
+async fn strict_profile_requires_a_nonempty_region_on_headers_queries_and_forms() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "regions").await;
+    let control = signed_for(Some("rustfs-local"), MAIN_SECRET, http::Method::HEAD, "/regions");
+    assert_eq!(exchange(&service, control).await.status(), 200);
+    for (request, code) in [
+        (
+            signed_for(None, MAIN_SECRET, http::Method::PUT, "/regions/new"),
+            "AuthorizationHeaderMalformed",
+        ),
+        (presigned_get(None, "/regions/new"), "AuthorizationQueryParametersError"),
+        (posted_by_hand("", MAIN_SECRET, "new", "f"), "AuthorizationHeaderMalformed"),
+    ] {
+        let answer = exchange(&service, request).await;
+        assert_eq!(answer.status(), 400, "{}", body_of(&answer));
+        assert!(body_of(&answer).contains(&format!("<Code>{code}</Code>")), "{}", body_of(&answer));
+        let read = exchange(&service, as_main(http::Method::GET, "/regions/new", Bytes::new())).await;
+        assert_eq!(read.status(), 404);
+    }
+}

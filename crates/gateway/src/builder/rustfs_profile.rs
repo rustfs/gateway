@@ -109,13 +109,47 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rustfs_gateway_sig::PresignedExpiryRule;
-use rustfs_gateway_types::{KeyFloor, PathSplit, SlashPolicy};
+use rustfs_gateway_types::{KeyFloor, LegacyRustfsNameValidator, NameRejection, NameValidator, PathSplit, SlashPolicy, Stricter};
 
 use super::ServiceBuilder;
 use crate::ext::{GovernorRates, SigV4Authenticator};
 use crate::integrity::IntegrityCodes;
 use crate::service::is_non_s3_service;
 use crate::{LegacyRustfsCors, UnreadBodyDrain};
+
+/// Compatibility exceptions a RustFS host can retire independently after checking its clients.
+/// Pass the same set to both halves of the profile at assembly time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RustfsStrictCheck {
+    /// Require concrete SigV4 payload hashes in lowercase hex. Separate checksum headers are unchanged.
+    PayloadSha256,
+    /// Require S3 Tables signatures on the explicitly configured Iceberg catalog routes.
+    CatalogService,
+    /// Refuse an empty signing region without narrowing the grammar of custom regions.
+    Region,
+    /// Use literal bucket boundaries, preserve slashes and check the operation named by the client.
+    Paths,
+}
+
+// Apply the same storage boundary to URI keys, copy sources, POST forms and DeleteObjects XML.
+struct LiteralRustfsNames;
+
+impl NameValidator for LiteralRustfsNames {
+    fn check_bucket(&self, name: &str) -> Stricter {
+        LegacyRustfsNameValidator.check_bucket(name)
+    }
+
+    fn check_key(&self, key: &str) -> Stricter {
+        if key.starts_with('/') || key.contains("//") {
+            Stricter::Reject(NameRejection::rejected_by_validator(
+                "This object key cannot be represented by RustFS storage.",
+            ))
+        } else {
+            Stricter::NoOpinion
+        }
+    }
+}
 
 /// How long the RustFS profile waits for an unread HTTP/1 body behind an early answer: legacy
 /// RustFS's body idle timeout, 300 seconds (rustfs/rustfs#7019).
@@ -149,6 +183,29 @@ impl ResponseLayout {
 }
 
 impl ServiceBuilder {
+    /// Applies the RustFS preset with selected legacy exceptions retired.
+    /// Pair with [`SigV4Authenticator::rustfs_profile_with_checks`] using the same checks.
+    #[must_use]
+    pub fn rustfs_profile_with_checks(self, checks: &[RustfsStrictCheck]) -> Self {
+        let mut builder = self.rustfs_profile();
+        if is_non_s3_service(builder.router.signing_service()) {
+            return builder;
+        }
+        if checks.contains(&RustfsStrictCheck::PayloadSha256) {
+            builder.view_policy.require_hex_payload = true;
+            builder.view_policy.base64_digests_as_hex = false;
+        }
+        if checks.contains(&RustfsStrictCheck::Paths) {
+            builder.view_policy.literal_paths = true;
+            builder.names =
+                rustfs_gateway_types::NamePolicy::new(SlashPolicy::AwsPreserve, std::sync::Arc::new(LiteralRustfsNames))
+                    .with_legacy_rustfs_key_floor()
+                    .with_bucket_validator_for_copy_sources();
+            builder.router = builder.router.selecting(rustfs_gateway_core::route::Selection::Table);
+        }
+        builder
+    }
+
     /// Selects the response layout of [`Self::rustfs_profile`] without its request policies.
     /// Direct POST Object successes keep the stored ETag and version ID when available.
     /// Use [`Self::write_responses_as_rustfs`] for the legacy layout on every operation.

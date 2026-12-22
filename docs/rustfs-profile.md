@@ -60,6 +60,19 @@ with the assembly that calls it, before or after the call:
   call to `answer_cors_as_legacy_rustfs`, `drain_unread_request_bodies` or
   `framework_governor_rates` after the preset replaces them — one before it is replaced by it.
 
+## Retiring individual compatibility exceptions
+
+The unmodified profile preserves upgrade behavior. Pass the same slice of `RustfsStrictCheck` values to `ServiceBuilder::rustfs_profile_with_checks` and `SigV4Authenticator::rustfs_profile_with_checks` on fresh instances. Each choice is independent.
+
+| Check | Effect |
+| --- | --- |
+| `PayloadSha256` | Concrete SigV4 payload declarations must be lowercase hexadecimal. Streaming markers, unsigned payloads and Base64 checksum headers retain their own rules. |
+| `CatalogService` | Only header signatures scoped to `s3tables` are accepted on claimed catalog routes configured for both services. Ordinary S3 and STS keep their own scopes. |
+| `Region` | Empty SigV4 regions fail before credential lookup. Nonempty custom regions keep the existing grammar. |
+| `Paths` | Split the raw path before decoding. Validate bucket creation under AWS naming rules, retain existing bucket access, refuse ambiguous operation hints and reject keys with an initial slash or empty internal segment before storage. Pair this with `LegacyRustfsVirtualHosts::configured_domains_only` on the host. |
+
+Check old presigned URLs, client signing names, persisted keys and configured hostnames before switching. No option rewrites stored names.
+
 ## The switches
 
 Every switch below is tracked either by its heading in `rustfs/backlog#2684` (which has no item

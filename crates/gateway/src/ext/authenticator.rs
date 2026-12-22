@@ -504,7 +504,9 @@ impl SigV4Authenticator {
         // A form credential can parse before the region's deployment grammar is applied.
         // Refuse malformed names without suggesting a different configured region.
         let region = presented.scope().region();
-        if self.scope_policy.rustfs_route_scopes && !region.is_empty() && !RegionSet::is_region_name(region) {
+        if self.scope_policy.rustfs_route_scopes
+            && !(RegionSet::is_region_name(region) || region.is_empty() && self.scope_policy.empty_region)
+        {
             return Err(if location == SigLocation::Query {
                 AuthError::AuthorizationQueryParametersError
             } else {
@@ -537,11 +539,15 @@ impl SigV4Authenticator {
         let catalog = self.scope_policy.rustfs_route_scopes
             && service == SigService::S3
             && request.claimed
-            && location == SigLocation::Header
             && request.implicit_payload_services.contains(&SigService::S3)
             && request.implicit_payload_services.contains(&SigService::S3Tables);
         let expected = self.scope_policy.apply(ExpectedScope::new(service, &self.regions));
-        let expected = if catalog {
+        let expected = if catalog && self.scope_policy.require_catalog_service {
+            if location != SigLocation::Header {
+                return Err(AuthError::AuthorizationQueryParametersError.into());
+            }
+            expected.accepting_services(&["s3tables"])
+        } else if catalog && location == SigLocation::Header {
             expected.accepting_services(&["s3", "s3tables"])
         } else {
             expected

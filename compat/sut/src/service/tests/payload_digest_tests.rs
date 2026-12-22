@@ -107,3 +107,18 @@ async fn n_a_body_that_does_not_match_its_base64_digest_is_a_payload_digest_mism
     assert_eq!(read(&service, "/digests/absent").await.0, 404);
     assert_eq!(read(&service, "/digests/k").await, (200, "stored".to_owned()));
 }
+
+#[tokio::test]
+async fn strict_profile_rejects_both_base64_signing_styles_without_overwriting() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "digests").await;
+    let original = as_main(http::Method::PUT, "/digests/k", Bytes::from_static(b"stored"));
+    assert_eq!(exchange(&service, original).await.status(), 200);
+    for line in [sha256_hex(b"new"), sha256_base64(b"new")] {
+        let put = base64_declared(http::Method::PUT, "/digests/k", b"new", line);
+        let refused = exchange(&service, put).await;
+        assert_eq!(refused.status(), 400, "{}", body_of(&refused));
+        assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"));
+        assert_eq!(read(&service, "/digests/k").await, (200, "stored".to_owned()));
+    }
+}

@@ -192,3 +192,21 @@ pub(super) async fn exchange(service: &S3Service, request: http::Request<Bytes>)
 pub(super) fn body_of(response: &WireResponse) -> String {
     String::from_utf8_lossy(response.body()).into_owned()
 }
+
+pub(super) async fn strict_service(root: &TestRoot, bucket: &str) -> S3Service {
+    use rustfs_gateway::RustfsStrictCheck;
+    let checks = [
+        RustfsStrictCheck::PayloadSha256,
+        RustfsStrictCheck::Region,
+        RustfsStrictCheck::CatalogService,
+        RustfsStrictCheck::Paths,
+    ];
+    let options = two_identity_options(root, &[]);
+    let backend = Arc::new(open_backend(&options).expect("test backend"));
+    let profile = rustfs_gateway::ServiceBuilder::new().rustfs_profile_with_checks(&checks);
+    let service = super::super::build_with_checks(&options, &backend, &Arc::new(BucketOwners::default()), profile, &checks)
+        .expect("strict profile");
+    let created = exchange(&service, as_main(http::Method::PUT, &format!("/{bucket}"), Bytes::new())).await;
+    assert_eq!(created.status(), 200, "{}", body_of(&created));
+    service
+}
