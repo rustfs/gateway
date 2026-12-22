@@ -207,6 +207,21 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
         refused_as_malformed(&send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await, document);
     }
 
+    let ruleless = send(
+        &service,
+        http::Method::PUT,
+        "/documents?lifecycle",
+        "<LifecycleConfiguration/>",
+        "j9VfG/p/L54O4f1X84gDLQ==",
+    )
+    .await;
+    refused_as_malformed(&ruleless, "missing rules");
+    let body = body_of(&ruleless);
+    assert!(
+        body.contains("<Message>the body carries no entry for a member that requires one</Message><Resource>Rules</Resource>"),
+        "{body}"
+    );
+
     let read = get(&service, "/documents?lifecycle").await;
     let body = body_of(&read);
     assert_eq!(read.status(), 200, "{body}");

@@ -338,7 +338,7 @@ mod document {
 
     pub(super) static DOCUMENT: Document = Document { roots: &["LifecycleConfiguration"], empty: EmptyBody::Missing, shapes: &[
         Shape { name: "BucketLifecycleConfiguration", attribute: None, content: Content::Members { unknown: Unknown::Skip, members: &[
-            Member { element: "Rule", arity: Arity::Repeated, value: Value::Shape(1), required: true, kept: true },
+            Member { element: "Rule", arity: Arity::Repeated, value: Value::Shape(1), required: false, kept: true },
             Member { element: "ExpiryUpdatedAt", arity: Arity::One, value: Value::Text(Scalar::DateTime), required: false, kept: true },
         ] } },
         Shape { name: "LifecycleRule", attribute: None, content: Content::Members { unknown: Unknown::Refuse, members: &[
