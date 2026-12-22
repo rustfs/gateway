@@ -185,6 +185,9 @@ fn read_document(
                 BoundRefusal::Absent => CodecError::invalid_argument("the request carries no document"),
                 BoundRefusal::Document(_) | BoundRefusal::Xml(_) => CodecError::malformed_xml(NOT_THE_DOCUMENT),
             })?;
+            if lifecycle_preset {
+                require_lifecycle_tag_keys(&root)?;
+            }
             if capture_dates {
                 request.capture_lifecycle_dates(&root)?;
             }
@@ -194,6 +197,22 @@ fn read_document(
             Ok(root)
         }
     }
+}
+
+// The RustFS preset rejects an absent Key. Explicit legacy replay must still carry
+// absence to the handler, and an empty Key is a value error in either mode.
+fn require_lifecycle_tag_keys(root: &XmlNode) -> Result<(), CodecError> {
+    for filter in root.children_named("Rule").filter_map(|rule| rule.child("Filter")) {
+        let nested = filter.children_named("And").flat_map(|and| and.children_named("Tag"));
+        if filter
+            .children_named("Tag")
+            .chain(nested)
+            .any(|tag| tag.child("Key").is_none())
+        {
+            return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Key"));
+        }
+    }
+    Ok(())
 }
 
 /// One member value, read with the grammar legacy RustFS reads that kind with, and spelled the

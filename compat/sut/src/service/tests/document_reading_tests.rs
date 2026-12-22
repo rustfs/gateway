@@ -207,6 +207,25 @@ async fn n_a_lifecycle_rule_legacy_rustfs_refuses_is_malformed_and_replaces_noth
         refused_as_malformed(&send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await, document);
     }
 
+    for (document, md5) in [
+        (
+            "<LifecycleConfiguration><Rule><Filter><Tag><Value>v</Value></Tag></Filter><Status>Enabled</Status><Expiration><Days>7</Days></Expiration></Rule></LifecycleConfiguration>",
+            "feUtQwD++UAwgj1TPD9JWQ==",
+        ),
+        (
+            "<LifecycleConfiguration><Rule><Filter><And><Prefix>logs/</Prefix><Tag><Value>v</Value></Tag></And></Filter><Status>Enabled</Status><Expiration><Days>7</Days></Expiration></Rule></LifecycleConfiguration>",
+            "cxvZBwNvqTfRxuIn43wnZQ==",
+        ),
+    ] {
+        let response = send(&service, http::Method::PUT, "/documents?lifecycle", document, md5).await;
+        refused_as_malformed(&response, document);
+        let body = body_of(&response);
+        assert!(
+            body.contains("<Message>the body omits a member the schema requires</Message><Resource>Key</Resource>"),
+            "{body}"
+        );
+    }
+
     let ruleless = send(
         &service,
         http::Method::PUT,
