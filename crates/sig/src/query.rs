@@ -153,10 +153,23 @@ pub fn percent_encode(bytes: &[u8]) -> String {
 }
 
 fn canonical_component(raw: &str) -> Result<Cow<'_, str>, AuthError> {
-    if raw.bytes().all(is_unreserved) {
-        return Ok(Cow::Borrowed(raw));
+    let mut bytes = raw.bytes();
+    while let Some(byte) = bytes.find(|&byte| !is_unreserved(byte)) {
+        if byte == b'%' {
+            let (Some(hi), Some(lo)) = (bytes.next(), bytes.next()) else {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            };
+            let (Some(high), Some(low)) = (hex_value(hi), hex_value(lo)) else {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            };
+            // Only borrow escapes that decoding and re-encoding would reproduce byte for byte.
+            if !hi.is_ascii_lowercase() && !lo.is_ascii_lowercase() && !is_unreserved((high << 4) | low) {
+                continue;
+            }
+        }
+        return Ok(Cow::Owned(percent_encode(&decoded_bytes(raw)?)));
     }
-    Ok(Cow::Owned(percent_encode(&decoded_bytes(raw)?)))
+    Ok(Cow::Borrowed(raw))
 }
 
 /// The query parameter a canonical query may leave out.
@@ -481,6 +494,32 @@ mod tests {
         for raw in ["", "list-type", "A_z-0.~", "1000"] {
             assert!(matches!(canonical_component(raw), Ok(Cow::Borrowed(value)) if core::ptr::eq(raw, value)));
         }
+    }
+
+    #[test]
+    fn canonical_escapes_borrow_only_the_exact_wire_spelling() -> Result<(), AuthError> {
+        for octet in 0..=u8::MAX {
+            let raw = format!("dir%2F%{octet:02X}~");
+            let expected = format!("dir%2F{}~", percent_encode(&[octet]));
+            let value = canonical_component(&raw)?;
+            assert_eq!(value, expected);
+            assert_eq!(matches!(value, Cow::Borrowed(_)), raw == expected, "{raw}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_canonical_escape_does_not_hide_a_noncanonical_suffix() -> Result<(), AuthError> {
+        for suffix in ["%", "%0", "%G0", "%0G", "%:0", "%0:"] {
+            assert_eq!(
+                canonical_component(&format!("a%2Fb{suffix}")),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
+        for (suffix, expected) in [("%2f", "%2F"), ("%fF", "%FF"), ("%41", "A"), ("+", "%2B")] {
+            assert_eq!(canonical_component(&format!("a%2Fb{suffix}"))?, format!("a%2Fb{expected}"));
+        }
+        Ok(())
     }
 
     #[test]
