@@ -114,6 +114,20 @@ pub(crate) fn resolve_host_safely<B>(
     })
 }
 
+pub(crate) fn unusable_host_refusal_safely<B>(
+    names: &NamePolicy,
+    resolver: &dyn HostResolver,
+    wire: &WireRequest<B>,
+    trace: Option<&RequestTrace>,
+) -> Result<Result<(), CodecError>, HandlerError> {
+    contain_decision(|| crate::legacy_addressing::unusable_host_refusal(names, resolver, wire)).map_err(|()| {
+        if let Some(trace) = trace {
+            extension_panicked(Extension::Handler, trace.request_id(), "unknown");
+        }
+        HandlerError::internal_error("the host resolver failed")
+    })
+}
+
 pub(crate) fn classify_addressing_safely<B>(
     names: &NamePolicy,
     resolver: &dyn HostResolver,

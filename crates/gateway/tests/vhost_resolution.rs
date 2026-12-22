@@ -669,4 +669,69 @@ async fn express_vhost_preserves_control_bucket_and_refuses_malformed_express_ho
         seen.handled.lock().expect("not poisoned").is_empty(),
         "malformed Express host must not reach handler"
     );
+
+    // Malformed Express hosts must ALSO fail closed with 400 InvalidRequest on `OPTIONS` CORS
+    // preflight, never falling back to path-style CORS lookup on `/victim-bucket/key`.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingAllowCors(AtomicUsize);
+    impl rustfs_gateway::CorsSource for CountingAllowCors {
+        fn load<'a>(
+            &'a self,
+            _bucket: &'a rustfs_gateway::BucketName,
+        ) -> rustfs_gateway::BoxFuture<'a, Result<Option<dto::CorsConfiguration>, rustfs_gateway::CorsSourceError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let config = dto::CorsConfiguration {
+                cors_rules: vec![dto::CorsRule {
+                    allowed_headers: vec!["*".to_owned()],
+                    allowed_methods: vec!["GET".to_owned(), "PUT".to_owned()],
+                    allowed_origins: vec!["https://app.example.com".to_owned()],
+                    expose_headers: vec![],
+                    id: None,
+                    max_age_seconds: None,
+                }],
+            };
+            Box::pin(async move { Ok(Some(config)) })
+        }
+    }
+
+    let cors_source = Arc::new(CountingAllowCors(AtomicUsize::new(0)));
+    let cors_service = support::wired_at_signed_time()
+        .host_resolver(two_domains())
+        .cors_source(Arc::clone(&cors_source))
+        .register::<dto::PutObject, _>(Arc::new(Seen::default()))
+        .build()
+        .expect("CORS service assembly");
+
+    let send_preflight = |host: &str| {
+        let req = http::Request::builder()
+            .method(http::Method::OPTIONS)
+            .uri("/victim-bucket/key")
+            .header(http::header::HOST, host)
+            .header(http::header::ORIGIN, "https://app.example.com")
+            .header(http::header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+            .body(Bytes::new())
+            .expect("valid OPTIONS request");
+        support::exchange_wire(&cors_service, req)
+    };
+
+    for bad_host in [
+        "mybucket--use1-az4--x-s3.s3express-control.us-east-1.s3.example.com",
+        "b--use1-az1--x-s3.s3express-use1-az2.us-east-1.s3.example.com",
+        "s3express-use1-az1.us-east-1.s3.example.com",
+    ] {
+        let resp = send_preflight(bad_host).await;
+        let body = String::from_utf8_lossy(resp.body()).into_owned();
+        assert_eq!(resp.status(), http::StatusCode::BAD_REQUEST, "{bad_host}: {body}");
+        assert!(body.contains("<Code>InvalidRequest</Code>"), "{bad_host}: {body}");
+    }
+    assert_eq!(
+        cors_source.0.load(Ordering::SeqCst),
+        0,
+        "malformed Express OPTIONS preflight must fail closed before consulting CorsSource"
+    );
+
+    // Control: valid bare path-style host still serves the victim-bucket CORS preflight 200 OK.
+    let ok_resp = send_preflight("s3.example.com").await;
+    assert_eq!(ok_resp.status(), http::StatusCode::OK);
+    assert_eq!(cors_source.0.load(Ordering::SeqCst), 1);
 }

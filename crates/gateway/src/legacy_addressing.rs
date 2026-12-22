@@ -73,6 +73,26 @@ pub(crate) fn rewrite_double_slash_root(names: &NamePolicy, signing_service: Opt
 /// that its rules refuse, then the path's own bucket and key. A request inside a dialect's
 /// path-prefix claim is left as the resolver classified it: legacy RustFS's own routes also claim
 /// their paths before its path parser runs.
+pub(crate) fn unusable_host_refusal<B>(
+    names: &NamePolicy,
+    resolver: &dyn HostResolver,
+    wire: &WireRequest<B>,
+) -> Result<(), CodecError> {
+    let path = wire.raw_path().as_str();
+    let refusal = resolver.refusal(&HostQuery {
+        host: wire.host(),
+        path,
+        method: wire.method(),
+    });
+    if refusal == Some(HostRefusal::UnusableHost) {
+        if names.path_split() == PathSplit::RustfsLegacy {
+            legacy_rustfs_decodable(path)?;
+        }
+        return Err(CodecError::new(ErrorCode::INVALID_REQUEST, "Invalid host header"));
+    }
+    Ok(())
+}
+
 pub(crate) fn classify<B>(
     names: &NamePolicy,
     resolver: &dyn HostResolver,

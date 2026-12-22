@@ -467,8 +467,20 @@ impl S3Service {
         let target_origin = resolved.origin();
 
         // ── CORS preflight (S3-only) ─────────────────────────────────────────────────────
-        if !non_s3
-            && let Some(response) = self
+        // Refuse unusable hosts (including malformed S3 Express hosts) before preflight so an
+        // `OPTIONS` request can never fall back to path-style CORS lookup on a victim bucket.
+        if !non_s3 {
+            match extension_guards::unusable_host_refusal_safely(
+                &self.inner.names,
+                &*self.inner.host_resolver,
+                &wire,
+                Some(outcome.trace),
+            ) {
+                Ok(Ok(())) => {}
+                Ok(Err(refusal)) => return outcome.refuse_at(Refused::Wire, from_codec(refusal, response_kind)),
+                Err(error) => return outcome.refuse_handler(error),
+            }
+            if let Some(response) = self
                 .maybe_serve_preflight(
                     wire.method(),
                     wire.raw_path().as_str(),
@@ -480,8 +492,9 @@ impl S3Service {
                     client_addr,
                 )
                 .await
-        {
-            return response;
+            {
+                return response;
+            }
         }
         // The RustFS profile's SigV4 header guard, where legacy RustFS asks it: before routing.
         let guard_started = self.inner.authz_clock.monotonic();
