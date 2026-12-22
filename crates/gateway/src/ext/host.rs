@@ -357,8 +357,8 @@ pub trait HostResolver: Send + Sync + 'static {
     /// The bucket a SigV2 string-to-sign names for this host, given the request's one
     /// [`HostResolver::resolve`] answer, taken before the legacy split re-reads a claimed
     /// virtual-hosted request path-style (`crate::legacy_addressing`). The default is the bucket
-    /// `resolved` holds. [`crate::LegacyRustfsVirtualHosts`] reads its host again and names the
-    /// label even when its bucket rules refuse it, as legacy RustFS signs it (rustfs/gateway#1232).
+    /// `resolved` holds. If no bucket was resolved, [`crate::LegacyRustfsVirtualHosts`] checks
+    /// for a refused prefix because legacy RustFS signs that label too (rustfs/gateway#1232).
     ///
     /// This is a candidate for an ordinary S3 request. After dispatch, a declared route
     /// discards it and signs its own path without a host-derived bucket (ADR-0044).

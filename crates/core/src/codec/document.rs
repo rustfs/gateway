@@ -149,10 +149,11 @@ fn read_document(
             rustfs_gateway_xml::parse_with_limits(body, limits).map_err(|_| CodecError::malformed_xml(NOT_THE_DOCUMENT))
         }
         DocumentReading::RustFs => {
-            let lifecycle = document.roots.first() == Some(&"LifecycleConfiguration");
+            let root_name = document.roots.first().copied().unwrap_or_default();
+            let lifecycle = root_name == "LifecycleConfiguration";
             let capture_dates = lifecycle && request.captures_lifecycle_dates();
             let lifecycle_preset = lifecycle && request.rustfs_document_policy == RustFsDocumentPolicy::Lifecycle;
-            let capture_retention = request.captures_retention_date() && document.roots.first() == Some(&"Retention");
+            let capture_retention = request.captures_retention_date() && root_name == "Retention";
             let read_scalar = |kind, raw: &str| match kind {
                 // Let the typed decoder parse the whole number once. Keep the RustFS
                 // rejection of leading whitespace, which the typed parser would trim.
@@ -183,8 +184,14 @@ fn read_document(
                 }
                 BoundRefusal::Missing => CodecError::new(ErrorCode::MISSING_REQUEST_BODY, "the request carries no body"),
                 BoundRefusal::Absent => CodecError::invalid_argument("the request carries no document"),
+                BoundRefusal::Document(bound::Reason::Root) if lifecycle_preset || (strict_root && root_name == "Retention") => {
+                    CodecError::malformed_xml("the request body has the wrong root element").about(root_name)
+                }
                 BoundRefusal::Document(_) | BoundRefusal::Xml(_) => CodecError::malformed_xml(NOT_THE_DOCUMENT),
             })?;
+            if lifecycle_preset {
+                require_lifecycle_tag_keys(&root)?;
+            }
             if capture_dates {
                 request.capture_lifecycle_dates(&root)?;
             }
@@ -194,6 +201,22 @@ fn read_document(
             Ok(root)
         }
     }
+}
+
+// The RustFS preset rejects an absent Key. Explicit legacy replay must still carry
+// absence to the handler, and an empty Key is a value error in either mode.
+fn require_lifecycle_tag_keys(root: &XmlNode) -> Result<(), CodecError> {
+    for filter in root.children_named("Rule").filter_map(|rule| rule.child("Filter")) {
+        let nested = filter.children_named("And").flat_map(|and| and.children_named("Tag"));
+        if filter
+            .children_named("Tag")
+            .chain(nested)
+            .any(|tag| tag.child("Key").is_none())
+        {
+            return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Key"));
+        }
+    }
+    Ok(())
 }
 
 /// One member value, read with the grammar legacy RustFS reads that kind with, and spelled the

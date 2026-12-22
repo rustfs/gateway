@@ -40,6 +40,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use http::Method;
+use smallvec::SmallVec;
 use zeroize::Zeroizing;
 
 use crate::scheme::SigService;
@@ -318,7 +319,9 @@ impl<'q> RawQuery<'q> {
             return Ok(String::new());
         }
 
-        let mut pairs = Vec::new();
+        let allows_list =
+            |key: &str| (self.signed_event_list && key == "events") || (allow_repeated_tag_keys && key == "tagKeys");
+        let mut pairs = SmallVec::<[(Cow<'_, str>, Cow<'_, str>); 4]>::new();
         for component in self.raw.split('&') {
             if component.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
@@ -334,8 +337,8 @@ impl<'q> RawQuery<'q> {
                 continue;
             }
             let value = canonical_component(raw_value)?;
-            let list_value = (self.signed_event_list && key == "events") || (allow_repeated_tag_keys && key == "tagKeys");
-            if !list_value && pairs.iter().any(|(existing, _)| *existing == key) {
+            // Reject duplicates early while the query fits inline.
+            if !pairs.spilled() && pairs.iter().any(|(existing, _)| *existing == key) && !allows_list(&key) {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
             pairs.push((key, value));
@@ -352,6 +355,11 @@ impl<'q> RawQuery<'q> {
             });
         } else {
             pairs.sort_unstable();
+        }
+
+        // Larger queries already group equal names in the sort, including stable event lists.
+        if pairs.spilled() && pairs.windows(2).any(|w| w[0].0 == w[1].0 && !allows_list(&w[0].0)) {
+            return Err(AuthError::AuthorizationHeaderMalformed);
         }
 
         let mut out = String::with_capacity(self.raw.len() + pairs.len());
@@ -739,6 +747,15 @@ mod tests {
     #[test]
     fn list_contexts_reject_unrelated_duplicate_names() {
         for (query, event_list, service, method, path) in [
+            ("z=9&events=d&a=1&events=b&k&%7A=8", true, SigService::S3, Method::GET, "/"),
+            (
+                "a&tagKeys=z&d&x&tagKeys=a&%61=1",
+                false,
+                SigService::S3Vectors,
+                Method::DELETE,
+                "/tags/resource",
+            ),
+            ("b&c&d&e&f&g&%66=7", false, SigService::S3, Method::GET, "/"),
             ("events=a&events=b", false, SigService::S3Vectors, Method::DELETE, "/tags/resource"),
             ("events=a&events=b", false, SigService::S3, Method::DELETE, "/tags/resource"),
             ("tagKeys=a&tagKeys=b", true, SigService::S3, Method::DELETE, "/tags/resource"),

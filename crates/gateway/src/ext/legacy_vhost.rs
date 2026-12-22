@@ -38,11 +38,11 @@
 //! because a port is never part of a bucket name. With no domain configured, every host is read
 //! path-style, exactly as [`crate::PathStyleOnly`] reads it.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use rustfs_gateway_core::HostClass;
 use rustfs_gateway_types::{BucketName, LegacyRustfsNameValidator, NamePolicy};
 
 use crate::ext::host::{HostQuery, HostRefusal, HostResolver, ResolvedHost, target_of_path, vhost_hint};
@@ -95,7 +95,9 @@ enum Reading<'a> {
     /// Path-style: the bucket, if any, is the path's.
     Path,
     /// The host names this bucket, not yet judged.
-    Bucket(Cow<'a, str>),
+    Bucket(&'a str),
+    /// An unmatched domain is a bucket only if its lowercase spelling is valid.
+    Cname,
     /// S3 Express regional control endpoint: `s3express-control.<region>.<domain>`.
     ExpressControl,
     /// S3 Express zonal data endpoint: `<bucket>.s3express-<zone-id>.<region>.<domain>`.
@@ -215,15 +217,12 @@ impl LegacyRustfsVirtualHosts {
     /// Returns [`HostRefusal::UnusableHost`] for an unusable domain and [`HostRefusal::RefusedBucket`]
     /// when the prefix of a configured domain is an invalid bucket name.
     pub fn bucket_for_host_header(&self, host: &str) -> Result<Option<BucketName>, HostRefusal> {
-        self.bucket_from_reading(self.read(host, None))
-    }
-
-    fn bucket_from_reading(&self, reading: Reading<'_>) -> Result<Option<BucketName>, HostRefusal> {
-        match reading {
+        match self.read(host, None) {
             Reading::Path | Reading::ExpressControl => Ok(None),
-            Reading::Bucket(label) => BucketName::materialize(&label, &self.names)
+            Reading::Bucket(label) => BucketName::materialize(label, &self.names)
                 .map(Some)
                 .map_err(|_| HostRefusal::RefusedBucket),
+            Reading::Cname => Ok(self.materialize_cname(host)),
             Reading::ExpressZonal { bucket, .. } => BucketName::materialize(&bucket, &self.names)
                 .map(Some)
                 .map_err(|_| HostRefusal::RefusedBucket),
@@ -232,6 +231,14 @@ impl LegacyRustfsVirtualHosts {
                 .map_err(|_| HostRefusal::RefusedBucket),
             Reading::Unusable => Err(HostRefusal::UnusableHost),
         }
+    }
+
+    fn materialize_cname(&self, host: &str) -> Option<BucketName> {
+        let lower = host
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase())
+            .then(|| host.to_ascii_lowercase());
+        BucketName::materialize(lower.as_deref().unwrap_or(host), &self.names).ok()
     }
 
     fn read_express(&self, host_lower: &str) -> Option<Reading<'static>> {
@@ -272,8 +279,8 @@ impl LegacyRustfsVirtualHosts {
             if bare == base {
                 return Reading::Path;
             }
-            if let Some(prefix) = bare.strip_suffix(base).and_then(|prefix| prefix.strip_suffix('.')) {
-                return Reading::Bucket(Cow::Borrowed(prefix));
+            if let Some(bucket) = bare.strip_suffix(base).and_then(|prefix| prefix.strip_suffix('.')) {
+                return Reading::Bucket(bucket);
             }
         }
         if self.domains.is_empty() {
@@ -282,18 +289,14 @@ impl LegacyRustfsVirtualHosts {
         if self.configured_only || !is_domain(host) {
             return Reading::Unusable;
         }
-        let lower = host.to_ascii_lowercase();
-        if BucketName::materialize(&lower, &self.names).is_ok() {
-            Reading::Bucket(Cow::Owned(lower))
-        } else {
-            Reading::Path
-        }
+        Reading::Cname
     }
 }
 
 impl HostResolver for LegacyRustfsVirtualHosts {
     fn resolve(&self, query: &HostQuery<'_>) -> ResolvedHost {
-        match self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())) {
+        let raw_host = query.host.raw_for_signing().as_str();
+        match self.read(raw_host, Some(query.host.host_without_port())) {
             Reading::ExpressControl => match regional_control_target(query.path) {
                 Ok(target) => ResolvedHost::s3_express_control(target),
                 Err(_) => ResolvedHost::standard(target_of_path(query.path)),
@@ -317,9 +320,13 @@ impl HostResolver for LegacyRustfsVirtualHosts {
                 ),
                 Err(_) => ResolvedHost::standard(target_of_path(query.path)),
             },
-            Reading::Bucket(label) => match BucketName::materialize(&label, &self.names) {
+            Reading::Bucket(label) => match BucketName::materialize(label, &self.names) {
                 Ok(bucket) => ResolvedHost::virtual_hosted(target_of_vhost_path(query.path), bucket, None),
                 Err(_) => ResolvedHost::standard(target_of_path(query.path)),
+            },
+            Reading::Cname => match self.materialize_cname(raw_host) {
+                Some(bucket) => ResolvedHost::virtual_hosted(target_of_vhost_path(query.path), bucket, None),
+                None => ResolvedHost::standard(target_of_path(query.path)),
             },
             // With no domain configured legacy RustFS's hint for a misaddressed request applies,
             // as it does to `PathStyleOnly`; with one, it does not.
@@ -332,21 +339,39 @@ impl HostResolver for LegacyRustfsVirtualHosts {
     }
 
     fn refusal(&self, query: &HostQuery<'_>) -> Option<HostRefusal> {
-        let reading = self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port()));
-        if matches!(reading, Reading::ExpressControl) {
-            return regional_control_target(query.path).err();
+        match self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())) {
+            Reading::ExpressControl => regional_control_target(query.path).err(),
+            Reading::Bucket(label) => BucketName::validate(label, &self.names)
+                .err()
+                .map(|_| HostRefusal::RefusedBucket),
+            Reading::ExpressZonal { bucket, .. } => BucketName::validate(&bucket, &self.names)
+                .err()
+                .map(|_| HostRefusal::RefusedBucket),
+            Reading::ExpressAccessPoint { alias, .. } => BucketName::validate(&alias, &self.names)
+                .err()
+                .map(|_| HostRefusal::RefusedBucket),
+            Reading::Unusable => Some(HostRefusal::UnusableHost),
+            // A rejected CNAME candidate falls back to path style.
+            Reading::Path | Reading::Cname => None,
         }
-        self.bucket_from_reading(reading).err()
     }
 
-    // The label even when `refusal` refuses it: legacy RustFS signs what its host reading found,
-    // and a form claim answers before the refusal (Legacy-compat on the trait method). S3 Express
-    // hosts never accept SigV2 and therefore never emit a SigV2 signing bucket.
-    fn signing_bucket(&self, query: &HostQuery<'_>, _resolved: &ResolvedHost) -> Option<String> {
+    fn signing_bucket(&self, query: &HostQuery<'_>, resolved: &ResolvedHost) -> Option<String> {
+        // S3 Express hosts never accept SigV2 and therefore never emit a SigV2 signing bucket.
+        if resolved.host_class == HostClass::S3Express {
+            return None;
+        }
+        if let Some(bucket) = resolved.bucket() {
+            return Some(bucket.as_str().to_owned());
+        }
+        // Legacy RustFS signs a configured prefix even when its bucket rules
+        // refuse it. An invalid CNAME candidate or S3 Express host never names
+        // a signing bucket.
         match self.read(query.host.raw_for_signing().as_str(), Some(query.host.host_without_port())) {
-            Reading::Bucket(label) => Some(label.into_owned()),
+            Reading::Bucket(label) => Some(label.to_owned()),
             Reading::Unusable
             | Reading::Path
+            | Reading::Cname
             | Reading::ExpressControl
             | Reading::ExpressZonal { .. }
             | Reading::ExpressAccessPoint { .. } => None,
@@ -377,10 +402,16 @@ fn is_domain(text: &str) -> bool {
         Some(_) => return false,
         None => text,
     };
-    !name.is_empty()
-        && name
-            .split('.')
-            .all(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    // A dot is legal only between two non-empty labels.
+    let mut boundary = true;
+    for byte in name.bytes() {
+        match byte {
+            b'.' if !boundary => boundary = true,
+            _ if byte.is_ascii_alphanumeric() || byte == b'-' => boundary = false,
+            _ => return false,
+        }
+    }
+    !boundary
 }
 
 /// Whether two domains compete for one host: equal once ports are ignored, or one a subdomain of
