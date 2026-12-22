@@ -44,7 +44,12 @@ with tempfile.TemporaryDirectory(prefix="gateway-sse-batch-") as temporary:
     key = "key_text.expose(); key_text.expose();\nbool::from(a); bool::from(b);\n"
     write("crates/core/src/sse/headers.rs", headers)
     write("crates/core/src/sse/key.rs", key)
-    write("crates/gateway/src/invariants.rs", "use NEVER_IN_A_RESPONSE;\n")
+    write("crates/gateway/src/invariants.rs", """fn strip_customer_keys(headers: &mut HeaderMap) {
+    for name in rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE {
+        headers.remove(*name);
+    }
+}
+""")
     write("spec/operations/a.toml", "[[output]]\n")
     write("spec/operations/b.toml", header)
     write("crates/other/src/customer_key.rs", 'format!("ordinary");\nbool::from(x); x.expose();\n')

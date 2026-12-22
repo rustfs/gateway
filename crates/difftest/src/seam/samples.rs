@@ -261,6 +261,13 @@ pub(crate) const SEAM_FINDINGS: &[SeamFinding] = &[
          rustfs/src/app/bucket_usecase.rs:1564-1597)",
     ),
     finding(
+        "sd-0062",
+        "PutObject",
+        "content_length",
+        SeamClass::Normalized,
+        "On an authorized anonymous unsigned trailer upload the gateway hands over the decoded length. The legacy service passes the framed length (kd-decode-0076).",
+    ),
+    finding(
         "sd-0033",
         "PutObject",
         "content_encoding",
@@ -583,6 +590,8 @@ pub(crate) enum Expect {
     RequiresXml(&'static str),
     /// Only the legacy stack accepts this write without an integrity claim.
     RequiresChecksum(&'static str),
+    /// The legacy stack hands over contradictory algorithm declarations.
+    ChecksumConflict(&'static str),
     /// Both handlers are reached and the inputs differ at exactly the paths these findings name.
     Differs(&'static [&'static str]),
     /// The gateway handler is reached and the seam refuses the member this finding names; the

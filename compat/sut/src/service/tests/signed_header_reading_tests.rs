@@ -12,21 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `SignedHeaders` read, and its refusals answered, by the RustFS-profile launcher as legacy
-//! RustFS reads and answers them (rustfs/gateway#1130).
+//! Header and query signatures require an ordered, unique list of lowercase signed header names.
 //!
-//! Responsible for: pinning, through the served assembly, that a list AWS would call malformed (a
-//! name in uppercase, out of order, repeated) is verified when the string to sign spells it as
-//! legacy RustFS does and is `SignatureDoesNotMatch` when it spells it as AWS does, a write storing
-//! exactly what legacy RustFS stores or nothing; that a name the request did not send is answered
-//! `missing signed header: <name>`; that an `x-amz-*` header the signature leaves out is `403
-//! AccessDenied` "There were headers present in the request which were not signed", header-signed
-//! and presigned, storing nothing; and that header authentication may cover
-//! `x-amz-content-sha256` through HashedPayload, as AWS and legacy RustFS do (`rd-loc-0010`).
-//! NOT responsible for: the pre-lookup refusals of a header signature (`header_signature_tests.rs`)
-//! or the credential scope (`scope_refusal_tests.rs`, `signing_service_tests.rs`).
-//! Upstream: the parent module's two-identity assembly and [`super::hand_signer`]. Downstream:
-//! nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::hand_signer::HandSigned;
 use super::*;
@@ -72,54 +61,50 @@ async fn read(service: &S3Service, path: &str) -> (u16, String) {
     (answer.status().as_u16(), body_of(&answer))
 }
 
-/// Positive — a list in uppercase, out of order or repeated is verified when the string to sign
-/// spells it as legacy RustFS does, and a write under it stores its body, as legacy RustFS stores
-/// it; a header named and signed beside the three is verified too.
+/// Reordering at signing time cannot make a malformed wire list valid.
 #[tokio::test]
-async fn a_list_signed_as_legacy_rustfs_spells_it_is_verified() {
+async fn signed_headers_must_be_lowercase_sorted_and_unique() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
     for list in [UPPERCASE, UNSORTED, REPEATED] {
-        let answer = exchange(&service, get().presenting(list).canonicalising_verbatim().request()).await;
-        assert_eq!((answer.status().as_u16(), body_of(&answer).as_str()), (200, "stored"), "{list}");
+        for request in [
+            get().presenting(list).canonicalising_verbatim().request(),
+            get().presenting(list).request(),
+        ] {
+            refused(&exchange(&service, request).await, 400, "AuthorizationHeaderMalformed", None);
+        }
     }
     let signed_meta = exchange(&service, get().sending("x-amz-meta-note", "kept", true).request()).await;
     assert_eq!(signed_meta.status(), 200, "{}", body_of(&signed_meta));
-    let written = put("/listing/upper")
-        .presenting(UPPERCASE)
-        .canonicalising_verbatim()
-        .request();
-    let stored = exchange(&service, written).await;
-    assert_eq!(stored.status(), 200, "{}", body_of(&stored));
-    assert_eq!(read(&service, "/listing/upper").await, (200, "replaced".to_owned()));
-}
-
-/// Negative — the same lists signed in AWS's canonical form are `SignatureDoesNotMatch`, as legacy
-/// RustFS answers them, and a write under one stores nothing.
-#[tokio::test]
-async fn n_a_list_signed_as_aws_spells_it_is_signature_does_not_match() {
-    let root = TestRoot::new();
-    let service = with_object(&root).await;
-    for list in [UPPERCASE, UNSORTED, REPEATED] {
-        let answer = exchange(&service, get().presenting(list).request()).await;
-        refused(&answer, 403, "SignatureDoesNotMatch", None);
+    for request in [
+        put("/listing/upper")
+            .presenting(UPPERCASE)
+            .canonicalising_verbatim()
+            .request(),
+        put("/listing/absent").presenting(UPPERCASE).request(),
+    ] {
+        refused(&exchange(&service, request).await, 400, "AuthorizationHeaderMalformed", None);
     }
-    let written = exchange(&service, put("/listing/absent").presenting(UPPERCASE).request()).await;
-    refused(&written, 403, "SignatureDoesNotMatch", None);
-    assert_eq!(read(&service, "/listing/absent").await.0, 404);
+    for path in ["/listing/upper", "/listing/absent"] {
+        assert_eq!(read(&service, path).await.0, 404);
+    }
 }
 
-/// Negative — a name the request did not send is `403 SignatureDoesNotMatch` naming it as written.
 #[tokio::test]
-async fn n_a_name_the_request_did_not_send_is_named() {
+async fn a_missing_signed_header_is_not_echoed() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
-    for (list, name) in [
-        ("host;x-amz-content-sha256;x-amz-date;x-amz-meta-gone", "x-amz-meta-gone"),
-        ("HOST;X-AMZ-CONTENT-SHA256;X-AMZ-DATE;X-Amz-Meta-Gone", "X-Amz-Meta-Gone"),
+    for (list, status, code) in [
+        ("host;x-amz-content-sha256;x-amz-date;x-amz-meta-gone", 403, "SignatureDoesNotMatch"),
+        (
+            "HOST;X-AMZ-CONTENT-SHA256;X-AMZ-DATE;X-Amz-Meta-Gone",
+            400,
+            "AuthorizationHeaderMalformed",
+        ),
     ] {
         let answer = exchange(&service, get().presenting(list).canonicalising_verbatim().request()).await;
-        refused(&answer, 403, "SignatureDoesNotMatch", Some(&format!("missing signed header: {name}")));
+        refused(&answer, status, code, None);
+        assert!(!body_of(&answer).to_ascii_lowercase().contains("x-amz-meta-gone"));
     }
 }
 

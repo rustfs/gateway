@@ -12,30 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Request-body refusals as the RustFS-profile launcher answers them (rustfs/gateway#1099).
+//! Request-body failures report the offending field and leave the destination unchanged.
 //!
-//! Responsible for: the status, code and `<Message>` legacy RustFS answers a body that failed
-//! verification or arrived short with — a tampered signed payload, a mismatched or unreadable
-//! checksum, a mismatched `Content-MD5`, a trailer section that is not the declared one, a
-//! decoded-length mismatch, a body cut short, a declared length above 5 GiB — and each of them
-//! storing nothing, as legacy stores nothing.
-//! NOT responsible for: the codes of the checksum refusals (`bad_digest_tests.rs`) or the refusal
-//! points themselves (`rustfs-gateway`'s gate and body producer).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
 use hmac::{Hmac, KeyInit, Mac};
 
 /// Legacy RustFS's sentence for `BadDigest` (`rustfs/src/error.rs:307`).
-const BAD_DIGEST: &str = "The Content-Md5 you specified did not match what we received.";
-/// Legacy RustFS's sentence for `XAmzContentSHA256Mismatch` (`rustfs/src/error.rs:24`), as the
-/// document escapes it.
-const CONTENT_SHA256_MISMATCH: &str = "The provided &apos;x-amz-content-sha256&apos; header does not match what was computed.";
+const BAD_DIGEST: &str = "The Content-MD5 you specified did not match what we received";
+/// The payload digest error names the header that was checked.
+const CONTENT_SHA256_MISMATCH: &str = "the request body does not match x-amz-content-sha256";
 /// Legacy RustFS's sentence for `IncompleteBody` (`rustfs/src/error.rs:339`).
 const INCOMPLETE_BODY: &str = "You did not provide the number of bytes specified by the Content-Length HTTP header.";
 /// Legacy RustFS's sentence for an upload declared larger than 5 GiB.
-const UPLOAD_TOO_LARGE: &str = "Request body exceeds the configured maximum object size.";
+const UPLOAD_TOO_LARGE: &str = "Your proposed upload exceeds the maximum allowed size.";
 
 /// 5 GiB, RustFS's single-request upload ceiling.
 const FIVE_GIB: u64 = 5 * 1024 * 1024 * 1024;
@@ -54,7 +47,7 @@ fn element<'a>(body: &'a str, name: &str) -> Option<&'a str> {
     Some(&body[start..end])
 }
 
-/// Holds `response` to legacy RustFS's answer: `status`, `code`, and exactly `message`.
+/// Check all three parts of the error, including its field-specific message.
 fn assert_answer(response: &WireResponse, status: u16, code: &str, message: &str) {
     let body = body_of(response);
     assert_eq!(response.status(), status, "{body}");
@@ -169,12 +162,9 @@ async fn a_streaming_upload_with_its_declared_trailer_is_stored() {
     assert_eq!(read.body().as_ref(), data);
 }
 
-/// Negative — every body that does not match its claim is refused with legacy RustFS's code and
-/// sentence, and stores nothing: a signed payload swapped after signing is
-/// `XAmzContentSHA256Mismatch` (rustfs/rustfs `rustfs/src/error.rs:597-599` at the RustFS the profile now serves, held by its `tampered_payload_is_rejected`); a mismatched and an unreadable
-/// `x-amz-checksum-crc32` and a mismatched `Content-MD5` are `BadDigest`.
+/// Each failure reports the actual field and leaves the object absent.
 #[tokio::test]
-async fn n_a_body_that_does_not_match_its_claim_is_legacy_bad_digest_and_stores_nothing() {
+async fn n_integrity_failures_are_distinct_and_store_nothing() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     let swapped = signed(
@@ -208,18 +198,19 @@ async fn n_a_body_that_does_not_match_its_claim_is_legacy_bad_digest_and_stores_
             Bytes::from_static(b"hello"),
             &[(header, value)],
         );
-        assert_answer(&exchange(&service, request).await, 400, "BadDigest", BAD_DIGEST);
+        let (code, message) = match key {
+            "crc-unreadable" => ("InvalidDigest", "The checksum value is not valid for the named algorithm"),
+            "crc-mismatch" => ("BadDigest", "The CRC32 you specified did not match the calculated checksum."),
+            _ => ("BadDigest", BAD_DIGEST),
+        };
+        assert_answer(&exchange(&service, request).await, 400, code, message);
         assert_absent(&service, &target).await;
     }
 }
 
-/// Negative — a trailer section that is not the one the head declared — no trailer, another
-/// checksum — is `400 BadDigest` with legacy RustFS's sentence, and stores nothing, as a legacy
-/// RustFS build answers it. (A trailer field outside the checksum set is refused by the decoder
-/// before any checksum is compared; legacy answers `BadDigest` there too, and that difference in
-/// code is recorded in rustfs/gateway#1099.)
+/// Missing or inconsistent trailer fields are invalid declarations.
 #[tokio::test]
-async fn n_a_trailer_section_that_is_not_the_declared_one_is_legacy_bad_digest() {
+async fn n_a_trailer_section_that_is_not_the_declared_one_is_invalid_request() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     let data = b"decoded!";
@@ -229,7 +220,12 @@ async fn n_a_trailer_section_that_is_not_the_declared_one_is_legacy_bad_digest()
     ] {
         let target = format!("/refusals/{key}");
         let request = streaming_put(&target, data.len(), "x-amz-checksum-sha256", framed(data, &trailer));
-        assert_answer(&exchange(&service, request).await, 400, "BadDigest", BAD_DIGEST);
+        assert_answer(
+            &exchange(&service, request).await,
+            400,
+            "InvalidRequest",
+            "The checksum trailer does not match x-amz-trailer.",
+        );
         assert_absent(&service, &target).await;
     }
 }

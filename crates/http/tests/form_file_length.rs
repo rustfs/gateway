@@ -28,7 +28,11 @@ use crate::support::form::{LEGACY, content_type, field, file, form};
 
 /// Pushes `body` in `frame`-byte frames until the file part, returning the reader there.
 fn at_file(body: &[u8], grammar: FormGrammar, frame: usize) -> FormReader {
-    let mut reader = FormReader::with_grammar(&content_type(), FormLimits::default(), grammar).expect("a form content type");
+    at_file_with_limits(body, grammar, frame, FormLimits::default())
+}
+
+fn at_file_with_limits(body: &[u8], grammar: FormGrammar, frame: usize, limits: FormLimits) -> FormReader {
+    let mut reader = FormReader::with_grammar(&content_type(), limits, grammar).expect("a form content type");
     for piece in body.chunks(frame.max(1)) {
         if let FormStep::FileReached { .. } = reader.push(piece).expect("a readable head") {
             return reader;
@@ -174,5 +178,108 @@ fn the_stream_ceiling_is_still_checked_before_the_short_prelude_is_returned() {
         let limits = limits.with_max_whole_stream_bytes(2048);
         let mut reader = FormReader::with_grammar(&content_type(), limits, grammar).expect("reader");
         assert_eq!(reader.push(&body), Err(rustfs_gateway_http::FormReject::WholeStreamTooLarge));
+    }
+}
+
+fn bounded_form(body: &[u8], frame: usize) -> Result<Vec<u8>, rustfs_gateway_http::FormReject> {
+    let mut reader = FormReader::new(&content_type(), FormLimits::rustfs())?;
+    let mut chunks = body.chunks(frame);
+    let mut output = Vec::new();
+    while let Some(piece) = chunks.next() {
+        if let FormStep::FileReached { consumed } = reader.push(piece)? {
+            let mut file = reader.into_file(u64::MAX)?;
+            let mut sink = |data: &[u8]| output.extend_from_slice(data);
+            file.push(&piece[consumed..], &mut sink)?;
+            for piece in chunks {
+                file.push(piece, &mut sink)?;
+            }
+            file.finish()?;
+            return Ok(output);
+        }
+    }
+    Err(reader.finish())
+}
+
+#[test]
+fn decisions_the_whole_multipart_envelope_counts_once_across_frames() {
+    use rustfs_gateway_http::FormReject;
+    for content in ["", "x", &"x".repeat(32768)] {
+        let wire = form(&[field("key", "k"), file("k", content)]);
+        let overhead = wire.len() - content.len();
+        for frame in [1, 7, 4096, usize::MAX] {
+            for extra in [0, 1] {
+                let mut body = wire.clone();
+                body.extend(vec![b'z'; 20480 - overhead + extra]);
+                let expected = if extra == 0 {
+                    Ok(content.as_bytes().to_vec())
+                } else {
+                    Err(FormReject::PreludeTooLarge)
+                };
+                assert_eq!(bounded_form(&body, frame), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn decisions_form_budget_starts_before_authentication_and_excludes_the_file() {
+    use rustfs_gateway_http::FormReject;
+    let mut oversized = form(&[
+        field("one", &"x".repeat(8000)),
+        field("two", &"x".repeat(8000)),
+        field("three", &"x".repeat(5000)),
+        file("k", ""),
+    ]);
+    oversized.truncate(oversized.len() - 30);
+    let mut reader = FormReader::new(&content_type(), FormLimits::rustfs()).expect("form");
+    assert_eq!(reader.push(&oversized), Err(FormReject::PreludeTooLarge));
+    let mut valid = b"bounded preamble\r\n".to_vec();
+    valid.extend(form(&[field("key", "k"), file("k", "payload")]));
+    for frame in [1, 8, usize::MAX] {
+        assert_eq!(bounded_form(&valid, frame), Ok(b"payload".to_vec()));
+        assert!(bounded_form(&form(&[file("one", "a"), file("two", "b")]), frame).is_err());
+        assert!(bounded_form(&form(&[field("x-amz-meta-", ""), file("x", "x")]), frame).is_err());
+    }
+}
+
+#[test]
+fn decisions_disposition_parameters_are_not_split_inside_quotes() {
+    use crate::support::form::part;
+    for frame in [1, 16, usize::MAX] {
+        let valid = form(&[part(
+            r#"Content-Disposition: form-data; name="file"; extra=token; filename="C:\path\a;\"b.txt""#,
+            "data",
+        )]);
+        let reader = at_file_with_limits(&valid, FormGrammar::Gateway, frame, FormLimits::rustfs());
+        assert_eq!(reader.file_name(), Some(r#"C:\path\a;"b.txt"#));
+        for bad in [
+            r#"name="file"; name="x""#,
+            r#"name="file"; word; filename="x""#,
+            r#"name="file"; filename="a"b""#,
+            r#"name="file"; =value"#,
+        ] {
+            let body = form(&[part(&format!("Content-Disposition: form-data; {bad}"), "data")]);
+            assert!(bounded_form(&body, frame).is_err(), "{bad}");
+        }
+    }
+}
+
+#[test]
+fn rustfs_rejects_malformed_content_type_parameters() {
+    let parse = |content_type: &str| FormReader::new(content_type, FormLimits::rustfs());
+    assert!(parse(r#"multipart/form-data ; boundary = "a b"; ext="ok;still quoted""#).is_ok());
+    for header in [
+        "multipart/form-data; stray; boundary=b",
+        "multipart/form-data; bad name=x; boundary=b",
+        "multipart/form-data; ext=; boundary=b",
+        "multipart/form-data; boundary=a b",
+        "multipart/form-data; boundary=b; boundary=b",
+        r#"multipart/form-data; boundary="b ""#,
+        r#"multipart/form-data; boundary="a@b""#,
+    ] {
+        assert!(
+            matches!(parse(header), Err(rustfs_gateway_http::FormReject::MalformedContentType)),
+            "{header}"
+        );
     }
 }

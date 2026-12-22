@@ -66,7 +66,7 @@ fn element<'a>(body: &'a str, name: &str) -> Option<&'a str> {
 
 /// Legacy RustFS's sentence for an upload past its ceiling (the launcher answers body refusals
 /// with legacy's sentences, `answer_body_refusals_with_legacy_rustfs_sentences`).
-const UPLOAD_TOO_LARGE: &str = "Request body exceeds the configured maximum object size.";
+const UPLOAD_TOO_LARGE: &str = "Your proposed upload exceeds the maximum allowed size.";
 /// Legacy RustFS's sentence for a body that arrived short.
 const INCOMPLETE_BODY: &str = "You did not provide the number of bytes specified by the Content-Length HTTP header.";
 

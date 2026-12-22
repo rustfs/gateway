@@ -114,7 +114,12 @@ async fn n_a_refused_key_is_refused_on_every_operation_and_nothing_is_stored() {
         ];
         for (method, target, body) in requests {
             let label = format!("{method} {target}");
-            assert_refused(&exchange(&service, as_main(method, &target, body)).await, &label);
+            let request = if method == http::Method::PUT && target.ends_with("?tagging") {
+                put_config_as_main(&target, body)
+            } else {
+                as_main(method, &target, body)
+            };
+            assert_refused(&exchange(&service, request).await, &label);
         }
         for (target, header) in [
             (format!("{target}?acl"), ("x-amz-acl", "private")),
@@ -237,7 +242,7 @@ async fn n_a_refused_name_is_judged_after_authorization_and_the_document() {
     assert_eq!(foreign.status(), 403, "{}", body_of(&foreign));
     let malformed = exchange(
         &service,
-        as_main(http::Method::PUT, "/names/a/./b?tagging", Bytes::from_static(b"<Tagging><TagSet><Tag>")),
+        put_config_as_main("/names/a/./b?tagging", Bytes::from_static(b"<Tagging><TagSet><Tag>")),
     )
     .await;
     assert_eq!(malformed.status(), 400, "{}", body_of(&malformed));
@@ -264,7 +269,7 @@ async fn batch_delete(service: &S3Service, bucket: &str) -> String {
     let batch = Bytes::from_static(
         b"<Delete><Object><Key>a/./b</Key></Object><Object><Key>ok</Key></Object><Object><Key>a//b</Key></Object></Delete>",
     );
-    let deleted = exchange(service, as_main(http::Method::POST, &format!("/{bucket}?delete"), batch)).await;
+    let deleted = exchange(service, checked_as_main(http::Method::POST, &format!("/{bucket}?delete"), batch)).await;
     let body = body_of(&deleted);
     assert_eq!(deleted.status(), 200, "{body}");
     body

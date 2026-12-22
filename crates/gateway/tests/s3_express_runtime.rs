@@ -687,7 +687,7 @@ async fn promoted_analytics_put_and_delete_succeed_end_to_end() {
 /// `x-amz-s3session-token` requests succeed on directory bucket names (`--x-s3`), while an
 /// ordinary `GetObject` without a session token signed with `s3express` still answers legacy `501`.
 #[tokio::test]
-async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_ordinary_s3() {
+async fn s3_express_under_rustfs_profile_serves_express_only_on_its_routes() {
     let backend = Arc::new(ExpressBackend::default());
     let service = ServiceBuilder::new()
         .rustfs_profile()
@@ -743,11 +743,8 @@ async fn s3_express_under_rustfs_profile_serves_express_and_keeps_legacy_501_on_
         Bytes::new(),
     );
     let (status, _, body) = exchange(&service, get_wrong_scope).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-    assert!(
-        body.contains("unknown service &apos;s3express&apos; in credential scope; expected one of: s3, sts, s3tables"),
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
     assert_eq!(backend.create_session_calls.load(Ordering::SeqCst), 1);
     assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 1);
 }

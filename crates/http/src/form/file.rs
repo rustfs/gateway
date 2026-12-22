@@ -23,7 +23,7 @@
 //! Upstream: the form reader, which is the only thing that can construct this type. Downstream:
 //! whatever the caller's sink writes to.
 
-use super::{FormGrammar, FormReject};
+use super::{FormGrammar, FormLimits, FormReject};
 use memchr::memmem::Finder;
 
 /// What one [`FileReader::push`] achieved.
@@ -79,6 +79,7 @@ enum Tail {
 pub struct FileReader {
     ceiling: u64,
     max_whole_stream_bytes: u64,
+    max_non_file_bytes: Option<u64>,
     /// `\r\n--boundary`, the sequence that ends the file part.
     closing: Finder<'static>,
     /// Bytes already read from the transport that belong to the file part or the delimiter.
@@ -111,7 +112,7 @@ impl FileReader {
     /// Builds the reader. Crate-private: the ceiling has to come from `into_file`.
     pub(super) fn new(
         ceiling: u64,
-        max_whole_stream_bytes: u64,
+        limits: FormLimits,
         closing: &[u8],
         carry: Vec<u8>,
         bytes_seen: u64,
@@ -119,7 +120,8 @@ impl FileReader {
     ) -> Self {
         Self {
             ceiling,
-            max_whole_stream_bytes,
+            max_whole_stream_bytes: limits.max_whole_stream_bytes(),
+            max_non_file_bytes: limits.max_non_file_bytes,
             closing: Finder::new(closing).into_owned(),
             carry,
             file_bytes: 0,
@@ -183,13 +185,13 @@ impl FileReader {
                         return Ok(FileStep::NeedMore);
                     }
                     return match (self.carry.get(..2), self.grammar) {
-                        (Some(b"--"), FormGrammar::Gateway) => {
+                        (Some(b"--"), FormGrammar::Gateway) if self.max_non_file_bytes.is_none() => {
                             self.tail = Tail::Done;
                             Ok(FileStep::Complete {
                                 file_bytes: self.file_bytes,
                             })
                         }
-                        (Some(b"--"), FormGrammar::LegacyRustfs { .. }) => {
+                        (Some(b"--"), _) => {
                             // What followed `--` in the same frames is the start of the tail.
                             let carried = core::mem::take(&mut self.carry);
                             self.tail = Tail::Closing;
@@ -227,6 +229,7 @@ impl FileReader {
     /// `c-lim-0007` measures.
     pub const fn finish(&self) -> Result<u64, FormReject> {
         match self.tail {
+            Tail::Closing if self.max_non_file_bytes.is_some() => Ok(self.file_bytes),
             Tail::Done | Tail::Closed => Ok(self.file_bytes),
             _ => Err(FormReject::IncompleteStream),
         }
@@ -240,9 +243,18 @@ impl FileReader {
     /// file's length from that and the padding then does not add up). The intended future
     /// behaviour is the gateway grammar's: ignore whatever follows the closing `--`.
     fn read_closing(&mut self, bytes: &[u8]) -> Result<(), FormReject> {
+        // Once the file has ended every remaining octet is overhead. Read through EOF
+        // so a separate frame cannot escape the same budget as an in-frame epilogue.
+        if self
+            .max_non_file_bytes
+            .is_some_and(|limit| self.bytes_seen.saturating_sub(self.file_bytes) > limit)
+        {
+            return Err(FormReject::PreludeTooLarge);
+        }
         let declared_length = matches!(self.grammar, FormGrammar::LegacyRustfs { declared_length: true });
         for &byte in bytes {
             self.tail = match (self.tail, byte) {
+                (Tail::Closed, _) if self.max_non_file_bytes.is_some() => Tail::Closed,
                 (Tail::Closing, b' ' | b'\t') if !declared_length => Tail::Closing,
                 (Tail::Closing, b'\r') => Tail::ClosingLf,
                 (Tail::ClosingLf, b'\n') => Tail::Closed,

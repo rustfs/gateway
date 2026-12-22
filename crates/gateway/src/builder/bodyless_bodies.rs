@@ -56,7 +56,7 @@ impl BodylessBodies {
     pub(crate) const fn leaves_unread(self, mode: RequestBodyMode) -> bool {
         // Legacy-compat (rustfs/backlog#2684): legacy RustFS never looks at the body of an
         // operation that takes none, so a client's malformed or contradicting `Content-MD5`,
-        // checksum, signed digest or aws-chunked framing on such a request goes unreported, and
+        // checksum or aws-chunked framing on such a request goes unreported, and
         // the connection is closed behind the answer to drain it. Nothing is lost, since no
         // handler reads the body; kept so the clients RustFS serves today keep working. The
         // intended future behaviour is the core's: read it under the buffered ceiling and refuse
@@ -69,7 +69,7 @@ impl ServiceBuilder {
     /// Leaves the request body of an operation that takes none unread, as legacy RustFS does: a
     /// `GetObject`, `HeadObject`, listing, `DeleteObject`, `CopyObject` or
     /// `CreateMultipartUpload` carrying a body is answered as it would be without one, and the
-    /// body is never polled, so it holds no memory and no claim about it is judged
+    /// body is never polled. A concrete payload digest is still checked against the empty payload
     /// (rustfs/gateway#1173).
     ///
     /// Off by default: the core reads such a body to its end under the assembly's buffered

@@ -25,19 +25,8 @@
 
 use std::collections::BTreeSet;
 
-/// Chained calls of an assembly that the seam diff replaces by design: its own recording backend
-/// and authenticator, an allow-all authorizer, a fixture owner, unlimited framework rates, no CORS
-/// (neither the gateway's own answers nor legacy RustFS's), none of the reference backend's own
-/// operation layers (its bucket-name registry), the request
-/// identifiers, and the final build. Every other call of the RustFS profile's builder chain is a
-/// switch.
-///
-/// The identifiers (`trace_source`, `identify_s3_requests_as_rustfs`, `identify_requests_as_legacy_rustfs`) change nothing the seam
-/// converts: only the headers and error-document elements the service stamps on every answer, which
-/// this diff reads as placeholders held to the minted format (`normalize`) and registered once for
-/// every operation (`kd-encode-0001`, `kd-encode-0002`). The RustFS profile's identifiers are pinned
-/// where they are measured: against the legacy stack in `crates/goldens` (`error_parity`), through
-/// `compat/sut`'s own assembly (`request_id_tests`), and through the facade (`host_request_id`).
+/// Host setup and transport choices outside the request and response codecs. Both stacks use
+/// the actual preset for identifiers and CORS. Only the launcher installs its own trace and CORS sources.
 const ASSEMBLY_CALLS: [&str; 14] = [
     "authenticator",
     "authorizer",
@@ -113,13 +102,8 @@ fn preset_switches(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The seam diff measures what RustFS will be handed, so its gateway runs every request-handling
-/// switch of the RustFS profile, which is spelled once, as the gateway's two preset halves
-/// (rustfs/backlog#2751); `compat/sut` runs the preset, and what it chains beside the preset is
-/// the host's. A switch added to the preset, or to the launcher beside it, and not here fails,
-/// instead of the diff silently measuring another profile. The seam does not call the preset
-/// itself: the preset also turns on the identifiers and the legacy CORS answers, which the seam
-/// replaces by design and which have no switch back.
+/// The launcher and the seam must call both halves directly. Check additional launcher
+/// switches too, and fail if the seam reintroduces a separate copy of any preset switches.
 #[test]
 fn the_seam_diff_runs_every_switch_of_the_rustfs_profile() {
     let read = |path: &str| {
@@ -139,15 +123,20 @@ fn the_seam_diff_runs_every_switch_of_the_rustfs_profile() {
     );
     let preset = preset_switches(&read("../../crates/gateway/src/builder/rustfs_profile.rs"));
     assert!(preset.len() >= 12, "the RustFS profile's switches were not found: {preset:?}");
-    let profile: BTreeSet<&String> = preset
-        .iter()
-        .chain(beside_the_preset.iter())
-        .filter(|name| name.as_str() != "rustfs_profile")
-        .collect();
-    // The whole seam stack: its authenticator is built before its builder chain.
-    let seam = chained_calls(&read("src/seam/stacks.rs"));
-    let missing: Vec<&&String> = profile.iter().filter(|name| !seam.contains(name.as_str())).collect();
-    assert!(missing.is_empty(), "RustFS profile switches the seam diff does not turn on: {missing:?}");
+    let source = read("src/seam/stacks.rs");
+    let (authenticator, builder) = source.split_once("let builder = builder").expect("seam builder");
+    for (name, chain) in [("authenticator", authenticator), ("builder", builder)] {
+        assert_eq!(
+            chain.matches(".rustfs_profile()").count(),
+            1,
+            "seam {name} must run its preset exactly once"
+        );
+    }
+    let seam = chained_calls(&source);
+    let missing: Vec<_> = beside_the_preset.difference(&seam).collect();
+    assert!(missing.is_empty(), "launcher switches missing in the seam: {missing:?}");
+    let duplicated: Vec<_> = preset.intersection(&seam).collect();
+    assert!(duplicated.is_empty(), "seam overrides preset switches: {duplicated:?}");
 }
 
 /// Negative — the preset reading takes each `fn rustfs_profile(` body and nothing after its

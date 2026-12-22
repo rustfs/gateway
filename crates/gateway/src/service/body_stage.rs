@@ -78,6 +78,19 @@ where
     {
         return Err(from_handler(refusal, response_kind, ConnectionIntent::MayKeepAlive));
     }
+    if view_policy.validate_listing_encoding
+        && meta.rustfs_listing_encoding().is_some()
+        && !matches!(meta.query("encoding-type"), Ok(value) if matches!(value.as_deref(), None | Some("url")))
+    {
+        return Err(from_handler(
+            rustfs_gateway_core::HandlerError::new(
+                rustfs_gateway_types::ErrorCode::INVALID_ARGUMENT,
+                "Invalid Encoding Method specified in Request",
+            ),
+            response_kind,
+            ConnectionIntent::MayKeepAlive,
+        ));
+    }
     let ingest = match framing_mode {
         Some(payload) => ChunkIngest::prepare(payload, headers, wire.framing(), chunk_sink, view_policy.chunk_reading.limits())?,
         None => None,
@@ -106,7 +119,14 @@ pub(super) fn prepare_ordinary_handoff(
         .buffered_ceiling
         .ceilings(request_body_mode, claimed, signing_service, model);
     // The accepted head, not the pre-filter copy: it is the map the codec binds from.
-    let integrity = isolation::resolve_integrity_for_service(signing_service, meta, &wire.headers(), wire.method(), operation)?;
+    let integrity = isolation::resolve_integrity_for_service(
+        signing_service,
+        meta,
+        &wire.headers(),
+        wire.method(),
+        operation,
+        view_policy.integrity_codes,
+    )?;
     let object_ceiling = crate::gate::object_ceiling_for(request_body_mode, operation, config);
     if let Some(refusal) =
         view_policy

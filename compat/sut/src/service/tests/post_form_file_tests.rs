@@ -12,31 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the RustFS-profile launcher stores from a browser form's file and request head
-//! (rustfs/gateway#1167), read back from the bucket.
+//! An empty file is a valid upload. Form fields control the stored metadata and redirect.
 //!
-//! Responsible for: an empty file refused as legacy RustFS refuses it, with nothing stored and an
-//! object already under the key untouched; and the two legacy behaviours the #1167 ruling keeps out
-//! of the product, each proven unable to change stored data: a `?versionId=` on the request never
-//! overwrites the version it names, and the request's own headers never override or add to what
-//! the form stores; and the `redirect` field read as the success redirect, as legacy RustFS's POST
-//! decoding reads it when the form carries no `success_action_redirect`.
-//! NOT responsible for: the form members' effects (`post_object_field_tests.rs`) or the form's
-//! ceilings (`post_form_ceiling_tests.rs`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
-//!
-//! Evidence: legacy RustFS sizes a form upload from the file's length and hands its upload path no
-//! length for an empty file, which that path refuses `400 UnexpectedContent` before storing
-//! anything (`rustfs/src/app/object/put.rs:91-116` at rustfs/rustfs@95268a3b9; confirmed on the
-//! legacy stack in rustfs/gateway#1167). The same issue's ruling (2026-10-03) keeps the legacy
-//! version overwrite and header-over-form precedence out of the product.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
 const BUCKET: &str = "uploads";
 const PUBLIC_WRITE: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::uploads/*"}]}"#;
 const BOUNDARY: &str = "----RustFSFormFile";
-const UNEXPECTED_CONTENT: &str = "This request does not support content.";
 
 async fn public_bucket() -> (TestRoot, S3Service) {
     let root = TestRoot::new();
@@ -96,32 +81,30 @@ fn header<'a>(response: &'a WireResponse, name: &str) -> Option<&'a str> {
 
 // ── an empty file ────────────────────────────────────────────────────────────────────────────
 
-/// Negative — an empty file is legacy RustFS's `400 UnexpectedContent`, with or without a declared
-/// length, and nothing is stored.
+/// Both framing modes publish an empty object when the policy allows it.
 #[tokio::test]
-async fn n_an_empty_file_is_refused_as_legacy_rustfs_refuses_it() {
+async fn an_empty_file_is_readable() {
     let (_root, service) = public_bucket().await;
     for declared in [true, false] {
-        let posted = post(&service, &format!("/{BUCKET}"), form("empty", &[], ""), declared, &[]).await;
-        let body = body_of(&posted);
-        assert_eq!(posted.status(), 400, "declared {declared}: {body}");
-        assert!(body.contains("<Code>UnexpectedContent</Code>"), "declared {declared}: {body}");
-        assert!(body.contains(UNEXPECTED_CONTENT), "declared {declared}: {body}");
-        assert_eq!(get(&service, &format!("/{BUCKET}/empty")).await.status(), 404, "declared {declared}");
+        let key = if declared { "known" } else { "chunked" };
+        let posted = post(&service, &format!("/{BUCKET}"), form(key, &[], ""), declared, &[]).await;
+        assert_eq!(posted.status(), 204, "declared {declared}: {}", body_of(&posted));
+        let read = get(&service, &format!("/{BUCKET}/{key}")).await;
+        assert_eq!(read.status(), 200);
+        assert!(read.body().is_empty());
     }
 }
 
-/// Negative — the refusal leaves an object already stored under the key exactly as it was.
 #[tokio::test]
-async fn n_an_empty_file_leaves_the_stored_object_untouched() {
+async fn an_empty_file_replaces_the_stored_object() {
     let (_root, service) = public_bucket().await;
-    let first = post(&service, &format!("/{BUCKET}"), form("kept", &[], "original"), true, &[]).await;
-    assert_eq!(first.status(), 204, "{}", body_of(&first));
-    let refused = post(&service, &format!("/{BUCKET}"), form("kept", &[], ""), true, &[]).await;
-    assert_eq!(refused.status(), 400, "{}", body_of(&refused));
-    let read = get(&service, &format!("/{BUCKET}/kept")).await;
-    assert_eq!(read.status(), 200);
-    assert_eq!(read.body().as_ref(), b"original");
+    for content in ["original", ""] {
+        let written = post(&service, &format!("/{BUCKET}"), form("kept", &[], content), true, &[]).await;
+        assert_eq!(written.status(), 204, "{}", body_of(&written));
+        let read = get(&service, &format!("/{BUCKET}/kept")).await;
+        assert_eq!(read.status(), 200);
+        assert_eq!(read.body().as_ref(), content.as_bytes());
+    }
 }
 
 /// Positive — the control: a one-byte file is stored.

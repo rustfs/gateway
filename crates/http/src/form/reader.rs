@@ -148,7 +148,7 @@ impl FormReader {
     /// is not one to seventy RFC 2046 `bchars` that do not end in a space.
     pub fn with_grammar(content_type: &str, limits: FormLimits, grammar: FormGrammar) -> Result<Self, FormReject> {
         let boundary = match grammar {
-            FormGrammar::Gateway => parse_boundary(content_type)?,
+            FormGrammar::Gateway => parse_boundary(content_type, limits.max_non_file_bytes.is_some())?,
             FormGrammar::LegacyRustfs { .. } => legacy::boundary(content_type)?.to_owned(),
         };
         let mut delimiter = Vec::with_capacity(boundary.len().saturating_add(2));
@@ -165,6 +165,7 @@ impl FormReader {
             buffer: Vec::new(),
             fields: Vec::new(),
             state: match grammar {
+                FormGrammar::Gateway if limits.max_non_file_bytes.is_some() => State::Preamble,
                 FormGrammar::Gateway => State::Delimiter,
                 FormGrammar::LegacyRustfs { .. } => State::Preamble,
             },
@@ -323,6 +324,15 @@ impl FormReader {
             {
                 return Err(FormReject::PreludeTooLarge);
             }
+            if let Some(limit) = self.limits.max_non_file_bytes {
+                // A frame may already contain file data. Only charge bytes consumed as
+                // framing and reserve the shortest possible closing delimiter.
+                let used = self.bytes_seen.saturating_sub(self.buffer.len() as u64);
+                let closing = (self.terminator.len() as u64).saturating_add(2);
+                if used.saturating_add(closing) > limit {
+                    return Err(FormReject::PreludeTooLarge);
+                }
+            }
             if !decided && take == 0 {
                 return Ok(FormStep::NeedMore);
             }
@@ -359,7 +369,7 @@ impl FormReader {
         }
         Ok(FileReader::new(
             ceiling.min(self.limits.max_file_bytes()),
-            self.limits.max_whole_stream_bytes(),
+            self.limits,
             &self.terminator,
             self.buffer,
             self.bytes_seen,
@@ -373,6 +383,7 @@ impl FormReader {
             // `--boundary` plus the two bytes that say whether another part follows.
             State::Delimiter => self.delimiter.len().saturating_add(2),
             // Enough to hold one whole `--boundary` beside the bytes already searched.
+            State::Preamble if self.limits.max_non_file_bytes.is_some() => 20 * 1024 + 1,
             State::Preamble => self.delimiter.len().saturating_mul(2).max(PREAMBLE_WINDOW),
             // `--`, CRLF, or the first byte of padding.
             State::AfterBoundary => 2,
@@ -418,6 +429,7 @@ impl FormReader {
     fn step(&mut self) -> Result<bool, FormReject> {
         match self.state {
             State::Delimiter => self.step_delimiter(),
+            State::Preamble if self.limits.max_non_file_bytes.is_some() => self.step_mime_preamble(),
             State::Preamble => Ok(self.step_preamble()),
             State::AfterBoundary => self.step_after_boundary(),
             State::Padding => self.step_padding(),
@@ -459,7 +471,10 @@ impl FormReader {
         let Some(block) = self.buffer.get(..end.saturating_sub(4)) else {
             return Err(FormReject::MalformedPart);
         };
-        let (name, filename) = parse_disposition(block)?;
+        let (name, filename) = parse_disposition(block, self.limits.max_non_file_bytes.is_some())?;
+        if self.limits.max_non_file_bytes.is_some() && name == "x-amz-meta-" {
+            return Err(FormReject::MalformedPart);
+        }
         self.buffer.drain(..end);
         self.rewind();
         self.enter_part(name, filename, None)
@@ -511,6 +526,31 @@ impl FormReader {
             return Err(FormReject::TooManyFields);
         }
         self.state = State::FieldValue;
+        Ok(true)
+    }
+
+    // Match complete delimiter lines only. A boundary-like substring in the preamble
+    // never becomes a part header, including when the CRLF spans transport frames.
+    fn step_mime_preamble(&mut self) -> Result<bool, FormReject> {
+        let Some(end) = Self::find_resumable(&self.buffer, &mut self.scanned, b"\r\n") else {
+            if self.buffer.len() >= self.state_budget() {
+                return Err(FormReject::PreludeTooLarge);
+            }
+            return Ok(false);
+        };
+        let line = self.buffer.get(..end).ok_or(FormReject::MalformedPart)?;
+        if let Some(rest) = line.strip_prefix(self.delimiter.as_slice()) {
+            if rest.iter().all(|b| matches!(b, b' ' | b'\t')) {
+                self.state = State::PartHeaders;
+            } else if rest
+                .strip_prefix(b"--")
+                .is_some_and(|tail| tail.iter().all(|b| matches!(b, b' ' | b'\t')))
+            {
+                return Err(FormReject::MissingFile);
+            }
+        }
+        self.buffer.drain(..end.saturating_add(2));
+        self.rewind();
         Ok(true)
     }
 
@@ -644,12 +684,12 @@ impl FormReader {
         };
         self.fields.push(FormField::new(name, value.to_owned()));
         match self.grammar {
-            FormGrammar::Gateway => {
+            FormGrammar::Gateway if self.limits.max_non_file_bytes.is_none() => {
                 // Leave the `\r\n` behind and hand the delimiter itself back to `step_delimiter`.
                 self.buffer.drain(..end.saturating_add(2));
                 self.state = State::Delimiter;
             }
-            FormGrammar::LegacyRustfs { .. } => {
+            FormGrammar::Gateway | FormGrammar::LegacyRustfs { .. } => {
                 self.buffer.drain(..end.saturating_add(self.terminator.len()));
                 self.state = State::AfterBoundary;
             }

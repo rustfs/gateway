@@ -15,7 +15,7 @@ set -euo pipefail
 #      key onto a response. The `-md5` and `-algorithm` spellings are NOT
 #      matched: AWS returns both and so must this gateway.
 #   2. The response invariant is still wired. `crates/gateway/src/invariants.rs`
-#      must name `NEVER_IN_A_RESPONSE`, and `crates/core/src/sse/headers.rs`
+#      must strip the headers in `NEVER_IN_A_RESPONSE`, and `crates/core/src/sse/headers.rs`
 #      must define it as both key constants. Rule 1 governs what an encoder can
 #      be generated to write; this one governs what any code at all can leave on
 #      a response, and deleting the strip is the change it exists to catch.
@@ -150,9 +150,14 @@ else
     done
 fi
 
-# Do not use `grep -q` here: on Linux it can close the pipe after the first match, making awk exit
-# with SIGPIPE under `pipefail` and turning a real match into a failed guard.
-if ! strip_comments "$INVARIANTS_FILE" | grep 'NEVER_IN_A_RESPONSE' >/dev/null; then
+# The fast path and its tests also reference the list. Only its use in the removal loop counts.
+if ! strip_comments "$INVARIANTS_FILE" | awk '
+    /^fn strip_customer_keys[(]/ { in_strip = 1 }
+    in_strip && /^}/ { in_strip = 0 }
+    in_strip && /for name in rustfs_gateway_core::sse::NEVER_IN_A_RESPONSE [{]/ { in_loop = 1 }
+    in_strip && in_loop && /headers[.]remove[(][*]name[)];/ { removed = 1 }
+    END { exit !removed }
+'; then
     report "${INVARIANTS_FILE} does not consume NEVER_IN_A_RESPONSE; the one place every response passes through no longer strips the customer-key headers, so a backend that sets one puts it on the wire"
 fi
 

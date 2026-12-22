@@ -76,7 +76,7 @@ pub(super) fn rows() -> Vec<SeamRow> {
             signed("/bucket/k", &[("x-amz-checksum-algorithm", "CRC32")]),
             STRIPPED,
         ),
-        // The header legacy RustFS reads wins over the declaration, whatever it names.
+        // The signed selector must agree with the actual trailer.
         row(
             "put-object-trailer-upload-naming-another-algorithm",
             signed(
@@ -86,7 +86,7 @@ pub(super) fn rows() -> Vec<SeamRow> {
                     ("x-amz-sdk-checksum-algorithm", "CRC32"),
                 ],
             ),
-            STRIPPED,
+            Expect::ChecksumConflict("PutObject"),
         ),
         // A part has no stored encoding.
         row("upload-part-trailer-upload", signed(&part, &[]), Expect::Identical),

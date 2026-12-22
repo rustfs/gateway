@@ -34,7 +34,7 @@ use rustfs_gateway_http::{
     BodyIntegrity, ChecksumReject, ChecksumSubject, ChunkReject, EmptyIntegrityHeaders, HeaderView, IngestPipeline,
     UnknownChecksumAlgorithms,
 };
-use rustfs_gateway_types::{ChecksumAlgorithm, ErrorCode};
+use rustfs_gateway_types::{ChecksumAlgorithm, ChecksumSpec, ChecksumType, ErrorCode};
 
 use crate::close::ConnectionIntent;
 use crate::render::{S3Error, from_transport_limit};
@@ -62,6 +62,8 @@ pub(crate) enum IntegrityCodes {
     /// The AWS model's codes, which the core answers by default.
     #[default]
     Model,
+    /// The RustFS S3 profile distinguishes malformed, missing and mismatched values.
+    Classified(Option<ChecksumAlgorithm>),
     /// Legacy RustFS's: `BadDigest` for every refusal it reports as a checksum mismatch.
     RustFs,
     /// RustFS UploadPart carries the algorithm of the body checksum in a digest mismatch.
@@ -72,7 +74,7 @@ impl IntegrityCodes {
     /// Renders `reject` under these codes.
     pub(crate) fn refusal(self, reject: ChecksumReject) -> S3Error {
         match (self, reject) {
-            (Self::RustFsPart(algorithm), ChecksumReject::ChecksumMismatch) => {
+            (Self::Classified(Some(algorithm)) | Self::RustFsPart(algorithm), ChecksumReject::ChecksumMismatch) => {
                 let mut refusal = from_transport_limit(
                     HandlerError::new(
                         ErrorCode::BAD_DIGEST,
@@ -101,6 +103,18 @@ impl IntegrityCodes {
                     ConnectionIntent::MayKeepAlive,
                 )
             }
+            (Self::Classified(_), ChecksumReject::InvalidChecksumValue | ChecksumReject::ChecksumMismatch) => {
+                let code = if matches!(reject, ChecksumReject::InvalidChecksumValue) {
+                    ErrorCode::INVALID_DIGEST
+                } else {
+                    ErrorCode::BAD_DIGEST
+                };
+                from_transport_limit(
+                    HandlerError::new(code, reject.message()),
+                    reject.to_status(),
+                    ConnectionIntent::MayKeepAlive,
+                )
+            }
             _ => checksum_refusal(reject),
         }
     }
@@ -115,6 +129,11 @@ impl IntegrityCodes {
     /// connection stay the decoder's.
     pub(crate) fn chunk_refusal<R>(self, pipeline: &IngestPipeline<R>) -> S3Error {
         match (self, pipeline.reject()) {
+            (Self::Classified(_), Some(reject @ ChunkReject::DeclaredTrailerMismatch)) => from_transport_limit(
+                HandlerError::new(ErrorCode::INVALID_REQUEST, "The checksum trailer does not match x-amz-trailer."),
+                reject.to_status(),
+                crate::close::after_chunk_reject(&reject),
+            ),
             (Self::RustFs | Self::RustFsPart(_), Some(reject @ ChunkReject::DeclaredTrailerMismatch)) => {
                 // Legacy-compat (rustfs/backlog#2684): legacy RustFS answers a trailer section that
                 // does not match the head's declaration with the checksum-mismatch code, as though
@@ -221,13 +240,43 @@ pub(crate) fn resolve_in(
     headers: &HeaderView<'_>,
     method: &Method,
     operation: &str,
+    codes: IntegrityCodes,
 ) -> Result<Integrity, S3Error> {
-    let codes = if view.checksum_failures_as_bad_digest() {
-        IntegrityCodes::RustFs
-    } else {
-        IntegrityCodes::Model
+    let refuse = |reject: ChecksumReject| {
+        // The scalar parser reports type conflicts and unreadable values together. Only the
+        // latter are malformed digests. Check the value alone on this error path.
+        if matches!(codes, IntegrityCodes::Classified(_))
+            && reject == ChecksumReject::InvalidChecksumValue
+            && let Some((_, kind)) = headers.iter_text().find(|(name, _)| name.as_str() == "x-amz-checksum-type")
+            && let Ok(kind) = ChecksumType::parse(kind)
+            && headers.iter_text().any(|(name, value)| {
+                ChecksumAlgorithm::from_header_name(name.as_str()).is_some()
+                    && ChecksumSpec::parse_header(name.as_str(), value).is_ok_and(|spec| spec.checksum_type() != kind)
+            })
+        {
+            return from_transport_limit(
+                HandlerError::new(ErrorCode::INVALID_REQUEST, "The checksum conflicts with x-amz-checksum-type."),
+                reject.to_status(),
+                ConnectionIntent::MayKeepAlive,
+            );
+        }
+        if matches!(codes, IntegrityCodes::Classified(_))
+            && reject == ChecksumReject::SdkAlgorithmMismatch
+            && headers
+                .iter_text()
+                .any(|(name, _)| ChecksumAlgorithm::from_header_name(name.as_str()).is_some() || name.as_str() == "x-amz-trailer")
+        {
+            return from_transport_limit(
+                HandlerError::new(
+                    ErrorCode::BAD_DIGEST,
+                    "The checksum algorithm does not match x-amz-sdk-checksum-algorithm.",
+                ),
+                reject.to_status(),
+                ConnectionIntent::MayKeepAlive,
+            );
+        }
+        codes.refusal(reject)
     };
-    let refuse = move |reject| codes.refusal(reject);
     let unknown = if view.unknown_checksum_algorithms_ignored() {
         UnknownChecksumAlgorithms::Ignored
     } else {
@@ -238,13 +287,54 @@ pub(crate) fn resolve_in(
     } else {
         EmptyIntegrityHeaders::Read
     };
+    // Use the same single-empty-line rule as BodyIntegrity, including on the replay path.
+    let selector = |name: &'static str| {
+        let header = http::HeaderName::from_static(name);
+        let Some(bytes) = headers.get_bytes(&header) else { return Ok(None) };
+        if headers.is_multi(&header) {
+            return Err(ChecksumReject::MultipleChecksumHeaders);
+        }
+        if empty == EmptyIntegrityHeaders::Absent && bytes.is_empty() {
+            return Ok(None);
+        }
+        std::str::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| ChecksumReject::UnknownAlgorithm)
+    };
+    if matches!(codes, IntegrityCodes::Classified(_))
+        && let Some(kind) = selector("x-amz-checksum-type").map_err(refuse)?
+        && (ChecksumType::parse(kind).is_err() || (operation == "PutObject" && kind == "COMPOSITE"))
+    {
+        return Err(from_transport_limit(
+            HandlerError::new(ErrorCode::INVALID_REQUEST, "Invalid x-amz-checksum-type for this operation."),
+            http::StatusCode::BAD_REQUEST,
+            ConnectionIntent::MayKeepAlive,
+        ));
+    }
     let subject = checksum_subject(method, operation);
     let claims = match view.legacy_rustfs_checksum_reading() {
         Some(reads_algorithm_header) => BodyIntegrity::resolve_as_legacy_rustfs(headers, subject, empty, reads_algorithm_header),
         None => BodyIntegrity::resolve_reading(headers, subject, unknown, empty),
     }
     .map_err(refuse)?;
+    // The algorithm selector is not an input on reads or multipart completion. Their actual
+    // digest and type claims have already been checked independently above.
+    if matches!(codes, IntegrityCodes::Classified(_))
+        && crate::LEGACY_CHECKSUM_DECLARATION_OPERATIONS.contains(&operation)
+        && let Some(name) = selector("x-amz-checksum-algorithm").map_err(refuse)?
+    {
+        // Copy and multipart initiation can request a stored checksum without sending object bytes.
+        let algorithm = ChecksumAlgorithm::from_wire_name(name).ok_or_else(|| refuse(ChecksumReject::UnknownAlgorithm))?;
+        if claims.declared_checksum_algorithm().is_some_and(|claim| claim != algorithm) {
+            return Err(from_transport_limit(
+                HandlerError::new(ErrorCode::BAD_DIGEST, "The checksum does not match x-amz-checksum-algorithm."),
+                http::StatusCode::BAD_REQUEST,
+                ConnectionIntent::MayKeepAlive,
+            ));
+        }
+    }
     let codes = match (codes, operation, claims.declared_checksum_algorithm()) {
+        (IntegrityCodes::Classified(_), _, algorithm) => IntegrityCodes::Classified(algorithm),
         (IntegrityCodes::RustFs, "UploadPart", Some(algorithm)) => IntegrityCodes::RustFsPart(algorithm),
         _ => codes,
     };
