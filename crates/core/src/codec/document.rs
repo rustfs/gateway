@@ -183,6 +183,9 @@ fn read_document(
                 }
                 BoundRefusal::Missing => CodecError::new(ErrorCode::MISSING_REQUEST_BODY, "the request carries no body"),
                 BoundRefusal::Absent => CodecError::invalid_argument("the request carries no document"),
+                BoundRefusal::Document(bound::Reason::Root) if lifecycle_preset => {
+                    CodecError::malformed_xml("the request body has the wrong root element").about("LifecycleConfiguration")
+                }
                 BoundRefusal::Document(_) | BoundRefusal::Xml(_) => CodecError::malformed_xml(NOT_THE_DOCUMENT),
             })?;
             if lifecycle_preset {
