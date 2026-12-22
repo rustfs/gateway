@@ -473,7 +473,9 @@ impl S3Service {
             match extension_guards::unusable_host_refusal_safely(
                 &self.inner.names,
                 &*self.inner.host_resolver,
+                router,
                 &wire,
+                &resolved,
                 Some(outcome.trace),
             ) {
                 Ok(Ok(())) => {}

@@ -185,6 +185,14 @@ impl SigV4Authenticator {
         let presented = PresentedSigV4a::read(sealed, location, services)?;
 
         // H5 — cross-check scope day, region set, and service before any verification.
+        if service == SigService::S3Express && !super::is_express_signing_target(request) {
+            return Err(if location == SigLocation::Query {
+                AuthError::AuthorizationQueryParametersError
+            } else {
+                AuthError::AuthorizationHeaderMalformed
+            }
+            .into());
+        }
         let base_expected = if sealed.also_accepts_s3_express() && super::is_express_signing_target(request) {
             ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
         } else {

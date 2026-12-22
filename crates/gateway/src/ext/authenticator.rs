@@ -572,6 +572,14 @@ impl SigV4Authenticator {
             && location == SigLocation::Header
             && request.implicit_payload_services.contains(&SigService::S3)
             && request.implicit_payload_services.contains(&SigService::S3Tables);
+        if service == SigService::S3Express && !is_express_signing_target(request) {
+            return Err(if location == SigLocation::Query {
+                AuthError::AuthorizationQueryParametersError
+            } else {
+                AuthError::AuthorizationHeaderMalformed
+            }
+            .into());
+        }
         let base_expected = if sealed.also_accepts_s3_express() && is_express_signing_target(request) {
             ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
         } else {

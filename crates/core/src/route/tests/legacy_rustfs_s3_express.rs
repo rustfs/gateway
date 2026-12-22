@@ -67,8 +67,42 @@ fn s3_express_get_service_selects_list_directory_buckets_without_x_id() {
         LegacySelection::Selected("rustfs:ListenNotification")
     );
     assert_eq!(select_on(HostClass::Standard, ""), LegacySelection::Selected("ListBuckets"));
+    assert_eq!(select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"), LegacySelection::Undeclared);
     assert_eq!(
-        select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"),
+        select_on(HostClass::S3Express, "x-id=ListDirectoryBuckets"),
         LegacySelection::Selected("ListDirectoryBuckets")
     );
+
+    // RenameObject requires HostClass::S3Express on both `?renameObject` and `?x-id=RenameObject`.
+    let select_put_obj = |host_class: HostClass, query: &str| {
+        let shape = RequestShape {
+            method: Method::PUT,
+            path: "/b/k".to_owned(),
+            target: TargetKind::Object,
+            host_class,
+            arn_form: None,
+            query: query
+                .split('&')
+                .filter(|pair| !pair.is_empty())
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, value)) => (key.to_owned(), value.to_owned()),
+                    None => (pair.to_owned(), String::new()),
+                })
+                .collect(),
+            headers: Vec::new(),
+        };
+        #[allow(clippy::expect_used, reason = "every fixture here is a request the wire accepts")]
+        let materialised = shape.materialise().expect("an acceptable request");
+        legacy_rustfs_selection(&materialised.parts())
+    };
+    assert_eq!(
+        select_put_obj(HostClass::S3Express, "renameObject"),
+        LegacySelection::Selected("RenameObject")
+    );
+    assert_eq!(
+        select_put_obj(HostClass::S3Express, "x-id=RenameObject"),
+        LegacySelection::Selected("RenameObject")
+    );
+    assert_eq!(select_put_obj(HostClass::Standard, "renameObject"), LegacySelection::Unknown);
+    assert_eq!(select_put_obj(HostClass::Standard, "x-id=RenameObject"), LegacySelection::Undeclared);
 }

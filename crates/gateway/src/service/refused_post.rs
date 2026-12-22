@@ -21,7 +21,7 @@
 
 use http::{HeaderMap, Method, Response, header::CONTENT_TYPE};
 use rustfs_gateway_core::{
-    ErrorContext, HandlerError, LegacyRustfsFacts, LegacyRustfsRefusal, MetaView, Operation, ResponseKind, Router,
+    ErrorContext, HandlerError, HostClass, LegacyRustfsFacts, LegacyRustfsRefusal, MetaView, Operation, ResponseKind, Router,
     error::PreAuthError, resolve,
 };
 use rustfs_gateway_core::{
@@ -127,12 +127,17 @@ where
     };
     let empty_headers = HeaderMap::new();
     let view = WireView::new(&empty_headers, RawQuery::new("")).with_form_fields(&fields);
+    let post_floor = if resolved.host_class == HostClass::S3Express {
+        crate::dto::PostObject::floor().refuse_sigv2_under_every_policy()
+    } else {
+        *crate::dto::PostObject::floor()
+    };
     if policy.is_none() && view.form_contains("signature") {
         // A SigV2 form. Legacy RustFS verifies its policy signature, then refuses the method
         // (`v2_check_post_signature` before `S3Path::Object`; rustfs/gateway#1184, #1185). Only a
         // scheme the floor admits is verified, and a verified form still reaches no operation.
         let presence = detect_credentials(&view);
-        let sealed = match service.inner.floor.admit(view, crate::dto::PostObject::floor(), now) {
+        let sealed = match service.inner.floor.admit(view, &post_floor, now) {
             Ok(Admission::SealedSigV2(sealed)) => sealed,
             Err(error) => {
                 service.hold_auth_failure_floor(auth_started).await;
@@ -177,7 +182,7 @@ where
         // verifies its policy before the method check, and enforces upload conditions only after
         // that check. The refusal has no route to authorization or a file reader.
         let presence = detect_credentials(&view);
-        let sealed = match service.inner.floor.admit(view, crate::dto::PostObject::floor(), now) {
+        let sealed = match service.inner.floor.admit(view, &post_floor, now) {
             Ok(Admission::Sealed(sealed)) => sealed,
             Err(error) => {
                 service.hold_auth_failure_floor(auth_started).await;

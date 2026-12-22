@@ -25,7 +25,7 @@
 use http::Method;
 use http::request::Parts;
 use rustfs_gateway_core::codec::{legacy_rustfs_decodable, legacy_rustfs_target};
-use rustfs_gateway_core::{CodecError, RouteRequestParts, Router};
+use rustfs_gateway_core::{CodecError, HostClass, RouteRequestParts, Router};
 use rustfs_gateway_http::WireRequest;
 use rustfs_gateway_sig::SigService;
 use rustfs_gateway_types::{ErrorCode, NamePolicy, PathSplit};
@@ -76,7 +76,9 @@ pub(crate) fn rewrite_double_slash_root(names: &NamePolicy, signing_service: Opt
 pub(crate) fn unusable_host_refusal<B>(
     names: &NamePolicy,
     resolver: &dyn HostResolver,
+    router: &Router,
     wire: &WireRequest<B>,
+    resolved: &ResolvedHost,
 ) -> Result<(), CodecError> {
     let path = wire.raw_path().as_str();
     let refusal = resolver.refusal(&HostQuery {
@@ -84,13 +86,32 @@ pub(crate) fn unusable_host_refusal<B>(
         path,
         method: wire.method(),
     });
-    if refusal == Some(HostRefusal::UnusableHost) {
-        if names.path_split() == PathSplit::RustfsLegacy {
-            legacy_rustfs_decodable(path)?;
+    match refusal {
+        Some(HostRefusal::UnusableHost) => {
+            if names.path_split() == PathSplit::RustfsLegacy {
+                legacy_rustfs_decodable(path)?;
+            }
+            Err(CodecError::new(ErrorCode::INVALID_REQUEST, "Invalid host header"))
         }
-        return Err(CodecError::new(ErrorCode::INVALID_REQUEST, "Invalid host header"));
+        Some(HostRefusal::RefusedBucket) if !is_claimed_under_legacy(names, router, wire, resolved) => {
+            if names.path_split() == PathSplit::RustfsLegacy {
+                legacy_rustfs_decodable(path)?;
+            }
+            Err(CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid").about("Bucket"))
+        }
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+fn is_claimed_under_legacy<B>(names: &NamePolicy, router: &Router, wire: &WireRequest<B>, resolved: &ResolvedHost) -> bool {
+    let legacy_split = names.path_split() == PathSplit::RustfsLegacy;
+    if legacy_split && resolved.bucket().is_some() && resolved.host_class != HostClass::S3Express {
+        let path_style = ResolvedHost::standard(target_of_path(wire.raw_path().as_str()));
+        if claimed(router, wire, &path_style) {
+            return true;
+        }
+    }
+    claimed(router, wire, resolved)
 }
 
 pub(crate) fn classify<B>(
@@ -126,7 +147,7 @@ pub(crate) fn classify<B>(
     // bucket's key space holds no claim). Kept under the legacy split so an admin client addressing
     // a RustFS host that also names a bucket keeps reaching the admin API; the intended future
     // behaviour is ADR-0024's.
-    if legacy_split && resolved.bucket().is_some() {
+    if legacy_split && resolved.bucket().is_some() && resolved.host_class != HostClass::S3Express {
         let path_style = ResolvedHost::standard(target_of_path(path));
         if claimed(router, wire, &path_style) {
             check_path()?;

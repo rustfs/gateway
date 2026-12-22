@@ -256,7 +256,7 @@ async fn n_list_directory_buckets_and_rename_object_refuse_sigv2_header_and_pres
             .header(http::header::AUTHORIZATION, std_auth)
             .body(Bytes::new())
             .expect("replayed request");
-        let mut cases = vec![
+        let cases = [
             ("ListDirectoryBuckets SigV2 header replay", replayed_list_dir),
             (
                 "ListDirectoryBuckets SigV2 header",
@@ -289,30 +289,6 @@ async fn n_list_directory_buckets_and_rename_object_refuse_sigv2_header_and_pres
                 ),
             ),
         ];
-        if rustfs_profile {
-            cases.push((
-                "RenameObject path-style SigV2 header",
-                sign_sigv2_header(
-                    Method::PUT,
-                    BASE_DOMAIN,
-                    &format!("/{DIR_BUCKET}/dst.txt"),
-                    "renameObject",
-                    None,
-                    &[("x-amz-rename-source", "src.txt")],
-                ),
-            ));
-            cases.push((
-                "RenameObject path-style SigV2 presigned",
-                sign_sigv2_presigned(
-                    Method::PUT,
-                    BASE_DOMAIN,
-                    &format!("/{DIR_BUCKET}/dst.txt"),
-                    "renameObject",
-                    None,
-                    &[("x-amz-rename-source", "src.txt")],
-                ),
-            ));
-        }
 
         for (label, req) in cases {
             let resp = support::exchange_wire(&service, req).await;
