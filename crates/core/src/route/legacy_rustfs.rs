@@ -550,3 +550,7 @@ pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl
 #[cfg(test)]
 #[path = "tests/legacy_rustfs.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/legacy_rustfs_s3_express.rs"]
+mod s3_express_tests;
