@@ -189,3 +189,24 @@ fn n_a_retained_check_outside_its_shape_is_refused() {
     assert!(twice.contains("twice"), "{twice}");
     retain(&mut unretained().declared, &[entry("GET", STATE, &[NATIVE_TLS], false)]).expect("one well-formed entry is accepted");
 }
+
+#[test]
+fn native_group_status_requires_the_action_selected_by_status() {
+    use super::rulings::{Ruled, native_rulings};
+    let rules = native_rulings();
+    let route = rules
+        .iter()
+        .find(|rule| rule.method == "PUT" && rule.path == "/rustfs/admin/v3/set-group-status")
+        .expect("group status ruling");
+    assert_eq!(route.forms.len(), 2);
+    for (status, action) in [("enabled", "admin:EnableGroup"), ("disabled", "admin:DisableGroup")] {
+        let form = route
+            .forms
+            .iter()
+            .find(|form| form.query == Some(("status", status)))
+            .expect("exact status");
+        assert!(!form.anonymous);
+        assert!(form.about.is_none());
+        assert!(matches!(form.rule, Ruled::One(name) if name == action));
+    }
+}

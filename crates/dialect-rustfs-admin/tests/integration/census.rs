@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 434 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 435 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        434
+        435
     );
 
     let status = native::ROUTES
@@ -775,4 +775,22 @@ fn native_storage_unit_routes_require_a_signed_caller_and_limit_config_updates()
     }
     assert_eq!(ops::get_v3_storage_units::GetV3StorageUnits::REQUEST_BODY, RequestBodyMode::None);
     assert_eq!(ops::put_v3_storage_units::PutV3StorageUnits::REQUEST_BODY, RequestBodyMode::Full);
+}
+
+#[test]
+fn native_backchannel_logout_accepts_only_post_with_a_buffered_form() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let mut records = native::ROUTES
+        .iter()
+        .filter(|row| row.path == "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}");
+    let row = records.next().expect("OIDC back-channel logout route");
+    assert!(records.next().is_none());
+    assert!(row.anonymous);
+    assert_eq!(row.method, "POST");
+    assert_eq!(row.alias, Some("/minio/admin/v3/oidc/backchannel-logout/{provider_id}"));
+    assert_eq!(row.ruled, Some("OidcBootstrap"));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert!(!row.caller_secret);
+    assert!(row.bucket.is_none());
 }

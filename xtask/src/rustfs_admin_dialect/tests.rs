@@ -116,10 +116,13 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
     assert_eq!(drift(&root, &files), Vec::<String>::new());
     let native_dir = std::path::Path::new(super::OUTPUT).join("native");
     let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 42);
+    assert_eq!(native, 45);
     for op in [
         "get_v3_storage_units.rs",
         "put_v3_storage_units.rs",
+        "post_v3_oidc_backchannel_logout_by_provider_id.rs",
+        "put_v3_set_group_status_enabled.rs",
+        "put_v3_set_group_status_disabled.rs",
         "get_v3_tier_by_tier_mutation.rs",
         "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
         "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",

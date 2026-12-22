@@ -463,6 +463,30 @@ const NATIVE_REPLICA_REPAIR_CHECKS: &[Retained] = &[
     },
 ];
 
+const BACKCHANNEL_LOGOUT: Ruling = ruling(
+    "POST",
+    "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}",
+    "OidcBootstrap",
+    &[bootstrap("rustfs:OidcBackchannelLogout")],
+);
+
+// RustFS selects the permission from the status query before applying the change.
+const GROUP_STATUS: Ruling = ruling(
+    "PUT",
+    "/rustfs/admin/v3/set-group-status",
+    "MultipleActions",
+    &[
+        Form {
+            query: Some(("status", "enabled")),
+            ..one("admin:EnableGroup")
+        },
+        Form {
+            query: Some(("status", "disabled")),
+            ..one("admin:DisableGroup")
+        },
+    ],
+);
+
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
     let mut rulings = RULINGS.to_vec();
@@ -474,6 +498,8 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
             rule.auth_detail = "ContextualAuthorization";
         }
     }
+    rulings.push(GROUP_STATUS);
+    rulings.push(BACKCHANNEL_LOGOUT);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
     rulings.push(POOLS_MAINTENANCE_STATUS);
