@@ -152,6 +152,13 @@ pub fn percent_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn canonical_component(raw: &str) -> Result<Cow<'_, str>, AuthError> {
+    if raw.bytes().all(is_unreserved) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    Ok(Cow::Owned(percent_encode(&decoded_bytes(raw)?)))
+}
+
 /// The query parameter a canonical query may leave out.
 ///
 /// There are exactly two members and there will never be a third that names a business parameter.
@@ -175,10 +182,10 @@ pub enum QueryExclusion {
 pub const X_AMZ_SIGNATURE: &str = "X-Amz-Signature";
 
 impl QueryExclusion {
-    fn excludes(self, decoded_key: &[u8]) -> bool {
+    fn excludes(self, key: &str) -> bool {
         match self {
             Self::None => false,
-            Self::PresignedSignature => decoded_key == X_AMZ_SIGNATURE.as_bytes(),
+            Self::PresignedSignature => key == X_AMZ_SIGNATURE,
         }
     }
 }
@@ -298,29 +305,23 @@ impl<'q> RawQuery<'q> {
             return Ok(String::new());
         }
 
-        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut pairs = Vec::new();
         for component in self.raw.split('&') {
             if component.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let (raw_key, raw_value) = match component.split_once('=') {
-                Some((key, value)) => (key, Some(value)),
-                None => (component, None),
-            };
+            let (raw_key, raw_value) = component.split_once('=').unwrap_or((component, ""));
             if raw_key.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let decoded_key = decoded_bytes(raw_key)?;
-            if exclusion.excludes(&decoded_key) {
+            // The exclusion and list names contain only unreserved bytes, so their canonical
+            // spelling matches the decoded name exactly, even when sent with escapes.
+            let key = canonical_component(raw_key)?;
+            if exclusion.excludes(&key) {
                 continue;
             }
-            let key = percent_encode(&decoded_key);
-            let value = match raw_value {
-                Some(value) => percent_encode(&decoded_bytes(value)?),
-                None => String::new(),
-            };
-            let list_value = (self.signed_event_list && decoded_key.as_ref() == b"events")
-                || (allow_repeated_tag_keys && decoded_key.as_ref() == b"tagKeys");
+            let value = canonical_component(raw_value)?;
+            let list_value = (self.signed_event_list && key == "events") || (allow_repeated_tag_keys && key == "tagKeys");
             if !list_value && pairs.iter().any(|(existing, _)| *existing == key) {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
@@ -474,6 +475,43 @@ fn percent_decode_secret(input: &str) -> Result<Zeroizing<Box<[u8]>>, AuthError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreserved_query_components_borrow_the_input() {
+        for raw in ["", "list-type", "A_z-0.~", "1000"] {
+            assert!(matches!(canonical_component(raw), Ok(Cow::Borrowed(value)) if core::ptr::eq(raw, value)));
+        }
+    }
+
+    #[test]
+    fn reserved_and_escaped_components_keep_their_canonical_spelling() {
+        for (raw, expected) in [
+            ("a+b", "a%2Bb"),
+            ("a/b", "a%2Fb"),
+            ("%2f", "%2F"),
+            ("%252F", "%252F"),
+            ("%7E", "~"),
+            ("é", "%C3%A9"),
+            ("%ff", "%FF"),
+        ] {
+            assert_eq!(canonical_component(raw).as_deref(), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn encoded_names_cannot_change_exclusions_or_hide_duplicates() {
+        let raw = "%58-Amz-Signature=ignored&x-amz-signature=keep";
+        assert_eq!(
+            RawQuery::new(raw).canonical(QueryExclusion::PresignedSignature).as_deref(),
+            Ok("x-amz-signature=keep")
+        );
+        for raw in ["a=1&%61=2", "a+b=1&a%2Bb=2", "%=1", "key=%", "key=%7", "key=%7G"] {
+            assert_eq!(
+                RawQuery::new(raw).canonical(QueryExclusion::None),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
+    }
 
     #[test]
     fn unescaped_query_names_reuse_the_wire_bytes() {
