@@ -599,3 +599,74 @@ async fn n_no_stage_of_the_service_reads_a_bucket_out_of_a_virtual_hosted_path()
         assert_eq!(*origin, TargetOrigin::Path, "{stage}");
     }
 }
+
+/// Positive & negative — `s3express-control.s3.<domain>` resolves as the ordinary virtual-hosted
+/// bucket `s3express-control` (never hijacked as `RegionalControl`), while malformed S3 Express
+/// hosts fail closed with `HostRefusal::UnusableHost` and `400 InvalidRequest` through the service.
+#[tokio::test]
+async fn express_vhost_preserves_control_bucket_and_refuses_malformed_express_hosts() {
+    let resolver = VirtualHostStyle::new(["example.com", "s3.example.com", "amazonaws.com"]).expect("valid domains");
+
+    // Ordinary `s3express-control` bucket under `<bucket>.s3.<domain>` and `<bucket>.<domain>`.
+    for (host, expected_region) in [
+        ("s3express-control.example.com", None),
+        ("s3express-control.s3.example.com", None),
+        ("s3express-control.s3.us-east-1.example.com", Some("us-east-1")),
+    ] {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri("/key")
+            .header("host", host)
+            .body(())
+            .expect("valid request");
+        let accepted = WireRequest::accept(request, &Limits::default()).expect("acceptable request");
+        let query = HostQuery {
+            host: accepted.host(),
+            path: accepted.raw_path().as_str(),
+            method: accepted.method(),
+        };
+        let resolved = resolver.resolve(&query);
+        assert_eq!(resolved.host_class, rustfs_gateway::HostClass::Standard, "{host}");
+        assert_eq!(resolved.express_endpoint, None, "{host}");
+        assert_eq!(bucket_of(&resolved).as_deref(), Some("s3express-control"), "{host}");
+        assert_eq!(resolved.region(), expected_region, "{host}");
+        assert_eq!(resolver.refusal(&query), None, "{host}");
+    }
+
+    // Malformed Express hosts must fail closed with UnusableHost and never resolve a bucket.
+    for host in [
+        "mybucket--use1-az4--x-s3.s3express-control.us-east-1.s3.example.com",
+        "b.s3express-control.us-east-1.amazonaws.com",
+        "s3express-use1-az1.us-east-1.amazonaws.com",
+        "a--z--x-s3.s3express-bad--zone.us-east-1.amazonaws.com",
+    ] {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri("/bucket/key")
+            .header("host", host)
+            .body(())
+            .expect("valid request");
+        let accepted = WireRequest::accept(request, &Limits::default()).expect("acceptable request");
+        let query = HostQuery {
+            host: accepted.host(),
+            path: accepted.raw_path().as_str(),
+            method: accepted.method(),
+        };
+        let resolved = resolver.resolve(&query);
+        assert_eq!(resolved.host_class, rustfs_gateway::HostClass::Standard, "{host}");
+        assert_eq!(resolved.express_endpoint, None, "{host}");
+        assert_eq!(bucket_of(&resolved), None, "{host}");
+        assert_eq!(resolver.refusal(&query), Some(rustfs_gateway::HostRefusal::UnusableHost), "{host}");
+    }
+
+    // End-to-end through the assembled service (non-legacy default VirtualHostStyle):
+    // a malformed Express host is refused 400 InvalidRequest before reaching any handler.
+    let (status, body, seen) =
+        put_through_the_service("mybucket--use1-az4--x-s3.s3express-control.us-east-1.s3.example.com").await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("<Code>InvalidRequest</Code>"), "{body}");
+    assert!(
+        seen.handled.lock().expect("not poisoned").is_empty(),
+        "malformed Express host must not reach handler"
+    );
+}

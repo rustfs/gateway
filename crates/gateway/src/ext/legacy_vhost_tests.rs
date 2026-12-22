@@ -408,16 +408,25 @@ fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
         "b--usw2-az2--x-s3.s3express-use1-az1.us-east-1.amazonaws.com",
         "bad--x-s3.s3express-use1-az1.us-east-1.amazonaws.com",
         "plain.s3express-use1-az1.us-east-1.amazonaws.com",
+        "b.s3express-control.us-east-1.amazonaws.com",
+        "s3express-use1-az1.us-east-1.amazonaws.com",
+        "a--z--x-s3.s3express-bad--zone.us-east-1.amazonaws.com",
     ];
     let configured_malformed_hosts = [
         "bad--xa-s3.s3express-use1-az1.us-east-1.example.com",
         "BAD--XA-S3.S3EXPRESS-USE1-AZ1.US-EAST-1.EXAMPLE.COM",
         "sthree-b.s3express-use1-az1.us-east-1.example.com",
         "bad_bkt.s3express-use1-az1.us-east-1.example.com",
+        "b.s3express-control.us-east-1.s3.example.com",
+        "s3express-use1-az1.us-east-1.example.com",
+        "a--z--x-s3.s3express-bad--zone.us-east-1.example.com",
+    ];
+    let long_malformed_hosts = [
+        "mybucket--use1-az4--x-s3.s3express-control.us-east-1.s3.example.com",
+        "mybucket--use1-az4--x-s3.s3express-control.us-east-1.s3.amazonaws.com",
     ];
 
-    let assert_refused = |resolver: &LegacyRustfsVirtualHosts, host: &str| {
-        assert!(host.len() <= 63, "fixture must exercise <= 63 char CNAME fallback: {host}");
+    let assert_refused_any_len = |resolver: &LegacyRustfsVirtualHosts, host: &str| {
         let req = http::Request::builder()
             .method(Method::GET)
             .uri("/bucket/key")
@@ -439,6 +448,10 @@ fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
         assert_eq!(resolver.signing_bucket(&query, &resolved), None, "{host}");
         assert_eq!(resolver.bucket_for_host_header(host), Err(HostRefusal::UnusableHost), "{host}");
     };
+    let assert_refused = |resolver: &LegacyRustfsVirtualHosts, host: &str| {
+        assert!(host.len() <= 63, "fixture must exercise <= 63 char CNAME fallback: {host}");
+        assert_refused_any_len(resolver, host);
+    };
 
     for host in builtin_malformed_hosts {
         assert_refused(&none, host);
@@ -446,5 +459,22 @@ fn n_malformed_access_point_never_falls_back_to_cname_bucket() {
     }
     for host in configured_malformed_hosts {
         assert_refused(&configured, host);
+    }
+    assert_refused_any_len(&configured, long_malformed_hosts[0]);
+    assert_refused_any_len(&none, long_malformed_hosts[1]);
+    assert_refused_any_len(&configured, long_malformed_hosts[1]);
+
+    // Ordinary `s3express-control.s3.<domain>` and single-label `s3express-control.<domain>`
+    // hosts are preserved as non-Express buckets (never hijacked as RegionalControl or refused).
+    for (host, expected_bucket) in [
+        ("s3express-control.example.com", "s3express-control"),
+        ("s3express-control.s3.example.com", "s3express-control.s3"),
+        ("s3express-control.s3.us-east-1.example.com", "s3express-control.s3.us-east-1"),
+    ] {
+        assert_eq!(
+            read(&configured, Method::GET, "/k", host),
+            (Some(expected_bucket.to_owned()), TargetKind::Object, None),
+            "{host}"
+        );
     }
 }

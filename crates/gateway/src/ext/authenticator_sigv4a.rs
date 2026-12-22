@@ -134,6 +134,13 @@ impl PresentedSigV4a {
             SigLocation::Query if view.query_contains(X_AMZ_S3SESSION_TOKEN) => {
                 credentials.admit_query_param_pending(view.query(), X_AMZ_S3SESSION_TOKEN, SessionSurface::S3Express, now)
             }
+            SigLocation::Query => credentials.admit_surface_pending(
+                view.headers()
+                    .get(X_AMZ_SECURITY_TOKEN_HEADER)
+                    .map(http::HeaderValue::as_bytes),
+                SessionSurface::Sts,
+                now,
+            ),
             _ => {
                 if let Some(value) = view.headers().get(X_AMZ_S3SESSION_TOKEN_HEADER) {
                     credentials.admit_surface_pending(Some(value.as_bytes()), SessionSurface::S3Express, now)

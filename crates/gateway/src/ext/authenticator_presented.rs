@@ -207,6 +207,13 @@ impl<'a> Presented<'a> {
                     SessionSurface::S3Express,
                     now,
                 ),
+            SigLocation::Query => credentials.admit_surface_pending(
+                view.headers()
+                    .get(rustfs_gateway_sig::X_AMZ_SECURITY_TOKEN_HEADER)
+                    .map(http::HeaderValue::as_bytes),
+                SessionSurface::Sts,
+                now,
+            ),
             _ => {
                 if let Some(value) = view.headers().get(rustfs_gateway_sig::X_AMZ_S3SESSION_TOKEN_HEADER) {
                     credentials.admit_surface_pending(Some(value.as_bytes()), SessionSurface::S3Express, now)

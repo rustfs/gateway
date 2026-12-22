@@ -177,6 +177,14 @@ fn express_auth_seeds_and_mutations_hold() {
     let shared_express = express_auth::check(&encode_lp(&[b"tok", b"", b"s3express"], &[3, 1, 1]));
     assert!(shared_express.floor_sealed && shared_express.auth_succeeded);
 
+    // Non-Express S3 op (ListBuckets) must refuse x-amz-s3session-token at the floor.
+    let list_buckets_express_tok = express_auth::check(&encode_lp(&[b"tok", b"", b"s3express"], &[4, 1, 33]));
+    assert!(!list_buckets_express_tok.floor_sealed && !list_buckets_express_tok.auth_succeeded);
+
+    // Presigned GetObject with a header x-amz-s3session-token must be rejected at the floor.
+    let presigned_with_hdr_tok = express_auth::check(&encode_lp(&[b"tok", b"", b"s3express"], &[3, 1, 41]));
+    assert!(!presigned_with_hdr_tok.floor_sealed && !presigned_with_hdr_tok.auth_succeeded);
+
     let mut rng = Rng(0xE100_0002);
     let mut buf = [0u8; 160];
     for _ in 0..300 {

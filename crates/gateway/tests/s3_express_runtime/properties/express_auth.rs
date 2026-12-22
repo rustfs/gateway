@@ -209,6 +209,12 @@ pub fn check(input: &[u8]) -> AuthCheckOutcome {
     if op_name == "ListDirectoryBuckets" && express_token_count > 0 {
         assert!(admission.is_err(), "ListDirectoryBuckets must reject s3session tokens");
     }
+    if op_name == "ListBuckets" && express_token_count > 0 {
+        assert!(admission.is_err(), "non-Express S3 op ListBuckets must reject s3session tokens");
+    }
+    if use_presigned && express_token_count > 0 {
+        assert!(admission.is_err(), "presigned query signature must reject header x-amz-s3session-token");
+    }
 
     let Ok(Admission::Sealed(sealed)) = admission else {
         return AuthCheckOutcome {
