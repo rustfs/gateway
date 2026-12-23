@@ -31,7 +31,7 @@ use http::Request;
 use rustfs_gateway_core::MetaView;
 use rustfs_gateway_core::codec::{OperationCodec, RequestBody};
 use rustfs_gateway_core::route::TargetKind;
-use rustfs_gateway_core::sse::headers::ManagedChannel;
+use rustfs_gateway_core::sse::headers::{ManagedChannel, SseHeaders};
 use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_types::dto::{self, DeleteObjects, GetObject, ListObjectsV2};
 use rustfs_gateway_types::{BucketName, ETag, ObjectKey, Timestamp};
@@ -153,6 +153,21 @@ fn main() {
     black_box(ListObjectsV2::encode(listing(), &list_view, 200).expect("the listing encodes"));
     black_box(DeleteObjects::decode(&delete_view, RequestBody::Buffered(document.clone())).expect("the document decodes"));
     black_box(GetObject::encode(head(), &get_view, 200).expect("the head encodes"));
+
+    let plain = accepted(
+        "GET",
+        "/bucket/key",
+        &[
+            ("accept", "*/*"),
+            ("accept-encoding", "identity"),
+            ("user-agent", "example"),
+            ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"),
+        ],
+    );
+    let plain_view = MetaView::of(&plain, TargetKind::Object).expect("an object view");
+    record_time("sse/read_plain", 100_000, || {
+        black_box(SseHeaders::read(black_box(&plain_view)));
+    });
 
     for (name, algorithm, key_id) in [
         ("sse/validate_aes256", "AES256", None),
