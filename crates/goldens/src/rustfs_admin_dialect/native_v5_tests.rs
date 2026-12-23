@@ -26,8 +26,8 @@ use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
 use rustfs_gateway_sig::{RegionSet, RequestNow};
 
 use super::{
-    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, presigned,
-    rustfs_profile_floor, signed_with, unsigned, wire,
+    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, actions, presigned,
+    rustfs_profile_floor, unsigned, wire,
 };
 
 struct RegisterV5(Arc<Admin>);
@@ -74,24 +74,39 @@ fn native_v5_requires_the_original_header_signed_request() {
     let service = assemble(true);
     let denied = assemble(false);
     let reads: Vec<_> = native::ROUTES.iter().filter(|row| row.group == "admin_v5").collect();
-    assert_eq!(reads.len(), 4);
+    assert_eq!(reads.len(), 8);
     for row in reads {
         let path = row.path.replace("{bucket}", "photos");
         let query = if path.ends_with("/account") {
             "view=BASIC"
-        } else if row.bucket.is_some() {
+        } else if path.ends_with("/quota") {
             "view=CONFIG"
+        } else if path.ends_with("/kvOverview") {
+            "includeSample=true"
         } else {
             ""
         };
-        let signed = signed_with(row, &path, query);
+        let signed = ContextRequest::get("admin.example.org:9001", &path, query).signed(REGION);
         let success = service.exchange(wire(&signed));
         assert_eq!(success.status, 200, "{path}");
         assert_eq!(success.reached, [row.operation]);
         let [request] = success.handed.as_slice() else { panic!("expected one handoff") };
         assert_eq!(request.raw_query, query);
         assert_eq!(request.bucket.as_deref(), row.bucket.map(|_| "photos"));
-        assert_eq!(request.subjects, if row.bucket.is_some() { "none" } else { "caller" });
+        assert_eq!(request.subjects, if row.subject.is_some() { "caller" } else { "none" });
+        let asked: Vec<_> = success
+            .asked
+            .iter()
+            .filter(|ask| ask.stage == "route")
+            .map(|ask| ask.action.as_str())
+            .collect();
+        assert_eq!(asked, actions(row), "{path}");
+        for ask in &success.asked {
+            assert_eq!(ask.operation, row.operation);
+            assert_eq!(ask.bucket, request.bucket);
+            assert!(ask.key.is_none());
+            assert_eq!(ask.subject, row.subject.map(|_| None));
+        }
         assert_eq!(request.principal.as_deref(), Some(ACCESS_KEY));
         assert!(!request.holds_secret);
 
@@ -111,7 +126,17 @@ fn native_v5_requires_the_original_header_signed_request() {
         wrong_authority
             .headers_mut()
             .insert(http::header::HOST, http::HeaderValue::from_static("admin.example.com:9001"));
-        for rejected in [unsigned(row, &path), presigned(row, &path), wrong_target, wrong_authority] {
+        let mut wrong_port = wire(&signed);
+        wrong_port
+            .headers_mut()
+            .insert(http::header::HOST, http::HeaderValue::from_static("admin.example.org:9000"));
+        for rejected in [
+            unsigned(row, &path),
+            presigned(row, &path),
+            wrong_target,
+            wrong_authority,
+            wrong_port,
+        ] {
             let exchange = service.exchange(rejected);
             assert_eq!(exchange.status, 403, "{path}");
             assert!(exchange.asked.is_empty(), "reached policy for {path}");
@@ -150,5 +175,35 @@ fn native_v5_repeated_views_are_refused_before_policy() {
         assert_eq!(exchange.status, 400, "{query}");
         assert!(exchange.asked.is_empty());
         assert!(exchange.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_kv_overview_preserves_the_signed_sample_choice_and_rejects_duplicates() {
+    let service = assemble(true);
+    let path = "/rustfs/admin/v5/buckets/photos/kvOverview";
+    let host = "admin.example.org:9001";
+    for query in ["", "includeSample=true", "includeSample=false"] {
+        let signed = ContextRequest::get(host, path, query).signed(REGION);
+        let exchange = service.exchange(wire(&signed));
+        assert_eq!(exchange.status, 200, "{query}");
+        assert_eq!(exchange.reached, ["rustfs:GetV5BucketsByBucketKvOverview"]);
+        assert_eq!(exchange.handed[0].raw_query, query);
+        assert_eq!(exchange.handed[0].bucket.as_deref(), Some("photos"));
+        assert!(exchange.asked.iter().all(|asked| asked.action == "s3:GetObject"));
+
+        let mut changed = wire(&signed);
+        let tampered = if query == "includeSample=true" { "false" } else { "true" };
+        *changed.uri_mut() = format!("{path}?includeSample={tampered}").parse().expect("a URI");
+        let refused = service.exchange(changed);
+        assert_eq!(refused.status, 403);
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+    for duplicate in ["includeSample=true", "includeSample=false", "%69ncludeSample=false"] {
+        let mut changed = wire(&ContextRequest::get(host, path, "includeSample=true").signed(REGION));
+        *changed.uri_mut() = format!("{path}?includeSample=true&{duplicate}").parse().expect("a URI");
+        let refused = service.exchange(changed);
+        assert_eq!(refused.status, 400);
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
     }
 }

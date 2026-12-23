@@ -468,7 +468,7 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         if "put_v3_site_replication_remove_v2" in op_specs
         else r""
     )
-    reads = admin_v5.auth_read_branch() if v5 else storage_units.auth_read_branch()
+    reads = admin_v5.auth_read_branch(v5) if v5 else storage_units.auth_read_branch()
     auth_pattern = (
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
@@ -524,8 +524,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
     if v5:
-        perm_fn = admin_v5.permissions_prefix(perm_fn, fail)
-        covered.update(admin_v5.OPS)
+        perm_fn = admin_v5.permissions_prefix(perm_fn, v5, fail)
+        covered.update(v5.difference(admin_v5.SERVER_READS))
     perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
     covered.update(hourly_covered)
     perm_fn, replica_covered = native_replica_repair_permissions(perm_fn, op_specs, fail)

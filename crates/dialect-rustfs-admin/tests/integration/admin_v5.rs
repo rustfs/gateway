@@ -36,30 +36,52 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             "/rustfs/admin/v5/apiCapabilities",
             "rustfs:GetV5ApiCapabilities",
             "rustfs:GetApiCapabilities about caller",
-            "CredentialOnly",
+            Some("CredentialOnly"),
             None,
         ),
         (
             "/rustfs/admin/v5/account",
             "rustfs:GetV5Account",
             "rustfs:GetAccountV5 about caller",
-            "CredentialOnly",
+            Some("CredentialOnly"),
             None,
         ),
         (
             "/rustfs/admin/v5/storageUnits",
             "rustfs:GetV5StorageUnits",
             "rustfs:GetStorageUnitsV5 about caller",
-            "CredentialOnly",
+            Some("CredentialOnly"),
             None,
         ),
         (
             "/rustfs/admin/v5/buckets/{bucket}/quota",
             "rustfs:GetV5BucketsByBucketQuota",
             "anyOf(s3:GetBucketQuota, admin:SetBucketQuota)",
-            "S3Action",
+            Some("S3Action"),
             Some(BucketParam::Path("bucket")),
         ),
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/kvOverview",
+            "rustfs:GetV5BucketsByBucketKvOverview",
+            "s3:GetObject",
+            Some("S3Action"),
+            Some(BucketParam::Path("bucket")),
+        ),
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/quotaStats",
+            "rustfs:GetV5BucketsByBucketQuotaStats",
+            "anyOf(s3:GetBucketQuota, admin:SetBucketQuota)",
+            Some("S3Action"),
+            Some(BucketParam::Path("bucket")),
+        ),
+        (
+            "/rustfs/admin/v5/runtimeCapabilities",
+            "rustfs:GetV5RuntimeCapabilities",
+            "admin:ServerInfo",
+            None,
+            None,
+        ),
+        ("/rustfs/admin/v5/releaseInfo", "rustfs:GetV5ReleaseInfo", "admin:ServerInfo", None, None),
     ] {
         let target = path.replace("{bucket}", "photos");
         assert_eq!(resolve("GET", &target), Some(operation));
@@ -68,10 +90,16 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             .find(|row| row.operation == operation)
             .expect("native v5 route");
         assert_eq!((row.method, row.path, row.alias), ("GET", path, None));
-        assert_eq!((row.action, row.ruled, row.bucket), (action, Some(rule), bucket));
+        assert_eq!((row.action, row.ruled, row.bucket), (action, rule, bucket));
+        assert_eq!(row.group, "admin_v5");
+        assert!(row.query.is_none(), "{target} must not use a query selector");
+        assert_eq!(row.subject.is_some(), rule == Some("CredentialOnly"));
         assert_eq!(row.request_body, BodyKind::NotRead);
-        if bucket.is_some() {
-            assert_eq!(row.retained, ["quota-view-and-bucket-action"]);
+        match path.rsplit('/').next() {
+            Some("quota") => assert_eq!(row.retained, ["quota-view-and-bucket-action"]),
+            Some("quotaStats") => assert_eq!(row.retained, ["quota-stats-bucket-action"]),
+            Some("kvOverview") => assert_eq!(row.retained, ["kv-sample-list-bucket"]),
+            _ => assert!(row.retained.is_empty()),
         }
         assert!(!row.anonymous);
         assert!(!row.caller_secret);
@@ -87,6 +115,12 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         "/rustfs/admin/v5",
         "/rustfs/admin/v5/apicapabilities",
         "/rustfs/admin/v5/buckets//quota",
+        "/rustfs/admin/v5/buckets//quotaStats",
+        "/rustfs/admin/v5/buckets/photos/quotastats",
+        "/rustfs/admin/v5/buckets/photos/archive/kvOverview",
+        "/rustfs/admin/v5/buckets/photos/kvOverview:verifyRead",
+        "/rustfs/admin/v5/runtime/capabilities",
+        "/rustfs/admin/v5/release-info",
         "/rustfs/admin/v5/buckets/photos/archive/quota",
         "/rustfs/admin/media/v5/uploads/file",
         "/minio/admin/media/v5/uploads/file",

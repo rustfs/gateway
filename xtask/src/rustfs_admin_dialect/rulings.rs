@@ -411,6 +411,8 @@ const NATIVE_MUTATIONS: &[Retained] = &[
 
 const GROUP_STATUS: &str = "/rustfs/admin/v3/set-group-status";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
+const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
+const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
 
 const GROUP_STATUS_RULE: Ruling = ruling(
     "PUT",
@@ -434,9 +436,30 @@ const NATIVE_V5_READS: &[Ruling] = &[
         &[own("rustfs:GetStorageUnitsV5")],
     ),
     ruling("GET", V5_QUOTA, "S3Action", &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])]),
+    ruling(
+        "GET",
+        V5_QUOTA_STATS,
+        "S3Action",
+        &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
+    ),
+    ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
 ];
 
 const RESOURCE_CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_KV_OVERVIEW,
+        checks: &["kv-sample-list-bucket"],
+        hand_on_body: false,
+        note: "A requested sample also requires s3:ListBucket on the same bucket.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_QUOTA_STATS,
+        checks: &["quota-stats-bucket-action"],
+        hand_on_body: false,
+        note: "The handler checks s3:GetBucketQuota for ordinary buckets and admin:SetBucketQuota for vector buckets.",
+    },
     Retained {
         method: "GET",
         path: V5_QUOTA,
