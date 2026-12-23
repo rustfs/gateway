@@ -26,7 +26,7 @@ use rustfs_gateway_types::{ChecksumAlgorithm, ChecksumType, ContentMd5, legacy_r
 
 use super::{
     BodyIntegrity, CHECKSUM_TYPE, CONTENT_MD5, ChecksumReject, ChecksumSubject, EmptyIntegrityHeaders, HeaderName, HeaderView,
-    X_AMZ_TRAILER, declared_trailer_checksum,
+    X_AMZ_TRAILER, checksum_fields, declared_trailer_checksum,
 };
 
 impl BodyIntegrity {
@@ -67,8 +67,7 @@ impl BodyIntegrity {
         // declared trailer's checksum is read alone: no algorithm header is read beside it.
         let declares = |name: &HeaderName| *name == CHECKSUM_TYPE || name.as_str() == "x-amz-checksum-algorithm";
         let checksum = legacy_rustfs_request_checksum(
-            headers
-                .iter_text()
+            checksum_fields(headers)
                 .filter(|(name, value)| declares(name) || !absent(name, value))
                 .map(|(name, value)| (name.as_str(), value)),
             reads_algorithm_header && trailer_checksum.is_none(),
