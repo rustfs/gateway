@@ -100,7 +100,7 @@ fn presigned_query_payload(
 
 #[cfg(test)]
 #[test]
-fn v5_object_signed_json_requires_a_single_header_digest() {
+fn v5_signed_json_requires_a_single_header_digest() {
     use rustfs_gateway_sig::{RequestNow, SkewWindow};
     const HEX: &str = "0404040404040404040404040404040404040404040404040404040404040404";
     let check = |operation, values: &[&'static str], location| {
@@ -124,6 +124,7 @@ fn v5_object_signed_json_requires_a_single_header_digest() {
     for op in [
         "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
         "rustfs:PostV5BucketsByBucketObjectsInspect",
+        "rustfs:PostV5AccountCheckPermissions",
     ] {
         assert_eq!(
             check(op, &[HEX], SigLocation::Header),

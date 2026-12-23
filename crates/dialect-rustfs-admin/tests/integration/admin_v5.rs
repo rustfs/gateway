@@ -47,6 +47,34 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             None,
         ),
         (
+            "/rustfs/admin/v5/account/adminStatus",
+            "rustfs:GetV5AccountAdminStatus",
+            "rustfs:GetAccountAdminStatusV5 about caller",
+            Some("CredentialOnly"),
+            None,
+        ),
+        (
+            "/rustfs/admin/v5/account/mfa",
+            "rustfs:GetV5AccountMfa",
+            "rustfs:GetAccountMfaV5 about caller",
+            Some("CredentialOnly"),
+            None,
+        ),
+        (
+            "/rustfs/admin/v5/account/usage",
+            "rustfs:GetV5AccountUsage",
+            "rustfs:GetAccountUsageV5 about caller",
+            Some("S3Action"),
+            None,
+        ),
+        (
+            "/rustfs/admin/v5/moduleSwitches",
+            "rustfs:GetV5ModuleSwitches",
+            "admin:ServerInfo",
+            None,
+            None,
+        ),
+        (
             "/rustfs/admin/v5/storageUnits",
             "rustfs:GetV5StorageUnits",
             "rustfs:GetStorageUnitsV5 about caller",
@@ -131,9 +159,14 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         assert_eq!((row.action, row.ruled, row.bucket), (action, rule, bucket));
         assert_eq!(row.group, "admin_v5");
         assert!(row.query.is_none(), "{target} must not use a query selector");
-        assert_eq!(row.subject.is_some(), rule == Some("CredentialOnly"));
+        assert_eq!(
+            row.subject.is_some(),
+            rule == Some("CredentialOnly") || operation == "rustfs:GetV5AccountUsage"
+        );
         assert_eq!(row.request_body, BodyKind::NotRead);
         match path.rsplit('/').next() {
+            Some("usage") => assert_eq!(row.retained, ["account-usage-visibility"]),
+            Some("moduleSwitches") => assert_eq!(row.retained, ["module-switch-update-permission"]),
             Some("quota") => assert_eq!(row.retained, ["quota-view-and-bucket-action"]),
             Some("quotaStats") => assert_eq!(row.retained, ["quota-stats-bucket-action"]),
             Some("kvOverview") => assert_eq!(row.retained, ["kv-sample-list-bucket"]),
@@ -157,6 +190,12 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
     for path in [
         "/rustfs/admin/v5",
         "/rustfs/admin/v5/apicapabilities",
+        "/rustfs/admin/v5/account/admin-status",
+        "/rustfs/admin/v5/account/MFA",
+        "/rustfs/admin/v5/accounts/usage",
+        "/rustfs/admin/v5/account/other/usage",
+        "/rustfs/admin/v5/module-switches",
+        "/rustfs/admin/v5/modules/switches",
         "/rustfs/admin/v5/buckets//quota",
         "/rustfs/admin/v5/buckets//quotaStats",
         "/rustfs/admin/v5/buckets/photos/quotastats",
@@ -235,5 +274,39 @@ fn native_v5_object_actions_match_only_the_literal_post_and_bucket() {
         ] {
             assert_eq!(resolve("POST", &altered), fallback, "{altered}");
         }
+    }
+}
+
+#[test]
+fn native_v5_permission_checks_are_caller_only_and_post_only() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/account:checkPermissions";
+    let operation = "rustfs:PostV5AccountCheckPermissions";
+    assert_eq!(resolve("POST", path), Some(operation));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native permission checks");
+    assert_eq!((row.method, row.path, row.group), ("POST", path, "admin_v5"));
+    assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none());
+    assert!(!row.anonymous && !row.caller_secret);
+    assert_eq!(row.subject, Some(rustfs_gateway_core::SubjectRule::Caller));
+    assert_eq!(row.action, "rustfs:CheckAccountPermissionsV5 about caller");
+    assert_eq!(row.ruled, Some("CredentialOnly"));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert_eq!(row.retained, ["account-permission-checks"]);
+    for method in ["GET", "PUT", "PATCH", "HEAD", "DELETE", "OPTIONS"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"), "{method} {path}");
+    }
+    for altered in [
+        "/minio/admin/v5/account:checkPermissions",
+        "/rustfs/admin/v5/account%3AcheckPermissions",
+        "/rustfs/admin/v5/account/checkPermissions",
+        "/rustfs/admin/v5/account:checkpermissions",
+        "/rustfs/admin/v5/account:checkPermissions/",
+        "/rustfs/admin/v5/account/other:checkPermissions",
+    ] {
+        assert_eq!(resolve("POST", altered), Some("rustfs:AdminFallback"), "{altered}");
     }
 }

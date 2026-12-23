@@ -34,6 +34,7 @@ use crate::wire_read::RequestBodyUnfinished;
 /// A byte ceiling and a concrete header-signed digest are both required for these JSON reads.
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
+        b"rustfs:PostV5AccountCheckPermissions" => Some(64 * 1024),
         b"rustfs:PostV5BucketsByBucketObjectVersionsSearch" | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
         _ => None,
     }
@@ -186,7 +187,7 @@ mod tests {
 
 #[cfg(test)]
 #[tokio::test]
-async fn v5_object_per_operation_signed_json_limits() {
+async fn v5_per_operation_signed_json_limits() {
     use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts, MetadataAdmission, SealedBody};
     use crate::probe::ObservedBody;
     use bytes::Bytes;
@@ -196,6 +197,7 @@ async fn v5_object_per_operation_signed_json_limits() {
     for (operation, limit) in [
         ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
+        ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),
     ] {
         let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");

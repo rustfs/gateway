@@ -37,7 +37,7 @@ LISTING_READS = {
     "get_v5_buckets_by_bucket_object_entries": ("GetV5BucketsByBucketObjectEntries", ("s3:ListBucket",), "Bucket", False),
 }
 
-OPS = {
+OBJECT_READS = {
     **LISTING_READS,
     "get_v5_buckets_by_bucket_settings": (
         "GetV5BucketsByBucketSettings",
@@ -55,7 +55,20 @@ OPS = {
         "Bucket", False,
     ),
 }
-OBJECT_READ_ROUTES = {
+OPS = {
+    **OBJECT_READS,
+    "get_v5_account_admin_status": ("GetV5AccountAdminStatus", ("rustfs:GetAccountAdminStatusV5",), "Service", True),
+    "get_v5_account_mfa": ("GetV5AccountMfa", ("rustfs:GetAccountMfaV5",), "Service", True),
+    "get_v5_account_usage": ("GetV5AccountUsage", ("rustfs:GetAccountUsageV5",), "Service", True),
+    "post_v5_account_check_permissions": ("PostV5AccountCheckPermissions", ("rustfs:CheckAccountPermissionsV5",), "Service", True),
+    "get_v5_module_switches": ("GetV5ModuleSwitches", ("admin:ServerInfo",), "Service", False),
+}
+READ_ROUTES = {
+    "GetV5AccountAdminStatus": ("GET", "/rustfs/admin/v5/account/adminStatus"),
+    "GetV5AccountMfa": ("GET", "/rustfs/admin/v5/account/mfa"),
+    "GetV5AccountUsage": ("GET", "/rustfs/admin/v5/account/usage"),
+    "PostV5AccountCheckPermissions": ("POST", "/rustfs/admin/v5/account:checkPermissions"),
+    "GetV5ModuleSwitches": ("GET", "/rustfs/admin/v5/moduleSwitches"),
     "GetV5BucketsByBucketSettings": ("GET", "/rustfs/admin/v5/buckets/{bucket}/settings"),
     "PostV5BucketsByBucketObjectVersionsSearch": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search"),
     "PostV5BucketsByBucketObjectsInspect": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:inspect"),
@@ -69,11 +82,11 @@ def check_route(method, source, fail):
     operation = re.search(r'pub const NAME: &str = "rustfs:(\w+)";', normalized)
     if not path or not operation:
         fail("native authority: v5 requires a named RustFS-only endpoint")
-    expected = OBJECT_READ_ROUTES.get(operation[1])
+    expected = READ_ROUTES.get(operation[1])
     if expected:
         if expected != (method, path[1]):
-            fail("native authority: v5 bucket read disagrees with its method or path")
-    elif method != "GET" or (method, path[1]) in OBJECT_READ_ROUTES.values():
+            fail("native authority: v5 read disagrees with its method or path")
+    elif method != "GET" or (method, path[1]) in READ_ROUTES.values():
         fail("native authority: unsupported v5 read")
     template = path[1].replace("{bucket}", "{+bucket}")
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
@@ -90,7 +103,7 @@ def check_route(method, source, fail):
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::Buffered,", "type Input = Bytes;", "admin::buffered(body)",
         )):
-            fail("native authority: v5 object reads require the buffered request bytes")
+            fail("native authority: v5 JSON reads require the buffered request bytes")
     elif "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::None;" not in normalized or "request_body: BodyKind::NotRead," not in normalized:
         fail("native authority: v5 GETs must not consume a request body")
     if "static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);" not in normalized or "caller_secret: false," not in normalized:
@@ -99,7 +112,7 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -154,7 +167,7 @@ def service_permissions(body, mounted, admin_actions, fail):
 
 def permissions_prefix(body, mounted, admin_actions, fail):
     arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH.action),"
-                    for module, (_, _, _, caller) in OPS.items() if caller)
+                    for module, (_, _, _, caller) in OPS.items() if caller and module in mounted)
     prefix = "let v5_caller = match request.operation { " + arms + " _ => None, }; " + " ".join("""
         if let Some(action) = v5_caller {
             if request.action == action && request.resource == ResourceShape::Service

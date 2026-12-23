@@ -25,7 +25,8 @@ use http::{HeaderValue, Method, Request, header};
 use rustfs_gateway::{Credentials, Handler, HandlerResult, Req, ServiceBuilder, SigV4Authenticator, StaticCredentials};
 use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
+    post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_object_versions_search as versions,
+    post_v5_buckets_by_bucket_objects_inspect as inspection,
 };
 use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
 use rustfs_gateway_http::RawHost;
@@ -58,7 +59,7 @@ impl native::OperationFold for RegisterV5 {
     type Carry = ServiceBuilder;
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
-        if O::GROUP == "admin_v5" && !matches!(O::NAME, versions::NAME | inspection::NAME) {
+        if O::GROUP == "admin_v5" && !matches!(O::NAME, permissions::NAME | versions::NAME | inspection::NAME) {
             builder.register::<O, _>(Arc::clone(&self.0))
         } else {
             builder
@@ -90,6 +91,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
+        .register::<permissions::PostV5AccountCheckPermissions, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<versions::PostV5BucketsByBucketObjectVersionsSearch, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<inspection::PostV5BucketsByBucketObjectsInspect, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .build()
@@ -105,11 +107,13 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 16);
+    assert_eq!(reads.len(), 20);
     for row in reads {
         let path = row.path.replace("{bucket}", "photos");
         let query = if path.ends_with("/account") {
             "view=BASIC"
+        } else if path.ends_with("/account/usage") {
+            "view=SNAPSHOT"
         } else if path.ends_with("/quota") {
             "view=CONFIG"
         } else if path.ends_with("/kvOverview") {
@@ -184,6 +188,48 @@ fn native_v5_requires_the_original_header_signed_request() {
             assert!(exchange.reached.is_empty(), "reached a handler for {path}");
         }
     }
+}
+
+#[test]
+fn native_v5_account_views_sign_the_caller_scope_without_requiring_server_info() {
+    let host = "admin.example.org:9001";
+    let service = assemble_with_policy(|_, action| action != "admin:ServerInfo");
+    for (suffix, operation, view, changed) in [
+        ("account", "rustfs:GetV5Account", "BASIC", "SESSION"),
+        ("account", "rustfs:GetV5Account", "SESSION", "BASIC"),
+        ("account/usage", "rustfs:GetV5AccountUsage", "SNAPSHOT", "snapshot"),
+        ("account/usage", "rustfs:GetV5AccountUsage", "snapshot", "SNAPSHOT"),
+    ] {
+        let path = format!("/rustfs/admin/v5/{suffix}");
+        let query = format!("view={view}");
+        let signed = ContextRequest::get(host, &path, &query).signed(REGION);
+        let reply = service.exchange(wire(&signed));
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.reached, [operation]);
+        assert_eq!(reply.handed[0].raw_query, query);
+        assert_eq!(reply.handed[0].subjects, "caller");
+        assert!(reply.handed[0].bucket.is_none());
+        for (extra, status) in [
+            (format!("view={changed}"), 403),
+            (format!("{query}&target=other"), 403),
+            (format!("{query}&%76iew={view}"), 400),
+        ] {
+            let mut altered = wire(&signed);
+            *altered.uri_mut() = format!("{path}?{extra}").parse().expect("altered account query");
+            let denied = service.exchange(altered);
+            assert_eq!(denied.status, status);
+            assert!(denied.asked.is_empty() && denied.reached.is_empty());
+        }
+    }
+    let switches = ContextRequest::get(host, "/rustfs/admin/v5/moduleSwitches", "").signed(REGION);
+    let denied = service.exchange(wire(&switches));
+    assert_eq!(denied.status, 403);
+    assert!(denied.reached.is_empty());
+    let read_only = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    let accepted = read_only.exchange(wire(&switches));
+    assert_eq!(accepted.status, 200);
+    assert_eq!(accepted.reached, ["rustfs:GetV5ModuleSwitches"]);
+    assert!(accepted.asked.iter().all(|ask| ask.action == "admin:ServerInfo"));
 }
 
 #[test]
@@ -383,13 +429,23 @@ fn digest(bytes: &Bytes) -> PayloadMode {
 }
 
 #[test]
-fn native_v5_object_actions_verify_the_original_bounded_bytes_before_handoff() {
+fn native_v5_signed_json_reads_verify_the_original_bounded_bytes_before_handoff() {
     let service = assemble(true);
     let denied = assemble(false);
-    for row in [&versions::RECORD, &inspection::RECORD] {
+    let object = " { \"object\" : \"\u{96ea}/+%2F\\u0020x\" }".as_bytes();
+    let checks: Vec<_> = (0..128)
+        .map(|id| serde_json::json!({"id": format!("check-{id}"), "action": "admin:ServerInfo"}))
+        .collect();
+    let batch = serde_json::to_vec(&serde_json::json!({"checks": checks})).expect("permission checks");
+    for (row, raw, limit, bucket, subjects) in [
+        (&versions::RECORD, object, 16 * 1024, Some("photos"), "none"),
+        (&inspection::RECORD, object, 16 * 1024, Some("photos"), "none"),
+        (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
+    ] {
         let path = row.path.replace("{bucket}", "photos");
-        let mut raw = " { \"object\" : \"\u{96ea}/+%2F\\u0020x\" }".as_bytes().to_vec();
-        raw.resize(16 * 1024, b' ');
+        let mut raw = raw.to_vec();
+        assert!(raw.len() < limit);
+        raw.resize(limit, b' ');
         let body = Bytes::from(raw);
         for length in [true, false] {
             let request = signed_json(&path, body.clone(), digest(&body), length);
@@ -398,14 +454,14 @@ fn native_v5_object_actions_verify_the_original_bounded_bytes_before_handoff() {
             assert_eq!(accepted.reached, [row.operation]);
             assert_eq!(service.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
             let [handed] = accepted.handed.as_slice() else { panic!("one handoff") };
-            assert_eq!(handed.bucket.as_deref(), Some("photos"));
+            assert_eq!(handed.bucket.as_deref(), bucket);
             assert_eq!(handed.principal.as_deref(), Some(ACCESS_KEY));
-            assert_eq!(handed.subjects, "none");
+            assert_eq!(handed.subjects, subjects);
             assert!(!handed.holds_secret);
             assert!(accepted.asked.iter().all(|ask| ask.operation == row.operation
                 && ask.bucket == handed.bucket
                 && ask.key.is_none()
-                && ask.subject.is_none()));
+                && ask.subject == row.subject.map(|_| None)));
             let route: Vec<_> = accepted
                 .asked
                 .iter()
@@ -433,11 +489,11 @@ fn native_v5_object_actions_verify_the_original_bounded_bytes_before_handoff() {
 }
 
 #[test]
-fn native_v5_object_actions_reject_unsigned_ambiguous_and_retargeted_requests() {
+fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests() {
     const HASH: &str = "x-amz-content-sha256";
     let service = assemble(true);
     let body = Bytes::from_static(br#"{"object":"a/b"}"#);
-    for row in [&versions::RECORD, &inspection::RECORD] {
+    for row in [&versions::RECORD, &inspection::RECORD, &permissions::RECORD] {
         let path = row.path.replace("{bucket}", "photos");
         let signed = || signed_json(&path, body.clone(), digest(&body), true);
         let mut duplicate = signed();
@@ -447,8 +503,13 @@ fn native_v5_object_actions_reject_unsigned_ambiguous_and_retargeted_requests() 
         wrong_port
             .headers_mut()
             .insert(header::HOST, HeaderValue::from_static("admin.example.org:9000"));
-        let mut wrong_bucket = signed();
-        *wrong_bucket.uri_mut() = path.replace("photos", "archive").parse().expect("a bucket URI");
+        let mut retargeted = signed();
+        let target = if row.bucket.is_some() {
+            path.replace("photos", "archive")
+        } else {
+            inspection::RECORD.path.replace("{bucket}", "photos")
+        };
+        *retargeted.uri_mut() = target.parse().expect("another target");
         let mut added_query = signed();
         *added_query.uri_mut() = format!("{path}?versionId=x").parse().expect("a query");
         for (invalid, status) in [
@@ -458,7 +519,7 @@ fn native_v5_object_actions_reject_unsigned_ambiguous_and_retargeted_requests() 
             (signed_json(&path, body.clone(), PayloadMode::Empty, true), 400),
             (duplicate, 400),
             (wrong_port, 403),
-            (wrong_bucket, 403),
+            (retargeted, 403),
             (added_query, 403),
         ] {
             let rejected = service.exchange(invalid);

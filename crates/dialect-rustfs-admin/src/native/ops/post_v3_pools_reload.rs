@@ -122,14 +122,14 @@ impl AdminOperation for PostV3PoolsReload {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 391,
+    precedence: 395,
     selector: "PathTemplate(\"/rustfs/admin/v3/pools/reload\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/pools/reload\") ∧ Method(POST)",
     action: "admin:Decommission",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/c1b5e92740bef8cfe2ea2e33a7a05a51681acb6f/rustfs/src/admin/handlers/pools.rs",
+        "https://github.com/rustfs/rustfs/blob/badb231c86d568cb64cd8c25975c793b73923573/rustfs/src/admin/handlers/pools.rs",
         record::ISSUE,
     ],
 };

@@ -206,6 +206,53 @@ class NativeV5PermissionTests(unittest.TestCase):
         ),
     }
 
+    account_and_switches = {
+        **object_reads,
+        "get_v5_account_admin_status": ("GetV5AccountAdminStatus", ("rustfs:GetAccountAdminStatusV5",), "Service", True),
+        "get_v5_account_mfa": ("GetV5AccountMfa", ("rustfs:GetAccountMfaV5",), "Service", True),
+        "get_v5_account_usage": ("GetV5AccountUsage", ("rustfs:GetAccountUsageV5",), "Service", True),
+        "post_v5_account_check_permissions": ("PostV5AccountCheckPermissions", ("rustfs:CheckAccountPermissionsV5",), "Service", True),
+        "get_v5_module_switches": ("GetV5ModuleSwitches", ("admin:ServerInfo",), "Service", False),
+    }
+
+    def test_caller_reads_and_module_switches_keep_their_distinct_scopes(self):
+        v5 = metadata.admin_v5
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        self.assertEqual(v5.enabled(self.account_and_switches, inventory.fail), set(self.account_and_switches))
+        for module in self.account_and_switches.keys() - self.object_reads.keys():
+            kind, actions, shape, caller = self.account_and_switches[module]
+            invalid = self.account_and_switches.copy()
+            del invalid[module]
+            with self.subTest(missing=module), self.assertRaises(inventory.InventoryError):
+                v5.enabled(invalid, inventory.fail)
+            for wrong in [(kind, actions, shape, not caller), (kind, actions, "Bucket", caller),
+                          (kind, ("admin:ConfigUpdate",), shape, caller), (kind, ("rustfs:GetAccountV5",), shape, caller)]:
+                with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**invalid, module: wrong}, inventory.fail)
+            source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+            method = "POST" if module.startswith("post_") else "GET"
+            v5.check_route(method, source, inventory.fail)
+            with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                v5.check_route("GET" if method == "POST" else "POST", source, inventory.fail)
+            changes = [
+                ("rustfs:" + kind, "rustfs:GetV5Account"),
+                ("/rustfs/admin/v5/", "/rustfs/admin/v5/other/"),
+                ("alias: None", 'alias: Some("/minio/admin/v5/account")'),
+                ("query: None", 'query: Some("target")'),
+                ("caller_secret: false", "caller_secret: true"),
+            ]
+            if method == "POST":
+                changes += [
+                    ("account:checkPermissions", "account%3AcheckPermissions"),
+                    ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                    ("request_body: BodyKind::Buffered", "request_body: BodyKind::NotRead"),
+                    ("admin::buffered(body)", "admin::ignored(body)"),
+                ]
+            for old, new in changes:
+                self.assertIn(old, source)
+                with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
+                    v5.check_route(method, source.replace(old, new), inventory.fail)
+
     def test_native_bucket_settings_and_object_reads_bind_their_exact_actions_and_input(self):
         v5 = metadata.admin_v5
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"

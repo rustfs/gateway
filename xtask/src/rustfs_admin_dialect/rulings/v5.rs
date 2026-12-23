@@ -20,6 +20,8 @@
 
 use super::{Retained, Ruling, any_of, one, own, ruling};
 
+const V5_ACCOUNT_USAGE: &str = "/rustfs/admin/v5/account/usage";
+const V5_CHECK_PERMISSIONS: &str = "/rustfs/admin/v5/account:checkPermissions";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
 const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
 const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
@@ -39,6 +41,15 @@ pub(super) const READS: &[Ruling] = &[
         &[own("rustfs:GetApiCapabilities")],
     ),
     ruling("GET", "/rustfs/admin/v5/account", "CredentialOnly", &[own("rustfs:GetAccountV5")]),
+    ruling(
+        "GET",
+        "/rustfs/admin/v5/account/adminStatus",
+        "CredentialOnly",
+        &[own("rustfs:GetAccountAdminStatusV5")],
+    ),
+    ruling("GET", "/rustfs/admin/v5/account/mfa", "CredentialOnly", &[own("rustfs:GetAccountMfaV5")]),
+    ruling("GET", V5_ACCOUNT_USAGE, "S3Action", &[own("rustfs:GetAccountUsageV5")]),
+    ruling("POST", V5_CHECK_PERMISSIONS, "CredentialOnly", &[own("rustfs:CheckAccountPermissionsV5")]),
     ruling(
         "GET",
         "/rustfs/admin/v5/storageUnits",
@@ -104,6 +115,27 @@ pub(super) const READS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_ACCOUNT_USAGE,
+        checks: &["account-usage-visibility"],
+        hand_on_body: false,
+        note: "The handler filters measurements to buckets where the caller can list, read the location or put objects.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_CHECK_PERMISSIONS,
+        checks: &["account-permission-checks"],
+        hand_on_body: false,
+        note: "The handler evaluates up to 128 advisory checks against the authenticated caller and server context.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/moduleSwitches",
+        checks: &["module-switch-update-permission"],
+        hand_on_body: false,
+        note: "The handler separately checks admin:ConfigUpdate to report whether the caller can change each switch.",
+    },
     Retained {
         method: "GET",
         path: V5_BUCKET_SUMMARIES,
