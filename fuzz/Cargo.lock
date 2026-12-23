@@ -1432,6 +1432,7 @@ dependencies = [
 name = "rustfs-gateway-conformance"
 version = "0.21.0"
 dependencies = [
+ "base64",
  "bytes",
  "http",
  "http-body",

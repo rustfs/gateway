@@ -91,6 +91,7 @@ impl Conn {
         self.inner.set_fixture_now(clock.now.unix_seconds);
         let mut wire = self.inner.read_wire(&plan.request)?;
         super::external_clock::remap_sigv2_authored_dates(&mut wire, &clock)?;
+        super::external_post::remap(&mut wire, &clock);
         let request_time = clock.request_time;
         let version_write = self.external_fixtures.version_write(plan.case_id, &wire)?;
         if !wire.h2_frames.is_empty() {
