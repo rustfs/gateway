@@ -62,6 +62,8 @@ rcgen = { workspace = true }
 socket2 = { workspace = true }
 
 [dependencies]
+# Decode the signed policy in a browser POST fixture before moving its clock.
+base64.workspace = true
 rustfs-gateway.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true

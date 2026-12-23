@@ -649,6 +649,12 @@ offset from the case's fixed instant (or its default). Without either option, th
 external signing keep their existing wall-clock behavior. Fixed clocks are for isolated tests:
 the launcher's explicit clock acknowledgement keeps captured signatures valid at that instant.
 
+The external runner also shifts the signed date and policy expiration together for the suite's
+single-frame SigV4 browser POSTs. It checks the original fixture signature and matches the form
+date to `clock.request_time` before signing the updated policy. File bytes and retention dates
+stay as authored. Raw requests, deliberately mismatched dates, invalid signatures and malformed
+expiration strings pass through unchanged.
+
 **BREAKING: migrating conformance 0.18 to 0.19.** `cli::Options` now includes `external_writes`;
 add `external_writes: false` to manually constructed values. Against `--endpoint`, a case with an
 authored write, setup-less ones included, is now skipped unless `--allow-external-writes` is
