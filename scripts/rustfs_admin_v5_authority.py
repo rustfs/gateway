@@ -15,11 +15,21 @@ SERVER_READS = {
     "get_v5_release_info": ("GetV5ReleaseInfo", ("admin:ServerInfo",), "Service", False),
     "get_v5_runtime_capabilities": ("GetV5RuntimeCapabilities", ("admin:ServerInfo",), "Service", False),
 }
-OPS = {
+RUNTIME_READS = {
     **INITIAL_READS,
     **SERVER_READS,
     "get_v5_buckets_by_bucket_kv_overview": ("GetV5BucketsByBucketKvOverview", ("s3:GetObject",), "Bucket", False),
     "get_v5_buckets_by_bucket_quota_stats": ("GetV5BucketsByBucketQuotaStats", ("s3:GetBucketQuota", "admin:SetBucketQuota"), "Bucket", False),
+}
+OPS = {
+    **RUNTIME_READS,
+    "get_v5_cluster": ("GetV5Cluster", ("admin:ServerInfo",), "Service", False),
+    "get_v5_cluster_snapshot": (
+        "GetV5ClusterSnapshot", ("admin:ServerInfo", "admin:StorageInfo", "admin:DataUsageInfo", "s3:ListBucket"), "Service", False,
+    ),
+    "get_v5_storage": ("GetV5Storage", ("admin:StorageInfo",), "Service", False),
+    "get_v5_data_usage": ("GetV5DataUsage", ("admin:DataUsageInfo", "s3:ListBucket"), "Service", False),
+    "get_v5_health_report": ("GetV5HealthReport", ("admin:OBDInfo",), "Service", False),
 }
 
 
@@ -47,7 +57,7 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -57,7 +67,50 @@ def auth_read_branch(mounted):
     return re.escape(f"if matches!( request.operation, {reads} ) {{ permission(request)?; return Ok(()); }}") + r"\s*"
 
 
-def permissions_prefix(body, mounted, fail):
+def service_permissions(body, admin_actions, fail):
+    """Check the seven service reads, including the two handlers that select their own sections."""
+    variants = {"admin:ServerInfo": "ServerInfoAdminAction", "admin:OBDInfo": "HealthInfoAdminAction",
+                "admin:StorageInfo": "StorageInfoAdminAction"}
+    prefix = re.escape("let v5_service = match request.operation { ")
+    for module, (_, actions, shape, caller) in sorted(OPS.items()):
+        if shape != "Service" or caller:
+            continue
+        required = "None"
+        if len(actions) == 1:
+            variant = variants[actions[0]]
+            if not admin_actions or admin_actions.get(variant) != actions[0]:
+                fail(f"native authority: {module} disagrees with {variant}")
+            required = f"Some(AdminAction::{variant})"
+        value = re.escape(f"Some((ops::{module}::AUTH, {required}))")
+        prefix += re.escape(f"ops::{module}::NAME => ") + rf"(?:{value},|\{{ {value} \}},?) "
+    prefix += re.escape(" ".join("""
+        _ => None,
+        };
+        if let Some((auth, required)) = v5_service {
+            if !auth.actions().contains(&request.action) || request.resource != ResourceShape::Service
+                || request.subject.is_some() || request.bucket.is_some() || request.route_bucket.is_some()
+                || request.key.is_some() || request.route_key.is_some() || request.version_id.is_some()
+                || request.copy_source_identity.is_some()
+            { return Err(s3_error!(AccessDenied, "unexpected v5 service read authorization requirement")); }
+            return match required {
+                Some(admin) => {
+                    let action = Action::AdminAction(admin);
+                    if request.action != <&str>::from(&action) {
+                        return Err(s3_error!(AccessDenied, "unexpected v5 service action"));
+                    }
+                    Ok(Permission::Admin { action, bucket: None })
+                }
+                None => Ok(Permission::SectionRead),
+            };
+        }
+    """.split()))
+    match = re.match(prefix + " ", body)
+    if not match:
+        fail("native authority: missing or unsupported v5 service permission")
+    return body[match.end():]
+
+
+def permissions_prefix(body, mounted, admin_actions, fail):
     arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH.action),"
                     for module, (_, _, _, caller) in OPS.items() if caller)
     prefix = "let v5_caller = match request.operation { " + arms + " _ => None, }; " + " ".join("""
@@ -71,14 +124,22 @@ def permissions_prefix(body, mounted, fail):
             return Err(s3_error!(AccessDenied, "v5 service reads require the caller subject"));
         }
     """.split())
+    if not body.startswith(prefix + " "):
+        fail("native authority: missing or unsupported v5 caller permission")
+    body = body[len(prefix):].lstrip()
+    # Earlier hosts registered the two runtime reads through the general admin permission match.
+    covered = mounted.difference(SERVER_READS)
+    if "get_v5_cluster_snapshot" in mounted:
+        body = service_permissions(body, admin_actions, fail)
+        covered = mounted
     if "get_v5_buckets_by_bucket_quota_stats" in mounted:
         bucket_arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH),"
                                for module in sorted(mounted) if OPS[module][2] == "Bucket")
-        prefix += " let v5_bucket = match request.operation { " + bucket_arms + " _ => None, };"
+        prefix = "let v5_bucket = match request.operation { " + bucket_arms + " _ => None, };"
         prefix += " if let Some(auth) = v5_bucket { if auth.actions().contains(&request.action)"
         permission, error = "BucketRead", "unexpected v5 bucket read authorization requirement"
     else:
-        prefix += " if request.operation == ops::get_v5_buckets_by_bucket_quota::NAME {"
+        prefix = "if request.operation == ops::get_v5_buckets_by_bucket_quota::NAME {"
         prefix += " if request.action == ops::get_v5_buckets_by_bucket_quota::AUTH.action"
         permission, error = "BucketQuotaRead", "unexpected quota read authorization requirement"
     prefix += " " + " ".join("""
@@ -89,5 +150,5 @@ def permissions_prefix(body, mounted, fail):
     """.split())
     prefix += f' {{ return Ok(Permission::{permission}); }} return Err(s3_error!(AccessDenied, "{error}")); }}'
     if not body.startswith(prefix + " "):
-        fail("native authority: missing or unsupported v5 caller or bucket permission")
-    return body[len(prefix):].lstrip()
+        fail("native authority: missing or unsupported v5 bucket permission")
+    return body[len(prefix):].lstrip(), covered

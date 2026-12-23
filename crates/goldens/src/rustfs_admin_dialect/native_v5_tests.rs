@@ -45,6 +45,10 @@ impl native::OperationFold for RegisterV5 {
 }
 
 fn assemble(allow: bool) -> Assembled {
+    assemble_with_policy(move |_, _| allow)
+}
+
+fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'static) -> Assembled {
     let admin = Arc::new(Admin::default());
     let asked = Arc::new(Mutex::new(Vec::new()));
     let credentials = Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).expect("fixture credentials");
@@ -58,7 +62,7 @@ fn assemble(allow: bool) -> Assembled {
             .hand_caller_secret_to_handlers(),
         )
         .authorizer(RecordingAuthorizer {
-            policy: Box::new(move |_, _| allow),
+            policy: Box::new(policy),
             asked: Arc::clone(&asked),
         })
         .governor(AdmitAll)
@@ -74,7 +78,7 @@ fn native_v5_requires_the_original_header_signed_request() {
     let service = assemble(true);
     let denied = assemble(false);
     let reads: Vec<_> = native::ROUTES.iter().filter(|row| row.group == "admin_v5").collect();
-    assert_eq!(reads.len(), 8);
+    assert_eq!(reads.len(), 13);
     for row in reads {
         let path = row.path.replace("{bucket}", "photos");
         let query = if path.ends_with("/account") {
@@ -83,6 +87,10 @@ fn native_v5_requires_the_original_header_signed_request() {
             "view=CONFIG"
         } else if path.ends_with("/kvOverview") {
             "includeSample=true"
+        } else if path.ends_with("/healthReport") {
+            "scope=STORAGE"
+        } else if path.ends_with("/clusterSnapshot") {
+            "sections=system&sections=usage&sections=storage"
         } else {
             ""
         };
@@ -204,6 +212,67 @@ fn native_v5_kv_overview_preserves_the_signed_sample_choice_and_rejects_duplicat
         *changed.uri_mut() = format!("{path}?includeSample=true&{duplicate}").parse().expect("a URI");
         let refused = service.exchange(changed);
         assert_eq!(refused.status, 400);
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_snapshot_checks_each_route_action_before_section_policy() {
+    let path = "/rustfs/admin/v5/clusterSnapshot";
+    let query = "sections=system&sections=usage&sections=storage";
+    let signed = ContextRequest::get("admin.example.org:9001", path, query).signed(REGION);
+    let expected = [
+        "admin:ServerInfo",
+        "admin:StorageInfo",
+        "admin:DataUsageInfo",
+        "s3:ListBucket",
+    ];
+    for allowed in expected {
+        let service = assemble_with_policy(move |_, action| action == allowed);
+        let exchange = service.exchange(wire(&signed));
+        assert_eq!(exchange.status, 200, "{allowed}");
+        assert_eq!(exchange.reached, ["rustfs:GetV5ClusterSnapshot"]);
+        assert_eq!(exchange.handed[0].raw_query, query);
+        let asked: Vec<_> = exchange
+            .asked
+            .iter()
+            .filter(|ask| ask.stage == "route")
+            .map(|ask| ask.action.as_str())
+            .collect();
+        assert_eq!(asked, expected);
+        assert!(exchange.asked.iter().all(|ask| ask.query.as_deref() == Some(query)));
+    }
+}
+
+#[test]
+fn native_v5_snapshot_rejects_changed_section_values_and_counts_before_policy() {
+    let service = assemble(true);
+    let path = "/rustfs/admin/v5/clusterSnapshot";
+    let host = "admin.example.org:9001";
+    let signed = ContextRequest::get(host, path, "sections=system&sections=usage").signed(REGION);
+    for query in [
+        "sections=system&sections=storage",
+        "sections=storage&sections=usage",
+        "sections=system",
+        "sections=system&sections=usage&sections=usage",
+        "sections=system&sections=usage&sections=storage",
+    ] {
+        let mut changed = wire(&signed);
+        *changed.uri_mut() = format!("{path}?{query}").parse().expect("a URI");
+        let refused = service.exchange(changed);
+        assert_eq!(refused.status, 403, "{query}");
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+    for (other_path, query) in [
+        (path, "sections=system&sections=storage&scope=a&scope=b"),
+        ("/rustfs/admin/v5/healthReport", "scope=NODE&scope=STORAGE"),
+        ("/rustfs/admin/v5/cluster", "sections=system&sections=storage"),
+        ("/rustfs/admin/v5/dataUsage", "sections=system&sections=storage"),
+    ] {
+        let mut changed = wire(&ContextRequest::get(host, other_path, "").signed(REGION));
+        *changed.uri_mut() = format!("{other_path}?{query}").parse().expect("a URI");
+        let refused = service.exchange(changed);
+        assert_eq!(refused.status, 400, "{other_path}?{query}");
         assert!(refused.asked.is_empty() && refused.reached.is_empty());
     }
 }

@@ -82,6 +82,23 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             None,
         ),
         ("/rustfs/admin/v5/releaseInfo", "rustfs:GetV5ReleaseInfo", "admin:ServerInfo", None, None),
+        ("/rustfs/admin/v5/cluster", "rustfs:GetV5Cluster", "admin:ServerInfo", None, None),
+        ("/rustfs/admin/v5/storage", "rustfs:GetV5Storage", "admin:StorageInfo", None, None),
+        ("/rustfs/admin/v5/healthReport", "rustfs:GetV5HealthReport", "admin:OBDInfo", None, None),
+        (
+            "/rustfs/admin/v5/dataUsage",
+            "rustfs:GetV5DataUsage",
+            "anyOf(admin:DataUsageInfo, s3:ListBucket)",
+            Some("MultipleActions"),
+            None,
+        ),
+        (
+            "/rustfs/admin/v5/clusterSnapshot",
+            "rustfs:GetV5ClusterSnapshot",
+            "anyOf(admin:ServerInfo, admin:StorageInfo, admin:DataUsageInfo, s3:ListBucket)",
+            Some("MultipleActions"),
+            None,
+        ),
     ] {
         let target = path.replace("{bucket}", "photos");
         assert_eq!(resolve("GET", &target), Some(operation));
@@ -99,6 +116,8 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             Some("quota") => assert_eq!(row.retained, ["quota-view-and-bucket-action"]),
             Some("quotaStats") => assert_eq!(row.retained, ["quota-stats-bucket-action"]),
             Some("kvOverview") => assert_eq!(row.retained, ["kv-sample-list-bucket"]),
+            Some("clusterSnapshot") => assert_eq!(row.retained, ["cluster-section-authorization"]),
+            Some("dataUsage") => assert_eq!(row.retained, ["usage-bucket-filter"]),
             _ => assert!(row.retained.is_empty()),
         }
         assert!(!row.anonymous);
@@ -121,6 +140,11 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         "/rustfs/admin/v5/buckets/photos/kvOverview:verifyRead",
         "/rustfs/admin/v5/runtime/capabilities",
         "/rustfs/admin/v5/release-info",
+        "/rustfs/admin/v5/cluster/snapshot",
+        "/rustfs/admin/v5/clusterSnapshot:refresh",
+        "/rustfs/admin/v5/data-usage",
+        "/rustfs/admin/v5/health",
+        "/rustfs/admin/v5/storage/info",
         "/rustfs/admin/v5/buckets/photos/archive/quota",
         "/rustfs/admin/media/v5/uploads/file",
         "/minio/admin/media/v5/uploads/file",

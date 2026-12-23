@@ -439,13 +439,11 @@ impl<'r> CanonicalRequestSpec<'r> {
 
     /// Uses the signing service's query-list policy.
     ///
-    /// Only [`SigService::S3Vectors`] on its `UntagResource` route (`DELETE /tags/{+resourceArn}`)
-    /// and [`SigService::S3Tables`] on its own (`DELETE /tag/{+resourceArn}`) admit repeated
-    /// decoded `tagKeys` names. All their values remain signed, including
-    /// duplicates; other retained query names and every other route remain unique. The default is
-    /// [`RawQuery::canonical`]'s duplicate refusal. A verifier supplies the routed service after
-    /// scope validation; a signer supplies its own signing scope's service. URI path candidates
-    /// and signature-parameter exclusion are unchanged.
+    /// [`RawQuery::canonical_for_request`] selects the permitted list for the method, raw path,
+    /// service and signature location. The two `UntagResource` routes admit `tagKeys`, and the
+    /// header-signed S3 cluster snapshot admits `sections`. All values stay in the canonical query.
+    /// The verifier supplies the routed service after scope validation. The signer supplies its
+    /// signing scope's service. URI path candidates and signature-parameter exclusion are unchanged.
     #[must_use]
     pub const fn for_service(mut self, service: SigService) -> Self {
         self.service = service;

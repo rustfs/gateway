@@ -277,22 +277,17 @@ impl<'q> RawQuery<'q> {
     ///   the shape of a parameter-smuggling bypass (s3s#176). A notification subscription explicitly
     ///   signs every value of its multi-valued `events` filter; the subscriber reads them all.
     pub fn canonical(&self, exclusion: QueryExclusion) -> Result<String, AuthError> {
-        self.canonical_with_lists(exclusion, false)
+        self.canonical_with_lists(exclusion, None)
     }
 
-    /// Rebuilds the canonical query for one routed request, admitting repeated `tagKeys` values
-    /// only for S3 Vectors' `UntagResource` route (`DELETE /tags/{+resourceArn}`) and S3 Tables'
-    /// own (`DELETE /tag/{+resourceArn}`).
-    ///
-    /// Every admitted `tagKeys` value, including repeated values, stays in the encoded tuple sort.
-    /// An enabled notification event list retains each `events` value in wire order. All other
-    /// retained names — and `tagKeys` on every other method, path, or signing service — remain
-    /// unique; [`QueryExclusion`] keeps its existing behavior.
+    /// Canonicalises every encoded name and value, including duplicates in a route's list.
+    /// The two `UntagResource` routes admit repeated `tagKeys`. A header-signed S3 GET of
+    /// `/rustfs/admin/v5/clusterSnapshot` admits repeated `sections`. These lists sort by encoded
+    /// value. An enabled notification subscription keeps its `events` values in wire order.
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::canonical`], except for the stated `UntagResource` `tagKeys` list
-    /// permission.
+    /// The errors of [`Self::canonical`], except for the admitted list names.
     pub fn canonical_for_request(
         &self,
         exclusion: QueryExclusion,
@@ -305,22 +300,27 @@ impl<'q> RawQuery<'q> {
                 .strip_prefix(prefix)
                 .is_some_and(|rest| !rest.trim_matches('/').is_empty())
         };
-        let allow_repeated_tag_keys = *method == Method::DELETE
-            && match service {
-                SigService::S3Vectors => tags_resource_path("/tags/"),
-                SigService::S3Tables => tags_resource_path("/tag/"),
-                _ => false,
-            };
-        self.canonical_with_lists(exclusion, allow_repeated_tag_keys)
+        let sorted_list = match service {
+            SigService::S3Vectors if *method == Method::DELETE && tags_resource_path("/tags/") => Some("tagKeys"),
+            SigService::S3Tables if *method == Method::DELETE && tags_resource_path("/tag/") => Some("tagKeys"),
+            SigService::S3
+                if *method == Method::GET
+                    && exclusion == QueryExclusion::None
+                    && raw_path == "/rustfs/admin/v5/clusterSnapshot" =>
+            {
+                Some("sections")
+            }
+            _ => None,
+        };
+        self.canonical_with_lists(exclusion, sorted_list)
     }
 
-    fn canonical_with_lists(&self, exclusion: QueryExclusion, allow_repeated_tag_keys: bool) -> Result<String, AuthError> {
+    fn canonical_with_lists(&self, exclusion: QueryExclusion, sorted_list: Option<&str>) -> Result<String, AuthError> {
         if self.raw.is_empty() {
             return Ok(String::new());
         }
 
-        let allows_list =
-            |key: &str| (self.signed_event_list && key == "events") || (allow_repeated_tag_keys && key == "tagKeys");
+        let allows_list = |key: &str| (self.signed_event_list && key == "events") || sorted_list == Some(key);
         let mut pairs = SmallVec::<[(Cow<'_, str>, Cow<'_, str>); 4]>::new();
         for component in self.raw.split('&') {
             if component.is_empty() {

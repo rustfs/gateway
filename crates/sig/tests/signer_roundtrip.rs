@@ -26,11 +26,11 @@
 use http::Method;
 use http::header::{HeaderMap, HeaderName};
 use rustfs_gateway_sig::{
-    AmzDate, AuthError, CanonicalRequestSpec, ExpectedScope, MAX_PRESIGNED_EXPIRY_SECONDS, PayloadMode, PresignedParams, RawHost,
-    RawQuery, RegionSet, RequestNow, ScopeDate, SecretBytes, SessionToken, SigLocation, SigService, SigV4Authorization,
-    SigV4Signer, SignedHeaderSet, SignedRequest, SignerError, SigningCredentials, SigningRequest, SigningScope, SkewWindow,
-    Tamper, TamperComponent, TrailerSet, UriPathCandidates, WireView, X_AMZ_CONTENT_SHA256_HEADER_NAME, calculate_signature,
-    enforce_clock_skew, enforce_no_duplicate_sig_params, enforce_presign_expiry, enforce_scope, signing_key,
+    AmzDate, AuthError, CanonicalRequestSpec, ExpectedScope, MAX_PRESIGNED_EXPIRY_SECONDS, PayloadMode, PresignedParams,
+    QueryExclusion, RawHost, RawQuery, RegionSet, RequestNow, ScopeDate, SecretBytes, SessionToken, SigLocation, SigService,
+    SigV4Authorization, SigV4Signer, SignedHeaderSet, SignedRequest, SignerError, SigningCredentials, SigningRequest,
+    SigningScope, SkewWindow, Tamper, TamperComponent, TrailerSet, UriPathCandidates, WireView, X_AMZ_CONTENT_SHA256_HEADER_NAME,
+    calculate_signature, enforce_clock_skew, enforce_no_duplicate_sig_params, enforce_presign_expiry, enforce_scope, signing_key,
 };
 
 const EXAMPLE_KEY: &[u8] = b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
@@ -512,4 +512,96 @@ fn c_sig_0416_one_signature_never_covers_two_requests() {
         seen.push(signed.signature_hex().to_owned());
     }
     assert_eq!(seen.len(), 5);
+}
+
+const SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
+const SECTIONS: &str = "sections=system&sections=usage&sections=storage";
+
+#[test]
+fn cluster_snapshot_signs_every_encoded_section_and_preserves_wire_order() {
+    for (query, canonical) in [
+        (SECTIONS, "sections=storage&sections=system&sections=usage"),
+        (
+            "sections=usage&sections=system&sections=usage",
+            "sections=system&sections=usage&sections=usage",
+        ),
+        ("z=1&sections=~&sections=%20&sections=z&a=2", "a=2&sections=%20&sections=z&sections=~&z=1"),
+    ] {
+        let signed = sign(SNAPSHOT, query);
+        assert_eq!(signed.query(), query);
+        assert_eq!(signed.canonical_request().lines().nth(2), Some(canonical));
+        assert_eq!(verify(&signed, now()), Ok(()));
+    }
+}
+
+#[test]
+fn n_cluster_snapshot_sections_are_not_a_global_query_exception() {
+    let query = RawQuery::new(SECTIONS);
+    let malformed = Err(AuthError::AuthorizationHeaderMalformed);
+    assert_eq!(query.canonical(QueryExclusion::None), malformed);
+    for path in [
+        "/minio/admin/v5/clusterSnapshot",
+        "/rustfs/admin/v4/cluster/snapshot",
+        "/rustfs/admin/v5/cluster",
+        "/rustfs/admin/v5/buckets/photos/settings",
+        "/rustfs/admin/v5/clusterSnapshot/",
+        "/rustfs/admin/v5/clusterSnapshot:refresh",
+        "/rustfs/admin/v5/ClusterSnapshot",
+        "/rustfs/admin/v5/%63lusterSnapshot",
+        "/prefix/rustfs/admin/v5/clusterSnapshot",
+    ] {
+        assert_eq!(
+            query.canonical_for_request(QueryExclusion::None, SigService::S3, &Method::GET, path),
+            malformed,
+            "{path}"
+        );
+    }
+    for method in [Method::HEAD, Method::PUT, Method::DELETE, Method::PATCH, Method::POST] {
+        assert_eq!(
+            query.canonical_for_request(QueryExclusion::None, SigService::S3, &method, SNAPSHOT),
+            malformed,
+            "{method}"
+        );
+    }
+    for service in [
+        SigService::Sts,
+        SigService::S3Express,
+        SigService::S3Vectors,
+        SigService::S3Tables,
+    ] {
+        assert_eq!(
+            query.canonical_for_request(QueryExclusion::None, service, &Method::GET, SNAPSHOT),
+            malformed,
+            "{service}"
+        );
+    }
+}
+
+#[test]
+fn n_cluster_snapshot_refuses_presigned_lists_and_other_duplicate_names() {
+    let map = HeaderMap::new();
+    let host = host();
+    let presigned = SigningRequest::new(&Method::GET, SNAPSHOT, SECTIONS, &map, &host, PayloadMode::Unsigned, timestamp());
+    assert!(matches!(
+        signer().presign(&presigned, 300),
+        Err(SignerError::Canonical(AuthError::AuthorizationHeaderMalformed))
+    ));
+    for query in [
+        "Sections=a&Sections=b",
+        "sections[]=a&sections[]=b",
+        "events=a&events=b",
+        "tagKeys=a&tagKeys=b",
+        "sections=usage&view=a&view=b",
+        "sections=usage&view=a&sections=system&sections=storage&%76iew=b",
+        "sections=system&X-Amz-Date=a&X-Amz-Date=b",
+    ] {
+        let request = SigningRequest::new(&Method::GET, SNAPSHOT, query, &map, &host, PayloadMode::Empty, timestamp());
+        assert!(
+            matches!(
+                signer().sign_headers(&request),
+                Err(SignerError::Canonical(AuthError::AuthorizationHeaderMalformed))
+            ),
+            "{query}"
+        );
+    }
 }

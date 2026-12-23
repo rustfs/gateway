@@ -170,7 +170,33 @@ class NativeV5PermissionTests(unittest.TestCase):
         "get_v5_runtime_capabilities": ("GetV5RuntimeCapabilities", ("admin:ServerInfo",), "Service", False),
     }
 
-    def test_both_native_v5_registration_sets_require_the_scoped_read_branch(self):
+    services = {
+        **extended,
+        "get_v5_cluster": ("GetV5Cluster", ("admin:ServerInfo",), "Service", False),
+        "get_v5_cluster_snapshot": (
+            "GetV5ClusterSnapshot", ("admin:ServerInfo", "admin:StorageInfo", "admin:DataUsageInfo", "s3:ListBucket"), "Service", False,
+        ),
+        "get_v5_storage": ("GetV5Storage", ("admin:StorageInfo",), "Service", False),
+        "get_v5_data_usage": ("GetV5DataUsage", ("admin:DataUsageInfo", "s3:ListBucket"), "Service", False),
+        "get_v5_health_report": ("GetV5HealthReport", ("admin:OBDInfo",), "Service", False),
+    }
+
+    def test_cluster_reads_require_all_five_service_specs_and_their_action_sets(self):
+        v5 = metadata.admin_v5
+        mounted = v5.enabled(self.services, inventory.fail)
+        self.assertEqual(mounted, set(self.services))
+        for module in self.services.keys() - self.extended.keys():
+            kind, actions, _, _ = self.services[module]
+            invalid = self.services.copy()
+            del invalid[module]
+            with self.subTest(missing=module), self.assertRaises(inventory.InventoryError):
+                v5.enabled(invalid, inventory.fail)
+            for wrong in [(kind, actions, "Bucket", False), (kind, actions, "Service", True),
+                          (kind, actions[:-1], "Service", False), (kind, ("admin:ConfigUpdate",), "Service", False)]:
+                with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**invalid, module: wrong}, inventory.fail)
+
+    def test_native_v5_registration_sets_require_the_scoped_read_branch(self):
         v5 = metadata.admin_v5
         read = " ".join("""
             if matches!( request.operation, ops::get_v3_storage_units::NAME
@@ -225,7 +251,7 @@ class NativeV5PermissionTests(unittest.TestCase):
     def test_v5_rows_never_mount_an_alias_or_request_the_callers_secret(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         verify = metadata.admin_v5.check_route
-        for module in self.extended:
+        for module in self.services:
             source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
             verify("GET", source, inventory.fail)
             with self.assertRaises(inventory.InventoryError):
@@ -289,7 +315,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             tail
         """.split())
         parse = metadata.admin_v5.permissions_prefix
-        self.assertEqual(parse(source, self.specs, inventory.fail), "tail")
+        self.assertEqual(parse(source, set(self.specs), {}, inventory.fail), ("tail", set(self.specs)))
         for old, new in [
             ("get_v5_account::AUTH", "get_v5_storage_units::AUTH"),
             ("matches!(request.subject, Some(Subject::Caller))", "true"),
@@ -301,7 +327,7 @@ class NativeV5PermissionTests(unittest.TestCase):
         ]:
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
-                parse(source.replace(old, new), self.specs, inventory.fail)
+                parse(source.replace(old, new), set(self.specs), {}, inventory.fail)
 
     def test_extended_v5_requires_each_static_bucket_action_and_route_scope(self):
         source = self.caller + " " + " ".join("""
@@ -322,9 +348,10 @@ class NativeV5PermissionTests(unittest.TestCase):
             tail
         """.split())
         parse = metadata.admin_v5.permissions_prefix
-        self.assertEqual(parse(source, self.extended, inventory.fail), "tail")
+        self.assertEqual(parse(source, set(self.extended), {}, inventory.fail),
+                         ("tail", set(self.extended) - {"get_v5_release_info", "get_v5_runtime_capabilities"}))
         with self.assertRaises(inventory.InventoryError):
-            parse(source, self.specs, inventory.fail)
+            parse(source, set(self.specs), {}, inventory.fail)
         for old, new in [
             ("kv_overview::AUTH", "quota_stats::AUTH"),
             ("quota_stats::AUTH", "kv_overview::AUTH"),
@@ -341,7 +368,63 @@ class NativeV5PermissionTests(unittest.TestCase):
         ]:
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
-                parse(source.replace(old, new), self.extended, inventory.fail)
+                parse(source.replace(old, new), set(self.extended), {}, inventory.fail)
+
+    def test_cluster_host_checks_static_service_actions_before_section_policy(self):
+        source = " ".join("""
+            let v5_service = match request.operation {
+                ops::get_v5_cluster::NAME => Some((ops::get_v5_cluster::AUTH, Some(AdminAction::ServerInfoAdminAction))),
+                ops::get_v5_cluster_snapshot::NAME => Some((ops::get_v5_cluster_snapshot::AUTH, None)),
+                ops::get_v5_data_usage::NAME => Some((ops::get_v5_data_usage::AUTH, None)),
+                ops::get_v5_health_report::NAME => Some((ops::get_v5_health_report::AUTH, Some(AdminAction::HealthInfoAdminAction))),
+                ops::get_v5_release_info::NAME => Some((ops::get_v5_release_info::AUTH, Some(AdminAction::ServerInfoAdminAction))),
+                ops::get_v5_runtime_capabilities::NAME => {
+                    Some((ops::get_v5_runtime_capabilities::AUTH, Some(AdminAction::ServerInfoAdminAction)))
+                }
+                ops::get_v5_storage::NAME => Some((ops::get_v5_storage::AUTH, Some(AdminAction::StorageInfoAdminAction))),
+                _ => None,
+            };
+            if let Some((auth, required)) = v5_service {
+                if !auth.actions().contains(&request.action) || request.resource != ResourceShape::Service
+                    || request.subject.is_some() || request.bucket.is_some() || request.route_bucket.is_some()
+                    || request.key.is_some() || request.route_key.is_some() || request.version_id.is_some()
+                    || request.copy_source_identity.is_some()
+                { return Err(s3_error!(AccessDenied, "unexpected v5 service read authorization requirement")); }
+                return match required {
+                    Some(admin) => {
+                        let action = Action::AdminAction(admin);
+                        if request.action != <&str>::from(&action) {
+                            return Err(s3_error!(AccessDenied, "unexpected v5 service action"));
+                        }
+                        Ok(Permission::Admin { action, bucket: None })
+                    }
+                    None => Ok(Permission::SectionRead),
+                };
+            }
+            tail
+        """.split())
+        actions = {"ServerInfoAdminAction": "admin:ServerInfo", "HealthInfoAdminAction": "admin:OBDInfo",
+                   "StorageInfoAdminAction": "admin:StorageInfo"}
+        parse = metadata.admin_v5.service_permissions
+        self.assertEqual(parse(source, actions, inventory.fail), "tail")
+        for action in actions:
+            with self.subTest(action=action), self.assertRaises(inventory.InventoryError):
+                parse(source, {**actions, action: "admin:ConfigUpdate"}, inventory.fail)
+        for old, new in [
+            ("get_v5_cluster_snapshot::AUTH", "get_v5_data_usage::AUTH"),
+            ("get_v5_data_usage::NAME", "get_v5_cluster_snapshot::NAME"),
+            ("Some(AdminAction::HealthInfoAdminAction)", "None"),
+            ("Some(AdminAction::StorageInfoAdminAction)", "Some(AdminAction::ServerInfoAdminAction)"),
+            ("auth.actions().contains(&request.action)", "true"),
+            ("request.resource != ResourceShape::Service", "false"),
+            ("request.action != <&str>::from(&action)", "false"),
+            ("Permission::SectionRead", "Permission::Caller"),
+            *((f"request.{field}.is_some()", "false")
+              for field in ["subject", "bucket", "route_bucket", "key", "route_key", "version_id", "copy_source_identity"]),
+        ]:
+            self.assertIn(old, source)
+            with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
+                parse(source.replace(old, new), actions, inventory.fail)
 
 
 class NativeStorageUnitsPermissionTests(unittest.TestCase):
@@ -2101,6 +2184,25 @@ class NativeMetadataTests(unittest.TestCase):
         self.assertEqual(len(bindings["extension_tables"]["control_plane"]), 8)
         self.assertIn(metadata.NATIVE_ROUTES, authorities)
         self.assertIn(metadata.NATIVE_AUTHORITY, authorities)
+
+        # Longer rules such as the cluster snapshot use rustfmt's multiline any_of layout.
+        def multiline_authority(actions):
+            def blob(path):
+                source = (repo / path).read_text(encoding="utf-8")
+                if path.endswith("/get_v3_pools_maintenance_status.rs"):
+                    return re.sub(r"AuthRequirement::any_of\(.*?\);",
+                                  f"AuthRequirement::any_of(\n    &[{actions},],\n    ResourceShape::Service,\n);", source, count=1, flags=re.S)
+                return source
+            return metadata.native_claimed_routes(
+                inventory.strip_comments(base[metadata.NATIVE_ROUTES]), inventory.strip_comments(base[metadata.NATIVE_AUTHORITY]),
+                blob, True, {}, inventory.strip_comments, inventory.matching_close, inventory.split_args, inventory.fail,
+            )
+
+        valid = '"admin:ServerInfo", "admin:Decommission"'
+        self.assertIn("get_v3_pools_maintenance_status", multiline_authority(valid))
+        for actions in [valid + ', "admin:Heal"', valid + ', "admin:ServerInfo"', '"admin:ServerInfo"', valid + ', other()']:
+            with self.subTest(actions=actions), self.assertRaises(inventory.InventoryError):
+                multiline_authority(actions)
 
         for old, new in (
             # Dropping one of the two allowed actions must fail closed.

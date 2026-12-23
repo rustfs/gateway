@@ -413,6 +413,8 @@ const GROUP_STATUS: &str = "/rustfs/admin/v3/set-group-status";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
 const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
 const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
+const V5_DATA_USAGE: &str = "/rustfs/admin/v5/dataUsage";
+const V5_CLUSTER_SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
 
 const GROUP_STATUS_RULE: Ruling = ruling(
     "PUT",
@@ -443,9 +445,40 @@ const NATIVE_V5_READS: &[Ruling] = &[
         &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
     ),
     ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
+    ruling(
+        "GET",
+        V5_DATA_USAGE,
+        "MultipleActions",
+        &[any_of(&["admin:DataUsageInfo", "s3:ListBucket"])],
+    ),
+    ruling(
+        "GET",
+        V5_CLUSTER_SNAPSHOT,
+        "MultipleActions",
+        &[any_of(&[
+            "admin:ServerInfo",
+            "admin:StorageInfo",
+            "admin:DataUsageInfo",
+            "s3:ListBucket",
+        ])],
+    ),
 ];
 
 const RESOURCE_CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_DATA_USAGE,
+        checks: &["usage-bucket-filter"],
+        hand_on_body: false,
+        note: "The handler filters usage by bucket for callers without global admin:DataUsageInfo.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_CLUSTER_SNAPSHOT,
+        checks: &["cluster-section-authorization"],
+        hand_on_body: false,
+        note: "The handler authorises each requested section independently and filters bucket usage.",
+    },
     Retained {
         method: "GET",
         path: V5_KV_OVERVIEW,
