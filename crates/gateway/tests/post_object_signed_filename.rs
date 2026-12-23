@@ -199,3 +199,82 @@ async fn signed_exact_key_requires_the_resolved_filename() {
         assert!(stored.is_empty());
     }
 }
+
+/// Posts the same signed form four times at once to one service whose clock reads `offset` seconds
+/// after signing, and returns the answer all four must share. The policy lasts one hour.
+async fn send_together_at(legacy: bool, uri: &str, offset: i64) -> (StatusCode, String, usize) {
+    const SIGNED_AT_UNIX: i64 = 1_767_323_045;
+    let backend = Arc::new(Backend::default());
+    let builder = support::wired()
+        .clock_with_skew_ack(
+            rustfs_gateway::FixedClock::at_unix_seconds(SIGNED_AT_UNIX + offset),
+            rustfs_gateway::ClockSkewAck::i_understand_a_skewed_clock_can_disable_signature_expiry(),
+        )
+        .register::<PostObject, _>(Arc::clone(&backend));
+    let builder = if legacy {
+        builder.select_operations_as_legacy_rustfs().legacy_rustfs_post_forms()
+    } else {
+        builder
+    };
+    let service = builder.build().expect("complete service");
+    let post = || {
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", "host.invalid")
+            .header("content-type", format!("multipart/form-data; boundary={BOUNDARY}"))
+            .body(Bytes::from(signed_form("uploads/fixed", Some("report.txt"), false, false)))
+            .expect("valid request");
+        support::exchange(&service, request)
+    };
+    let (first, second, third, fourth) = tokio::join!(post(), post(), post(), post());
+    for other in [&second, &third, &fourth] {
+        assert_eq!(other.0, first.0, "legacy={legacy}, offset={offset}");
+    }
+    let stored = backend.0.lock().expect("observation lock").len();
+    (first.0, first.1, stored)
+}
+
+/// rustfs/rustfs#10856: the policy's `expiration`, not the clock-skew window, bounds a form's age.
+#[tokio::test]
+async fn signed_form_is_accepted_until_its_policy_expires() {
+    for legacy in [false, true] {
+        for offset in [0, 900, 901, 3599] {
+            let (status, body, stored) = send_together_at(legacy, "http://host.invalid/example-bucket", offset).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "legacy={legacy}, offset={offset}: {body}");
+            assert_eq!(stored, 4);
+        }
+        for offset in [3600, 3601, 86_400] {
+            let (status, body, stored) = send_together_at(legacy, "http://host.invalid/example-bucket", offset).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "legacy={legacy}, offset={offset}: {body}");
+            assert_eq!(stored, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn signed_form_dated_beyond_the_window_ahead_is_refused() {
+    for legacy in [false, true] {
+        let (status, body, stored) = send_together_at(legacy, "http://host.invalid/example-bucket", -901).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "legacy={legacy}");
+        assert!(body.contains("<Code>RequestTimeTooSkewed</Code>"), "{body}");
+        assert_eq!(stored, 0);
+    }
+}
+
+/// An object-path form is refused without its policy's `expiration` being read, so it keeps the
+/// window's past bound.
+#[tokio::test]
+async fn unrouted_signed_form_keeps_the_past_bound() {
+    const URI: &str = "http://host.invalid/example-bucket/object";
+    for (offset, expected, code) in [
+        (900, StatusCode::METHOD_NOT_ALLOWED, "<Code>MethodNotAllowed</Code>"),
+        (901, StatusCode::FORBIDDEN, "<Code>RequestTimeTooSkewed</Code>"),
+        (-901, StatusCode::FORBIDDEN, "<Code>RequestTimeTooSkewed</Code>"),
+    ] {
+        let (status, body, stored) = send_together_at(true, URI, offset).await;
+        assert_eq!(status, expected, "offset={offset}: {body}");
+        assert!(body.contains(code), "offset={offset}: {body}");
+        assert_eq!(stored, 0);
+    }
+}
