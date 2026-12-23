@@ -84,6 +84,7 @@ mod external_endpoint;
 mod external_fixture;
 mod external_identity;
 mod external_pacing;
+mod external_post;
 mod external_tls;
 mod h2;
 mod head;
