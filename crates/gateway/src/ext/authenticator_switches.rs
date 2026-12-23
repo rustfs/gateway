@@ -63,6 +63,10 @@ pub(super) struct ScopePolicy {
     pub(super) any_length: bool,
     /// Every service legacy RustFS verifies, on every operation (rustfs/gateway#1130).
     pub(super) legacy_services: bool,
+    /// Validate the scope against the routed service before credential resolution.
+    pub(super) rustfs_route_scopes: bool,
+    /// Require the catalog's own signing service on the configured claimed prefixes.
+    pub(super) require_catalog_service: bool,
     /// Legacy RustFS's answers to a scope date and a region it refuses (rustfs/gateway#1130).
     pub(super) legacy_scope_refusals: bool,
 }
@@ -78,12 +82,10 @@ pub(super) struct SignedHeaderPolicy {
 }
 
 impl ScopePolicy {
-    /// How the credential parsers read the region field: an empty one admitted only when the scope
-    /// check admits it too, so a parse that succeeds is never refused by name for its region shape
-    /// alone; one of any length only under the any-length policy. And the service field: any name
-    /// under the legacy services, which [`Self::service_refusal`] then answers.
+    /// RustFS must recognize an empty field to return the correct header or query error before
+    /// credential lookup. Only the explicit empty-region policy admits it during scope validation.
     pub(super) const fn region_rule(self) -> RegionRule {
-        let empty = if self.empty_region {
+        let empty = if self.empty_region || self.rustfs_route_scopes {
             EmptyRegion::Admitted
         } else {
             EmptyRegion::Refused
@@ -98,7 +100,7 @@ impl ScopePolicy {
         } else {
             RegionLength::Bounded
         };
-        let services = if self.legacy_services {
+        let services = if self.legacy_services || self.rustfs_route_scopes {
             ServiceReading::AnyName
         } else {
             ServiceReading::Known
@@ -205,6 +207,15 @@ impl ScopePolicy {
         }
         let view = sealed.view();
         let refused = |scope: LegacyScope<'_>, signed: Option<&str>| {
+            if self.rustfs_route_scopes
+                && !scope.region.is_empty()
+                && !rustfs_gateway_sig::RegionSet::is_region_name(scope.region)
+            {
+                return Some((
+                    AuthError::AuthorizationHeaderMalformed,
+                    LegacyRefusal::new(ErrorCode::AUTHORIZATION_HEADER_MALFORMED, "Invalid signing region."),
+                ));
+            }
             if let Some(refusal) = signed.and_then(|stamp| self.scope_date_refusal(scope.date, stamp.get(..8)?)) {
                 return Some(refusal);
             }
@@ -245,6 +256,22 @@ impl ScopePolicy {
 }
 
 impl SigV4Authenticator {
+    /// Applies the signing half of [`crate::ServiceBuilder::rustfs_profile_with_checks`].
+    #[must_use]
+    pub fn rustfs_profile_with_checks(self, checks: &[crate::RustfsStrictCheck]) -> Self {
+        let mut verifier = self.rustfs_profile();
+        verifier.scope_policy.empty_region = !checks.contains(&crate::RustfsStrictCheck::Region);
+        verifier.scope_policy.require_catalog_service = checks.contains(&crate::RustfsStrictCheck::CatalogService);
+        verifier.legacy_paths = !checks.contains(&crate::RustfsStrictCheck::Paths);
+        verifier
+    }
+
+    /// Enforce route scopes. Only configured catalog prefixes can use the S3 Tables alias.
+    pub(crate) fn with_rustfs_route_scopes(mut self) -> Self {
+        self.scope_policy.rustfs_route_scopes = true;
+        self
+    }
+
     /// The request's `SignedHeaders` list, read and held to the completeness rules: verbatim, as
     /// legacy RustFS reads a list AWS would call malformed, under
     /// [`read_signed_headers_as_legacy_rustfs`](Self::read_signed_headers_as_legacy_rustfs).
@@ -640,6 +667,7 @@ impl core::fmt::Debug for SigV4Authenticator {
             .field("accepts_empty_signing_region", &self.scope_policy.empty_region)
             .field("verifies_unreadable_signing_regions", &self.scope_policy.any_spelling)
             .field("reads_signing_regions_of_any_length", &self.scope_policy.any_length)
+            .field("rustfs_route_scopes", &self.scope_policy.rustfs_route_scopes)
             .field("accepts_legacy_rustfs_signing_services", &self.scope_policy.legacy_services)
             .field("answers_scope_refusals_as_legacy_rustfs", &self.scope_policy.legacy_scope_refusals)
             .field("raw_path_fallback", &self.raw_path)

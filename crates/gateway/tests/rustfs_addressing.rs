@@ -109,6 +109,10 @@ impl Recorder {
 }
 
 fn assembled(rustfs: bool) -> (S3Service, Arc<Seen>) {
+    assembly(rustfs, false)
+}
+
+fn assembly(rustfs: bool, profile: bool) -> (S3Service, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let credentials = Arc::new(StaticCredentials::new().with(Credentials::new("AKIDEXAMPLE", b"secret").expect("valid key")));
     let recorder = Arc::new(Recorder(Arc::clone(&seen)));
@@ -121,7 +125,9 @@ fn assembled(rustfs: bool) -> (S3Service, Arc<Seen>) {
         .register::<PutObject, _>(Arc::clone(&recorder))
         .register::<ListObjects, _>(Arc::clone(&recorder))
         .register::<ListBuckets, _>(recorder);
-    let builder = if rustfs {
+    let builder = if profile {
+        builder.rustfs_profile()
+    } else if rustfs {
         builder
             .slash_policy(SlashPolicy::RustfsLegacy)
             .accept_legacy_rustfs_object_keys_after_listing_in_the_posture_report()
@@ -239,4 +245,40 @@ async fn n_the_default_assembly_is_unchanged() {
     assert!(seen.take().is_empty());
     let (status, body) = exchange(&service, signed(http::Method::GET, "//")).await;
     assert_eq!(seen.take(), ["ListBuckets"], "{status} {body}");
+}
+
+/// The deployment keeps the legacy mapping until every ambiguous key has a migration path.
+#[tokio::test]
+async fn decisions_addresses_remain_stable_across_the_profile_upgrade() {
+    let (previous, before) = assembled(true);
+    let (current, after) = assembly(false, true);
+    for path in [
+        "/bkt%2Fsrc",
+        "/bkt//src",
+        "/bkt/foo%252Fbar",
+        "/bkt/a%2Fb",
+        "/b%6Bt/src",
+        "/bkt/src?x-id=GetObject",
+    ] {
+        let _ = exchange(&previous, unsigned("GET", path)).await;
+        let expected = before.take();
+        assert_eq!(expected.len(), 1, "{path}");
+        let (status, body) = exchange(&current, unsigned("GET", path)).await;
+        assert_eq!(after.take(), expected, "{path}: {status} {body}");
+    }
+}
+
+#[tokio::test]
+async fn decisions_listing_rejects_unknown_encoding_before_dispatch() {
+    let (service, seen) = assembly(false, true);
+    for query in ["encoding-type=url", "prefix=%25"] {
+        let (_, body) = exchange(&service, unsigned("GET", &format!("/bkt?{query}"))).await;
+        assert_eq!(seen.take(), ["ListObjects bkt"], "{body}");
+    }
+    for value in ["", "URL", "xml"] {
+        let (status, body) = exchange(&service, unsigned("GET", &format!("/bkt?encoding-type={value}"))).await;
+        assert_eq!(status.as_u16(), 400, "{value}: {body}");
+        assert!(body.contains("<Code>InvalidArgument</Code>"), "{value}: {body}");
+        assert!(seen.take().is_empty());
+    }
 }

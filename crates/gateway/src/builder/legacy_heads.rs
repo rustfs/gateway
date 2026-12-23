@@ -38,7 +38,7 @@
 //! Legacy-compat (rustfs/backlog#2684): the region a client uses to follow a bucket to its endpoint,
 //! the `202` that tells a restore poller "come back later" from the `200` that says "it is here",
 //! and the type of the policy document are all missing or flattened in legacy replay.
-//! The preset now preserves the policy type. The default uses the model's heads throughout.
+//! The preset preserves the policy type and the restore status. The default uses the model's heads throughout.
 
 use http::StatusCode;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -82,7 +82,9 @@ impl AnswerHeads {
                 encoded.headers.remove(CONTENT_LENGTH);
                 encoded.headers.remove(CONTENT_TYPE);
             }
-            "RestoreObject" if encoded.status == StatusCode::ACCEPTED => encoded.status = StatusCode::OK,
+            "RestoreObject" if self == Self::LegacyRustfs && encoded.status == StatusCode::ACCEPTED => {
+                encoded.status = StatusCode::OK
+            }
             "GetBucketPolicy" if self == Self::LegacyRustfs => {
                 encoded.headers.remove(CONTENT_TYPE);
             }
@@ -160,14 +162,14 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_still_drops_an_empty_region_and_lowers_restore_status() {
+    fn the_profile_drops_an_empty_region_and_preserves_restore_status() {
         let profile = ServiceBuilder::new().rustfs_profile().view_policy;
         let mut bucket = answer(StatusCode::OK, &[(BUCKET_REGION, "")], b"");
         profile.settle("HeadBucket", &mut bucket);
         assert_eq!(header(&bucket, BUCKET_REGION), None);
         let mut restore = answer(StatusCode::ACCEPTED, &[], b"");
         profile.settle("RestoreObject", &mut restore);
-        assert_eq!(restore.status, StatusCode::OK);
+        assert_eq!(restore.status, StatusCode::ACCEPTED);
     }
 
     #[test]

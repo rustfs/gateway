@@ -137,3 +137,57 @@ async fn a_reserved_bucket_or_a_question_mark_key_is_a_copy_source() {
         assert_eq!(read.body().as_ref(), expected, "{source}");
     }
 }
+
+#[tokio::test]
+async fn strict_profile_keeps_existing_reserved_buckets_and_decodes_copy_keys_once() {
+    let root = TestRoot::new();
+    {
+        let old = addressing(&root).await;
+        let create = as_main(http::Method::PUT, "/old-s3alias", Bytes::new());
+        assert_eq!(exchange(&old, create).await.status(), 200);
+        let seed = as_main(http::Method::PUT, "/old-s3alias/k", Bytes::from_static(b"old"));
+        assert_eq!(exchange(&old, seed).await.status(), 200);
+    }
+    let service = strict_service(&root, "example").await;
+    let new = exchange(&service, as_main(http::Method::PUT, "/new-s3alias", Bytes::new())).await;
+    assert_eq!(new.status(), 400, "{}", body_of(&new));
+    assert!(body_of(&new).contains("<Code>InvalidBucketName</Code>"));
+    let old = exchange(&service, as_main(http::Method::GET, "/old-s3alias/k", Bytes::new())).await;
+    assert_eq!(old.body().as_ref(), b"old", "{}", body_of(&old));
+    let copy = signed(
+        MAIN_KEY,
+        MAIN_SECRET,
+        http::Method::PUT,
+        "/example/from-old",
+        Bytes::new(),
+        &[("x-amz-copy-source", "/old-s3alias/k")],
+    );
+    let result = exchange(&service, copy).await;
+    assert_eq!(result.status(), 200, "{}", body_of(&result));
+    let get = exchange(&service, as_main(http::Method::GET, "/example/from-old", Bytes::new())).await;
+    assert_eq!(get.body().as_ref(), b"old");
+    for (key, bytes) in [
+        ("a%3Fb", &b"question"[..]),
+        ("a%252Fb", &b"percent"[..]),
+        ("a/b", &b"slash"[..]),
+    ] {
+        let path = format!("/example/{key}");
+        let put = signed(MAIN_KEY, MAIN_SECRET, http::Method::PUT, &path, Bytes::copy_from_slice(bytes), &[]);
+        let written = exchange(&service, put).await;
+        assert_eq!(written.status(), 200, "{key}: {}", body_of(&written));
+        let copy = signed(
+            MAIN_KEY,
+            MAIN_SECRET,
+            http::Method::PUT,
+            "/example/dst",
+            Bytes::new(),
+            &[("x-amz-copy-source", &path)],
+        );
+        let answer = exchange(&service, copy).await;
+        assert_eq!(answer.status(), 200, "{key}: {}", body_of(&answer));
+        let get = exchange(&service, as_main(http::Method::GET, "/example/dst", Bytes::new())).await;
+        assert_eq!(get.body().as_ref(), bytes, "{key}");
+    }
+    let source = signed(MAIN_KEY, MAIN_SECRET, http::Method::GET, "/example/a%252Fb", Bytes::new(), &[]);
+    assert_eq!(exchange(&service, source).await.body().as_ref(), b"percent");
+}

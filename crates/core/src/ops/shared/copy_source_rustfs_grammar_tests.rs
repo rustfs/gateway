@@ -115,6 +115,17 @@ fn a_bucket_the_aws_rules_reserve_is_a_copy_source() {
     assert_eq!(source("/abc-s3alias/obj", &rustfs()), found("abc-s3alias", "obj", None));
 }
 
+#[test]
+fn copy_bucket_compatibility_does_not_change_version_parsing() {
+    let names = NamePolicy::default().with_validator(Arc::new(LegacyRustfsNameValidator));
+    assert_eq!(source("abc-s3alias/obj", &names), Err(ErrorCode::INVALID_ARGUMENT));
+    let names = names.with_bucket_validator_for_copy_sources();
+    assert_eq!(source("/abc-s3alias/q%3Fx?versionId=v1", &names), found("abc-s3alias", "q?x", Some("v1")));
+    for invalid in ["abc-s3alias/obj?partNumber=1", "abc-s3alias/obj?versionId=", "Bad_Bucket/obj"] {
+        assert_eq!(source(invalid, &names), Err(ErrorCode::INVALID_ARGUMENT), "{invalid}");
+    }
+}
+
 /// Positive — a `?` that does not begin `versionId=` is key bytes, and the version is what follows
 /// the first `?versionId=`.
 #[test]

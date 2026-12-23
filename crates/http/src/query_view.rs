@@ -175,16 +175,22 @@ impl QueryIndex {
         let mut params: SmallVec<[Param; INLINE_PARAMS]> = SmallVec::new();
         let mut seen_single = 0u32;
         let mut subresource_mask = 0u64;
+        // Query bytes are capped at u16::MAX. Only an ASCII '&' splits the
+        // string, so both offsets stay on UTF-8 boundaries even for non-ASCII keys.
         let mut offset = 0usize;
-        for segment in raw.split('&') {
-            let segment_start = offset;
-            offset = offset.saturating_add(segment.len()).saturating_add(1);
-            if segment.is_empty() {
+        while let Some(rest @ [first, ..]) = raw.as_bytes().get(offset..) {
+            if *first == b'&' {
+                offset = offset.saturating_add(1);
                 continue;
             }
             if params.len() >= limits.max_query_params {
                 return Err(WireReject::LimitExceeded(LimitKind::QueryParams));
             }
+
+            let segment_start = offset;
+            let end = memchr::memchr(b'&', rest).map_or(raw.len(), |at| offset.saturating_add(at));
+            offset = end.saturating_add(1);
+            let segment = raw.get(segment_start..end).ok_or(WireReject::MalformedQuery)?;
 
             // The first '=' ends the name. Percent signs after it belong to the raw value.
             let (key, value_start_relative) = match memchr::memchr2(b'=', b'%', segment.as_bytes()) {
@@ -202,7 +208,7 @@ impl QueryIndex {
             let key_start = to_offset(segment_start)?;
             let key_end = to_offset(segment_start.saturating_add(key.len()))?;
             let value_start = to_offset(segment_start.saturating_add(value_start_relative))?;
-            let value_end = to_offset(segment_start.saturating_add(segment.len()))?;
+            let value_end = to_offset(end)?;
             subresource_mask |= subresource_bit(key);
             params.push(Param {
                 key_start,
@@ -406,6 +412,29 @@ mod tests {
     #[test]
     fn empty_query_has_no_parameters_or_routing_bits() {
         assert_eq!(QueryIndex::parse("", &Limits::default()), Ok(QueryIndex::default()));
+    }
+
+    #[test]
+    fn empty_segments_preserve_byte_offsets_at_the_query_ceiling() -> Result<(), WireReject> {
+        let limits = Limits {
+            max_query_bytes: usize::MAX,
+            max_query_params: 2,
+            ..Limits::default()
+        };
+        let tail = "é=%26=&&&uploads";
+        let raw = format!("{}{tail}", "&".repeat(Limits::QUERY_BYTES_CEILING - tail.len()));
+        let index = QueryIndex::parse(&raw, &limits)?;
+        assert_eq!(QueryView::new(&raw, &index).iter().collect::<Vec<_>>(), [("é", "%26="), ("uploads", "")]);
+        assert_eq!(
+            QueryIndex::parse(&format!("{raw}&"), &limits),
+            Err(WireReject::LimitExceeded(LimitKind::QueryBytes))
+        );
+        assert_eq!(
+            QueryIndex::parse("&&é=&&uploads&&&x", &limits),
+            Err(WireReject::LimitExceeded(LimitKind::QueryParams))
+        );
+        assert_eq!(QueryIndex::parse("&&é=&&%26", &limits), Err(WireReject::AmbiguousQueryParameterName));
+        Ok(())
     }
 
     #[test]

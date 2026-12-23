@@ -198,7 +198,7 @@ async fn n_a_buffered_write_that_contradicts_its_integrity_claim_changes_nothing
             (&[("content-md5", WRONG_MD5)], "BadDigest"),
             (&[("content-md5", "not-base64!")], "InvalidDigest"),
             (&[("x-amz-checksum-crc32", WRONG_CRC32)], "BadDigest"),
-            (&[("x-amz-checksum-crc32", "not base64")], "BadDigest"),
+            (&[("x-amz-checksum-crc32", "not base64")], "InvalidDigest"),
             (
                 &[("x-amz-checksum-crc32", write.crc32), ("x-amz-checksum-sha256", WRONG_SHA256)],
                 "InvalidRequest",

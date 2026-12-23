@@ -682,3 +682,39 @@ async fn n_signature_mismatch_detail_is_not_retained_when_verbose_errors_disable
     assert_eq!(verbose_outcome.into_parts().0.rejection(), Some(AuthError::SignatureDoesNotMatch));
     assert!(verbose_request.into_published().0.is_some());
 }
+
+#[tokio::test]
+async fn strict_profile_accepts_only_the_catalog_service_on_claimed_catalog_routes() {
+    let verifier = two_region_authenticator().rustfs_profile_with_checks(&[crate::RustfsStrictCheck::CatalogService]);
+    let host = RawHost::from_host_header(SCOPE_HOST).expect("valid host");
+    let stamp = AmzDate::parse(SCOPE_STAMP).expect("valid stamp");
+    let floor = SecurityFloor::new();
+    let op = OperationFloor::builtin("GetBucketLocation", SigService::S3);
+    let now = RequestNow::from_unix_seconds(SCOPE_NOW);
+    for (service, claimed, accepted) in [
+        (SigService::S3, true, false),
+        (SigService::S3Tables, true, true),
+        (SigService::S3Tables, false, false),
+        (SigService::S3, false, true),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, http::HeaderValue::from_static("s3.example.test"));
+        let path = "/iceberg/v1/config";
+        let input =
+            rustfs_gateway_sig::SigningRequest::new(&Method::GET, path, "", &headers, &host, PayloadMode::Unsigned, stamp);
+        let scope = rustfs_gateway_sig::SigningScope::new(stamp.day(), "us-east-1", service).expect("valid scope");
+        let credentials = rustfs_gateway_sig::SigningCredentials::new("AKIDEXAMPLE", b"secret").expect("valid credentials");
+        let signed = rustfs_gateway_sig::SigV4Signer::new(credentials, scope)
+            .sign_headers(&input)
+            .expect("signable");
+        let view = WireView::new(signed.headers(), RawQuery::new(""));
+        let Admission::Sealed(sealed) = floor.admit(view, &op, now).expect("valid header") else {
+            panic!("not sealed")
+        };
+        let mut request =
+            Authentication::new(&sealed, &Method::GET, path, &host, &PayloadMode::Unsigned, None).with_claimed_route(claimed);
+        request.implicit_payload_services = &[SigService::S3, SigService::S3Tables];
+        let verdict = verifier.authenticate(&request).await.expect("available").into_parts().0;
+        assert_eq!(verdict.verified_scope().is_some(), accepted, "{service:?} claimed={claimed}");
+    }
+}

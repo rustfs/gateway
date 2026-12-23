@@ -18,7 +18,7 @@
 //! Responsible for: pinning, through the served assembly, that such a digest is signed as its
 //! lowercase hex — a signature over the hex is verified and the body stored, a signature over the
 //! base64 text as sent is `403 SignatureDoesNotMatch` and stores nothing — and that the body is
-//! still held to the digest, refused with legacy RustFS's `400 BadDigest` when it does not match.
+//! still held to the digest, refused with `400 XAmzContentSHA256Mismatch` when it does not match.
 //! NOT responsible for: a presigned request's declaration (`presigned_payload_tests.rs`), or a
 //! hex digest, which both readings sign as sent.
 //! Upstream: the parent module's two-identity assembly and [`super::hand_signer`]. Downstream:
@@ -100,12 +100,25 @@ async fn n_a_body_that_does_not_match_its_base64_digest_is_a_payload_digest_mism
         assert_eq!(answer.status(), 400, "{path}: {body}");
         assert!(body.contains("<Code>XAmzContentSHA256Mismatch</Code>"), "{path}: {body}");
         assert!(
-            body.contains(
-                "<Message>The provided &apos;x-amz-content-sha256&apos; header does not match what was computed.</Message>"
-            ),
+            body.contains("<Message>the request body does not match x-amz-content-sha256</Message>"),
             "{path}: {body}"
         );
     }
     assert_eq!(read(&service, "/digests/absent").await.0, 404);
     assert_eq!(read(&service, "/digests/k").await, (200, "stored".to_owned()));
+}
+
+#[tokio::test]
+async fn strict_profile_rejects_both_base64_signing_styles_without_overwriting() {
+    let root = TestRoot::new();
+    let service = strict_service(&root, "digests").await;
+    let original = as_main(http::Method::PUT, "/digests/k", Bytes::from_static(b"stored"));
+    assert_eq!(exchange(&service, original).await.status(), 200);
+    for line in [sha256_hex(b"new"), sha256_base64(b"new")] {
+        let put = base64_declared(http::Method::PUT, "/digests/k", b"new", line);
+        let refused = exchange(&service, put).await;
+        assert_eq!(refused.status(), 400, "{}", body_of(&refused));
+        assert!(body_of(&refused).contains("<Code>InvalidRequest</Code>"));
+        assert_eq!(read(&service, "/digests/k").await, (200, "stored".to_owned()));
+    }
 }

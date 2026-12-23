@@ -478,6 +478,34 @@ fn a_realistic_select_on_restore_document_is_accepted_by_both_layers() {
 
 // ── negative: shapes and values that must not survive ───────────────────────────────────────
 
+/// The bound reader must leave each missing top-level member to the typed decoder.
+#[test]
+fn n_select_reports_each_missing_request_member() {
+    let request = accepted("/photos/key?select&select-type=2");
+    let view = MetaView::of(&request, TargetKind::Object)
+        .expect("view")
+        .with_document_reading(rustfs_gateway_core::DocumentReading::RustFs);
+    let fields = [
+        ("Expression", "SELECT * FROM S3Object"),
+        ("ExpressionType", "SQL"),
+        ("InputSerialization", "<CSV/>"),
+        ("OutputSerialization", "<CSV/>"),
+    ];
+    for (missing, _) in fields {
+        let mut xml = String::from("<SelectObjectContentRequest>");
+        for (name, value) in fields {
+            if name != missing {
+                xml.push_str(&format!("<{name}>{value}</{name}>"));
+            }
+        }
+        xml.push_str("</SelectObjectContentRequest>");
+        let error = dto::SelectObjectContent::decode(&view, RequestBody::Buffered(xml.into())).expect_err(missing);
+        assert_eq!(error.code(), &rustfs_gateway_types::ErrorCode::MALFORMED_XML, "{missing}");
+        assert_eq!(error.member(), Some(missing), "{missing}");
+        assert_eq!(error.message(), "the body omits a member the schema requires", "{missing}");
+    }
+}
+
 /// A document rooted at anything else is refused rather than skimmed for familiar element names.
 /// `SelectRequest`, MinIO's root, is the one alias the decoder admits (q-select-0008), so the
 /// wrong root here is the operation's own name — and the alias is pinned as accepted beside it.

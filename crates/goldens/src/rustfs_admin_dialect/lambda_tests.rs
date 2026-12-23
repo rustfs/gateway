@@ -168,9 +168,9 @@ fn a_presigned_and_a_header_signed_lambda_request_reach_the_handler_under_the_ru
     }
 }
 
-/// Negative — under the whole RustFS profile, which reads an unsigned presigned query as
-/// anonymous and delegates anonymous requests to the authorizer, an unsigned request and a
-/// presigned URL with its `X-Amz-Signature` stripped are both `403` before the authorizer.
+/// Negative — the Lambda route requires authentication (403). An incomplete presign is a
+/// malformed request (400), even on a route that already refuses anonymous callers. Neither
+/// request may reach the authorizer or the handler.
 #[test]
 fn n_an_unsigned_or_signature_stripped_lambda_request_is_refused_under_the_rustfs_profile() {
     let assembled = assemble_rustfs_profile(|_, _| true);
@@ -184,7 +184,15 @@ fn n_an_unsigned_or_signature_stripped_lambda_request_is_refused_under_the_rustf
         .collect::<Vec<_>>()
         .join("&");
     assert_ne!(stripped, uri, "the fixture carried a signature to strip");
-    refused_without_asking(&assembled.exchange(unsigned_at("GET", &stripped)), "signature stripped");
+    let exchange = assembled.exchange(unsigned_at("GET", &stripped));
+    assert_eq!(exchange.status, 400, "{}", exchange.body);
+    assert!(
+        exchange.body.contains("<Code>AuthorizationQueryParametersError</Code>"),
+        "{}",
+        exchange.body
+    );
+    assert!(exchange.asked.is_empty(), "the authorizer was asked: {:?}", exchange.asked);
+    assert!(exchange.reached.is_empty(), "a handler ran: {:?}", exchange.reached);
 }
 
 /// Negative — an `x-amz-*` header the presigned URL did not sign is refused under the whole

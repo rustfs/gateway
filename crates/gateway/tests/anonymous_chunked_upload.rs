@@ -209,3 +209,22 @@ async fn n_the_rustfs_profile_hands_an_anonymous_chunk_signed_body_over_as_legac
     let bodies = recorded.bodies.lock().expect("the record is never poisoned");
     assert_eq!(*bodies, [(framed.len() as i64, framed)], "{body}");
 }
+
+#[tokio::test]
+async fn decisions_authorized_anonymous_upload_commits_only_verified_decoded_bytes() {
+    let recorded = Arc::new(Recorded::default());
+    let service = support::wired_at_signed_time()
+        .rustfs_profile()
+        .register::<dto::PutObject, _>(Arc::new(Backend(Arc::clone(&recorded))))
+        .build()
+        .expect("valid service");
+    for (sum, expected) in [(OBJECT_CRC32, 200), ("AAAAAA==", 400)] {
+        let request = anonymous_put("STREAMING-UNSIGNED-PAYLOAD-TRAILER", OBJECT.len(), unsigned_framing(sum));
+        let (status, body) = support::exchange(&service, request).await;
+        assert_eq!(status.as_u16(), expected, "{body}");
+        if expected == 400 {
+            assert!(body.contains("<Code>BadDigest</Code>"), "{body}");
+        }
+    }
+    assert_eq!(*recorded.bodies.lock().expect("record"), [(OBJECT.len() as i64, OBJECT.to_vec())]);
+}

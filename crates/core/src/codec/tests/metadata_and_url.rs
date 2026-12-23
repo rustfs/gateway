@@ -80,9 +80,26 @@ fn requested_listing_encoding_matches_the_reference_for_every_ascii_byte() {
 fn n_listing_encoding_never_skips_escapes_in_a_plain_run() {
     for offset in 0..=32 {
         let prefix = "a".repeat(offset);
-        for ch in (0..=127).map(char::from).chain(['é', '水', '🌍']) {
+        for ch in (0..=127).map(char::from).chain(['é', '\u{6c34}', '🌍']) {
             for suffix in ["", "0123456789abcdef%"] {
                 let text = format!("{prefix}{ch}{suffix}");
+                let encoded = rustfs_gateway_sig::percent_encode(text.as_bytes());
+                assert_eq!(url_encoded(&text, UrlEncoding::Requested), encoded.replace("%20", "+"));
+                assert_eq!(url_encoded(&text, UrlEncoding::RustFsMember), encoded.replace("%2F", "/"));
+            }
+        }
+    }
+}
+
+#[test]
+fn n_listing_encoding_never_copies_an_escape_in_a_long_suffix() {
+    let head = "plain-prefix-123%";
+    for len in [47, 48, 49, 79, 80, 81, 96, 129, 1024] {
+        for offset in 0..16 {
+            let tail = "z".repeat(offset);
+            for ch in [' ', '/', '+', '%', '&', '\u{7f}', '\u{e9}', '\u{6c34}', '\u{1f30d}'] {
+                let middle = "a".repeat(len - head.len() - ch.len_utf8() - tail.len());
+                let text = format!("{head}{middle}{ch}{tail}");
                 let encoded = rustfs_gateway_sig::percent_encode(text.as_bytes());
                 assert_eq!(url_encoded(&text, UrlEncoding::Requested), encoded.replace("%20", "+"));
                 assert_eq!(url_encoded(&text, UrlEncoding::RustFsMember), encoded.replace("%2F", "/"));

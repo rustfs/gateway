@@ -40,10 +40,16 @@ pub(crate) struct PostFormRead {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PostFormGrammar {
     legacy_rustfs: bool,
+    pub(crate) rustfs_fields: bool,
     unsigned_policies: bool,
 }
 
 impl PostFormGrammar {
+    /// Both bounded forms and explicit legacy replay carry RustFS storage fields.
+    pub(crate) const fn carries_rustfs_fields(self) -> bool {
+        self.rustfs_fields || self.legacy_rustfs
+    }
+
     /// Whether forms are read with legacy RustFS's grammar.
     pub(crate) const fn is_legacy_rustfs(self) -> bool {
         self.legacy_rustfs
@@ -70,7 +76,11 @@ impl PostFormGrammar {
             };
         }
         PostFormRead {
-            limits: FormLimits::default(),
+            limits: if self.rustfs_fields {
+                FormLimits::rustfs()
+            } else {
+                FormLimits::default()
+            },
             grammar: FormGrammar::Gateway,
             unsigned_policies: self.unsigned_policies,
         }

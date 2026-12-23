@@ -638,7 +638,7 @@ pub fn resolve(context: ErrorContext, response: ResponseKind) -> ErrorResolution
         }
         ErrorCase::AuthorizationScopeMalformed => ordinary_parts(
             ErrorCode::AUTHORIZATION_HEADER_MALFORMED,
-            Cow::Borrowed(AUTHORIZATION_SCOPE_MESSAGE),
+            Cow::Borrowed("The signing scope does not match the request."),
             Vec::new(),
             Vec::new(),
             None,

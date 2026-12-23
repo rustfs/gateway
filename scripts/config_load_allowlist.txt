@@ -88,8 +88,8 @@ crates/gateway/src/logging.rs | impl Throttle / fn claim_at | let last = self.la
 crates/gateway/src/operation_mode.rs | mod tests / fn selected_entry_and_runtime_route_mismatch_is_fail_closed | assert_eq!(callbacks.load(Ordering::SeqCst), 0, "a callback ran before identity refusal");
 crates/gateway/src/probe.rs | impl BodyProgress / fn bytes_read | self.bytes_read.load(Ordering::SeqCst)
 crates/gateway/src/probe.rs | impl BodyProgress / fn is_exhausted | self.exhausted.load(Ordering::SeqCst)
-crates/gateway/src/request_body_tests.rs | fn a_pending_upload_registers_progress_and_terminal_wakes_before_yielding | assert!(wakes.0.load(Ordering::Relaxed) > 0);
-crates/gateway/src/request_body_tests.rs | fn an_upload_completed_inline_does_not_schedule_another_poll | assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+crates/gateway/src/request_body_tests.rs | fn check_pending_upload | assert!(wakes.0.load(Ordering::Relaxed) > 0);
+crates/gateway/src/request_body_tests.rs | fn check_inline_upload | assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 crates/gateway/src/request_config.rs | impl HandlerDeadlineReportSlot / fn outcome | match self.0.load(Ordering::Acquire) {
 crates/gateway/src/request_end.rs | impl RequestEnd / fn mark_unfinished | && !ended.load(Ordering::Acquire)
 crates/gateway/src/service/state.rs | impl core::fmt::Debug for S3Service / fn fmt | let snapshot = self.inner.config.load();

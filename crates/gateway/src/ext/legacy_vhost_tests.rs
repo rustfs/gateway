@@ -160,6 +160,8 @@ fn n_a_list_legacy_rustfs_refuses_is_refused() {
         &["example.com:99999"],
         &["example.com:"],
         &["example..com"],
+        &[".example.com"],
+        &["example.com.:80"],
         &["example.com", "s3.example.com"],
         &["s3.example.com", "example.com:9000"],
     ] {
@@ -213,4 +215,45 @@ fn an_already_selected_host_names_a_bucket_or_path_style() {
     assert_eq!(resolver.bucket_for_host_header("my_host"), Err(HostRefusal::UnusableHost));
     let none = LegacyRustfsVirtualHosts::new([] as [&str; 0]).expect("an empty list");
     assert_eq!(none.bucket_for_host_header("vhb.example.com"), Ok(None));
+}
+
+#[test]
+fn strict_profile_only_resolves_buckets_under_configured_domains() {
+    let resolver = measured().configured_domains_only();
+    assert_eq!(read(&resolver, Method::GET, "/a", "bucket.example.com").0.as_deref(), Some("bucket"));
+    for host in ["another.test", "bucket.notexample.com"] {
+        assert_eq!(read(&resolver, Method::GET, "/a", host).2, Some(HostRefusal::UnusableHost));
+    }
+}
+
+#[test]
+fn signing_keeps_refused_prefixes_but_not_invalid_cname_candidates() {
+    let resolver = measured();
+    let strict = resolver.clone().configured_domains_only();
+    for (resolver, host, routed, signed, refusal) in [
+        (
+            &resolver,
+            "Static.Example.NET",
+            Some("static.example.net"),
+            Some("static.example.net"),
+            None,
+        ),
+        (&resolver, "Upper.example.com:80", None, Some("Upper"), Some(HostRefusal::RefusedBucket)),
+        (&resolver, "xn--bad.example.net", None, None, None),
+        (&resolver, "localhost:9000", None, None, None),
+        (&resolver, "bad_host", None, None, Some(HostRefusal::UnusableHost)),
+        (&strict, "Static.Example.NET", None, None, Some(HostRefusal::UnusableHost)),
+    ] {
+        let request = http::Request::builder().header("host", host).body(()).expect("valid request");
+        let effective = rustfs_gateway_http::effective_host(&request).expect("accepted host");
+        let query = HostQuery {
+            host: &effective,
+            path: "/path/key",
+            method: &Method::GET,
+        };
+        let resolved = resolver.resolve(&query);
+        assert_eq!(resolved.bucket().map(BucketName::as_str), routed, "{host}");
+        assert_eq!(resolver.signing_bucket(&query, &resolved).as_deref(), signed, "{host}");
+        assert_eq!(resolver.refusal(&query), refusal, "{host}");
+    }
 }

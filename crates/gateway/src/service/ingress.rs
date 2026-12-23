@@ -24,16 +24,32 @@
 use std::sync::Arc;
 
 use http::{HeaderMap, Request, Response};
-use rustfs_gateway_core::{MetaView, TargetKind};
+use rustfs_gateway_core::{CodecError, MetaView, TargetKind};
 use rustfs_gateway_http::WireRequest;
 use rustfs_gateway_sig::SigService;
 use rustfs_gateway_stream::Body;
-use rustfs_gateway_types::BucketName;
+use rustfs_gateway_types::{BucketName, ErrorCode, validate_bucket_name};
 
 use super::extension_guards;
 use super::outcome::Outcome;
 use super::{ClientFacts, RoutedView, RuntimeAssembly, S3Service};
 use crate::ext::{ResolvedHost, StageFilter};
+
+/// In literal mode the operation is already resolved from the route table. An SDK hint
+/// may confirm it but must never redirect a request.
+fn check_literal_target(wire: &WireRequest<()>, operation: &str, meta: &MetaView<'_>) -> Result<(), CodecError> {
+    if wire.query().count("x-id") > 1 || meta.query("x-id")?.is_some_and(|declared| declared != operation) {
+        return Err(CodecError::new(ErrorCode::INVALID_REQUEST, "x-id does not identify this operation."));
+    }
+    if operation == "CreateBucket"
+        && meta
+            .bucket()
+            .is_some_and(|bucket| validate_bucket_name(bucket.as_str()).is_err())
+    {
+        return Err(CodecError::new(ErrorCode::INVALID_BUCKET_NAME, "The specified bucket is not valid."));
+    }
+    Ok(())
+}
 
 /// A request head prepared for [`WireRequest::accept`], with its frozen pre-filter headers.
 pub(super) struct PreparedWire<B> {
@@ -124,7 +140,13 @@ impl S3Service {
             None if address.service_level => None,
             None => resolved.bucket().cloned(),
         };
-        match MetaView::addressed_with(wire, address.target, host_bucket, &self.inner.names) {
+        let addressed = MetaView::addressed_with(wire, address.target, host_bucket, &self.inner.names).and_then(|meta| {
+            if self.inner.view_policy.literal_paths && !address.service_level {
+                check_literal_target(wire, address.operation, &meta)?;
+            }
+            Ok(meta)
+        });
+        match addressed {
             Ok(meta) => Ok(self.inner.view_policy.apply(address.operation, meta, pending)),
             Err(error) => Err(Box::new(
                 outcome.refuse_addressing(error, self.inner.view_policy.nul_torrent_keys_as_missing),

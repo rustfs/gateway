@@ -448,14 +448,9 @@ fn parse_authority(bytes: &[u8]) -> Result<ParsedAuthority<'_>, HostError> {
     if !is_all_ascii_graphic(bytes) {
         return Err(HostError::Invalid);
     }
-    // Userinfo, a path, a query or a fragment inside what is supposed to be an authority means
-    // some other component parsed this string differently than we are about to.
-    if bytes.iter().any(|byte| matches!(byte, b'@' | b'/' | b'\\' | b'?' | b'#')) {
-        return Err(HostError::Invalid);
-    }
-
-    let (host_part, port_digits) = split_port(bytes)?;
-    validate_host_part(host_part)?;
+    // The host and port allowlists below also exclude userinfo, path, query and
+    // fragment delimiters. No separate pass over the authority is needed.
+    let (host_part, port_digits) = split_host_port(bytes)?;
     let port = match port_digits {
         Some(digits) => Some(parse_port(digits)?),
         None => None,
@@ -501,10 +496,18 @@ fn build(bytes: &[u8], source: HostSource, authority: Option<&[u8]>) -> Result<E
     })
 }
 
-/// Splits an authority into its host and port components, honouring bracketed IPv6 literals.
-fn split_port(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), HostError> {
+/// Validates the host while finding its port separator. The caller checks the
+/// digit-only port, which rejects any further unbracketed colon.
+fn split_host_port(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), HostError> {
     if bytes.first() == Some(&b'[') {
         let close = bytes.iter().position(|byte| *byte == b']').ok_or(HostError::Invalid)?;
+        let inner = bytes.get(1..close).ok_or(HostError::Invalid)?;
+        let ok = inner
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.' | b'%'));
+        if inner.is_empty() || !ok {
+            return Err(HostError::Invalid);
+        }
         let after = close.saturating_add(1);
         let host = bytes.get(..after).ok_or(HostError::Invalid)?;
         return match bytes.get(after..) {
@@ -513,48 +516,23 @@ fn split_port(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), HostError> {
             Some(_) => Err(HostError::Invalid),
         };
     }
-    match bytes.iter().position(|byte| *byte == b':') {
-        Some(at) => {
-            let host = bytes.get(..at).ok_or(HostError::Invalid)?;
-            let rest = bytes.get(at.saturating_add(1)..).ok_or(HostError::Invalid)?;
-            // A second colon outside brackets means the peer sent something neither an IPv6
-            // literal nor a `host:port`, and two parsers will disagree about which colon counts.
-            if rest.contains(&b':') {
-                return Err(HostError::Invalid);
-            }
-            Ok((host, Some(rest)))
-        }
-        None => Ok((bytes, None)),
-    }
-}
 
-/// Checks the host component: a bracketed IPv6 literal, or a run of DNS-legal characters.
-fn validate_host_part(host: &[u8]) -> Result<(), HostError> {
-    if host.is_empty() {
-        return Err(HostError::Invalid);
-    }
-    if host.first() == Some(&b'[') {
-        let inner_end = host.len().saturating_sub(1);
-        if host.last() != Some(&b']') || inner_end <= 1 {
-            return Err(HostError::Invalid);
+    // Start at a label boundary to reject leading and consecutive dots.
+    // A single root dot before the port or end of input is valid.
+    let mut at_boundary = true;
+    for (at, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b':' if at != 0 => {
+                let host = bytes.get(..at).ok_or(HostError::Invalid)?;
+                let rest = bytes.get(at.saturating_add(1)..).ok_or(HostError::Invalid)?;
+                return Ok((host, Some(rest)));
+            }
+            b'.' if !at_boundary => at_boundary = true,
+            _ if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') => at_boundary = false,
+            _ => return Err(HostError::Invalid),
         }
-        let inner = host.get(1..inner_end).ok_or(HostError::Invalid)?;
-        let ok = inner
-            .iter()
-            .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.' | b'%'));
-        return if ok { Ok(()) } else { Err(HostError::Invalid) };
     }
-    let ok = host
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'));
-    if !ok {
-        return Err(HostError::Invalid);
-    }
-    // An empty label (`a..b`, or a leading dot) has no single interpretation across resolvers.
-    if host.first() == Some(&b'.') || host.windows(2).any(|pair| pair == b"..") {
-        return Err(HostError::Invalid);
-    }
-    Ok(())
+    Ok((bytes, None))
 }
 
 /// Parses a port, rejecting everything a lenient integer parser would accept.

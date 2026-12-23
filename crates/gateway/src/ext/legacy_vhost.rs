@@ -38,7 +38,6 @@
 //! because a port is never part of a bucket name. With no domain configured, every host is read
 //! path-style, exactly as [`crate::PathStyleOnly`] reads it.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -85,6 +84,7 @@ impl std::error::Error for LegacyDomainError {}
 pub struct LegacyRustfsVirtualHosts {
     /// As configured, ports kept, in order, a later repeat of a name dropped.
     domains: Box<[Box<str>]>,
+    configured_only: bool,
     /// Legacy RustFS's bucket rules, which a host-named bucket is materialised under.
     names: NamePolicy,
 }
@@ -94,7 +94,9 @@ enum Reading<'a> {
     /// Path-style: the bucket, if any, is the path's.
     Path,
     /// The host names this bucket, not yet judged.
-    Bucket(Cow<'a, str>),
+    Bucket(&'a str),
+    /// An unmatched domain is a bucket only if its lowercase spelling is valid.
+    Cname,
     /// The host is no domain: `400 InvalidRequest`.
     Unusable,
 }
@@ -128,8 +130,17 @@ impl LegacyRustfsVirtualHosts {
         }
         Ok(Self {
             domains: kept.into_boxed_slice(),
+            configured_only: false,
             names: NamePolicy::default().with_validator(Arc::new(LegacyRustfsNameValidator)),
         })
+    }
+
+    /// Refuse an unknown domain instead of inferring a CNAME bucket from it.
+    /// Without configured domains all requests remain path-style.
+    #[must_use]
+    pub fn configured_domains_only(mut self) -> Self {
+        self.configured_only = true;
+        self
     }
 
     /// The configured domains, as kept.
@@ -147,9 +158,16 @@ impl LegacyRustfsVirtualHosts {
     pub fn bucket_for_host_header(&self, host: &str) -> Result<Option<BucketName>, HostRefusal> {
         match self.read(host) {
             Reading::Path => Ok(None),
-            Reading::Bucket(label) => BucketName::materialize(&label, &self.names)
+            Reading::Bucket(label) => BucketName::materialize(label, &self.names)
                 .map(Some)
                 .map_err(|_| HostRefusal::RefusedBucket),
+            Reading::Cname => {
+                let lower = host
+                    .bytes()
+                    .any(|byte| byte.is_ascii_uppercase())
+                    .then(|| host.to_ascii_lowercase());
+                Ok(BucketName::materialize(lower.as_deref().unwrap_or(host), &self.names).ok())
+            }
             Reading::Unusable => Err(HostRefusal::UnusableHost),
         }
     }
@@ -165,18 +183,13 @@ impl LegacyRustfsVirtualHosts {
                 return Reading::Path;
             }
             if let Some(bucket) = bare.strip_suffix(base).and_then(|prefix| prefix.strip_suffix('.')) {
-                return Reading::Bucket(Cow::Borrowed(bucket));
+                return Reading::Bucket(bucket);
             }
         }
-        if !is_domain(host) {
+        if self.configured_only || !is_domain(host) {
             return Reading::Unusable;
         }
-        let lower = host.to_ascii_lowercase();
-        if BucketName::materialize(&lower, &self.names).is_ok() {
-            Reading::Bucket(Cow::Owned(lower))
-        } else {
-            Reading::Path
-        }
+        Reading::Cname
     }
 }
 
@@ -195,15 +208,25 @@ impl HostResolver for LegacyRustfsVirtualHosts {
     }
 
     fn refusal(&self, query: &HostQuery<'_>) -> Option<HostRefusal> {
-        self.bucket_for_host_header(query.host.raw_for_signing().as_str()).err()
+        match self.read(query.host.raw_for_signing().as_str()) {
+            Reading::Bucket(label) => BucketName::validate(label, &self.names)
+                .err()
+                .map(|_| HostRefusal::RefusedBucket),
+            Reading::Unusable => Some(HostRefusal::UnusableHost),
+            // A rejected CNAME candidate falls back to path style.
+            Reading::Path | Reading::Cname => None,
+        }
     }
 
-    // The label even when `refusal` refuses it: legacy RustFS signs what its host reading found,
-    // and a form claim answers before the refusal (Legacy-compat on the trait method).
-    fn signing_bucket(&self, query: &HostQuery<'_>, _resolved: &ResolvedHost) -> Option<String> {
+    fn signing_bucket(&self, query: &HostQuery<'_>, resolved: &ResolvedHost) -> Option<String> {
+        if let Some(bucket) = resolved.bucket() {
+            return Some(bucket.as_str().to_owned());
+        }
+        // Legacy RustFS signs a configured prefix even when its bucket rules
+        // refuse it. An invalid CNAME candidate never names a signing bucket.
         match self.read(query.host.raw_for_signing().as_str()) {
-            Reading::Bucket(label) => Some(label.into_owned()),
-            Reading::Unusable | Reading::Path => None,
+            Reading::Bucket(label) => Some(label.to_owned()),
+            Reading::Unusable | Reading::Path | Reading::Cname => None,
         }
     }
 }
@@ -231,10 +254,16 @@ fn is_domain(text: &str) -> bool {
         Some(_) => return false,
         None => text,
     };
-    !name.is_empty()
-        && name
-            .split('.')
-            .all(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    // A dot is legal only between two non-empty labels.
+    let mut boundary = true;
+    for byte in name.bytes() {
+        match byte {
+            b'.' if !boundary => boundary = true,
+            _ if byte.is_ascii_alphanumeric() || byte == b'-' => boundary = false,
+            _ => return false,
+        }
+    }
+    !boundary
 }
 
 /// Whether two domains compete for one host: equal once ports are ignored, or one a subdomain of

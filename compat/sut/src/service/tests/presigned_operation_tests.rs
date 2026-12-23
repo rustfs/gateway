@@ -241,16 +241,12 @@ async fn n_a_tampered_presigned_url_is_refused_as_legacy_rustfs_refuses_it() {
             body_of(&refused)
         );
     }
-    // Two more forms are refused with legacy RustFS's `403`, in another code, whatever the
-    // operation and before this change as after it: an unsigned `x-amz-*` header beside the link
-    // (legacy `AccessDenied`, "There were headers present in the request which were not signed";
-    // the gateway's signature verifier answers `SignatureDoesNotMatch`, as for a header signature),
-    // and the link without its `X-Amz-Signature` (legacy `AccessDenied`; the gateway
-    // `InvalidAccessKeyId` — without the parameter the URL presents no signature to admit).
+    // Unsigned headers and incomplete URLs are distinct refusals.
     let injected = redeem(&service, http::Method::DELETE, &link, b"", &[("x-amz-meta-extra", "1")]).await;
     assert_eq!(injected.status(), 403, "{}", body_of(&injected));
     let unsigned = redeem(&service, http::Method::DELETE, &without("X-Amz-Signature"), b"", &[]).await;
-    assert_eq!(unsigned.status(), 403, "{}", body_of(&unsigned));
+    assert_eq!(unsigned.status(), 400, "{}", body_of(&unsigned));
+    assert!(body_of(&unsigned).contains("<Code>AuthorizationQueryParametersError</Code>"));
     assert_eq!(status_of(&service, http::Method::HEAD, "/links/del").await, 200, "nothing was deleted");
 }
 

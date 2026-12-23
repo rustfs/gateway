@@ -201,11 +201,9 @@ async fn direct_invalid_configuration_is_refused_without_replacing_state() {
     assert!(response_body(&retained).contains("<ID>archive</ID>"));
 }
 
-/// Negative — a write without a document is `400 InvalidArgument` with legacy RustFS's sentence,
-/// as its handler answers one (`rustfs/src/app/bucket_usecase.rs:2348` at rustfs/rustfs@e870a6d25),
-/// and the stored configuration stays (rustfs/gateway#1078).
+/// A missing request body must leave the stored lifecycle configuration untouched.
 #[tokio::test]
-async fn a_write_without_a_document_is_invalid_argument_and_replaces_nothing() {
+async fn a_write_without_a_document_reports_a_missing_body_and_replaces_nothing() {
     let root = TestRoot::new();
     let (backend, service) = service(&root);
     create_bucket(&service, "absent").await;
@@ -224,7 +222,7 @@ async fn a_write_without_a_document_is_invalid_argument_and_replaces_nothing() {
     .expect_err("a write without a document must be refused");
     assert_eq!(
         error,
-        rustfs_gateway::HandlerError::new(rustfs_gateway::ErrorCode::INVALID_ARGUMENT, "Invalid argument.")
+        rustfs_gateway::HandlerError::new(rustfs_gateway::ErrorCode::MISSING_REQUEST_BODY, "Request body is empty.")
     );
     let retained = exchange(&service, signed(http::Method::GET, "/absent?lifecycle", Bytes::new())).await;
     assert_eq!(retained.status(), 200);

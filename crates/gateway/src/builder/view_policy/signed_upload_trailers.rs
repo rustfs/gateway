@@ -44,10 +44,17 @@ impl ViewPolicy {
         location: SigLocation,
         refusal: &mut Option<S3Error>,
     ) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+        if location == SigLocation::Query
+            && self.presigned_payload_unsigned()
+            && let Some(payload) = presigned_query_payload(head, self.require_hex_payload)?
+        {
+            return Ok(payload);
+        }
         let defer = self.defer_unframed_upload_trailers
             && head.method == http::Method::PUT
             && matches!(operation, "PutObject" | "UploadPart");
-        match payload_header::signed_payload(head.headers, location, self.presigned_payload_unsigned()) {
+        match payload_header::signed_payload(head.headers, location, self.presigned_payload_unsigned(), self.require_hex_payload)
+        {
             Err(PayloadRefusal::Head(original)) if defer && location == SigLocation::Header => {
                 let Some(declaration) = payload_header::unframed_upload_with_signed_trailers(head.headers) else {
                     return Err(PayloadRefusal::Head(original));
@@ -64,4 +71,26 @@ impl ViewPolicy {
     pub(crate) const fn presigned_payload_unsigned(&self) -> bool {
         self.presigned_payload_unsigned
     }
+}
+
+/// Query fields are already part of the canonical request. Preserve UNSIGNED-PAYLOAD
+/// on its payload line while requiring the declared digest at the body gate.
+fn presigned_query_payload(
+    head: &SignedHead<'_>,
+    require_hex: bool,
+) -> Result<Option<(PayloadMode, BodyDigestObligation)>, PayloadRefusal> {
+    const NAME: &str = "x-amz-content-sha256";
+    let mut names = super::super::sigv4_header_guard::form_pairs(head.query).filter(|(name, _)| name.eq_ignore_ascii_case(NAME));
+    let Some((name, _)) = names.next() else { return Ok(None) };
+    let invalid = || PayloadRefusal::Unauthenticated(rustfs_gateway_sig::AuthError::AuthorizationQueryParametersError);
+    if names.next().is_some() || head.headers.contains_key(NAME) {
+        return Err(invalid());
+    }
+    let query = rustfs_gateway_sig::RawQuery::new(head.query);
+    // SigV2 does not sign arbitrary query fields.
+    if query.decoded_value("X-Amz-Signature").map_err(|_| invalid())?.is_none() {
+        return Err(invalid());
+    }
+    let value = query.decoded_value(&name).map_err(|_| invalid())?.ok_or_else(invalid)?;
+    payload_header::presigned_declaration(&value, require_hex).map(Some)
 }

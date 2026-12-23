@@ -25,7 +25,7 @@ use crate::s3s::dto as legacy;
 
 use super::super::samples::configs::{BUCKET_ACL, config};
 use super::super::samples_document as document;
-use super::{AnswerRow, BARE, VERSION_ID, XML, answer, legacy_document, named, s3_xml, same};
+use super::{AnswerRow, BARE, VERSION_ID, Written, XML, answer, legacy_document, named, s3_xml, same};
 
 /// An instant with milliseconds, as the legacy DTO holds one.
 fn at(secs: i64, millis: i64) -> legacy::Timestamp {
@@ -206,7 +206,11 @@ fn restores_and_copies() -> Vec<AnswerRow> {
                 request_charged: Some(named("requester")),
                 restore_output_path: text("out/p/"),
             },
-            same(BARE),
+            Written::As {
+                known: BARE,
+                answer: &["sa-0008"],
+                orders: &[],
+            },
         ),
         answer(
             "upload-part-copy-every-member",

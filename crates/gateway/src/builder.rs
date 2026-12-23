@@ -98,6 +98,7 @@ pub use self::assembly_update::AssemblyUpdate;
 pub use self::client_quirks::{
     CHECKSUM_REQUIRED_OPERATIONS, MINIO_CLIENT_CHECKSUM_OPTIONAL_OPERATIONS, S3CMD_CHECKSUM_OPTIONAL_OPERATIONS,
 };
+pub use self::rustfs_profile::RustfsStrictCheck;
 use crate::service::{Inner, S3Service};
 use crate::trace::{MintedTraces, TraceSource};
 use crate::{MonomorphicOperationSet, MonomorphicService};
@@ -582,7 +583,7 @@ impl ServiceBuilder {
 
         let routing = assemble_routing(self.router, self.pending, self.op_layers)?;
         let selection = routing.router.selection();
-        post_object_handler::validate_staged_post(&routing, self.view_policy.post_forms.is_legacy_rustfs(), monomorphic)?;
+        post_object_handler::validate_staged_post(&routing, self.view_policy.post_forms.carries_rustfs_fields(), monomorphic)?;
 
         if self.dangerous_allow_all_authorizer {
             logging::allow_all_authorizer_assembled();

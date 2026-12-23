@@ -12,23 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Conditional dates as the RustFS-profile launcher reads them (rustfs/backlog#1677, ruling R14).
+//! Reads ignore unparseable conditional dates. Invalid copy conditions still prevent writes.
 //!
-//! Responsible for: a copy-source date condition RustFS cannot read being `400 InvalidArgument`
-//! quoting the value, a repeated one `400 InvalidRequest`, both with nothing copied — no object,
-//! no part — and a date RustFS does read (`+1994` as the year included) being served; the same
-//! refusal for `If-Modified-Since` on GetObject and HeadObject; and the refusal coming after
-//! authentication, where legacy RustFS answers it.
-//! NOT responsible for: the grammar (`rustfs_gateway_core::codec::strict_date` unit tests, and
-//! its differential against legacy RustFS in `crates/goldens`), or the core default, which ignores
-//! an unreadable date (`crates/core/tests/tolerant_conditions.rs`, `q-cond-0050`,
-//! `q-copy-source-date-0159`).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
-//!
-//! Legacy behaviour, observed on a legacy RustFS build for all four operations: `Invalid Date`, an
-//! RFC 850 date and an asctime date are `400 InvalidArgument` `invalid header: <name>: "<value>"`;
-//! two field lines are `400 InvalidRequest` `duplicate header: <name>`; `+1994` and an empty value
-//! are served.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -136,14 +123,14 @@ async fn n_a_repeated_copy_source_date_is_refused_and_copies_nothing() {
 
 /// Negative — `If-Modified-Since` on a read is refused the same way; HEAD answers the status alone.
 #[tokio::test]
-async fn n_an_unreadable_read_condition_is_refused() {
+async fn n_an_unreadable_read_condition_is_ignored() {
     let root = TestRoot::new();
     let service = served(&root).await;
 
     let get = send(&service, http::Method::GET, "/dates/src", &[("if-modified-since", "Invalid Date")]).await;
-    assert_eq!(refusal(&get), invalid_argument("if-modified-since", "Invalid Date"));
+    assert_eq!(get.status(), 200);
     let head = send(&service, http::Method::HEAD, "/dates/src", &[("if-unmodified-since", "Invalid Date")]).await;
-    assert_eq!(head.status(), 400);
+    assert_eq!(head.status(), 200);
     assert!(head.body().is_empty());
 }
 

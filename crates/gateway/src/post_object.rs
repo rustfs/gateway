@@ -108,7 +108,12 @@ pub(crate) struct PostObjectPrelude<B: Body> {
 
 impl<B: Body> PostObjectPrelude<B> {
     pub(crate) fn file_name(&self) -> Option<&str> {
-        self.reader.file_name()
+        let name = self.reader.file_name()?;
+        if self.limits.max_non_file_bytes().is_some() {
+            name.rsplit(['/', '\\']).next()
+        } else {
+            Some(name)
+        }
     }
 }
 
@@ -152,9 +157,12 @@ where
         let repeated = form
             .unsigned_policies
             .then_some(unsigned::repeated_field_refusal as fn(&str) -> Option<S3Error>);
-        Self::read_form(body, content_type, form.limits, form.grammar, timeouts, form_refusal, repeated)
-            .await
-            .map(|prelude| prelude.with_unsigned_policies(form.unsigned_policies))
+        let prelude = Self::read_form(body, content_type, form.limits, form.grammar, timeouts, form_refusal, repeated).await?;
+        if form.limits.max_non_file_bytes().is_some() {
+            legacy::validate_declarations(&prelude.form_fields())
+                .map_err(|error| from_handler(error, ResponseKind::Other, ConnectionIntent::MayKeepAlive))?;
+        }
+        Ok(prelude.with_unsigned_policies(form.unsigned_policies))
     }
 
     pub(crate) async fn read_form(
@@ -255,9 +263,10 @@ where
         // the file is read (`legacy`); the gateway grammar reads the Object Lock and customer-key
         // and managed-encryption fields besides the key, media type and metadata (`fields`).
         let legacy_store = matches!(self.reader.grammar(), FormGrammar::LegacyRustfs { .. });
+        let rustfs_fields = legacy_store || self.limits.max_non_file_bytes().is_some();
         // What `${filename}` stands for: the `filename` parameter, or under the legacy RustFS
         // grammar the file part's own name when it carried none (`FormReader::file_name`).
-        let filename = self.reader.file_name().unwrap_or_default();
+        let filename = self.file_name().unwrap_or_default();
         let has_policy = fields.iter().any(|(name, _)| *name == "policy");
         let policy = if self.unsigned_policies && unsigned::applies(&fields) {
             AcceptedPolicy::Unsigned(Box::new(unsigned::UnsignedForm::parse(
@@ -315,8 +324,11 @@ where
         let key_text = policy.final_key(&anonymous_key);
         let key =
             ObjectKey::materialize_decoded(key_text, names).map_err(|_| policy_refusal(PostPolicyError::ConditionFailed))?;
-        let (metadata, content_type, (object_fields, retain_until_offset_seconds), gateway_bucket_key) = if legacy_store {
+        let (metadata, content_type, (object_fields, retain_until_offset_seconds), gateway_bucket_key) = if rustfs_fields {
             // Legacy RustFS's own refusal of an unreadable field answers before this bridge's.
+            if !legacy_store && let Some((name, value)) = legacy::invalid_condition(&fields) {
+                return Err(legacy::unreadable(name, value));
+            }
             let object_fields = legacy::object_fields(&fields)?;
             legacy::refuse_other_key(key.as_str(), &legacy::stored_key(key_field, filename))
                 .map_err(legacy::NotCarried::into_error)?;
@@ -340,7 +352,7 @@ where
             .iter()
             .find_map(|(name, value)| (*name == "x-amz-expected-bucket-owner").then(|| (*value).to_owned()));
         let permission_fields = fields::permission_fields(&fields);
-        let response = PostObjectResponsePlan::parse(&fields, &bucket, &key, legacy_store)?;
+        let response = PostObjectResponsePlan::parse(&fields, &bucket, &key, rustfs_fields)?;
         let ceiling = policy.read_ceiling(self.limits);
         let file_length = self
             .declared_length
@@ -363,6 +375,7 @@ where
             permission_fields,
             response,
             legacy_grammar: legacy_store,
+            rustfs_fields,
             timeouts: self.timeouts,
         })
     }
@@ -393,6 +406,7 @@ pub(crate) struct ResolvedPostObject<B: Body> {
     permission_fields: Vec<(String, String)>,
     response: PostObjectResponsePlan,
     legacy_grammar: bool,
+    rustfs_fields: bool,
     timeouts: BodyTimeouts,
 }
 
@@ -436,7 +450,7 @@ where
     ) -> Result<SseEnforced, SseRejection> {
         fields::enforce_post_sse(
             &self.object_fields,
-            self.legacy_grammar,
+            self.rustfs_fields,
             self.gateway_bucket_key.as_deref(),
             from_headers,
             transport,

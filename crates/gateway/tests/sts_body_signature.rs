@@ -152,7 +152,7 @@ async fn iceberg_catalog_verifies_the_received_body_on_claimed_routes() {
                 Arc::new(Provider(Arc::clone(&record))),
                 rustfs_gateway::RegionSet::new(["us-east-1"]).expect("region"),
             )
-            .accept_legacy_rustfs_signing_services(),
+            .rustfs_profile(),
         )
         .answer_header_signatures_as_legacy_rustfs()
         .authorizer(allow_when(|_| true))
@@ -183,6 +183,10 @@ async fn iceberg_catalog_verifies_the_received_body_on_claimed_routes() {
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{scope} must enforce the configured limit");
     }
 
+    // A name outside the host-declared catalog never inherits the alias.
+    let outside = signed("/iceberg/v10/object", "s3tables", "AKIDEXAMPLE", "secret", &body, body.clone());
+    let (status, _) = support::exchange(&service, outside).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let ordinary = signed("/iceberg/v10/object", "s3", "AKIDEXAMPLE", "secret", &body, body.clone());
     let (status, message) = support::exchange(&service, ordinary).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

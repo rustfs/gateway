@@ -40,6 +40,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use http::Method;
+use smallvec::SmallVec;
 use zeroize::Zeroizing;
 
 use crate::scheme::SigService;
@@ -152,6 +153,26 @@ pub fn percent_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn canonical_component(raw: &str) -> Result<Cow<'_, str>, AuthError> {
+    let mut bytes = raw.bytes();
+    while let Some(byte) = bytes.find(|&byte| !is_unreserved(byte)) {
+        if byte == b'%' {
+            let (Some(hi), Some(lo)) = (bytes.next(), bytes.next()) else {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            };
+            let (Some(high), Some(low)) = (hex_value(hi), hex_value(lo)) else {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            };
+            // Only borrow escapes that decoding and re-encoding would reproduce byte for byte.
+            if !hi.is_ascii_lowercase() && !lo.is_ascii_lowercase() && !is_unreserved((high << 4) | low) {
+                continue;
+            }
+        }
+        return Ok(Cow::Owned(percent_encode(&decoded_bytes(raw)?)));
+    }
+    Ok(Cow::Borrowed(raw))
+}
+
 /// The query parameter a canonical query may leave out.
 ///
 /// There are exactly two members and there will never be a third that names a business parameter.
@@ -175,10 +196,10 @@ pub enum QueryExclusion {
 pub const X_AMZ_SIGNATURE: &str = "X-Amz-Signature";
 
 impl QueryExclusion {
-    fn excludes(self, decoded_key: &[u8]) -> bool {
+    fn excludes(self, key: &str) -> bool {
         match self {
             Self::None => false,
-            Self::PresignedSignature => decoded_key == X_AMZ_SIGNATURE.as_bytes(),
+            Self::PresignedSignature => key == X_AMZ_SIGNATURE,
         }
     }
 }
@@ -298,30 +319,26 @@ impl<'q> RawQuery<'q> {
             return Ok(String::new());
         }
 
-        let mut pairs: Vec<(String, String)> = Vec::new();
+        let allows_list =
+            |key: &str| (self.signed_event_list && key == "events") || (allow_repeated_tag_keys && key == "tagKeys");
+        let mut pairs = SmallVec::<[(Cow<'_, str>, Cow<'_, str>); 4]>::new();
         for component in self.raw.split('&') {
             if component.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let (raw_key, raw_value) = match component.split_once('=') {
-                Some((key, value)) => (key, Some(value)),
-                None => (component, None),
-            };
+            let (raw_key, raw_value) = component.split_once('=').unwrap_or((component, ""));
             if raw_key.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let decoded_key = decoded_bytes(raw_key)?;
-            if exclusion.excludes(&decoded_key) {
+            // The exclusion and list names contain only unreserved bytes, so their canonical
+            // spelling matches the decoded name exactly, even when sent with escapes.
+            let key = canonical_component(raw_key)?;
+            if exclusion.excludes(&key) {
                 continue;
             }
-            let key = percent_encode(&decoded_key);
-            let value = match raw_value {
-                Some(value) => percent_encode(&decoded_bytes(value)?),
-                None => String::new(),
-            };
-            let list_value = (self.signed_event_list && decoded_key.as_ref() == b"events")
-                || (allow_repeated_tag_keys && decoded_key.as_ref() == b"tagKeys");
-            if !list_value && pairs.iter().any(|(existing, _)| *existing == key) {
+            let value = canonical_component(raw_value)?;
+            // Reject duplicates early while the query fits inline.
+            if !pairs.spilled() && pairs.iter().any(|(existing, _)| *existing == key) && !allows_list(&key) {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
             pairs.push((key, value));
@@ -338,6 +355,11 @@ impl<'q> RawQuery<'q> {
             });
         } else {
             pairs.sort_unstable();
+        }
+
+        // Larger queries already group equal names in the sort, including stable event lists.
+        if pairs.spilled() && pairs.windows(2).any(|w| w[0].0 == w[1].0 && !allows_list(&w[0].0)) {
+            return Err(AuthError::AuthorizationHeaderMalformed);
         }
 
         let mut out = String::with_capacity(self.raw.len() + pairs.len());
@@ -474,6 +496,69 @@ fn percent_decode_secret(input: &str) -> Result<Zeroizing<Box<[u8]>>, AuthError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreserved_query_components_borrow_the_input() {
+        for raw in ["", "list-type", "A_z-0.~", "1000"] {
+            assert!(matches!(canonical_component(raw), Ok(Cow::Borrowed(value)) if core::ptr::eq(raw, value)));
+        }
+    }
+
+    #[test]
+    fn canonical_escapes_borrow_only_the_exact_wire_spelling() -> Result<(), AuthError> {
+        for octet in 0..=u8::MAX {
+            let raw = format!("dir%2F%{octet:02X}~");
+            let expected = format!("dir%2F{}~", percent_encode(&[octet]));
+            let value = canonical_component(&raw)?;
+            assert_eq!(value, expected);
+            assert_eq!(matches!(value, Cow::Borrowed(_)), raw == expected, "{raw}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_canonical_escape_does_not_hide_a_noncanonical_suffix() -> Result<(), AuthError> {
+        for suffix in ["%", "%0", "%G0", "%0G", "%:0", "%0:"] {
+            assert_eq!(
+                canonical_component(&format!("a%2Fb{suffix}")),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
+        for (suffix, expected) in [("%2f", "%2F"), ("%fF", "%FF"), ("%41", "A"), ("+", "%2B")] {
+            assert_eq!(canonical_component(&format!("a%2Fb{suffix}"))?, format!("a%2Fb{expected}"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_and_escaped_components_keep_their_canonical_spelling() {
+        for (raw, expected) in [
+            ("a+b", "a%2Bb"),
+            ("a/b", "a%2Fb"),
+            ("%2f", "%2F"),
+            ("%252F", "%252F"),
+            ("%7E", "~"),
+            ("é", "%C3%A9"),
+            ("%ff", "%FF"),
+        ] {
+            assert_eq!(canonical_component(raw).as_deref(), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn encoded_names_cannot_change_exclusions_or_hide_duplicates() {
+        let raw = "%58-Amz-Signature=ignored&x-amz-signature=keep";
+        assert_eq!(
+            RawQuery::new(raw).canonical(QueryExclusion::PresignedSignature).as_deref(),
+            Ok("x-amz-signature=keep")
+        );
+        for raw in ["a=1&%61=2", "a+b=1&a%2Bb=2", "%=1", "key=%", "key=%7", "key=%7G"] {
+            assert_eq!(
+                RawQuery::new(raw).canonical(QueryExclusion::None),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
+    }
 
     #[test]
     fn unescaped_query_names_reuse_the_wire_bytes() {
@@ -662,6 +747,15 @@ mod tests {
     #[test]
     fn list_contexts_reject_unrelated_duplicate_names() {
         for (query, event_list, service, method, path) in [
+            ("z=9&events=d&a=1&events=b&k&%7A=8", true, SigService::S3, Method::GET, "/"),
+            (
+                "a&tagKeys=z&d&x&tagKeys=a&%61=1",
+                false,
+                SigService::S3Vectors,
+                Method::DELETE,
+                "/tags/resource",
+            ),
+            ("b&c&d&e&f&g&%66=7", false, SigService::S3, Method::GET, "/"),
             ("events=a&events=b", false, SigService::S3Vectors, Method::DELETE, "/tags/resource"),
             ("events=a&events=b", false, SigService::S3, Method::DELETE, "/tags/resource"),
             ("tagKeys=a&tagKeys=b", true, SigService::S3, Method::DELETE, "/tags/resource"),

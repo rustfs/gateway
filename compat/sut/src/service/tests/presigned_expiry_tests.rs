@@ -12,16 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A presigned URL's lifetime as the RustFS-profile launcher reads it (rustfs/rustfs#5368).
+//! SigV4 bounds a decimal lifetime to 1 through 604800 seconds. SigV2 checks an absolute expiry.
 //!
-//! Responsible for: the lifetimes legacy RustFS honours — an escaped `+` or leading zeros in
-//! `X-Amz-Expires`, a zero lifetime on a URL dated ahead, a SigV2 `Expires` months away — reading
-//! the object, and the ones it refuses being refused without it: a lifetime past 604800, a literal
-//! `+` (a space to legacy RustFS's form decoding), a zero lifetime dated now, an elapsed SigV2
-//! instant.
-//! NOT responsible for: the AWS default (`rustfs-gateway-sig`'s floor tests) or the rule itself
-//! (`rustfs-gateway-sig`'s `presigned_expiry` tests).
-//! Upstream: the parent module's two-identity assembly. Downstream: nothing.
+//! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
+//! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
 
 use super::*;
 
@@ -138,19 +132,16 @@ fn code_of(response: &WireResponse) -> String {
         .to_owned()
 }
 
-/// Positive — the SigV4 lifetimes legacy RustFS honours read the object: an escaped `+`, leading
-/// zeros, the 604800 ceiling itself, and a zero lifetime on a URL dated a minute ahead of the
-/// clock (within the skew window).
+/// Decimal lifetimes include leading zeros and the upper bound.
 #[tokio::test]
-async fn the_sigv4_lifetimes_legacy_rustfs_honours_read_the_object() {
+async fn valid_sigv4_lifetimes_read_the_object() {
     let root = TestRoot::new();
     let service = served(&root).await;
     let at = now();
     for (label, signed_at, expires) in [
-        ("an escaped plus", at, "%2B300"),
+        ("one second ahead", at + 60, "1"),
         ("leading zeros", at, "0300"),
         ("the ceiling", at, "604800"),
-        ("zero, dated ahead", at + 60, "0"),
     ] {
         let response = exchange(&service, sigv4_presigned(signed_at, expires)).await;
         assert_eq!(response.status(), 200, "{label}: {}", body_of(&response));
@@ -158,11 +149,9 @@ async fn the_sigv4_lifetimes_legacy_rustfs_honours_read_the_object() {
     }
 }
 
-/// Negative — the SigV4 lifetimes legacy RustFS refuses are refused without the object: past the
-/// ceiling and a literal `+` are `400 AuthorizationQueryParametersError`; a zero lifetime dated
-/// now, and a lifetime that ended, are `403 AccessDenied`.
+/// Invalid lifetimes are distinct from syntactically valid links that have expired.
 #[tokio::test]
-async fn n_the_sigv4_lifetimes_legacy_rustfs_refuses_are_refused() {
+async fn n_invalid_sigv4_lifetimes_are_refused() {
     let root = TestRoot::new();
     let service = served(&root).await;
     let at = now();
@@ -170,7 +159,9 @@ async fn n_the_sigv4_lifetimes_legacy_rustfs_refuses_are_refused() {
         ("past the ceiling", at, "604801", 400, "AuthorizationQueryParametersError"),
         ("a literal plus", at, "+300", 400, "AuthorizationQueryParametersError"),
         ("a sign", at, "-300", 400, "AuthorizationQueryParametersError"),
-        ("zero, dated now", at, "0", 403, "AccessDenied"),
+        ("zero, dated now", at, "0", 400, "AuthorizationQueryParametersError"),
+        ("zero, dated ahead", at + 60, "0", 400, "AuthorizationQueryParametersError"),
+        ("an escaped plus", at, "%2B300", 400, "AuthorizationQueryParametersError"),
         ("an ended lifetime", at - 120, "60", 403, "AccessDenied"),
     ] {
         let response = exchange(&service, sigv4_presigned(signed_at, expires)).await;

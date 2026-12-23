@@ -258,6 +258,28 @@ fn c_wire_0039d_host_with_an_empty_label_is_rejected() {
 }
 
 #[test]
+fn authority_delimiters_are_invalid_in_every_component() {
+    for delimiter in ['@', '/', '\\', '?', '#'] {
+        for spelling in [
+            format!("a{delimiter}b:80"),
+            format!("[::1{delimiter}a]:80"),
+            format!("a:8{delimiter}0"),
+        ] {
+            assert_eq!(RawHost::from_authority(&spelling).err(), Some(HostError::Invalid), "{spelling}");
+        }
+    }
+}
+
+#[test]
+fn label_boundaries_are_checked_up_to_the_port() {
+    for spelling in [":80", ".:80", "a..:80", "a.:80:90"] {
+        assert_eq!(RawHost::from_authority(spelling).err(), Some(HostError::Invalid), "{spelling}");
+    }
+    let spelling = "A-b_1.c.:00080";
+    assert_eq!(RawHost::from_authority(spelling).expect("a final root dot is valid").as_str(), spelling);
+}
+
+#[test]
 fn c_wire_0039e_over_long_host_is_refused_by_the_limit() {
     let long = format!("{}.example.com", "a".repeat(300));
     let request = Request::builder()

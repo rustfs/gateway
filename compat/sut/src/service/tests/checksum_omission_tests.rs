@@ -179,6 +179,7 @@ async fn configuration_writes_require_a_checksum_to_store_the_document() {
                 | "/omit?lifecycle"
                 | "/omit?policy"
                 | "/omit?tagging"
+                | "/omit/k?tagging"
                 | "/omit?versioning"
                 | "/omit?publicAccessBlock"
         ) {
@@ -206,13 +207,21 @@ async fn configuration_writes_require_a_checksum_to_store_the_document() {
     }
 }
 
-/// Positive — `DeleteObjects` with no integrity claim deletes the key it names.
+/// Refuse a missing checksum before deleting any keys, then accept the identical signed list with MD5.
 #[tokio::test]
-async fn delete_objects_without_a_checksum_deletes_the_named_key() {
+async fn delete_objects_requires_a_checksum() {
     let root = TestRoot::new();
     let service = omit_bucket(&root).await;
 
     let deleted = send(&service, http::Method::POST, "/omit?delete", delete_victim(), &[]).await;
+    assert_eq!(deleted.status(), 400, "{}", body_of(&deleted));
+    assert_eq!(code_of(&deleted).as_deref(), Some("InvalidRequest"));
+    assert_eq!(read(&service, "/omit/victim").await.status(), 200);
+    let deleted = exchange(
+        &service,
+        checked_as_main(http::Method::POST, "/omit?delete", Bytes::from(delete_victim())),
+    )
+    .await;
     assert_eq!(deleted.status(), 200, "{}", body_of(&deleted));
     assert!(body_of(&deleted).contains("<Deleted><Key>victim</Key>"), "{}", body_of(&deleted));
     assert_eq!(read(&service, "/omit/victim").await.status(), 404);

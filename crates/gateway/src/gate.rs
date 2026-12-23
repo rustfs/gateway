@@ -246,9 +246,7 @@ where
         let progress = WireProgress::for_buffered(digest, body.as_ref(), needs_frames);
         let (Some(body), Some(progress)) = (body, progress) else {
             // For both absent and already complete bodies, verify the empty payload.
-            if let BodyDigestObligation::Sha256(expected) = digest
-                && expected != crate::payload_header::EMPTY_PAYLOAD_SHA256
-            {
+            if crate::payload_header::empty_payload_mismatch(digest) {
                 return Err(content_sha256_mismatch());
             }
             // Check independent checksum claims even when there were no frames to read.
