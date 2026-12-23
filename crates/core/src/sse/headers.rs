@@ -32,24 +32,15 @@
 //! `Debug`, no `Display` and one accessor, and `scripts/check_sse_key_never_leaks.sh` counts the
 //! call sites of that accessor.
 //!
-//! # Why the managed channel's rules are a call and not a copy
-//!
-//! `crate::ops::shared::encryption::validate_encryption` already holds the closed `SSEAlgorithm`
-//! set and the "a KMS key id is allowed if and only if the algorithm is a KMS one" rule, for the
-//! document a bucket stores. Those are the same two rules the request headers need. Writing them
-//! again here is the s3s #499-versus-#632 shape — one rule, two homes, two divergent fixes — so
-//! [`ManagedChannel::validate`] builds the one-rule document the validator is defined over and
-//! calls it. What this module adds on top is only what a document cannot carry: a header spelling
-//! that is not a legal enumeration value at all, the strict boolean, and the context encoding.
+//! Managed headers and bucket documents share the algorithm and KMS key-id checks. Headers
+//! borrow the canonical algorithm spelling and validate their own context and bucket-key flag.
 
 use std::borrow::Cow;
 
-use rustfs_gateway_types::dto::{
-    ServerSideEncryptionByDefault, ServerSideEncryptionConfiguration, ServerSideEncryptionRule, SseAlgorithm,
-};
+use rustfs_gateway_types::dto::SseAlgorithm;
 
 use crate::codec::MetaView;
-use crate::ops::shared::encryption::validate_encryption;
+use crate::ops::shared::encryption::validate_encryption_algorithm;
 
 use super::base64::decode_bounded;
 
@@ -161,7 +152,7 @@ impl ManagedChannel<'_> {
     /// 1. a KMS member — key id, context or bucket-key switch — with no algorithm beside it names
     ///    an encryption scheme the request never asked for;
     /// 2. the algorithm is one of the documented enumeration values (the closed set held by
-    ///    `crate::ops::shared::encryption`, reached through the document validator);
+    ///    `crate::ops::shared::encryption`, shared with the document validator);
     /// 3. a KMS key id is allowed if and only if the algorithm is `aws:kms` or `aws:kms:dsse` —
     ///    the same validator's second rule;
     /// 4. the context and the bucket-key switch follow the key id: both describe a KMS
@@ -180,19 +171,9 @@ impl ManagedChannel<'_> {
             }
             return Ok(None);
         };
-        let algorithm = SseAlgorithm::custom(spelling.to_owned());
-        // One rule, one home: the closed value set and the key-id agreement are the bucket
-        // document's, borrowed by building the one-rule document they are defined over.
-        let document = ServerSideEncryptionConfiguration {
-            rules: vec![ServerSideEncryptionRule {
-                apply_server_side_encryption_by_default: Some(ServerSideEncryptionByDefault {
-                    sse_algorithm: algorithm.clone(),
-                    kms_master_key_id: self.kms_key_id.as_ref().map(|id| id.as_ref().to_owned()),
-                }),
-                ..ServerSideEncryptionRule::default()
-            }],
-        };
-        validate_encryption(&document).map_err(ManagedRejection::Document)?;
+        let algorithm = validate_encryption_algorithm(spelling, self.kms_key_id.as_deref())
+            .map(SseAlgorithm::custom)
+            .map_err(ManagedRejection::Document)?;
 
         let kms_class = algorithm == SseAlgorithm::AWS_KMS || algorithm == SseAlgorithm::AWS_KMS_DSSE;
         if !kms_class && (self.context.is_some() || self.bucket_key_enabled.is_some()) {
@@ -328,7 +309,8 @@ impl<'a> SseHeaders<'a> {
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::ops::shared::encryption::EncryptionRejection;
+    use crate::ops::shared::encryption::{EncryptionRejection, validate_encryption};
+    use rustfs_gateway_types::dto::{ServerSideEncryptionByDefault, ServerSideEncryptionConfiguration, ServerSideEncryptionRule};
 
     fn managed<'a>(
         algorithm: Option<&'a str>,
@@ -555,18 +537,23 @@ mod tests {
     #[test]
     fn n_the_header_channel_and_the_stored_document_agree_on_every_spelling() {
         for spelling in ["AES256", "aws:kms", "aws:kms:dsse", "aws:fsx", "aes256", "AES128", "", "kms"] {
-            let via_header = managed(Some(spelling), None, None, None).validate().is_ok();
-            let document = ServerSideEncryptionConfiguration {
-                rules: vec![ServerSideEncryptionRule {
-                    apply_server_side_encryption_by_default: Some(ServerSideEncryptionByDefault {
-                        sse_algorithm: SseAlgorithm::custom(spelling.to_owned()),
-                        kms_master_key_id: None,
-                    }),
-                    ..ServerSideEncryptionRule::default()
-                }],
-            };
-            let via_document = validate_encryption(&document).is_ok();
-            assert_eq!(via_header, via_document, "the two disagree about {spelling:?}");
+            for key_id in [None, Some(KEY_ARN)] {
+                let via_header = managed(Some(spelling), key_id, None, None).validate();
+                let algorithm = SseAlgorithm::custom(spelling);
+                let document = ServerSideEncryptionConfiguration {
+                    rules: vec![ServerSideEncryptionRule {
+                        apply_server_side_encryption_by_default: Some(ServerSideEncryptionByDefault {
+                            sse_algorithm: algorithm.clone(),
+                            kms_master_key_id: key_id.map(str::to_owned),
+                        }),
+                        ..ServerSideEncryptionRule::default()
+                    }],
+                };
+                let via_document = validate_encryption(&document)
+                    .map(|()| Some(algorithm))
+                    .map_err(ManagedRejection::Document);
+                assert_eq!(via_header, via_document, "algorithm {spelling:?}, key present: {}", key_id.is_some());
+            }
         }
     }
 
