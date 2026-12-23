@@ -253,6 +253,17 @@ pub enum ChecksumSubject {
     None,
 }
 
+// HeaderName is lowercase. Keep unknown suffixes for the scalar parser to accept or reject.
+// Content-MD5 and trailer declarations have their own keyed lookups.
+fn checksum_fields<'a>(headers: &HeaderView<'a>) -> impl Iterator<Item = (&'a HeaderName, &'a str)> {
+    headers.iter_raw().filter_map(|(name, value)| {
+        if !name.as_str().starts_with("x-amz-checksum-") && name != SDK_CHECKSUM_ALGORITHM {
+            return None;
+        }
+        Some((name, core::str::from_utf8(value.as_bytes()).ok()?))
+    })
+}
+
 fn declared_trailer_checksum(headers: &HeaderView<'_>) -> Result<Option<ChecksumAlgorithm>, ChecksumReject> {
     let Some(value) = headers.get_bytes(&X_AMZ_TRAILER) else {
         return Ok(None);
@@ -388,7 +399,7 @@ impl BodyIntegrity {
             Some(value) if absent(&X_AMZ_TRAILER, value) => None,
             _ => declared_trailer_checksum(headers)?,
         };
-        let checksum = parse_request_checksum(headers.iter_text().filter_map(|(name, value)| {
+        let checksum = parse_request_checksum(checksum_fields(headers).filter_map(|(name, value)| {
             if (trailer_checksum.is_some() && name == SDK_CHECKSUM_ALGORITHM)
                 || ignored(name.as_str(), value)
                 || absent(name, value)
@@ -670,4 +681,34 @@ impl ChecksumVerified {
     pub fn verified_bytes(&self) -> u64 {
         self.verified_bytes
     }
+}
+
+#[test]
+fn checksum_fields_skip_unrelated_and_opaque_lines_without_hiding_unknown_claims() -> Result<(), http::header::InvalidHeaderValue>
+{
+    use http::{HeaderMap, HeaderValue};
+
+    let mut map = HeaderMap::new();
+    map.insert("x-amz-checksum", HeaderValue::from_static("no suffix separator"));
+    map.insert("x-amz-meta-note", HeaderValue::from_static("unrelated"));
+    map.insert("x-amz-sdk-checksum-algorithms", HeaderValue::from_static("near miss"));
+    map.append("x-amz-checksum-new", HeaderValue::from_static(""));
+    map.append("x-amz-checksum-new", HeaderValue::from_bytes(&[0xff])?);
+    map.append("x-amz-checksum-new", HeaderValue::from_static("value"));
+    map.insert("x-amz-sdk-checksum-algorithm", HeaderValue::from_static("CRC32"));
+
+    let headers = HeaderView::new(&map);
+    let mut fields: Vec<_> = checksum_fields(&headers)
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    fields.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        fields,
+        [
+            ("x-amz-checksum-new", ""),
+            ("x-amz-checksum-new", "value"),
+            ("x-amz-sdk-checksum-algorithm", "CRC32"),
+        ]
+    );
+    Ok(())
 }
