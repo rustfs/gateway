@@ -543,7 +543,17 @@ fn n_cluster_snapshot_sections_are_not_a_global_query_exception() {
         "/minio/admin/v5/clusterSnapshot",
         "/rustfs/admin/v4/cluster/snapshot",
         "/rustfs/admin/v5/cluster",
-        "/rustfs/admin/v5/buckets/photos/settings",
+        "/rustfs/admin/v5/buckets/photos/settings:clear",
+        "/minio/admin/v5/buckets/photos/settings",
+        "/rustfs/admin/v4/buckets/photos/settings",
+        "/rustfs/admin/v5/buckets//settings",
+        "/rustfs/admin/v5/buckets/photos/archive/settings",
+        "/rustfs/admin/v5/buckets/photos/settings/",
+        "/rustfs/admin/v5/buckets/photos/Settings",
+        "/rustfs/admin/v5/buckets/photos%2Farchive/settings",
+        "/rustfs/admin/v5/buckets/photos/%73ettings",
+        "/rustfs/admin/v5/buckets/../settings",
+        "/prefix/rustfs/admin/v5/buckets/photos/settings",
         "/rustfs/admin/v5/clusterSnapshot/",
         "/rustfs/admin/v5/clusterSnapshot:refresh",
         "/rustfs/admin/v5/ClusterSnapshot",
@@ -603,5 +613,50 @@ fn n_cluster_snapshot_refuses_presigned_lists_and_other_duplicate_names() {
             ),
             "{query}"
         );
+    }
+}
+
+#[test]
+fn bucket_settings_signs_all_sections_only_for_header_signed_s3_gets() {
+    let map = HeaderMap::new();
+    let host = host();
+    for path in [
+        "/rustfs/admin/v5/buckets/photos/settings",
+        "/rustfs/admin/v5/buckets/photos-2.us/settings",
+    ] {
+        let query = "sections=versioning&sections=policy&sections=cors&sections=policy";
+        let signed = sign(path, query);
+        assert_eq!(signed.query(), query);
+        assert_eq!(
+            signed.canonical_request().lines().nth(2),
+            Some("sections=cors&sections=policy&sections=policy&sections=versioning")
+        );
+        assert_eq!(verify(&signed, now()), Ok(()));
+        let presigned = SigningRequest::new(&Method::GET, path, query, &map, &host, PayloadMode::Unsigned, timestamp());
+        assert!(matches!(
+            signer().presign(&presigned, 300),
+            Err(SignerError::Canonical(AuthError::AuthorizationHeaderMalformed))
+        ));
+        for (method, service) in [
+            (Method::POST, SigService::S3),
+            (Method::PUT, SigService::S3),
+            (Method::GET, SigService::S3Vectors),
+            (Method::GET, SigService::S3Tables),
+        ] {
+            assert_eq!(
+                RawQuery::new(query).canonical_for_request(QueryExclusion::None, service, &method, path),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
+        for invalid in [
+            "view=BASIC&view=FULL",
+            "sections=x&section=a&section=b",
+            "sections=x&sections=y&view=a&%76iew=b",
+        ] {
+            assert_eq!(
+                RawQuery::new(invalid).canonical_for_request(QueryExclusion::None, SigService::S3, &Method::GET, path),
+                Err(AuthError::AuthorizationHeaderMalformed)
+            );
+        }
     }
 }

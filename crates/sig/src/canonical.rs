@@ -441,7 +441,7 @@ impl<'r> CanonicalRequestSpec<'r> {
     ///
     /// [`RawQuery::canonical_for_request`] selects the permitted list for the method, raw path,
     /// service and signature location. The two `UntagResource` routes admit `tagKeys`, and the
-    /// header-signed S3 cluster snapshot admits `sections`. All values stay in the canonical query.
+    /// header-signed S3 cluster snapshot and bucket settings admit `sections`. All values stay signed.
     /// The verifier supplies the routed service after scope validation. The signer supplies its
     /// signing scope's service. URI path candidates and signature-parameter exclusion are unchanged.
     #[must_use]

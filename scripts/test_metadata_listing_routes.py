@@ -187,6 +187,66 @@ class NativeV5PermissionTests(unittest.TestCase):
         "get_v5_buckets_by_bucket_object_entries": ("GetV5BucketsByBucketObjectEntries", ("s3:ListBucket",), "Bucket", False),
     }
 
+    object_reads = {
+        **listings,
+        "get_v5_buckets_by_bucket_settings": (
+            "GetV5BucketsByBucketSettings",
+            ("s3:GetBucketPolicy", "s3:GetBucketEncryption", "s3:GetBucketCors", "s3:GetBucketTagging",
+             "s3:GetBucketObjectLockConfiguration", "s3:GetBucketVersioning", "s3:GetBucketQuota", "admin:SetBucketQuota"),
+            "Bucket", False,
+        ),
+        "post_v5_buckets_by_bucket_object_versions_search": (
+            "PostV5BucketsByBucketObjectVersionsSearch", ("s3:ListBucketVersions",), "Bucket", False,
+        ),
+        "post_v5_buckets_by_bucket_objects_inspect": (
+            "PostV5BucketsByBucketObjectsInspect",
+            ("s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectTagging", "s3:GetObjectVersionTagging",
+             "s3:GetObjectRetention", "s3:GetObjectLegalHold"),
+            "Bucket", False,
+        ),
+    }
+
+    def test_native_bucket_settings_and_object_reads_bind_their_exact_actions_and_input(self):
+        v5 = metadata.admin_v5
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        self.assertEqual(v5.enabled(self.object_reads, inventory.fail), set(self.object_reads))
+        for module in self.object_reads.keys() - self.listings.keys():
+            kind, actions, shape, _ = self.object_reads[module]
+            invalid = self.object_reads.copy()
+            del invalid[module]
+            with self.subTest(missing=module), self.assertRaises(inventory.InventoryError):
+                v5.enabled(invalid, inventory.fail)
+            for wrong in [(kind, actions[:-1], shape, False), (kind, actions, "Object", False),
+                          (kind, actions, shape, True), (kind, ("s3:ListBucket",), shape, False)]:
+                with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**invalid, module: wrong}, inventory.fail)
+            source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+            post = module.startswith("post_")
+            method = "POST" if post else "GET"
+            v5.check_route(method, source, inventory.fail)
+            with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                v5.check_route("GET" if post else "POST", source, inventory.fail)
+            changes = [
+                ('BucketParam::Path("bucket")', 'BucketParam::Path("other")'),
+                ("alias: None", 'alias: Some("/minio/admin/v5/objects")'),
+                ("query: None", 'query: Some("view")'),
+                ("caller_secret: false", "caller_secret: true"),
+                ("{bucket}/", "{bucket}/other/"),
+                ("{+bucket}/", "{+bucket}/other/"),
+                ("rustfs:" + kind, "rustfs:GetV5Account"),
+            ]
+            if post:
+                changes += [
+                    ("type Input = Bytes;", "type Input = ();"),
+                    ("admin::buffered(body)", "admin::ignored(body)"),
+                    ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                    ("request_body: BodyKind::Buffered", "request_body: BodyKind::NotRead"),
+                ]
+            for old, new in changes:
+                self.assertIn(old, source)
+                with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
+                    v5.check_route(method, source.replace(old, new), inventory.fail)
+
     def test_listing_operations_require_both_scopes_and_their_own_list_action(self):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(self.listings, inventory.fail), set(self.listings))

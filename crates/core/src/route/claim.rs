@@ -74,7 +74,7 @@ use std::str::FromStr;
 mod values;
 use values::{decode_opaque, decode_parameter};
 
-/// RFC 3986's unreserved bytes: the only ones a claim or a template literal may spell.
+/// RFC 3986's unreserved bytes, used by claims and ordinary template literals.
 const fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }
@@ -248,7 +248,7 @@ pub enum TemplateRejection {
     EmptySegment,
     /// A `.` or `..` literal segment.
     DotSegment,
-    /// A literal byte outside RFC 3986's unreserved set.
+    /// A literal byte outside the unreserved set or the terminal v5 action syntax.
     ForbiddenCharacter,
     /// A parameter that is not `{name}`, `{+name}` or `{*name}` with a lowercase name.
     MalformedParameter,
@@ -270,7 +270,7 @@ impl TemplateRejection {
             Self::NotAbsolute => "a template is an absolute path and starts with '/'",
             Self::EmptySegment => "a template has no empty segment except a trailing '/'",
             Self::DotSegment => "a template has no '.' or '..' literal segment",
-            Self::ForbiddenCharacter => "a template literal spells only unreserved characters",
+            Self::ForbiddenCharacter => "a template literal uses unreserved bytes or a terminal v5 resource:action",
             Self::MalformedParameter => "a parameter is a whole segment `{name}`, `{+name}` or `{*name}` with a lowercase name",
             Self::ParameterWithAffix => "a parameter is a whole segment; literal text beside it is not supported",
             Self::DuplicateParameter => "a parameter name appears once per template",
@@ -289,6 +289,14 @@ fn is_parameter_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|first| first.is_ascii_lowercase() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// A terminal v5 resource:action segment is one raw literal. Encoded colons never match.
+fn is_admin_action(segment: &str) -> bool {
+    let word = |s: &str| !s.is_empty() && s.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    segment
+        .split_once(':')
+        .is_some_and(|(resource, action)| word(resource) && word(action))
 }
 
 /// Exactly one well-formed `{name}` with literal text beside it.
@@ -347,6 +355,7 @@ impl PathTemplate {
     /// nor any longer path (ADR-0030). Every other empty segment is refused. A template may end in
     /// one catch-all `{*name}`, which nothing may follow (ADR-0036). `{+name}` accepts one
     /// nonempty raw segment at any position and decodes it as opaque UTF-8 data (ADR-0040).
+    /// Only a final `resource:action` literal under `/rustfs/admin/v5/` may include a colon.
     ///
     /// # Errors
     ///
@@ -399,7 +408,8 @@ impl PathTemplate {
             if segment == "." || segment == ".." {
                 return Err(TemplateRejection::DotSegment);
             }
-            if !segment.bytes().all(is_unreserved) {
+            let action = raw.peek().is_none() && text.starts_with("/rustfs/admin/v5/") && is_admin_action(segment);
+            if !action && !segment.bytes().all(is_unreserved) {
                 return Err(TemplateRejection::ForbiddenCharacter);
             }
             segments.push(Segment::Literal(segment));

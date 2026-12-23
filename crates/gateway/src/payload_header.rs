@@ -73,6 +73,25 @@ impl PayloadRefusal {
     }
 }
 
+/// A signed JSON read must commit to its original bytes with one SHA-256 header.
+pub(crate) fn signed_json_payload(
+    headers: &HeaderMap,
+    location: SigLocation,
+) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+    if location != SigLocation::Header {
+        return Err(PayloadRefusal::Unauthenticated(AuthError::AccessDenied));
+    }
+    if headers.get_all("x-amz-content-sha256").iter().count() == 1
+        && let (mode @ PayloadMode::ExactSha256(_), digest) = signed_payload(headers, location, false, true)?
+    {
+        return Ok((mode, digest));
+    }
+    Err(PayloadRefusal::Head(ordinary_refusal(
+        ErrorCode::INVALID_REQUEST,
+        "the request requires one SHA-256 payload digest",
+    )))
+}
+
 /// What a signed request's head declares: the payload mode its signature covers, and the digest
 /// its body must match.
 ///

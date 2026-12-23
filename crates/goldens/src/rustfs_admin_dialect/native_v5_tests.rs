@@ -20,15 +20,37 @@
 
 use std::sync::{Arc, Mutex};
 
-use rustfs_gateway::{Credentials, ServiceBuilder, SigV4Authenticator, StaticCredentials};
+use bytes::Bytes;
+use http::{HeaderValue, Method, Request, header};
+use rustfs_gateway::{Credentials, Handler, HandlerResult, Req, ServiceBuilder, SigV4Authenticator, StaticCredentials};
 use rustfs_gateway_core::dialect::ClaimedRoute;
+use rustfs_gateway_dialect_rustfs_admin::native::ops::{
+    post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
+};
 use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
-use rustfs_gateway_sig::{RegionSet, RequestNow};
+use rustfs_gateway_http::RawHost;
+use rustfs_gateway_sig::{
+    AmzDate, PayloadMode, RegionSet, RequestNow, SigService, SigV4Signer, SigningCredentials, SigningRequest, SigningScope,
+};
+use sha2::{Digest, Sha256};
 
 use super::{
-    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, actions, presigned,
-    rustfs_profile_floor, unsigned, wire,
+    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, actions, amz_date,
+    presigned, rustfs_profile_floor, unsigned, wire,
 };
+
+struct RecordedJson(Arc<Admin>);
+
+impl<O: AdminOperation<Input = Bytes>> Handler<O> for RecordedJson {
+    async fn call(&self, request: Req<O>) -> HandlerResult<O> {
+        self.0
+            .stored_bodies
+            .lock()
+            .expect("recorded JSON")
+            .push(request.input().clone());
+        self.0.serve(&request)
+    }
+}
 
 struct RegisterV5(Arc<Admin>);
 
@@ -36,7 +58,7 @@ impl native::OperationFold for RegisterV5 {
     type Carry = ServiceBuilder;
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
-        if O::GROUP == "admin_v5" {
+        if O::GROUP == "admin_v5" && !matches!(O::NAME, versions::NAME | inspection::NAME) {
             builder.register::<O, _>(Arc::clone(&self.0))
         } else {
             builder
@@ -68,6 +90,8 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
+        .register::<versions::PostV5BucketsByBucketObjectVersionsSearch, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<inspection::PostV5BucketsByBucketObjectsInspect, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .build()
         .expect("native v5 handlers");
     Assembled { service, admin, asked }
@@ -77,8 +101,11 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 fn native_v5_requires_the_original_header_signed_request() {
     let service = assemble(true);
     let denied = assemble(false);
-    let reads: Vec<_> = native::ROUTES.iter().filter(|row| row.group == "admin_v5").collect();
-    assert_eq!(reads.len(), 15);
+    let reads: Vec<_> = native::ROUTES
+        .iter()
+        .filter(|row| row.group == "admin_v5" && row.method == "GET")
+        .collect();
+    assert_eq!(reads.len(), 16);
     for row in reads {
         let path = row.path.replace("{bucket}", "photos");
         let query = if path.ends_with("/account") {
@@ -91,6 +118,8 @@ fn native_v5_requires_the_original_header_signed_request() {
             "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D"
         } else if path.ends_with("/objectEntries") {
             "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
+        } else if path.ends_with("/settings") {
+            "sections=versioning&sections=policy&sections=cors"
         } else if path.ends_with("/healthReport") {
             "scope=STORAGE"
         } else if path.ends_with("/clusterSnapshot") {
@@ -303,5 +332,139 @@ fn native_v5_listing_rejects_changed_scope_and_duplicate_page_parameters_before_
         let exchange = service.exchange(request);
         assert_eq!(exchange.status, status, "{target}?{changed}");
         assert!(exchange.asked.is_empty() && exchange.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_settings_signs_the_bucket_and_each_section_before_authorization() {
+    let service = assemble(true);
+    let path = "/rustfs/admin/v5/buckets/photos/settings";
+    let signed = ContextRequest::get("admin.example.org:9001", path, "sections=policy&sections=cors").signed(REGION);
+    for (query, status) in [
+        ("sections=policy", 403),
+        ("sections=policy&sections=policy", 403),
+        ("sections=policy&sections=quota", 403),
+        ("sections=policy&sections=cors&sections=cors", 403),
+        ("sections=policy&sections=cors&view=BASIC&%76iew=FULL", 400),
+    ] {
+        let mut changed = wire(&signed);
+        *changed.uri_mut() = format!("{path}?{query}").parse().expect("settings URI");
+        let denied = service.exchange(changed);
+        assert_eq!(denied.status, status, "{query}");
+        assert!(denied.asked.is_empty() && denied.reached.is_empty());
+    }
+}
+
+fn signed_json(path: &str, body: Bytes, payload: PayloadMode, length: bool) -> Request<Bytes> {
+    const HOST: &str = "admin.example.org:9001";
+    let stamp = AmzDate::parse(&amz_date(RequestNow::capture().unix_seconds())).expect("a stamp");
+    let scope = SigningScope::new(stamp.day(), REGION, SigService::S3).expect("a scope");
+    let credentials = SigningCredentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).expect("credentials");
+    let mut signer = SigV4Signer::new(credentials, scope);
+    let raw_host = RawHost::from_host_header(HOST.as_bytes()).expect("a host");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_static(HOST));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if length {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    }
+    let mut signing = SigningRequest::new(&Method::POST, path, "", &headers, &raw_host, payload, stamp);
+    if length {
+        signing = signing.with_wire_content_length(body.len() as u64);
+    }
+    let signed = signer.sign_headers(&signing).expect("a signed POST");
+    let mut request = Request::builder().method(Method::POST).uri(path).body(body).expect("a POST");
+    *request.headers_mut() = signed.headers().clone();
+    request
+}
+
+fn digest(bytes: &Bytes) -> PayloadMode {
+    PayloadMode::ExactSha256(Sha256::digest(bytes).into())
+}
+
+#[test]
+fn native_v5_object_actions_verify_the_original_bounded_bytes_before_handoff() {
+    let service = assemble(true);
+    let denied = assemble(false);
+    for row in [&versions::RECORD, &inspection::RECORD] {
+        let path = row.path.replace("{bucket}", "photos");
+        let mut raw = " { \"object\" : \"\u{96ea}/+%2F\\u0020x\" }".as_bytes().to_vec();
+        raw.resize(16 * 1024, b' ');
+        let body = Bytes::from(raw);
+        for length in [true, false] {
+            let request = signed_json(&path, body.clone(), digest(&body), length);
+            let accepted = service.exchange(request);
+            assert_eq!(accepted.status, 200, "{path} {}", accepted.body);
+            assert_eq!(accepted.reached, [row.operation]);
+            assert_eq!(service.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
+            let [handed] = accepted.handed.as_slice() else { panic!("one handoff") };
+            assert_eq!(handed.bucket.as_deref(), Some("photos"));
+            assert_eq!(handed.principal.as_deref(), Some(ACCESS_KEY));
+            assert_eq!(handed.subjects, "none");
+            assert!(!handed.holds_secret);
+            assert!(accepted.asked.iter().all(|ask| ask.operation == row.operation
+                && ask.bucket == handed.bucket
+                && ask.key.is_none()
+                && ask.subject.is_none()));
+            let route: Vec<_> = accepted
+                .asked
+                .iter()
+                .filter(|ask| ask.stage == "route")
+                .map(|ask| ask.action.as_str())
+                .collect();
+            assert_eq!(route, actions(row));
+
+            let oversized = Bytes::from(vec![b' '; body.len() + 1]);
+            let refused = service.exchange(signed_json(&path, oversized.clone(), digest(&oversized), length));
+            assert_eq!(refused.status, 413, "{path} {}", refused.body);
+            assert!(refused.reached.is_empty());
+        }
+        let mut modified = body.to_vec();
+        *modified.last_mut().expect("padding") = b'\n';
+        let changed = service.exchange(signed_json(&path, Bytes::from(modified), digest(&body), true));
+        assert_eq!(changed.status, 400, "{path}");
+        assert!(changed.body.contains("XAmzContentSHA256Mismatch"));
+        assert!(changed.reached.is_empty());
+        let denied = denied.exchange(signed_json(&path, body.clone(), digest(&body), true));
+        assert_eq!(denied.status, 403);
+        assert!(!denied.asked.is_empty() && denied.reached.is_empty());
+        assert!(service.admin.stored_bodies.lock().expect("JSON").is_empty());
+    }
+}
+
+#[test]
+fn native_v5_object_actions_reject_unsigned_ambiguous_and_retargeted_requests() {
+    const HASH: &str = "x-amz-content-sha256";
+    let service = assemble(true);
+    let body = Bytes::from_static(br#"{"object":"a/b"}"#);
+    for row in [&versions::RECORD, &inspection::RECORD] {
+        let path = row.path.replace("{bucket}", "photos");
+        let signed = || signed_json(&path, body.clone(), digest(&body), true);
+        let mut duplicate = signed();
+        let hash = duplicate.headers().get(HASH).expect("signed digest").clone();
+        duplicate.headers_mut().append(HASH, hash);
+        let mut wrong_port = signed();
+        wrong_port
+            .headers_mut()
+            .insert(header::HOST, HeaderValue::from_static("admin.example.org:9000"));
+        let mut wrong_bucket = signed();
+        *wrong_bucket.uri_mut() = path.replace("photos", "archive").parse().expect("a bucket URI");
+        let mut added_query = signed();
+        *added_query.uri_mut() = format!("{path}?versionId=x").parse().expect("a query");
+        for (invalid, status) in [
+            (unsigned(row, &path), 403),
+            (presigned(row, &path), 403),
+            (signed_json(&path, body.clone(), PayloadMode::Unsigned, true), 400),
+            (signed_json(&path, body.clone(), PayloadMode::Empty, true), 400),
+            (duplicate, 400),
+            (wrong_port, 403),
+            (wrong_bucket, 403),
+            (added_query, 403),
+        ] {
+            let rejected = service.exchange(invalid);
+            assert_eq!(rejected.status, status, "{path} {}", rejected.body);
+            assert!(rejected.asked.is_empty() && rejected.reached.is_empty());
+        }
+        assert!(service.admin.stored_bodies.lock().expect("JSON").is_empty());
     }
 }

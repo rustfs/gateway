@@ -85,6 +85,41 @@ fn a_literal_refines_a_parameter_and_not_the_other_way_round() {
     assert_eq!(literal.overlap_path(&other), None);
 }
 
+#[test]
+fn v5_admin_actions_are_terminal_raw_literals() {
+    let action = PathTemplate::parse("/rustfs/admin/v5/buckets/{+bucket}/objectVersions:search").expect("an action");
+    assert!(action.matches("/rustfs/admin/v5/buckets/photos/objectVersions:search"));
+    for other in [
+        "/rustfs/admin/v5/buckets/photos/objectVersions%3Asearch",
+        "/rustfs/admin/v5/buckets/photos/objectVersions:Search",
+        "/rustfs/admin/v5/buckets/photos/objectVersions/search",
+        "/rustfs/admin/v5/buckets/photos/objectVersions:search/",
+    ] {
+        assert!(!action.matches(other), "{other}");
+    }
+    for template in [
+        "/rustfs/admin/v4/objects:inspect",
+        "/minio/admin/v5/objects:inspect",
+        "/acme/admin/v5/objects:inspect",
+        "/rustfs/admin/v5/:inspect",
+        "/rustfs/admin/v5/objects:",
+        "/rustfs/admin/v5/objects::inspect",
+        "/rustfs/admin/v5/objects:inspect:more",
+        "/rustfs/admin/v5/objects:inspect/",
+        "/rustfs/admin/v5/objects:inspect/other",
+        "/rustfs/admin/v5/objects%3Ainspect",
+        "/rustfs/admin/v5/objects:ins%70ect",
+        "/rustfs/admin/v5/..:inspect",
+        "/rustfs/admin/v5/objects:..",
+    ] {
+        assert_eq!(
+            PathTemplate::parse(template).err(),
+            Some(TemplateRejection::ForbiddenCharacter),
+            "{template}"
+        );
+    }
+}
+
 /// Positive — a template written with a trailing `/` ends in an empty literal and matches a
 /// request path with that trailing `/` and nothing else (ADR-0030).
 #[test]

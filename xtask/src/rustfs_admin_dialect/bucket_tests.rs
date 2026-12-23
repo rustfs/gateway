@@ -552,3 +552,33 @@ fn n_a_staying_route_is_recorded_and_never_declared() {
         ]
     );
 }
+
+#[test]
+fn v5_object_actions_name_the_literal_post_only() {
+    let admin = &super::SURFACES[0];
+    for (path, name) in [
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search",
+            "PostV5BucketsByBucketObjectVersionsSearch",
+        ),
+        ("/rustfs/admin/v5/buckets/{bucket}/objects:inspect", "PostV5BucketsByBucketObjectsInspect"),
+    ] {
+        assert_eq!(super::type_name("POST", admin, path, None).as_deref(), Some(name));
+        for method in ["GET", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(super::type_name(method, admin, path, None), None);
+        }
+    }
+    for path in [
+        "/rustfs/admin/v4/buckets/{bucket}/objects:inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/:inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:",
+        "/rustfs/admin/v5/buckets/{bucket}/objects::inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects%3Ainspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:inspect:extra",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:inspect/other",
+        "/rustfs/admin/v5/objects:inspect/objects:inspect",
+        "/minio/admin/v5/buckets/{bucket}/objects:inspect",
+    ] {
+        assert_eq!(super::type_name("POST", admin, path, None), None, "{path}");
+    }
+}

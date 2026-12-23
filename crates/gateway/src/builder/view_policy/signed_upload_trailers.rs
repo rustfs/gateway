@@ -44,6 +44,9 @@ impl ViewPolicy {
         location: SigLocation,
         refusal: &mut Option<S3Error>,
     ) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+        if crate::gate::signed_admin_json_limit(operation).is_some() {
+            return payload_header::signed_json_payload(head.headers, location);
+        }
         if location == SigLocation::Query
             && self.presigned_payload_unsigned()
             && let Some(payload) = presigned_query_payload(head, self.require_hex_payload)?
@@ -93,4 +96,54 @@ fn presigned_query_payload(
     }
     let value = query.decoded_value(&name).map_err(|_| invalid())?.ok_or_else(invalid)?;
     payload_header::presigned_declaration(&value, require_hex).map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn v5_object_signed_json_requires_a_single_header_digest() {
+    use rustfs_gateway_sig::{RequestNow, SkewWindow};
+    const HEX: &str = "0404040404040404040404040404040404040404040404040404040404040404";
+    let check = |operation, values: &[&'static str], location| {
+        let mut headers = http::HeaderMap::new();
+        for value in values {
+            headers.append("x-amz-content-sha256", http::HeaderValue::from_static(value));
+        }
+        let head = SignedHead {
+            validate_scope: true,
+            implicit_payload_services: &[],
+            method: &http::Method::POST,
+            headers: &headers,
+            query: "",
+            now: RequestNow::capture(),
+            window: SkewWindow::DEFAULT,
+        };
+        ViewPolicy::default()
+            .signed_payload(&head, operation, location, &mut None)
+            .ok()
+    };
+    for op in [
+        "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
+        "rustfs:PostV5BucketsByBucketObjectsInspect",
+    ] {
+        assert_eq!(
+            check(op, &[HEX], SigLocation::Header),
+            Some((PayloadMode::ExactSha256([4; 32]), BodyDigestObligation::Sha256([4; 32])))
+        );
+        for invalid in [
+            &[] as &[&str],
+            &["UNSIGNED-PAYLOAD"],
+            &[HEX, HEX],
+            &["BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ="],
+            &["NOT-A-DIGEST"],
+            &["STREAMING-AWS4-HMAC-SHA256-PAYLOAD"],
+            &["STREAMING-UNSIGNED-PAYLOAD-TRAILER"],
+        ] {
+            assert_eq!(check(op, invalid, SigLocation::Header), None, "{op} {invalid:?}");
+        }
+        assert_eq!(check(op, &[HEX], SigLocation::Query), None);
+    }
+    assert_eq!(
+        check("rustfs:PostV4AccountPermissions", &["UNSIGNED-PAYLOAD"], SigLocation::Header),
+        Some((PayloadMode::Unsigned, BodyDigestObligation::None))
+    );
 }

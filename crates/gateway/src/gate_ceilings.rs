@@ -31,6 +31,14 @@ use rustfs_gateway_types::ErrorCode;
 use crate::render::{S3Error, from_transport_limit};
 use crate::wire_read::RequestBodyUnfinished;
 
+/// A byte ceiling and a concrete header-signed digest are both required for these JSON reads.
+pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
+    match operation.as_bytes() {
+        b"rustfs:PostV5BucketsByBucketObjectVersionsSearch" | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
+        _ => None,
+    }
+}
+
 /// How large a well-formed body for this operation can be, when the operation bounds one.
 ///
 /// **This table is in the wrong crate and is here for a boundary reason, not a design one.** The
@@ -173,5 +181,63 @@ mod tests {
         ] {
             assert_eq!(object_ceiling_for(mode, "PutObject", &config), None, "{mode:?}");
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn v5_object_per_operation_signed_json_limits() {
+    use crate::gate::{BodyCeilings, BodyDigestObligation, BodyTimeouts, MetadataAdmission, SealedBody};
+    use crate::probe::ObservedBody;
+    use bytes::Bytes;
+    use rustfs_gateway_http::BodyIntegrity;
+    use sha2::{Digest, Sha256};
+    let proof = MetadataAdmission::granted_for_test();
+    for (operation, limit) in [
+        ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
+        ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
+    ] {
+        let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 1024 * 1024);
+        assert_eq!(cap.buffered, limit as u64, "{operation}");
+        assert_eq!(BodyCeilings::of(operation, 512).buffered, 512);
+        assert_eq!(BodyCeilings::of(&format!("{operation}Expired"), 1024 * 1024).buffered, 1024 * 1024);
+        let mut json = vec![b'{'];
+        json.resize(limit - 1, b' ');
+        json.push(b'}');
+        let original = Bytes::from(json);
+        let digest = BodyDigestObligation::Sha256(Sha256::digest(&original).into());
+        let (body, _) = ObservedBody::new([original.slice(..7), original.slice(7..)]);
+        let bytes = SealedBody::seal(Some(body), Some(limit as u64))
+            .read(&proof, cap, BodyTimeouts::S3, None, digest, BodyIntegrity::NONE)
+            .await;
+        assert_eq!(bytes.ok().as_ref(), Some(&original));
+        let (body, read) = ObservedBody::new([original.clone()]);
+        let err = SealedBody::seal(Some(body), Some(limit as u64 + 1))
+            .read(&proof, cap, BodyTimeouts::S3, None, digest, BodyIntegrity::NONE)
+            .await;
+        assert!(
+            matches!(err, Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE),
+            "overstated length"
+        );
+        assert_eq!(read.bytes_read(), 0);
+        for length in [None, Some(limit as u64)] {
+            let (body, read) = ObservedBody::new([original.clone(), Bytes::from_static(b"x"), Bytes::from_static(b"not read")]);
+            let err = SealedBody::seal(Some(body), length)
+                .read(&proof, cap, BodyTimeouts::S3, None, digest, BodyIntegrity::NONE)
+                .await;
+            assert!(
+                matches!(err, Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE),
+                "actual frames too large"
+            );
+            assert_eq!(read.bytes_read(), (limit + 1) as u64);
+        }
+        let (body, _) = ObservedBody::new([Bytes::from(vec![b'x'; limit])]);
+        let err = SealedBody::seal(Some(body), Some(limit as u64))
+            .read(&proof, cap, BodyTimeouts::S3, None, digest, BodyIntegrity::NONE)
+            .await;
+        assert!(
+            matches!(err, Err(err) if err.code() == Some(&ErrorCode::X_AMZ_CONTENT_SHA256_MISMATCH)),
+            "tampered body"
+        );
     }
 }

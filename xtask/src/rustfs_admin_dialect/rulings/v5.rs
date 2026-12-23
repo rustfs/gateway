@@ -27,6 +27,9 @@ const V5_DATA_USAGE: &str = "/rustfs/admin/v5/dataUsage";
 const V5_CLUSTER_SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
 const V5_BUCKET_SUMMARIES: &str = "/rustfs/admin/v5/bucketSummaries";
 const V5_OBJECT_ENTRIES: &str = "/rustfs/admin/v5/buckets/{bucket}/objectEntries";
+const V5_BUCKET_SETTINGS: &str = "/rustfs/admin/v5/buckets/{bucket}/settings";
+const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search";
+const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 
 pub(super) const READS: &[Ruling] = &[
     ruling(
@@ -51,6 +54,35 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
+    ruling(
+        "GET",
+        V5_BUCKET_SETTINGS,
+        "MultipleActions",
+        &[any_of(&[
+            "s3:GetBucketPolicy",
+            "s3:GetBucketEncryption",
+            "s3:GetBucketCors",
+            "s3:GetBucketTagging",
+            "s3:GetBucketObjectLockConfiguration",
+            "s3:GetBucketVersioning",
+            "s3:GetBucketQuota",
+            "admin:SetBucketQuota",
+        ])],
+    ),
+    ruling("POST", V5_SEARCH_VERSIONS, "S3Action", &[one("s3:ListBucketVersions")]),
+    ruling(
+        "POST",
+        V5_INSPECT_OBJECT,
+        "MultipleActions",
+        &[any_of(&[
+            "s3:GetObject",
+            "s3:GetObjectVersion",
+            "s3:GetObjectTagging",
+            "s3:GetObjectVersionTagging",
+            "s3:GetObjectRetention",
+            "s3:GetObjectLegalHold",
+        ])],
+    ),
     ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
     ruling(
         "GET",
@@ -85,6 +117,27 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["object-listing-authorization"],
         hand_on_body: false,
         note: "The handler authorises the exact listing prefix and deleted view, then checks versioning visibility separately.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_SETTINGS,
+        checks: &["bucket-settings-sections"],
+        hand_on_body: false,
+        note: "The handler authorises each selected section on the requested bucket.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_SEARCH_VERSIONS,
+        checks: &["version-list-exact-key"],
+        hand_on_body: false,
+        note: "The handler checks version listing permission for the exact key in the signed JSON body.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_INSPECT_OBJECT,
+        checks: &["object-version-fields"],
+        hand_on_body: false,
+        note: "The handler authorises the selected object and version and checks each requested field separately.",
     },
     Retained {
         method: "GET",

@@ -31,10 +31,34 @@ CLUSTER_READS = {
     "get_v5_data_usage": ("GetV5DataUsage", ("admin:DataUsageInfo", "s3:ListBucket"), "Service", False),
     "get_v5_health_report": ("GetV5HealthReport", ("admin:OBDInfo",), "Service", False),
 }
-OPS = {
+LISTING_READS = {
     **CLUSTER_READS,
     "get_v5_bucket_summaries": ("GetV5BucketSummaries", ("s3:ListAllMyBuckets",), "Service", False),
     "get_v5_buckets_by_bucket_object_entries": ("GetV5BucketsByBucketObjectEntries", ("s3:ListBucket",), "Bucket", False),
+}
+
+OPS = {
+    **LISTING_READS,
+    "get_v5_buckets_by_bucket_settings": (
+        "GetV5BucketsByBucketSettings",
+        ("s3:GetBucketPolicy", "s3:GetBucketEncryption", "s3:GetBucketCors", "s3:GetBucketTagging",
+         "s3:GetBucketObjectLockConfiguration", "s3:GetBucketVersioning", "s3:GetBucketQuota", "admin:SetBucketQuota"),
+        "Bucket", False,
+    ),
+    "post_v5_buckets_by_bucket_object_versions_search": (
+        "PostV5BucketsByBucketObjectVersionsSearch", ("s3:ListBucketVersions",), "Bucket", False,
+    ),
+    "post_v5_buckets_by_bucket_objects_inspect": (
+        "PostV5BucketsByBucketObjectsInspect",
+        ("s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectTagging", "s3:GetObjectVersionTagging",
+         "s3:GetObjectRetention", "s3:GetObjectLegalHold"),
+        "Bucket", False,
+    ),
+}
+OBJECT_READ_ROUTES = {
+    "GetV5BucketsByBucketSettings": ("GET", "/rustfs/admin/v5/buckets/{bucket}/settings"),
+    "PostV5BucketsByBucketObjectVersionsSearch": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search"),
+    "PostV5BucketsByBucketObjectsInspect": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:inspect"),
 }
 
 
@@ -42,8 +66,15 @@ def check_route(method, source, fail):
     """Check the mounted row and the runtime specification as well as the inventory record."""
     normalized = " ".join(source.split())
     path = re.search(r'\bpath: "(/rustfs/admin/v5/[^"]+)", alias: None, query: None,', normalized)
-    if method != "GET" or not path:
-        fail("native authority: v5 requires a RustFS-only GET")
+    operation = re.search(r'pub const NAME: &str = "rustfs:(\w+)";', normalized)
+    if not path or not operation:
+        fail("native authority: v5 requires a named RustFS-only endpoint")
+    expected = OBJECT_READ_ROUTES.get(operation[1])
+    if expected:
+        if expected != (method, path[1]):
+            fail("native authority: v5 bucket read disagrees with its method or path")
+    elif method != "GET" or (method, path[1]) in OBJECT_READ_ROUTES.values():
+        fail("native authority: unsupported v5 read")
     template = path[1].replace("{bucket}", "{+bucket}")
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
     if row not in normalized:
@@ -54,15 +85,21 @@ def check_route(method, source, fail):
         "bucket: Some(BUCKET),",
     )):
         fail("native authority: v5 bucket reads must use the path bucket")
-    if "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::None;" not in normalized or "request_body: BodyKind::NotRead," not in normalized:
-        fail("native authority: v5 reads must not consume a request body")
+    if method == "POST":
+        if not all(part in normalized for part in (
+            "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
+            "request_body: BodyKind::Buffered,", "type Input = Bytes;", "admin::buffered(body)",
+        )):
+            fail("native authority: v5 object reads require the buffered request bytes")
+    elif "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::None;" not in normalized or "request_body: BodyKind::NotRead," not in normalized:
+        fail("native authority: v5 GETs must not consume a request body")
     if "static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);" not in normalized or "caller_secret: false," not in normalized:
         fail("native authority: v5 must not request a caller secret")
 
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -138,10 +175,17 @@ def permissions_prefix(body, mounted, admin_actions, fail):
         body = service_permissions(body, mounted, admin_actions, fail)
         covered = mounted
     if "get_v5_buckets_by_bucket_quota_stats" in mounted:
-        bucket_arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH),"
-                               for module in sorted(mounted) if OPS[module][2] == "Bucket")
-        prefix = "let v5_bucket = match request.operation { " + bucket_arms + " _ => None, };"
-        prefix += " if let Some(auth) = v5_bucket { if auth.actions().contains(&request.action)"
+        bucket_match = re.escape("let v5_bucket = match request.operation { ")
+        for module in sorted(mounted):
+            if OPS[module][2] != "Bucket":
+                continue
+            value = re.escape(f"Some(ops::{module}::AUTH)")
+            bucket_match += re.escape(f"ops::{module}::NAME => ") + rf"(?:{value},|\{{ {value} \}},?) "
+        match = re.match(bucket_match + re.escape("_ => None, }; "), body)
+        if not match:
+            fail("native authority: missing or unsupported v5 bucket operation")
+        body = body[match.end():]
+        prefix = "if let Some(auth) = v5_bucket { if auth.actions().contains(&request.action)"
         permission, error = "BucketRead", "unexpected v5 bucket read authorization requirement"
     else:
         prefix = "if request.operation == ops::get_v5_buckets_by_bucket_quota::NAME {"

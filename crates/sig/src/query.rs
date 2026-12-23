@@ -281,9 +281,9 @@ impl<'q> RawQuery<'q> {
     }
 
     /// Canonicalises every encoded name and value, including duplicates in a route's list.
-    /// The two `UntagResource` routes admit repeated `tagKeys`. A header-signed S3 GET of
-    /// `/rustfs/admin/v5/clusterSnapshot` admits repeated `sections`. These lists sort by encoded
-    /// value. An enabled notification subscription keeps its `events` values in wire order.
+    /// The two `UntagResource` routes admit repeated `tagKeys`. Header-signed S3 GETs for the
+    /// v5 cluster snapshot and bucket settings admit repeated `sections`. These lists sort by
+    /// encoded value. An enabled notification subscription keeps its `events` in wire order.
     ///
     /// # Errors
     ///
@@ -300,16 +300,15 @@ impl<'q> RawQuery<'q> {
                 .strip_prefix(prefix)
                 .is_some_and(|rest| !rest.trim_matches('/').is_empty())
         };
+        let section_path = raw_path == "/rustfs/admin/v5/clusterSnapshot"
+            || raw_path
+                .strip_prefix("/rustfs/admin/v5/buckets/")
+                .and_then(|path| path.strip_suffix("/settings"))
+                .is_some_and(|b| !matches!(b, "" | "." | "..") && !b.contains(['/', '%', '\\']));
         let sorted_list = match service {
             SigService::S3Vectors if *method == Method::DELETE && tags_resource_path("/tags/") => Some("tagKeys"),
             SigService::S3Tables if *method == Method::DELETE && tags_resource_path("/tag/") => Some("tagKeys"),
-            SigService::S3
-                if *method == Method::GET
-                    && exclusion == QueryExclusion::None
-                    && raw_path == "/rustfs/admin/v5/clusterSnapshot" =>
-            {
-                Some("sections")
-            }
+            SigService::S3 if *method == Method::GET && exclusion == QueryExclusion::None && section_path => Some("sections"),
             _ => None,
         };
         self.canonical_with_lists(exclusion, sorted_list)

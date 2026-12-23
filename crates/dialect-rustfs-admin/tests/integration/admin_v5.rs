@@ -95,6 +95,13 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             Some("S3Action"),
             Some(BucketParam::Path("bucket")),
         ),
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/settings",
+            "rustfs:GetV5BucketsByBucketSettings",
+            "anyOf(s3:GetBucketPolicy, s3:GetBucketEncryption, s3:GetBucketCors, s3:GetBucketTagging, s3:GetBucketObjectLockConfiguration, s3:GetBucketVersioning, s3:GetBucketQuota, admin:SetBucketQuota)",
+            Some("MultipleActions"),
+            Some(BucketParam::Path("bucket")),
+        ),
         ("/rustfs/admin/v5/releaseInfo", "rustfs:GetV5ReleaseInfo", "admin:ServerInfo", None, None),
         ("/rustfs/admin/v5/cluster", "rustfs:GetV5Cluster", "admin:ServerInfo", None, None),
         ("/rustfs/admin/v5/storage", "rustfs:GetV5Storage", "admin:StorageInfo", None, None),
@@ -132,6 +139,7 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             Some("kvOverview") => assert_eq!(row.retained, ["kv-sample-list-bucket"]),
             Some("bucketSummaries") => assert_eq!(row.retained, ["bucket-summary-visibility"]),
             Some("objectEntries") => assert_eq!(row.retained, ["object-listing-authorization"]),
+            Some("settings") => assert_eq!(row.retained, ["bucket-settings-sections"]),
             Some("clusterSnapshot") => assert_eq!(row.retained, ["cluster-section-authorization"]),
             Some("dataUsage") => assert_eq!(row.retained, ["usage-bucket-filter"]),
             _ => assert!(row.retained.is_empty()),
@@ -172,5 +180,60 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         "/minio/admin/media/v5/uploads/file",
     ] {
         assert_eq!(resolve("GET", path), fallback, "{path}");
+    }
+}
+
+#[test]
+fn native_v5_object_actions_match_only_the_literal_post_and_bucket() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let fallback = Some("rustfs:AdminFallback");
+    for (path, operation, action, rule, check) in [
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search",
+            "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
+            "s3:ListBucketVersions",
+            "S3Action",
+            "version-list-exact-key",
+        ),
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/objects:inspect",
+            "rustfs:PostV5BucketsByBucketObjectsInspect",
+            "anyOf(s3:GetObject, s3:GetObjectVersion, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:GetObjectRetention, s3:GetObjectLegalHold)",
+            "MultipleActions",
+            "object-version-fields",
+        ),
+    ] {
+        let target = path.replace("{bucket}", "photos");
+        assert_eq!(resolve("POST", &target), Some(operation));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native object read");
+        assert_eq!((row.method, row.path, row.group), ("POST", path, "admin_v5"));
+        assert!(row.alias.is_none() && row.query.is_none() && row.subject.is_none());
+        assert!(!row.anonymous && !row.caller_secret);
+        assert_eq!(
+            (row.action, row.ruled, row.bucket),
+            (action, Some(rule), Some(BucketParam::Path("bucket")))
+        );
+        assert_eq!(row.request_body, BodyKind::Buffered);
+        assert_eq!(row.retained, [check]);
+        for method in ["GET", "PUT", "PATCH", "HEAD", "DELETE", "OPTIONS"] {
+            assert_eq!(resolve(method, &target), fallback, "{method} {target}");
+        }
+        for altered in [
+            target.replace("/rustfs/", "/minio/"),
+            target.replace("/v5/", "/v3/"),
+            target.replace("photos", ""),
+            target.replace("photos", "photos/archive"),
+            target.replace(':', "%3A"),
+            target.replace(':', "/"),
+            target.replace("object", "Object"),
+            format!("{target}/"),
+            format!("{target}:write"),
+        ] {
+            assert_eq!(resolve("POST", &altered), fallback, "{altered}");
+        }
     }
 }

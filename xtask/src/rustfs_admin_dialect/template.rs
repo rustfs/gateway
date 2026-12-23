@@ -237,7 +237,8 @@ pub(super) fn type_name(method: &str, surface: &Surface, path: &str, query: Opti
     let rest = path.strip_prefix(surface.prefix)?;
     let verb = method.to_ascii_lowercase();
     let mut words = vec![verb.as_str(), surface.tag];
-    for segment in segments(rest) {
+    let mut parts = segments(rest).peekable();
+    while let Some(segment) = parts.next() {
         match segment {
             Segment::Param(param) => {
                 words.push("By");
@@ -247,6 +248,16 @@ pub(super) fn type_name(method: &str, surface: &Surface, path: &str, query: Opti
                 words.push("By");
                 words.extend(param.split('_'));
                 words.extend(suffix.split(['-', '_', '.']));
+            }
+            Segment::Literal(text) if method == "POST" && path.starts_with("/rustfs/admin/v5/") && text.contains(':') => {
+                if parts.peek().is_some() {
+                    return None;
+                }
+                let (target, action) = text.split_once(':')?;
+                if target.is_empty() || action.is_empty() {
+                    return None;
+                }
+                words.extend([target, action]);
             }
             Segment::Literal(text) => words.extend(text.split(['-', '_', '.'])),
         }
