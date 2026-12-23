@@ -169,6 +169,10 @@ fn main() {
         black_box(SseHeaders::read(black_box(&plain_view)));
     });
 
+    record_time("headers/metadata_absent", 100_000, || {
+        black_box(black_box(&plain_view).headers_with_prefix("x-amz-meta-").count());
+    });
+
     for (name, algorithm, key_id) in [
         ("sse/validate_aes256", "AES256", None),
         ("sse/validate_kms", "aws:kms", Some("example-key")),
