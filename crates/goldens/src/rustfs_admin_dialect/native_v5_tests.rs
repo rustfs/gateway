@@ -78,7 +78,7 @@ fn native_v5_requires_the_original_header_signed_request() {
     let service = assemble(true);
     let denied = assemble(false);
     let reads: Vec<_> = native::ROUTES.iter().filter(|row| row.group == "admin_v5").collect();
-    assert_eq!(reads.len(), 13);
+    assert_eq!(reads.len(), 15);
     for row in reads {
         let path = row.path.replace("{bucket}", "photos");
         let query = if path.ends_with("/account") {
@@ -87,6 +87,10 @@ fn native_v5_requires_the_original_header_signed_request() {
             "view=CONFIG"
         } else if path.ends_with("/kvOverview") {
             "includeSample=true"
+        } else if path.ends_with("/bucketSummaries") {
+            "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D"
+        } else if path.ends_with("/objectEntries") {
+            "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
         } else if path.ends_with("/healthReport") {
             "scope=STORAGE"
         } else if path.ends_with("/clusterSnapshot") {
@@ -274,5 +278,30 @@ fn native_v5_snapshot_rejects_changed_section_values_and_counts_before_policy() 
         let refused = service.exchange(changed);
         assert_eq!(refused.status, 400, "{other_path}?{query}");
         assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_listing_rejects_changed_scope_and_duplicate_page_parameters_before_policy() {
+    let service = assemble(true);
+    let host = "admin.example.org:9001";
+    let summaries = "/rustfs/admin/v5/bucketSummaries";
+    let entries = "/rustfs/admin/v5/buckets/photos/objectEntries";
+    for (path, signed_query, target, changed, status) in [
+        (summaries, "view=BASIC", summaries, "view=FULL", 403),
+        (summaries, "pageToken=a%2Bb", summaries, "pageToken=a%20b", 403),
+        (summaries, "pageSize=1", summaries, "pageSize=1&pageSize=2", 400),
+        (summaries, "view=BASIC", summaries, "view=BASIC&%76iew=FULL", 400),
+        (entries, "prefix=a%2Fb", entries, "prefix=a%2Fc", 403),
+        (entries, "deletedView=HIDE", entries, "deletedView=ONLY", 403),
+        (entries, "prefix=x", entries, "prefix=x&%70refix=y", 400),
+        (entries, "pageToken=a", entries, "pageToken=a&pageToken=b", 400),
+        (entries, "prefix=x", "/rustfs/admin/v5/buckets/other/objectEntries", "prefix=x", 403),
+    ] {
+        let mut request = wire(&ContextRequest::get(host, path, signed_query).signed(REGION));
+        *request.uri_mut() = format!("{target}?{changed}").parse().expect("a listing URI");
+        let exchange = service.exchange(request);
+        assert_eq!(exchange.status, status, "{target}?{changed}");
+        assert!(exchange.asked.is_empty() && exchange.reached.is_empty());
     }
 }

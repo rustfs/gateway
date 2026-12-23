@@ -1,0 +1,124 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Native v5 admin reads.
+//!
+//! Responsible for: the actions of custom-auth v5 reads and the checks that their handlers keep.
+//! NOT responsible for: the inventory's explicit admin actions or evaluating a caller's policy.
+//! Upstream: RustFS's v5 handler registrations. Downstream: `super::native_rulings` and `super::native_retained`.
+
+use super::{Retained, Ruling, any_of, one, own, ruling};
+
+const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
+const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
+const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
+const V5_DATA_USAGE: &str = "/rustfs/admin/v5/dataUsage";
+const V5_CLUSTER_SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
+const V5_BUCKET_SUMMARIES: &str = "/rustfs/admin/v5/bucketSummaries";
+const V5_OBJECT_ENTRIES: &str = "/rustfs/admin/v5/buckets/{bucket}/objectEntries";
+
+pub(super) const READS: &[Ruling] = &[
+    ruling(
+        "GET",
+        "/rustfs/admin/v5/apiCapabilities",
+        "CredentialOnly",
+        &[own("rustfs:GetApiCapabilities")],
+    ),
+    ruling("GET", "/rustfs/admin/v5/account", "CredentialOnly", &[own("rustfs:GetAccountV5")]),
+    ruling(
+        "GET",
+        "/rustfs/admin/v5/storageUnits",
+        "CredentialOnly",
+        &[own("rustfs:GetStorageUnitsV5")],
+    ),
+    ruling("GET", V5_QUOTA, "S3Action", &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])]),
+    ruling(
+        "GET",
+        V5_QUOTA_STATS,
+        "S3Action",
+        &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
+    ),
+    ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
+    ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
+    ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
+    ruling(
+        "GET",
+        V5_DATA_USAGE,
+        "MultipleActions",
+        &[any_of(&["admin:DataUsageInfo", "s3:ListBucket"])],
+    ),
+    ruling(
+        "GET",
+        V5_CLUSTER_SNAPSHOT,
+        "MultipleActions",
+        &[any_of(&[
+            "admin:ServerInfo",
+            "admin:StorageInfo",
+            "admin:DataUsageInfo",
+            "s3:ListBucket",
+        ])],
+    ),
+];
+
+pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_SUMMARIES,
+        checks: &["bucket-summary-visibility"],
+        hand_on_body: false,
+        note: "The handler filters buckets by caller visibility and authorises each optional summary field.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OBJECT_ENTRIES,
+        checks: &["object-listing-authorization"],
+        hand_on_body: false,
+        note: "The handler authorises the exact listing prefix and deleted view, then checks versioning visibility separately.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_DATA_USAGE,
+        checks: &["usage-bucket-filter"],
+        hand_on_body: false,
+        note: "The handler filters usage by bucket for callers without global admin:DataUsageInfo.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_CLUSTER_SNAPSHOT,
+        checks: &["cluster-section-authorization"],
+        hand_on_body: false,
+        note: "The handler authorises each requested section independently and filters bucket usage.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_KV_OVERVIEW,
+        checks: &["kv-sample-list-bucket"],
+        hand_on_body: false,
+        note: "A requested sample also requires s3:ListBucket on the same bucket.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_QUOTA_STATS,
+        checks: &["quota-stats-bucket-action"],
+        hand_on_body: false,
+        note: "The handler checks s3:GetBucketQuota for ordinary buckets and admin:SetBucketQuota for vector buckets.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_QUOTA,
+        checks: &["quota-view-and-bucket-action"],
+        hand_on_body: false,
+        note: "The handler requires s3:GetBucketQuota for ordinary bucket usage and admin:SetBucketQuota for vector buckets or a configuration-only view. The latter view omits usage.",
+    },
+];

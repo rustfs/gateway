@@ -181,6 +181,27 @@ class NativeV5PermissionTests(unittest.TestCase):
         "get_v5_health_report": ("GetV5HealthReport", ("admin:OBDInfo",), "Service", False),
     }
 
+    listings = {
+        **services,
+        "get_v5_bucket_summaries": ("GetV5BucketSummaries", ("s3:ListAllMyBuckets",), "Service", False),
+        "get_v5_buckets_by_bucket_object_entries": ("GetV5BucketsByBucketObjectEntries", ("s3:ListBucket",), "Bucket", False),
+    }
+
+    def test_listing_operations_require_both_scopes_and_their_own_list_action(self):
+        v5 = metadata.admin_v5
+        self.assertEqual(v5.enabled(self.listings, inventory.fail), set(self.listings))
+        for module in self.listings.keys() - self.services.keys():
+            kind, actions, shape, _ = self.listings[module]
+            wrong_action, wrong_shape = (("s3:ListBucket",), "Bucket") if shape == "Service" else (("s3:ListAllMyBuckets",), "Service")
+            invalid = self.listings.copy()
+            del invalid[module]
+            with self.subTest(missing=module), self.assertRaises(inventory.InventoryError):
+                v5.enabled(invalid, inventory.fail)
+            for wrong in [(kind, wrong_action, shape, False), (kind, actions, wrong_shape, False),
+                          (kind, actions, shape, True), (kind, actions + wrong_action, shape, False)]:
+                with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**invalid, module: wrong}, inventory.fail)
+
     def test_cluster_reads_require_all_five_service_specs_and_their_action_sets(self):
         v5 = metadata.admin_v5
         mounted = v5.enabled(self.services, inventory.fail)
@@ -406,10 +427,19 @@ class NativeV5PermissionTests(unittest.TestCase):
         actions = {"ServerInfoAdminAction": "admin:ServerInfo", "HealthInfoAdminAction": "admin:OBDInfo",
                    "StorageInfoAdminAction": "admin:StorageInfo"}
         parse = metadata.admin_v5.service_permissions
-        self.assertEqual(parse(source, actions, inventory.fail), "tail")
+        self.assertEqual(parse(source, self.services, actions, inventory.fail), "tail")
+        arm = "ops::get_v5_bucket_summaries::NAME => Some((ops::get_v5_bucket_summaries::AUTH, None)), "
+        listing = source.replace("ops::get_v5_cluster::NAME", arm + "ops::get_v5_cluster::NAME")
+        self.assertEqual(parse(listing, self.listings, actions, inventory.fail), "tail")
+        with self.assertRaises(inventory.InventoryError):
+            parse(listing, self.services, actions, inventory.fail)
+        for wrong in [source, listing.replace("bucket_summaries::AUTH", "cluster::AUTH"),
+                      listing.replace("bucket_summaries::AUTH, None", "bucket_summaries::AUTH, Some(AdminAction::ServerInfoAdminAction)")]:
+            with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):
+                parse(wrong, self.listings, actions, inventory.fail)
         for action in actions:
             with self.subTest(action=action), self.assertRaises(inventory.InventoryError):
-                parse(source, {**actions, action: "admin:ConfigUpdate"}, inventory.fail)
+                parse(source, self.services, {**actions, action: "admin:ConfigUpdate"}, inventory.fail)
         for old, new in [
             ("get_v5_cluster_snapshot::AUTH", "get_v5_data_usage::AUTH"),
             ("get_v5_data_usage::NAME", "get_v5_cluster_snapshot::NAME"),
@@ -424,7 +454,7 @@ class NativeV5PermissionTests(unittest.TestCase):
         ]:
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
-                parse(source.replace(old, new), actions, inventory.fail)
+                parse(source.replace(old, new), self.services, actions, inventory.fail)
 
 
 class NativeStorageUnitsPermissionTests(unittest.TestCase):

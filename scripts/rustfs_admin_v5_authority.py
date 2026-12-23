@@ -21,7 +21,7 @@ RUNTIME_READS = {
     "get_v5_buckets_by_bucket_kv_overview": ("GetV5BucketsByBucketKvOverview", ("s3:GetObject",), "Bucket", False),
     "get_v5_buckets_by_bucket_quota_stats": ("GetV5BucketsByBucketQuotaStats", ("s3:GetBucketQuota", "admin:SetBucketQuota"), "Bucket", False),
 }
-OPS = {
+CLUSTER_READS = {
     **RUNTIME_READS,
     "get_v5_cluster": ("GetV5Cluster", ("admin:ServerInfo",), "Service", False),
     "get_v5_cluster_snapshot": (
@@ -30,6 +30,11 @@ OPS = {
     "get_v5_storage": ("GetV5Storage", ("admin:StorageInfo",), "Service", False),
     "get_v5_data_usage": ("GetV5DataUsage", ("admin:DataUsageInfo", "s3:ListBucket"), "Service", False),
     "get_v5_health_report": ("GetV5HealthReport", ("admin:OBDInfo",), "Service", False),
+}
+OPS = {
+    **CLUSTER_READS,
+    "get_v5_bucket_summaries": ("GetV5BucketSummaries", ("s3:ListAllMyBuckets",), "Service", False),
+    "get_v5_buckets_by_bucket_object_entries": ("GetV5BucketsByBucketObjectEntries", ("s3:ListBucket",), "Bucket", False),
 }
 
 
@@ -57,7 +62,7 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -67,16 +72,16 @@ def auth_read_branch(mounted):
     return re.escape(f"if matches!( request.operation, {reads} ) {{ permission(request)?; return Ok(()); }}") + r"\s*"
 
 
-def service_permissions(body, admin_actions, fail):
-    """Check the seven service reads, including the two handlers that select their own sections."""
+def service_permissions(body, mounted, admin_actions, fail):
+    """Check all mounted service reads, including those with handler-level authorization."""
     variants = {"admin:ServerInfo": "ServerInfoAdminAction", "admin:OBDInfo": "HealthInfoAdminAction",
                 "admin:StorageInfo": "StorageInfoAdminAction"}
     prefix = re.escape("let v5_service = match request.operation { ")
     for module, (_, actions, shape, caller) in sorted(OPS.items()):
-        if shape != "Service" or caller:
+        if module not in mounted or shape != "Service" or caller:
             continue
         required = "None"
-        if len(actions) == 1:
+        if len(actions) == 1 and actions[0].startswith("admin:"):
             variant = variants[actions[0]]
             if not admin_actions or admin_actions.get(variant) != actions[0]:
                 fail(f"native authority: {module} disagrees with {variant}")
@@ -130,7 +135,7 @@ def permissions_prefix(body, mounted, admin_actions, fail):
     # Earlier hosts registered the two runtime reads through the general admin permission match.
     covered = mounted.difference(SERVER_READS)
     if "get_v5_cluster_snapshot" in mounted:
-        body = service_permissions(body, admin_actions, fail)
+        body = service_permissions(body, mounted, admin_actions, fail)
         covered = mounted
     if "get_v5_buckets_by_bucket_quota_stats" in mounted:
         bucket_arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH),"

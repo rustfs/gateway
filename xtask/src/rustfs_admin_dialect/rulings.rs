@@ -29,6 +29,8 @@
 //! Upstream: the ADRs, read against RustFS's handlers at the inventory's commit. Downstream:
 //! `super::plan`.
 
+mod v5;
+
 /// An action rule a ruling decides.
 #[derive(Clone, Copy)]
 pub(super) enum Ruled {
@@ -410,11 +412,6 @@ const NATIVE_MUTATIONS: &[Retained] = &[
 ];
 
 const GROUP_STATUS: &str = "/rustfs/admin/v3/set-group-status";
-const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
-const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
-const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
-const V5_DATA_USAGE: &str = "/rustfs/admin/v5/dataUsage";
-const V5_CLUSTER_SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
 
 const GROUP_STATUS_RULE: Ruling = ruling(
     "PUT",
@@ -423,91 +420,13 @@ const GROUP_STATUS_RULE: Ruling = ruling(
     &[any_of(&["admin:EnableGroup", "admin:DisableGroup"])],
 );
 
-const NATIVE_V5_READS: &[Ruling] = &[
-    ruling(
-        "GET",
-        "/rustfs/admin/v5/apiCapabilities",
-        "CredentialOnly",
-        &[own("rustfs:GetApiCapabilities")],
-    ),
-    ruling("GET", "/rustfs/admin/v5/account", "CredentialOnly", &[own("rustfs:GetAccountV5")]),
-    ruling(
-        "GET",
-        "/rustfs/admin/v5/storageUnits",
-        "CredentialOnly",
-        &[own("rustfs:GetStorageUnitsV5")],
-    ),
-    ruling("GET", V5_QUOTA, "S3Action", &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])]),
-    ruling(
-        "GET",
-        V5_QUOTA_STATS,
-        "S3Action",
-        &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
-    ),
-    ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
-    ruling(
-        "GET",
-        V5_DATA_USAGE,
-        "MultipleActions",
-        &[any_of(&["admin:DataUsageInfo", "s3:ListBucket"])],
-    ),
-    ruling(
-        "GET",
-        V5_CLUSTER_SNAPSHOT,
-        "MultipleActions",
-        &[any_of(&[
-            "admin:ServerInfo",
-            "admin:StorageInfo",
-            "admin:DataUsageInfo",
-            "s3:ListBucket",
-        ])],
-    ),
-];
-
-const RESOURCE_CHECKS: &[Retained] = &[
-    Retained {
-        method: "GET",
-        path: V5_DATA_USAGE,
-        checks: &["usage-bucket-filter"],
-        hand_on_body: false,
-        note: "The handler filters usage by bucket for callers without global admin:DataUsageInfo.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_CLUSTER_SNAPSHOT,
-        checks: &["cluster-section-authorization"],
-        hand_on_body: false,
-        note: "The handler authorises each requested section independently and filters bucket usage.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_KV_OVERVIEW,
-        checks: &["kv-sample-list-bucket"],
-        hand_on_body: false,
-        note: "A requested sample also requires s3:ListBucket on the same bucket.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_QUOTA_STATS,
-        checks: &["quota-stats-bucket-action"],
-        hand_on_body: false,
-        note: "The handler checks s3:GetBucketQuota for ordinary buckets and admin:SetBucketQuota for vector buckets.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_QUOTA,
-        checks: &["quota-view-and-bucket-action"],
-        hand_on_body: false,
-        note: "The handler requires s3:GetBucketQuota for ordinary bucket usage and admin:SetBucketQuota for vector buckets or a configuration-only view. The latter view omits usage.",
-    },
-    Retained {
-        method: "PUT",
-        path: GROUP_STATUS,
-        checks: &["group-status-action"],
-        hand_on_body: false,
-        note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
-    },
-];
+const RESOURCE_CHECKS: &[Retained] = &[Retained {
+    method: "PUT",
+    path: GROUP_STATUS,
+    checks: &["group-status-action"],
+    hand_on_body: false,
+    note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
+}];
 
 const HOURLY_LIFECYCLE: &[Ruling] = &[
     ruling(
@@ -575,7 +494,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
         }
     }
     rulings.push(GROUP_STATUS_RULE);
-    rulings.extend_from_slice(NATIVE_V5_READS);
+    rulings.extend_from_slice(v5::READS);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
     rulings.push(POOLS_MAINTENANCE_STATUS);
@@ -586,7 +505,14 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
 
 /// Checks enforced by the handlers in the native inventory.
 pub(super) fn native_retained() -> Vec<Retained> {
-    [RETAINED, NATIVE_MUTATIONS, NATIVE_REPLICA_REPAIR_CHECKS, RESOURCE_CHECKS].concat()
+    [
+        RETAINED,
+        NATIVE_MUTATIONS,
+        NATIVE_REPLICA_REPAIR_CHECKS,
+        v5::CHECKS,
+        RESOURCE_CHECKS,
+    ]
+    .concat()
 }
 
 /// The rulings for the migrated groups' custom-auth routes, in the inventory's order within each
