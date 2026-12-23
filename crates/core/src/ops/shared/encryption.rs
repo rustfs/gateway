@@ -146,6 +146,21 @@ pub const fn encryption_delete_absent_succeeds() -> bool {
     matches!(ENCRYPTION_DELETE_ABSENT_POLICY, DeleteAbsentPolicy::Succeed)
 }
 
+/// Validate the shared document and header fields and return the canonical spelling.
+pub(crate) fn validate_encryption_algorithm(algorithm: &str, key_id: Option<&str>) -> Result<&'static str, EncryptionRejection> {
+    let known = ENCRYPTION_ALGORITHMS
+        .iter()
+        .copied()
+        .find(|&name| name == algorithm)
+        .ok_or(EncryptionRejection::AlgorithmUnknown)?;
+    if let Some(key_id) = key_id
+        && !ENCRYPTION_KMS_KEY_ALGORITHMS.contains(&known)
+    {
+        return Err(EncryptionRejection::kms_key_without_kms_algorithm(key_id));
+    }
+    Ok(known)
+}
+
 /// Checks a decoded document against the family's semantic rules, first refusal wins.
 ///
 /// Deliberately no stricter than AWS's documented refusals: an element this release does not
@@ -164,15 +179,7 @@ pub fn validate_encryption(configuration: &ServerSideEncryptionConfiguration) ->
     }
     for rule in &configuration.rules {
         if let Some(by_default) = &rule.apply_server_side_encryption_by_default {
-            if !ENCRYPTION_ALGORITHMS.contains(&by_default.sse_algorithm.as_str()) {
-                return Err(EncryptionRejection::AlgorithmUnknown);
-            }
-            let kms = ENCRYPTION_KMS_KEY_ALGORITHMS.contains(&by_default.sse_algorithm.as_str());
-            if let Some(key_id) = &by_default.kms_master_key_id
-                && !kms
-            {
-                return Err(EncryptionRejection::kms_key_without_kms_algorithm(key_id));
-            }
+            validate_encryption_algorithm(by_default.sse_algorithm.as_str(), by_default.kms_master_key_id.as_deref())?;
         }
         if let Some(blocked) = &rule.blocked_encryption_types
             && blocked
