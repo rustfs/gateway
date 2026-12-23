@@ -159,7 +159,7 @@ where
             .then_some(unsigned::repeated_field_refusal as fn(&str) -> Option<S3Error>);
         let prelude = Self::read_form(body, content_type, form.limits, form.grammar, timeouts, form_refusal, repeated).await?;
         if form.limits.max_non_file_bytes().is_some() {
-            legacy::validate_declarations(&prelude.form_fields())
+            legacy::validate_declarations(prelude.reader.fields())
                 .map_err(|error| from_handler(error, ResponseKind::Other, ConnectionIntent::MayKeepAlive))?;
         }
         Ok(prelude.with_unsigned_policies(form.unsigned_policies))
