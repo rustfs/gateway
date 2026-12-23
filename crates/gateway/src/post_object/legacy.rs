@@ -37,6 +37,9 @@
 //! ([`NotCarried`]) rather than dropped, since dropping a field would store a different object than
 //! legacy RustFS stores from the same request.
 
+use std::borrow::Cow;
+
+use rustfs_gateway_http::FormField;
 use rustfs_gateway_types::OpaqueString;
 use rustfs_gateway_types::dto::{Acl, ChecksumAlgorithm, PostObjectFields, RequestPayer, StorageClass};
 
@@ -61,8 +64,19 @@ impl NotCarried {
 
 /// The key legacy RustFS stores: the `key` field, every `${filename}` in it replaced by the file's
 /// name exactly as the form gave it.
-pub(super) fn stored_key(key_field: &str, file_name: &str) -> String {
-    key_field.replace("${filename}", file_name)
+pub(super) fn stored_key<'a>(key_field: &'a str, file_name: &str) -> Cow<'a, str> {
+    const PLACEHOLDER: &str = "${filename}";
+    if !key_field.contains(PLACEHOLDER) {
+        return Cow::Borrowed(key_field);
+    }
+    let mut key = String::with_capacity(key_field.len() - PLACEHOLDER.len() + file_name.len());
+    let mut parts = key_field.split(PLACEHOLDER);
+    key.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        key.push_str(file_name);
+        key.push_str(part);
+    }
+    Cow::Owned(key)
 }
 
 /// Refuses a form whose key, as this gateway resolved it, is not the key legacy RustFS stores.
@@ -153,19 +167,31 @@ fn read<T>(fields: &[(&str, &str)], name: &'static str, parse: impl Fn(&str) -> 
 }
 
 /// Refuse partial authentication before a credential lookup and keep checksum selectors unambiguous.
-pub(super) fn validate_declarations(fields: &[(&str, &str)]) -> Result<(), HandlerError> {
-    let has = |name| field(fields, name).is_some();
-    let v4 = has("x-amz-credential") || has("x-amz-algorithm");
-    if (v4 && !has("x-amz-signature")) || (has("awsaccesskeyid") && !has("signature")) {
+pub(super) fn validate_declarations(fields: &[FormField]) -> Result<(), HandlerError> {
+    let (mut needs_v4, mut has_v4_signature, mut needs_v2, mut has_v2_signature) = (false, false, false, false);
+    let (mut algorithm, mut sdk_algorithm, mut invalid_checksum) = (false, false, false);
+    // A later field may supply a signature. Defer checksum errors until both pairs are known.
+    for field in fields {
+        match field.name() {
+            "x-amz-credential" | "x-amz-algorithm" => needs_v4 = true,
+            "x-amz-signature" => has_v4_signature = true,
+            "awsaccesskeyid" => needs_v2 = true,
+            "signature" => has_v2_signature = true,
+            "x-amz-checksum-algorithm" => {
+                algorithm = true;
+                invalid_checksum |= rustfs_gateway_types::ChecksumAlgorithm::from_wire_name(field.value()).is_none();
+            }
+            "x-amz-sdk-checksum-algorithm" => {
+                sdk_algorithm = true;
+                invalid_checksum |= rustfs_gateway_types::ChecksumAlgorithm::from_wire_name(field.value()).is_none();
+            }
+            name => invalid_checksum |= rustfs_gateway_types::names_unknown_checksum_algorithm(name, field.value()),
+        }
+    }
+    if (needs_v4 && !has_v4_signature) || (needs_v2 && !has_v2_signature) {
         return Err(HandlerError::new(ErrorCode::ACCESS_DENIED, "Missing POST signature"));
     }
-    if (has("x-amz-checksum-algorithm") && has("x-amz-sdk-checksum-algorithm"))
-        || fields.iter().any(|&(name, value)| {
-            rustfs_gateway_types::names_unknown_checksum_algorithm(name, value)
-                || (name == "x-amz-checksum-algorithm"
-                    && rustfs_gateway_types::ChecksumAlgorithm::from_wire_name(value).is_none())
-        })
-    {
+    if invalid_checksum || (algorithm && sdk_algorithm) {
         return Err(HandlerError::new(ErrorCode::INVALID_REQUEST, "Invalid POST checksum declaration"));
     }
     Ok(())
@@ -261,6 +287,55 @@ mod tests {
     /// [`POLICY`], plus a condition admitting any `x-amz-server-side-encryption-bucket-key-enabled`.
     const POLICY_WITH_FLAG: &str = "eyJleHBpcmF0aW9uIjoiMjAxNS0wOC0zMFQxMzozNjowMFoiLCJjb25kaXRpb25zIjpbeyJidWNrZXQiOiJleGFtcGxlLWJ1Y2tldCJ9LFsic3RhcnRzLXdpdGgiLCIka2V5IiwidXBsb2Fkcy8iXSx7IngtYW16LWFsZ29yaXRobSI6IkFXUzQtSE1BQy1TSEEyNTYifSx7IngtYW16LWNyZWRlbnRpYWwiOiJBS0lERVhBTVBMRS8yMDE1MDgzMC91cy1lYXN0LTEvczMvYXdzNF9yZXF1ZXN0In0seyJ4LWFtei1kYXRlIjoiMjAxNTA4MzBUMTIzNjAwWiJ9LFsiY29udGVudC1sZW5ndGgtcmFuZ2UiLDAsMTAyNF0sWyJzdGFydHMtd2l0aCIsIiR4LWFtei1zZXJ2ZXItc2lkZS1lbmNyeXB0aW9uLWJ1Y2tldC1rZXktZW5hYmxlZCIsIiJdXX0=";
 
+    #[tokio::test]
+    async fn bounded_declarations_keep_authentication_ahead_of_checksum_errors() {
+        use crate::ErrorCode;
+        use crate::builder::view_policy::post_forms::PostFormRead;
+
+        let invalid = ("x-amz-checksum-unknown", "test");
+        let algorithm = ("x-amz-checksum-algorithm", "SHA256");
+        let sdk = ("x-amz-sdk-checksum-algorithm", "SHA256");
+        let credential = ("x-amz-credential", "test");
+        let signature = ("x-amz-signature", "test");
+        let v2 = ("AWSAccessKeyId", "test");
+        let denied = Some(ErrorCode::ACCESS_DENIED);
+        let bad = Some(ErrorCode::INVALID_REQUEST);
+        for (fields, expected) in [
+            (vec![invalid, credential], denied.clone()),
+            (vec![("x-amz-algorithm", "test"), invalid], denied.clone()),
+            (vec![algorithm, sdk, v2, signature], denied),
+            (vec![invalid], bad.clone()),
+            (vec![("x-amz-checksum-algorithm", "unknown")], bad.clone()),
+            (vec![("x-amz-sdk-checksum-algorithm", "unknown")], bad.clone()),
+            (vec![sdk, algorithm], bad),
+            (vec![signature, credential, algorithm], None),
+            (vec![v2, ("Signature", "test"), sdk], None),
+        ] {
+            let mut body = String::new();
+            for (name, value) in fields {
+                body.push_str(&format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                ));
+            }
+            body.push_str(&format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\nx\r\n--{BOUNDARY}--\r\n"
+            ));
+            let result = PostObjectPrelude::read_request(
+                Some(Full::new(Bytes::from(body))),
+                &format!("multipart/form-data; boundary={BOUNDARY}"),
+                PostFormRead {
+                    limits: FormLimits::rustfs(),
+                    grammar: FormGrammar::Gateway,
+                    unsigned_policies: false,
+                },
+                BodyTimeouts::S3,
+            )
+            .await;
+            let actual = result.err().map(|error| error.code().expect("S3 error code").clone());
+            assert_eq!(actual, expected);
+        }
+    }
+
     fn signed_form(filename: &str) -> Bytes {
         signed_form_with(filename, POLICY, &[])
     }
@@ -308,6 +383,25 @@ mod tests {
             .resolve(bucket, &NamePolicy::default(), RequestNow::from_unix_seconds(NOW))
             .map(|resolved| resolved.key().as_str().to_owned())
             .map_err(|error| error.status())
+    }
+
+    #[test]
+    fn stored_keys_borrow_literals_and_expand_only_exact_placeholders() {
+        use std::borrow::Cow;
+
+        for key in [
+            "uploads/plain",
+            "uploads/${file}",
+            "税/${Filename}",
+            "trailing/${filename",
+            "$",
+        ] {
+            let stored = super::stored_key(key, "other");
+            assert!(matches!(stored, Cow::Borrowed(value) if std::ptr::eq(value, key)), "{key}");
+        }
+        assert_eq!(super::stored_key("a/${filename}/${filename}", "dir/猫"), "a/dir/猫/dir/猫");
+        assert_eq!(super::stored_key("a/${filename}", ""), "a/");
+        assert_eq!(super::stored_key("${filename}", "x${filename}"), "x${filename}");
     }
 
     /// Negative — a signed form whose policy resolves `${filename}` to another key than legacy

@@ -23,6 +23,7 @@
 
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::cell::LazyCell;
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -57,12 +58,12 @@ enum AcceptedPolicy {
 }
 
 impl AcceptedPolicy {
-    fn final_key<'a>(&'a self, anonymous_key: &'a str) -> &'a str {
+    fn final_key(&self) -> Option<&str> {
         match self {
-            Self::SigV4(policy) => policy.final_key(),
-            Self::SigV2(policy) => policy.final_key(),
-            Self::Unsigned(form) => form.policy().final_key(),
-            Self::Anonymous => anonymous_key,
+            Self::SigV4(policy) => Some(policy.final_key()),
+            Self::SigV2(policy) => Some(policy.final_key()),
+            Self::Unsigned(form) => Some(form.policy().final_key()),
+            Self::Anonymous => None,
         }
     }
 
@@ -159,7 +160,7 @@ where
             .then_some(unsigned::repeated_field_refusal as fn(&str) -> Option<S3Error>);
         let prelude = Self::read_form(body, content_type, form.limits, form.grammar, timeouts, form_refusal, repeated).await?;
         if form.limits.max_non_file_bytes().is_some() {
-            legacy::validate_declarations(&prelude.form_fields())
+            legacy::validate_declarations(prelude.reader.fields())
                 .map_err(|error| from_handler(error, ResponseKind::Other, ConnectionIntent::MayKeepAlive))?;
         }
         Ok(prelude.with_unsigned_policies(form.unsigned_policies))
@@ -316,12 +317,10 @@ where
             .iter()
             .find_map(|(name, value)| (*name == "key").then_some(*value))
             .ok_or_else(|| policy_refusal(PostPolicyError::Malformed))?;
-        let anonymous_key = if matches!(policy, AcceptedPolicy::Anonymous) {
-            key_field.replace("${filename}", filename)
-        } else {
-            key_field.to_owned()
-        };
-        let key_text = policy.final_key(&anonymous_key);
+        // Anonymous forms and the RustFS comparison share the verbatim expansion. Signed
+        // forms use the policy's key and need the expansion only at the comparison below.
+        let stored_key = LazyCell::new(|| legacy::stored_key(key_field, filename));
+        let key_text = policy.final_key().unwrap_or_else(|| &stored_key);
         let key =
             ObjectKey::materialize_decoded(key_text, names).map_err(|_| policy_refusal(PostPolicyError::ConditionFailed))?;
         let (metadata, content_type, (object_fields, retain_until_offset_seconds), gateway_bucket_key) = if rustfs_fields {
@@ -330,8 +329,7 @@ where
                 return Err(legacy::unreadable(name, value));
             }
             let object_fields = legacy::object_fields(&fields)?;
-            legacy::refuse_other_key(key.as_str(), &legacy::stored_key(key_field, filename))
-                .map_err(legacy::NotCarried::into_error)?;
+            legacy::refuse_other_key(key.as_str(), &stored_key).map_err(legacy::NotCarried::into_error)?;
             (legacy::metadata(&fields), legacy::content_type(&fields), object_fields, None)
         } else {
             let metadata = fields

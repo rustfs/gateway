@@ -311,7 +311,7 @@ const HMAC_BLOCK: usize = 64;
 /// [`crate::sha256`] states it is not responsible for anything reachable from a security decision,
 /// and that stays true — this function is a *separate* construction over its compression, and the
 /// security decision is here.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut block = [0_u8; HMAC_BLOCK];
     if key.len() > HMAC_BLOCK {
         block[..32].copy_from_slice(&crate::sha256::digest(key));
