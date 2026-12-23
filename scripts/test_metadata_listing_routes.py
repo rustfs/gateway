@@ -1381,6 +1381,26 @@ class NativeMetadataTests(unittest.TestCase):
         with self.assertRaises(inventory.InventoryError):
             self._run_extension_inventory(tampered)
 
+    def test_native_admission_allows_only_the_compatibility_observation(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        files = self._host_fixture_files(pin, with_native_routes=True)
+        signed = "let signed = request.identity.is_some() && !head.repeated_authorization;"
+        observe = "super::compatibility::observe(context, Some(head.uri.path()));"
+        host = files[metadata.CONTROL_HOST]
+        self.assertEqual(host.count(signed), 1)
+        for statement in (
+            f"{observe} {observe}",
+            f"{observe} return Ok(Decision::Allow);",
+            observe.replace("head.uri.path()", "other"),
+        ):
+            with self.subTest(statement=statement):
+                files[metadata.CONTROL_HOST] = host.replace(signed, f"{statement} {signed}")
+                with self.assertRaisesRegex(inventory.InventoryError, "unsupported host admission"):
+                    self._run_extension_inventory(files)
+        files[metadata.CONTROL_HOST] = host.replace(signed, f"{observe} {signed}")
+        self._run_extension_inventory(files)
+
     def test_native_claimed_routes_fail_closed_on_tampered_or_get_shapes(self):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()

@@ -1339,6 +1339,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 r"if !served\(request\.operation\) \{ return Ok\(routed\(request\)\); \} "
                 r"let head = context \.server_extensions\(\) \.get::<ClaimedHead>\(\) "
                 r'\.ok_or_else\(\|\| handler_error\(s3_error!\(InternalError, "[^"]+"\)\)\)\?; '
+                r"(?:super::compatibility::observe\(context, Some\(head\.uri\.path\(\)\)\); )?"
                 r"let signed = request\.identity\.is_some\(\) && !head\.repeated_authorization; "
                 r"self\.router \.admit\(&head\.method, &head\.uri, &head\.headers, signed\) \.map_err\(handler_error\)\?; "
                 r"if head\.repeated_authorization \{ return Ok\(Decision::Deny\); \} "
