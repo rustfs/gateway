@@ -530,9 +530,10 @@ def handler_body(source, type_name, variant=None, defining_file=None):
     return variants.handler_body(source, type_name, variant, ADMIN, matching_close, split_args, fail, SECRET_REQUEST + SECRET_RESPONSE, defining_file)
 
 
-def body_facts(text, stream_types):
-    request_secret = any(marker in text for marker in SECRET_REQUEST)
-    response_secret = any(marker in text for marker in SECRET_RESPONSE)
+def body_facts(text, stream_types, *, minio_alias=True):
+    # Compatibility helpers seal only on the MinIO path, even when a RustFS-only handler calls one.
+    request_secret = minio_alias and any(marker in text for marker in SECRET_REQUEST)
+    response_secret = minio_alias and any(marker in text for marker in SECRET_RESPONSE)
     caller_secret = {
         (False, False): "none",
         (True, False): "request-on-minio-alias",
@@ -600,6 +601,8 @@ def surface(path, source):
         return "table-catalog-compat"
     if path.startswith(source.const("TABLE_CATALOG_PREFIX", relative) + "/"):
         return "table-catalog"
+    if any(path == base or path.startswith(base + "/") for base in (admin + "/v5", admin + "/media/v5")):
+        return "admin-v5"
     if path.startswith(admin + "/v4/"):
         return "admin-v4"
     if path.startswith(admin + "/"):
@@ -662,17 +665,18 @@ def generate(root):
             fail(f"{site['file']}: {key} is inserted by {site['function']}, which no registration group reaches")
         type_name = handler_type(source, site["handler"], site["file"])
         handler_file, body, stream_types = handler_body(source, type_name, site.get("variant"), site.get("defining_file"))
-        caller_secret, request_body, response_body = body_facts(body, stream_types)
         row = policy[key]
         method, path = key.split(" ", 1)
-        admin_prefix = source.const("ADMIN_PREFIX", (ADMIN / "mod.rs").as_posix())
+        route_surface = surface(path, source)
+        minio_alias = route_surface in ("admin-v3", "admin-v4")
+        caller_secret, request_body, response_body = body_facts(body, stream_types, minio_alias=minio_alias)
         routes.append({
             "method": method,
             "path": path,
             "group": owner[location],
-            "surface": surface(path, source),
+            "surface": route_surface,
             "path_params": re.findall(r"\{([^}]+)\}", path),
-            "minio_admin_alias": path.startswith(admin_prefix + "/"),
+            "minio_admin_alias": minio_alias,
             "query_discriminators": [],
             "auth_mode": row["auth_mode"],
             "iam_action": row["iam_action"],

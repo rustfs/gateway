@@ -1,0 +1,154 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! SigV4 admission and request preservation for native v5 reads.
+//!
+//! Responsible for: sending signed requests through the facade to recording handlers.
+//! NOT responsible for: RustFS's listener split, application JSON or the handler's IAM decisions.
+//! Upstream: the native dialect and the shared credentials and recorder. Downstream: nothing.
+
+use std::sync::{Arc, Mutex};
+
+use rustfs_gateway::{Credentials, ServiceBuilder, SigV4Authenticator, StaticCredentials};
+use rustfs_gateway_core::dialect::ClaimedRoute;
+use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
+use rustfs_gateway_sig::{RegionSet, RequestNow};
+
+use super::{
+    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, presigned,
+    rustfs_profile_floor, signed_with, unsigned, wire,
+};
+
+struct RegisterV5(Arc<Admin>);
+
+impl native::OperationFold for RegisterV5 {
+    type Carry = ServiceBuilder;
+
+    fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
+        if O::GROUP == "admin_v5" {
+            builder.register::<O, _>(Arc::clone(&self.0))
+        } else {
+            builder
+        }
+    }
+}
+
+fn assemble(allow: bool) -> Assembled {
+    let admin = Arc::new(Admin::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let credentials = Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).expect("fixture credentials");
+    let builder = ServiceBuilder::new()
+        .security_floor(rustfs_profile_floor())
+        .authenticator(
+            SigV4Authenticator::new(
+                Arc::new(StaticCredentials::new().with(credentials)),
+                RegionSet::new(REGIONS).expect("fixture regions"),
+            )
+            .hand_caller_secret_to_handlers(),
+        )
+        .authorizer(RecordingAuthorizer {
+            policy: Box::new(move |_, _| allow),
+            asked: Arc::clone(&asked),
+        })
+        .governor(AdmitAll)
+        .dialect(&native::dialect().expect("native dialect"));
+    let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
+        .build()
+        .expect("native v5 handlers");
+    Assembled { service, admin, asked }
+}
+
+#[test]
+fn native_v5_requires_the_original_header_signed_request() {
+    let service = assemble(true);
+    let denied = assemble(false);
+    let reads: Vec<_> = native::ROUTES.iter().filter(|row| row.group == "admin_v5").collect();
+    assert_eq!(reads.len(), 4);
+    for row in reads {
+        let path = row.path.replace("{bucket}", "photos");
+        let query = if path.ends_with("/account") {
+            "view=BASIC"
+        } else if row.bucket.is_some() {
+            "view=CONFIG"
+        } else {
+            ""
+        };
+        let signed = signed_with(row, &path, query);
+        let success = service.exchange(wire(&signed));
+        assert_eq!(success.status, 200, "{path}");
+        assert_eq!(success.reached, [row.operation]);
+        let [request] = success.handed.as_slice() else { panic!("expected one handoff") };
+        assert_eq!(request.raw_query, query);
+        assert_eq!(request.bucket.as_deref(), row.bucket.map(|_| "photos"));
+        assert_eq!(request.subjects, if row.bucket.is_some() { "none" } else { "caller" });
+        assert_eq!(request.principal.as_deref(), Some(ACCESS_KEY));
+        assert!(!request.holds_secret);
+
+        let refused = denied.exchange(wire(&signed));
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(!refused.asked.is_empty(), "denied before policy for {path}");
+        assert!(refused.reached.is_empty(), "policy denied {path}");
+
+        let mut wrong_target = wire(&signed);
+        let changed = if row.bucket.is_some() {
+            format!("{}?{query}", path.replace("photos", "archive"))
+        } else {
+            format!("{path}?view=SESSION")
+        };
+        *wrong_target.uri_mut() = changed.parse().expect("modified URI");
+        let mut wrong_authority = wire(&signed);
+        wrong_authority
+            .headers_mut()
+            .insert(http::header::HOST, http::HeaderValue::from_static("admin.example.com:9001"));
+        for rejected in [unsigned(row, &path), presigned(row, &path), wrong_target, wrong_authority] {
+            let exchange = service.exchange(rejected);
+            assert_eq!(exchange.status, 403, "{path}");
+            assert!(exchange.asked.is_empty(), "reached policy for {path}");
+            assert!(exchange.reached.is_empty(), "reached a handler for {path}");
+        }
+    }
+}
+
+#[test]
+fn native_v5_keeps_the_signed_authority_and_query_for_handler_validation() {
+    let service = assemble(true);
+    let path = "/rustfs/admin/v5/account";
+    // Keep the raw encoding and arrival order for the application to validate.
+    let query = "view=BASIC&note=a%20b&literal=%2525";
+    let signed = ContextRequest::get("[2001:db8::1]:9001", path, query).signed(REGION);
+    for request in [signed.clone(), signed.http2("https")] {
+        let exchange = service.exchange(wire(&request));
+        assert_eq!(exchange.status, 200);
+        assert_eq!(exchange.reached, ["rustfs:GetV5Account"]);
+        assert_eq!(exchange.handed[0].raw_query, query);
+        assert!(exchange.asked.iter().any(|ask| ask.query.as_deref() == Some(query)));
+    }
+}
+
+#[test]
+fn native_v5_repeated_views_are_refused_before_policy() {
+    let service = assemble(true);
+    let path = "/rustfs/admin/v5/account";
+    let host = "admin.example.org:9001";
+    for query in ["view=BASIC&view=BASIC", "view=BASIC&view=FULL", "view=BASIC&%76iew=FULL"] {
+        let repeated = ContextRequest::get(host, path, query).signed(REGION);
+        assert!(repeated.wire_headers(RequestNow::capture()).is_err(), "{query}");
+        let mut changed = wire(&ContextRequest::get(host, path, "view=BASIC").signed(REGION));
+        *changed.uri_mut() = format!("{path}?{query}").parse().expect("a URI");
+        let exchange = service.exchange(changed);
+        assert_eq!(exchange.status, 400, "{query}");
+        assert!(exchange.asked.is_empty());
+        assert!(exchange.reached.is_empty());
+    }
+}

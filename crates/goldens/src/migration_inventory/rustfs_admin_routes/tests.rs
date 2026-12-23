@@ -442,3 +442,37 @@ fn native_tables_preserve_independent_precedence_and_require_the_expected_host()
     duplicate["extension_tables"]["s3"].as_array_mut().unwrap().push(listing);
     assert!(parse(&duplicate, RUSTFS_SOURCE_COMMIT).is_err());
 }
+
+#[test]
+fn native_v5_routes_never_have_a_minio_alias() {
+    let document = include_str!("../rustfs_admin_routes_native.json");
+    let mut value: Value = serde_json::from_str(document).unwrap();
+    let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
+    let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
+    let inventory = parse(&value).expect("the recorded native inventory validates");
+    assert_eq!(inventory.census().by_surface.get("admin-v5"), Some(&4));
+    let index = value["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["path"] == "/rustfs/admin/v5/account")
+        .unwrap();
+    assert_eq!(value["routes"][index]["caller_secret_body"], "none");
+    value["routes"][index]["caller_secret_body"] = "response-on-minio-alias".into();
+    assert!(matches!(
+        parse(&value),
+        Err(RouteInventoryError::Row {
+            reason: "only a MinIO alias can use caller-secret body sealing",
+            ..
+        })
+    ));
+    value["routes"][index]["caller_secret_body"] = "none".into();
+    value["routes"][index]["minio_admin_alias"] = true.into();
+    assert!(matches!(
+        parse(&value),
+        Err(RouteInventoryError::Row {
+            reason: "the MinIO alias flag disagrees with the path prefix",
+            ..
+        })
+    ));
+}

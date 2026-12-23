@@ -469,7 +469,9 @@ fn plan_through(
             .path
             .strip_prefix(surface.prefix)
             .ok_or_else(|| format!("{at}: not under {}", surface.prefix))?;
+        let v5 = matches!(rest, "v5" | "media/v5") || rest.starts_with("v5/") || rest.starts_with("media/v5/");
         let alias = match surface.alias_from {
+            AliasFrom::Flag if route.minio_admin_alias && v5 => return Err(format!("{at}: v5 has no MinIO alias")),
             AliasFrom::Flag if route.minio_admin_alias => Some(format!("{}{rest}", surface.alias)),
             AliasFrom::Flag => None,
             AliasFrom::Twin => {
@@ -483,6 +485,9 @@ fn plan_through(
             "request-on-minio-alias" | "response-on-minio-alias" | "request-and-response-on-minio-alias" => true,
             other => return Err(format!("{at}: unknown caller-secret class {other:?}")),
         };
+        if caller_secret && !route.minio_admin_alias {
+            return Err(format!("{at}: body sealing requires a MinIO alias to request the caller secret"));
+        }
         for (query, rule, ruled) in forms {
             if let Some(Bound::Query(param)) = &bucket {
                 if query.is_some_and(|(key, _)| key == *param) {

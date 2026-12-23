@@ -116,6 +116,76 @@ def read_with(call):
 
 
 class VariantTests(unittest.TestCase):
+    def test_v5_control_and_media_share_the_rustfs_only_surface(self):
+        class Prefixes:
+            @staticmethod
+            def const(name, relative):
+                return {"ADMIN_PREFIX": "/rustfs/admin", "TABLE_CATALOG_COMPAT_PREFIX": "/_iceberg/v1",
+                        "TABLE_CATALOG_PREFIX": "/iceberg/v1"}[name]
+
+        for path, surface in (
+            ("/rustfs/admin/v5", "admin-v5"),
+            ("/rustfs/admin/media/v5", "admin-v5"),
+            ("/rustfs/admin/v50", "admin-v3"),
+            ("/rustfs/admin/media/v50", "admin-v3"),
+            ("/rustfs/admin/v5/apiCapabilities", "admin-v5"),
+            ("/rustfs/admin/media/v5/uploads/{upload}", "admin-v5"),
+            ("/rustfs/admin/v4/account/permissions", "admin-v4"),
+            ("/rustfs/admin/v3/account/info", "admin-v3"),
+            ("/minio/admin/v5/apiCapabilities", "root"),
+        ):
+            self.assertEqual(inventory.surface(path, Prefixes()), surface, path)
+
+    def test_alias_only_sealing_cannot_pass_a_caller_secret_to_a_rustfs_only_handler(self):
+        for code in [
+            "encode_compatible_admin_payload(path, secret, body)",
+            "read_compatible_admin_body(req.take_body(), 1024, path, secret)",
+            "read_compatible_admin_body(req.take_body(), 1024, path, secret); encode_config_payload(body)",
+        ]:
+            with self.subTest(code=code):
+                sealed, request, response = inventory.body_facts(code, set(), minio_alias=True)
+                self.assertNotEqual(sealed, "none")
+                self.assertEqual(inventory.body_facts(code, set(), minio_alias=False), ("none", request, response))
+
+    def test_both_storage_unit_read_handlers_must_use_the_scoped_preference(self):
+        source = """
+            async fn read_preference(req: &AdminRequest) -> S3Result<(StorageUnitsResponse, Option<String>)> {
+                let credentials = req.credentials().ok_or_else(|| s3_error!(AccessDenied, "authentication required"))?;
+                let (caller, is_owner) = authenticate_envelope_credentials_with_context(credentials, req.envelope()).await?;
+            }
+            #[async_trait::async_trait]
+            impl Operation for GetStorageUnitsHandler {
+                async fn call(&self, req: AdminRequest, _params: Params<'_, '_>) -> S3Result<AdminResponse> {
+                    let (preference, _) = read_preference(&req).await?;
+                    json_response(&preference, req.headers().get("x-request-id"))
+                }
+            }
+            #[async_trait::async_trait]
+            impl Operation for GetStorageUnitsV5Handler {
+                async fn call(&self, req: AdminRequest, _params: Params<'_, '_>) -> S3Result<AdminResponse> {
+                    if req.uri().query().is_some_and(|query| !query.is_empty()) {
+                        return Err(s3_error!(InvalidArgument, "storageUnits takes no query parameters"));
+                    }
+                    let (StorageUnitsResponse { mode, can_update }, etag) = read_preference(&req).await?;
+                    answer(mode, can_update, etag)
+                }
+            }
+        """
+        def authority(text):
+            metadata = inventory.metadata_listing
+            return metadata.storage_units.read_authority(text, metadata.top_block, inventory.matching_close, inventory.fail)
+
+        self.assertIn("authenticate_envelope_credentials_with_context", authority(source))
+        for original, replacement in [
+            ("(preference, _) = read_preference", "(preference, _) = unchecked"),
+            ("}, etag) = read_preference", "}, etag) = unchecked"),
+            ("read_preference(&req)", "read_preference(&other)"),
+            ("let credentials =", "return Ok(defaults()); let credentials ="),
+            ("async fn read_preference", "#[cfg(test)] async fn read_preference"),
+        ]:
+            with self.subTest(original=original), self.assertRaises(inventory.InventoryError):
+                authority(source.replace(original, replacement, 1))
+
     def test_optional_compatible_body_is_buffered_like_the_required_body(self):
         for helper in ("read_optional_compatible_admin_body", "read_compatible_admin_body"):
             self.assertEqual(inventory.body_facts(f"{helper}(req.take_body())", set()),

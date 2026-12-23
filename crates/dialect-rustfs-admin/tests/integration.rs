@@ -43,6 +43,9 @@ use rustfs_gateway_dialect_rustfs_admin::{
 };
 use rustfs_gateway_http::{Limits, WireRequest};
 
+#[path = "integration/admin_v5.rs"]
+mod admin_v5;
+
 #[path = "integration/census.rs"]
 mod census;
 

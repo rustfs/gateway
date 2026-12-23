@@ -16,6 +16,7 @@ import re
 import subprocess
 import tomllib
 
+import rustfs_admin_v5_authority as admin_v5
 import rustfs_listing_handler as listing_handler
 import rustfs_storage_units_authority as storage_units
 
@@ -408,6 +409,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         rec_method = one(r'\bmethod:\s*"([A-Z]+)",', op_src, f"{kind} record method", fail)[1]
         if sel_method != rec_method:
             fail(f"{kind}: selector method {sel_method} disagrees with record method {rec_method}")
+        if module in admin_v5.OPS:
+            admin_v5.check_route(sel_method, op_src, fail)
         if sel_method == "GET" and not has_lambda_fallback:
             fail(f"{kind}: GET native route requires GatewayStack Object Lambda fallback")
         auth_single = list(re.finditer(
@@ -445,6 +448,9 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
     scoped = storage_units.enabled(op_specs, fail)
+    v5 = admin_v5.enabled(op_specs, fail)
+    if v5 and not scoped:
+        fail("native authority: v5 reads require the scoped storage units host")
     if scoped:
         storage_units.dialect_contract(op_specs, admin_actions, fail)
     slot_arg = r",\s*server_ctx: &Arc<ServerContextSlot>,?" if scoped else ""
@@ -462,11 +468,12 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         if "put_v3_site_replication_remove_v2" in op_specs
         else r""
     )
+    reads = admin_v5.auth_read_branch() if v5 else storage_units.auth_read_branch()
     auth_pattern = (
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
         r'\.ok_or_else\(\|\| s3_error!\(AccessDenied, "[^"]+"\)\)\?; '
-        + (storage_units.auth_read_branch() if scoped else "")
+        + (reads if scoped else "")
         + r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
         r"let mut headers = HeaderMap::new\(\); "
         r"for \(name, value\) in accepted\.iter_raw\(\) \{ headers\.append\(name\.clone\(\), value\.clone\(\)\); \} "
@@ -516,6 +523,9 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail("native authority: missing caller-subject check for post_v4_account_permissions")
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
+    if v5:
+        perm_fn = admin_v5.permissions_prefix(perm_fn, fail)
+        covered.update(admin_v5.OPS)
     perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
     covered.update(hourly_covered)
     perm_fn, replica_covered = native_replica_repair_permissions(perm_fn, op_specs, fail)
@@ -1308,8 +1318,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 "record": function(control, "record_storage_units_update"),
                 "take": function(control, "take_storage_units_update"),
                 "dispatch": function(control, "call"),
-                "read": top_block(storage_handler, r"#\[async_trait::async_trait\]\s*impl Operation for GetStorageUnitsHandler\s*\{",
-                                  "storage units read handler", close, fail),
+                "read": storage_units.read_authority(storage_handler, top_block, close, fail),
                 "write": function(storage_handler, "authorize"),
             }, fail)
         if "delete_v3_target_by_target_type_by_target_name" in mounted_modules:

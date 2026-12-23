@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 434 host routes accounted for,
+/// Positive — the v2 native dialect assembles cleanly with all 438 host routes accounted for,
 /// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
@@ -492,7 +492,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        434
+        438
     );
 
     let status = native::ROUTES
@@ -775,4 +775,18 @@ fn native_storage_unit_routes_require_a_signed_caller_and_limit_config_updates()
     }
     assert_eq!(ops::get_v3_storage_units::GetV3StorageUnits::REQUEST_BODY, RequestBodyMode::None);
     assert_eq!(ops::put_v3_storage_units::PutV3StorageUnits::REQUEST_BODY, RequestBodyMode::Full);
+}
+
+#[test]
+fn native_group_status_retains_the_handlers_status_specific_action() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.path == "/rustfs/admin/v3/set-group-status")
+        .expect("group status registration");
+    assert_eq!(row.method, "PUT");
+    assert_eq!(row.alias, Some("/minio/admin/v3/set-group-status"));
+    assert_eq!(row.action, "anyOf(admin:EnableGroup, admin:DisableGroup)");
+    assert_eq!(row.retained, ["group-status-action"]);
 }

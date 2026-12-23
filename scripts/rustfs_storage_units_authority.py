@@ -64,6 +64,39 @@ def auth_branch():
     """) + r"\s*"
 
 
+def read_authority(source, block, close, fail):
+    """Follow both read handlers to their common scoped credential check on a v5 host."""
+    def handler(kind):
+        return block(source, rf"#\[async_trait::async_trait\]\s*impl Operation for {kind}\s*\{{",
+                     "storage units read handler", close, fail)
+
+    legacy = handler("GetStorageUnitsHandler")
+    if "GetStorageUnitsV5Handler" not in source:
+        return legacy
+
+    signature = "async fn call(&self, req: AdminRequest, _params: Params<'_, '_>) -> S3Result<AdminResponse> {"
+    if not re.fullmatch(_pattern(signature + """
+            let (preference, _) = read_preference(&req).await?;
+            json_response(&preference, req.headers().get("x-request-id"))
+        }"""), legacy):
+        fail("native authority: unsupported legacy storage units read delegation")
+    if not re.match(_pattern(signature + """
+            if req.uri().query().is_some_and(|query| !query.is_empty()) {
+                return Err(s3_error!(InvalidArgument, "storageUnits takes no query parameters"));
+            }
+            let (StorageUnitsResponse { mode, can_update }, etag) = read_preference(&req).await?;
+        """), handler("GetStorageUnitsV5Handler")):
+        fail("native authority: unsupported v5 storage units read delegation")
+    shared = block(source, r"\basync fn read_preference\(req: &AdminRequest\) -> S3Result<\(StorageUnitsResponse, Option<String>\)> \{",
+                   "storage units shared read", close, fail)
+    if not re.match(_pattern("""
+        let credentials = req.credentials().ok_or_else(|| s3_error!(AccessDenied, "authentication required"))?;
+        let (caller, is_owner) = authenticate_envelope_credentials_with_context(credentials, req.envelope()).await?;
+    """), shared):
+        fail("native authority: unsupported storage units shared credentials")
+    return shared
+
+
 def handoff_contract(sources, fail):
     """Attest the scoped permit producer and the native handler that consumes it."""
     fragments = {

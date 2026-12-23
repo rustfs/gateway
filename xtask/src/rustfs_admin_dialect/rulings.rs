@@ -409,6 +409,50 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
+const GROUP_STATUS: &str = "/rustfs/admin/v3/set-group-status";
+const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
+
+const GROUP_STATUS_RULE: Ruling = ruling(
+    "PUT",
+    GROUP_STATUS,
+    "MultipleActions",
+    &[any_of(&["admin:EnableGroup", "admin:DisableGroup"])],
+);
+
+const NATIVE_V5_READS: &[Ruling] = &[
+    ruling(
+        "GET",
+        "/rustfs/admin/v5/apiCapabilities",
+        "CredentialOnly",
+        &[own("rustfs:GetApiCapabilities")],
+    ),
+    ruling("GET", "/rustfs/admin/v5/account", "CredentialOnly", &[own("rustfs:GetAccountV5")]),
+    ruling(
+        "GET",
+        "/rustfs/admin/v5/storageUnits",
+        "CredentialOnly",
+        &[own("rustfs:GetStorageUnitsV5")],
+    ),
+    ruling("GET", V5_QUOTA, "S3Action", &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])]),
+];
+
+const RESOURCE_CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_QUOTA,
+        checks: &["quota-view-and-bucket-action"],
+        hand_on_body: false,
+        note: "The handler requires s3:GetBucketQuota for ordinary bucket usage and admin:SetBucketQuota for vector buckets or a configuration-only view. The latter view omits usage.",
+    },
+    Retained {
+        method: "PUT",
+        path: GROUP_STATUS,
+        checks: &["group-status-action"],
+        hand_on_body: false,
+        note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
+    },
+];
+
 const HOURLY_LIFECYCLE: &[Ruling] = &[
     ruling(
         "GET",
@@ -474,6 +518,8 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
             rule.auth_detail = "ContextualAuthorization";
         }
     }
+    rulings.push(GROUP_STATUS_RULE);
+    rulings.extend_from_slice(NATIVE_V5_READS);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
     rulings.push(POOLS_MAINTENANCE_STATUS);
@@ -484,7 +530,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
 
 /// Checks enforced by the handlers in the native inventory.
 pub(super) fn native_retained() -> Vec<Retained> {
-    [RETAINED, NATIVE_MUTATIONS, NATIVE_REPLICA_REPAIR_CHECKS].concat()
+    [RETAINED, NATIVE_MUTATIONS, NATIVE_REPLICA_REPAIR_CHECKS, RESOURCE_CHECKS].concat()
 }
 
 /// The rulings for the migrated groups' custom-auth routes, in the inventory's order within each

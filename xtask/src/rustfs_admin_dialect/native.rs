@@ -74,7 +74,7 @@ pub(super) fn group_order(inventory: &Inventory, group: &str) -> Option<u8> {
     match (inventory.native, group) {
         (true, "version_check") => Some(2),
         (true, "account_permissions" | "storage_units") => Some(4),
-        (true, "etag_handler" | "hourly_lifecycle") => Some(5),
+        (true, "admin_v5" | "etag_handler" | "hourly_lifecycle") => Some(5),
         _ => None,
     }
 }
@@ -331,6 +331,33 @@ mod tests {
     use super::{RecordedTables, remove_dispatch};
     use crate::rustfs_admin_dialect::tests::{recorded_plan, route};
     use serde_json::{Value, json};
+
+    #[test]
+    fn v5_cannot_gain_aliases_through_a_modified_inventory() {
+        use crate::rustfs_admin_dialect::{plan, tests::inventory};
+
+        for path in [
+            "/rustfs/admin/v5",
+            "/rustfs/admin/v5/apiCapabilities",
+            "/rustfs/admin/media/v5",
+            "/rustfs/admin/media/v5/uploads",
+        ] {
+            let mut input = inventory(vec![route("GET", path, "system", "sigv4-admin", Some("admin:ServerInfo"))]);
+            input.native = true;
+            let result = plan(&input, &[], &[], &[], &[], &[]);
+            assert!(result.is_err_and(|error| error.contains("MinIO alias")), "{path}");
+            input.routes[0].minio_admin_alias = false;
+            let valid = plan(&input, &[], &[], &[], &[], &[]).expect("RustFS-only route");
+            assert!(valid.declared[0].alias.is_none());
+            assert!(!valid.declared[0].caller_secret);
+            input.routes[0].caller_secret_body = "response-on-minio-alias".to_owned();
+            let sealed = plan(&input, &[], &[], &[], &[], &[]);
+            assert!(sealed.is_err_and(|error| error.contains("caller secret")), "{path}");
+            if path.ends_with("/apiCapabilities") {
+                assert_eq!(valid.declared[0].type_name, "GetV5ApiCapabilities");
+            }
+        }
+    }
 
     fn tables() -> Value {
         let source = |stem| format!("{}:crates/dialect-rustfs-admin/src/ops/{stem}.rs", "1".repeat(40));

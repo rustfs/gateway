@@ -232,10 +232,11 @@ fn catch_all_overlap(first: &[Segment<'_>], second: &[Segment<'_>]) -> bool {
 
 /// `Get` for `GET`, the surface's name tag (`Iceberg` for the table catalog, nothing for the
 /// admin API), and each path word after the surface's prefix capitalised (a `{parameter}` as `By`
-/// and its words), then the query value.
+/// and its words), then the query value. Preserve the inner capitals of lowerCamelCase paths.
 pub(super) fn type_name(method: &str, surface: &Surface, path: &str, query: Option<(&str, &str)>) -> Option<String> {
     let rest = path.strip_prefix(surface.prefix)?;
-    let mut words = vec![method, surface.tag];
+    let verb = method.to_ascii_lowercase();
+    let mut words = vec![verb.as_str(), surface.tag];
     for segment in segments(rest) {
         match segment {
             Segment::Param(param) => {
@@ -259,7 +260,7 @@ pub(super) fn type_name(method: &str, surface: &Surface, path: &str, query: Opti
             return None;
         }
         name.push(first.to_ascii_uppercase());
-        name.push_str(&chars.as_str().to_ascii_lowercase());
+        name.push_str(chars.as_str());
     }
     name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
 }

@@ -154,6 +154,101 @@ class NativeHourlyPermissionTests(unittest.TestCase):
             metadata.native_hourly_permissions(source, wrong_dialect, inventory.fail)
 
 
+class NativeV5PermissionTests(unittest.TestCase):
+    specs = {
+        "get_v5_account": ("GetV5Account", ("rustfs:GetAccountV5",), "Service", True),
+        "get_v5_api_capabilities": ("GetV5ApiCapabilities", ("rustfs:GetApiCapabilities",), "Service", True),
+        "get_v5_storage_units": ("GetV5StorageUnits", ("rustfs:GetStorageUnitsV5",), "Service", True),
+        "get_v5_buckets_by_bucket_quota": ("GetV5BucketsByBucketQuota", ("s3:GetBucketQuota", "admin:SetBucketQuota"), "Bucket", False),
+    }
+
+    def test_only_the_reviewed_get_operations_can_defer_to_the_handler(self):
+        v5 = metadata.admin_v5
+        self.assertFalse(v5.enabled({}, inventory.fail))
+        self.assertTrue(v5.enabled(self.specs, inventory.fail))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**self.specs, "put_v5_storage_units": self.specs["get_v5_storage_units"]}, inventory.fail)
+        for module, (kind, actions, shape, subject) in self.specs.items():
+            for changed in [None, (kind, actions, shape, not subject), (kind, ("admin:ConfigUpdate",), shape, subject),
+                            (kind, actions, "Object", subject)]:
+                invalid = self.specs.copy()
+                if changed is None:
+                    del invalid[module]
+                else:
+                    invalid[module] = changed
+                with self.subTest(module=module, changed=changed), self.assertRaises(inventory.InventoryError):
+                    v5.enabled(invalid, inventory.fail)
+
+        read = """if matches!( request.operation, ops::get_v3_storage_units::NAME | ops::get_v5_account::NAME
+                  | ops::get_v5_api_capabilities::NAME | ops::get_v5_buckets_by_bucket_quota::NAME
+                  | ops::get_v5_storage_units::NAME ) { permission(request)?; return Ok(()); }"""
+        read = " ".join(read.split())
+        self.assertRegex(read, "^" + v5.auth_read_branch() + "$")
+        for wrong in (read.replace("permission(request)?;", ""), read.replace("get_v3_", "put_v3_"),
+                      read.replace("get_v5_account", "put_v5_account"), read.replace("return Ok(());", "")):
+            self.assertIsNone(re.fullmatch(v5.auth_read_branch(), wrong))
+
+    def test_v5_rows_never_mount_an_alias_or_request_the_callers_secret(self):
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        verify = metadata.admin_v5.check_route
+        for module in self.specs:
+            source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+            verify("GET", source, inventory.fail)
+            with self.assertRaises(inventory.InventoryError):
+                verify("PUT", source, inventory.fail)
+            for old, new in [
+                ('template: "/rustfs/', 'template: "/minio/'),
+                ('alias: None', 'alias: Some("/minio/admin/v5/account")'),
+                ('admin::spec(NAME, AUTH, false)', 'admin::spec(NAME, AUTH, true)'),
+                ('caller_secret: false', 'caller_secret: true'),
+                ('selector: SELECTOR,', 'selector: SELECTOR, }, ClaimedRow { template: "/minio/admin/v5/account", selector: SELECTOR,'),
+            ]:
+                self.assertIn(old, source)
+                with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
+                    verify("GET", source.replace(old, new, 1), inventory.fail)
+
+    def test_v5_only_allows_caller_or_a_bound_bucket(self):
+        source = " ".join("""
+            let v5_caller = match request.operation {
+                ops::get_v5_account::NAME => Some(ops::get_v5_account::AUTH.action),
+                ops::get_v5_api_capabilities::NAME => Some(ops::get_v5_api_capabilities::AUTH.action),
+                ops::get_v5_storage_units::NAME => Some(ops::get_v5_storage_units::AUTH.action),
+                _ => None,
+            };
+            if let Some(action) = v5_caller {
+                if request.action == action && request.resource == ResourceShape::Service
+                    && matches!(request.subject, Some(Subject::Caller))
+                    && request.bucket.is_none() && request.route_bucket.is_none() && request.key.is_none()
+                    && request.route_key.is_none() && request.version_id.is_none() && request.copy_source_identity.is_none()
+                { return Ok(Permission::Caller); }
+                return Err(s3_error!(AccessDenied, "v5 service reads require the caller subject"));
+            }
+            if request.operation == ops::get_v5_buckets_by_bucket_quota::NAME {
+                if request.action == ops::get_v5_buckets_by_bucket_quota::AUTH.action && request.resource == ResourceShape::Bucket
+                    && request.bucket.is_some() && request.route_bucket == request.bucket && request.subject.is_none()
+                    && request.key.is_none() && request.route_key.is_none() && request.version_id.is_none()
+                    && request.copy_source_identity.is_none()
+                { return Ok(Permission::BucketQuotaRead); }
+                return Err(s3_error!(AccessDenied, "unexpected quota read authorization requirement"));
+            }
+            tail
+        """.split())
+        parse = metadata.admin_v5.permissions_prefix
+        self.assertEqual(parse(source, inventory.fail), "tail")
+        for old, new in [
+            ("get_v5_account::AUTH", "get_v5_storage_units::AUTH"),
+            ("matches!(request.subject, Some(Subject::Caller))", "true"),
+            ("request.bucket.is_some()", "true"),
+            ("request.route_bucket == request.bucket", "true"),
+            ("request.subject.is_none()", "true"),
+            ("Permission::BucketQuotaRead", "Permission::Caller"),
+            ("request.key.is_none()", "true"),
+        ]:
+            self.assertIn(old, source)
+            with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
+                parse(source.replace(old, new), inventory.fail)
+
+
 class NativeStorageUnitsPermissionTests(unittest.TestCase):
     def test_requires_both_operations_with_exact_dialect_actions(self):
         units = metadata.storage_units
