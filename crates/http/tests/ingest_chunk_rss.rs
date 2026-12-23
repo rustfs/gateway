@@ -240,7 +240,8 @@ fn run_concurrent_probe(attack: bool) {
     healthy_latencies.sort_unstable();
     let rank = (HEALTHY_PROBES * 99).div_ceil(100).saturating_sub(1);
     let healthy_p99 = healthy_latencies[rank];
-    println!("c-lim-0064 healthy p99 nanos: {}", healthy_p99.as_nanos());
+    // With one test thread, libtest leaves the test name on the current line.
+    println!("\nc-lim-0064 healthy p99 nanos: {}", healthy_p99.as_nanos());
 }
 
 fn measure_concurrent_probe(attack: bool) -> (u64, std::time::Duration) {
@@ -253,7 +254,12 @@ fn measure_concurrent_probe(attack: bool) -> (u64, std::time::Duration) {
     let mode = if attack { "attack" } else { "control" };
     let output = command
         .arg(executable)
-        .args(["--exact", &crate::probe_test_name!(CONCURRENT_PROBE_TEST), "--nocapture"])
+        .args([
+            "--exact",
+            &crate::probe_test_name!(CONCURRENT_PROBE_TEST),
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CONCURRENT_PROBE_ENV, mode)
         .output()
         .expect("the concurrent chunk probe starts under /usr/bin/time");
