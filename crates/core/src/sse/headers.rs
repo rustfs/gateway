@@ -223,6 +223,19 @@ pub struct SseHeaders<'a> {
     pub copy_source: CustomerTrio<'a>,
 }
 
+const SSE_NAMES: [&str; 10] = [
+    SSE_ALGORITHM,
+    SSE_KMS_KEY_ID,
+    SSE_CONTEXT,
+    SSE_BUCKET_KEY_ENABLED,
+    SSEC_ALGORITHM,
+    SSEC_KEY,
+    SSEC_KEY_MD5,
+    COPY_SSEC_ALGORITHM,
+    COPY_SSEC_KEY,
+    COPY_SSEC_KEY_MD5,
+];
+
 /// The two namespace prefixes covering every S3 SSE header read by [`SseHeaders::read_with`].
 const SSE_HEADER_PREFIXES: [&str; 2] = [SSE_ALGORITHM, "x-amz-copy-source-server-side-encryption"];
 
@@ -252,13 +265,22 @@ impl<'a> SseHeaders<'a> {
 
     /// Reads the family off a request head.
     ///
-    /// Returns an empty `SseHeaders` immediately when no accepted request header starts with
+    /// Uses the existing header-length mask to skip the scan when no SSE name can match.
+    /// Returns an empty `SseHeaders` when no accepted request header starts with
     /// either `x-amz-server-side-encryption` or `x-amz-copy-source-server-side-encryption`.
     /// Otherwise performs the ten exact lookups via [`Self::read_with`], never a prefix match for
     /// field assignment: `…-customer-key` is a prefix of `…-customer-key-md5`, so exact lookup
     /// keeps every header distinct and preserves `MetaView::header`'s duplicate-line joining.
     #[must_use]
+    #[inline]
     pub fn read(request: &MetaView<'a>) -> Self {
+        if !request.may_have_any_header(&SSE_NAMES) {
+            return Self::EMPTY;
+        }
+        Self::read_candidates(request)
+    }
+
+    fn read_candidates(request: &MetaView<'a>) -> Self {
         if !request
             .headers()
             .iter_raw()
@@ -311,6 +333,23 @@ mod tests {
     use super::*;
     use crate::ops::shared::encryption::{EncryptionRejection, validate_encryption};
     use rustfs_gateway_types::dto::{ServerSideEncryptionByDefault, ServerSideEncryptionConfiguration, ServerSideEncryptionRule};
+
+    #[test]
+    fn unrelated_lengths_skip_the_sse_scan() {
+        use rustfs_gateway_http::{Limits, WireRequest};
+
+        for name in ["accept", "x-amz-date", "x-amz-meta-a", "x-amz-content-sha256"] {
+            let request = http::Request::builder()
+                .uri("/bucket/key")
+                .header("host", "localhost")
+                .header(name, "example")
+                .body(())
+                .unwrap();
+            let wire = WireRequest::accept(request, &Limits::default()).unwrap();
+            let meta = MetaView::of(&wire, crate::TargetKind::Object).unwrap();
+            assert!(!meta.may_have_any_header(&SSE_NAMES), "{name}");
+        }
+    }
 
     fn managed<'a>(
         algorithm: Option<&'a str>,

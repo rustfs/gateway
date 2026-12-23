@@ -25,6 +25,15 @@ use http::header::InvalidHeaderName;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Lengths(u64);
 
+impl super::MetaView<'_> {
+    /// A miss rules out the whole family. A hit still requires exact header lookups.
+    #[inline]
+    pub(crate) fn may_have_any_header(&self, names: &[&str]) -> bool {
+        let mask = names.iter().fold(0, |bits, name| bits | Lengths::bit(name));
+        self.header_lengths.0 & mask != 0
+    }
+}
+
 impl Lengths {
     fn bit(name: &str) -> u64 {
         1_u64 << (name.len() % 64)
