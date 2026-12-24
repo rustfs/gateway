@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Native v5 admin reads.
+//! Native v5 admin authorization.
 //!
-//! Responsible for: the actions of custom-auth v5 reads and the checks that their handlers keep.
+//! Responsible for: custom-auth v5 actions and the checks that their handlers keep.
 //! NOT responsible for: the inventory's explicit admin actions or evaluating a caller's policy.
 //! Upstream: RustFS's v5 handler registrations. Downstream: `super::native_rulings` and `super::native_retained`.
 
@@ -24,6 +24,7 @@ const V5_ACCOUNT_USAGE: &str = "/rustfs/admin/v5/account/usage";
 const V5_BEGIN_MFA_CHALLENGE: &str = "/rustfs/admin/v5/account:beginMfaChallenge";
 const V5_CHECK_PERMISSIONS: &str = "/rustfs/admin/v5/account:checkPermissions";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
+const V5_QUOTA_CLEAR: &str = "/rustfs/admin/v5/buckets/{bucket}/quota:clear";
 const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
 const V5_KV_OVERVIEW: &str = "/rustfs/admin/v5/buckets/{bucket}/kvOverview";
 const V5_DATA_USAGE: &str = "/rustfs/admin/v5/dataUsage";
@@ -339,6 +340,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["kv-sample-list-bucket"],
         hand_on_body: false,
         note: "A requested sample also requires s3:ListBucket on the same bucket.",
+    },
+    Retained {
+        method: "PATCH",
+        path: V5_QUOTA,
+        checks: &["quota-etag", "quota-usage-authorization"],
+        hand_on_body: false,
+        note: "The handler checks the etag at persistence and separately authorizes usage in the response.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_QUOTA_CLEAR,
+        checks: &["quota-etag", "quota-usage-authorization"],
+        hand_on_body: false,
+        note: "The handler checks the etag at persistence, retains protocol state and independently authorizes usage.",
     },
     Retained {
         method: "GET",

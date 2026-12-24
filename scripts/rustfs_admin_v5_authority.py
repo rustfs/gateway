@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 RustFS Team
 # SPDX-License-Identifier: Apache-2.0
-"""Verify the native v5 reads that defer serving-instance authorization to the handler."""
+"""Verify the native v5 operations that defer serving-instance authorization to the handler."""
 
 import re
 
@@ -112,11 +112,18 @@ ACCESS_KEY_SEARCH_READS = {
     **ACCESS_KEY_DIRECTORY_READS,
     "post_v5_access_keys_search": ("PostV5AccessKeysSearch", ("admin:ListServiceAccounts",), "Service", False),
 }
-OPS = {
+MFA_CHALLENGE_OPS = {
     **ACCESS_KEY_SEARCH_READS,
     "post_v5_account_begin_mfa_challenge": ("PostV5AccountBeginMfaChallenge", ("rustfs:BeginMfaChallengeV5",), "Service", True),
 }
-READ_ROUTES = {
+OPS = {
+    **MFA_CHALLENGE_OPS,
+    "patch_v5_buckets_by_bucket_quota": ("PatchV5BucketsByBucketQuota", ("admin:SetBucketQuota",), "Bucket", False),
+    "post_v5_buckets_by_bucket_quota_clear": ("PostV5BucketsByBucketQuotaClear", ("admin:SetBucketQuota",), "Bucket", False),
+}
+ROUTES = {
+    "PatchV5BucketsByBucketQuota": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota"),
+    "PostV5BucketsByBucketQuotaClear": ("POST", "/rustfs/admin/v5/buckets/{bucket}/quota:clear"),
     "PostV5AccountBeginMfaChallenge": ("POST", "/rustfs/admin/v5/account:beginMfaChallenge"),
     "PostV5AccessKeysSearch": ("POST", "/rustfs/admin/v5/accessKeys:search"),
     "GetV5AccessKeys": ("GET", "/rustfs/admin/v5/accessKeys"),
@@ -162,11 +169,11 @@ def check_route(method, source, fail):
     operation = re.search(r'pub const NAME: &str = "rustfs:(\w+)";', normalized)
     if not path or not operation:
         fail("native authority: v5 requires a named RustFS-only endpoint")
-    expected = READ_ROUTES.get(operation[1])
+    expected = ROUTES.get(operation[1])
     if expected:
         if expected != (method, path[1]):
             fail("native authority: v5 read disagrees with its method or path")
-    elif method != "GET" or (method, path[1]) in READ_ROUTES.values():
+    elif method != "GET" or (method, path[1]) in ROUTES.values():
         fail("native authority: unsupported v5 read")
     template = re.sub(r"\{([a-z_]+)\}", r"{+\1}", path[1])
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
@@ -178,12 +185,12 @@ def check_route(method, source, fail):
         "bucket: Some(BUCKET),",
     )):
         fail("native authority: v5 bucket reads must use the path bucket")
-    if method == "POST":
+    if method in ("PATCH", "POST"):
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::Buffered,", "type Input = Bytes;", "admin::buffered(body)",
         )):
-            fail("native authority: v5 JSON reads require the buffered request bytes")
+            fail("native authority: v5 JSON operations require the buffered request bytes")
     elif "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::None;" not in normalized or "request_body: BodyKind::NotRead," not in normalized:
         fail("native authority: v5 GETs must not consume a request body")
     if "static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);" not in normalized or "caller_secret: false," not in normalized:
@@ -194,7 +201,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

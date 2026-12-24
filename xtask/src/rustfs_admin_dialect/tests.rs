@@ -116,7 +116,7 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
     assert_eq!(drift(&root, &files), Vec::<String>::new());
     let native_dir = std::path::Path::new(super::OUTPUT).join("native");
     let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 93);
+    assert_eq!(native, 95);
     for op in [
         "get_v3_storage_units.rs",
         "put_v3_storage_units.rs",
@@ -131,6 +131,8 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
         "get_v5_access_keys_by_key.rs",
         "post_v5_access_keys_search.rs",
         "post_v5_account_begin_mfa_challenge.rs",
+        "patch_v5_buckets_by_bucket_quota.rs",
+        "post_v5_buckets_by_bucket_quota_clear.rs",
     ] {
         assert!(files.contains_key(&native_dir.join("ops").join(op)), "missing native operation {op}");
     }

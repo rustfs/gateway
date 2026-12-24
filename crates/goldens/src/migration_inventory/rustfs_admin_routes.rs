@@ -68,6 +68,8 @@ pub enum RouteMethod {
     Get,
     /// `HEAD`.
     Head,
+    /// `PATCH`.
+    Patch,
     /// `POST`.
     Post,
     /// `PUT`.
@@ -82,6 +84,7 @@ impl RouteMethod {
             Self::Delete => "DELETE",
             Self::Get => "GET",
             Self::Head => "HEAD",
+            Self::Patch => "PATCH",
             Self::Post => "POST",
             Self::Put => "PUT",
         }
