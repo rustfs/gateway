@@ -139,14 +139,14 @@ impl AdminOperation for PostV4AccountPermissions {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 451,
+    precedence: 452,
     selector: "PathTemplate(\"/rustfs/admin/v4/account/permissions\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v4/account/permissions\") ∧ Method(POST)",
     action: "rustfs:AccountPermissions about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/5c40d79ccf5f8493d9bcb642bd3ae00b199ccca7/rustfs/src/admin/handlers/account_permissions.rs",
+        "https://github.com/rustfs/rustfs/blob/1504b3b603c970d9dd4206c87a52dd20d3c02796/rustfs/src/admin/handlers/account_permissions.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

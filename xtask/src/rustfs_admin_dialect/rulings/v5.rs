@@ -33,6 +33,7 @@ const V5_BUCKET_SETTINGS: &str = "/rustfs/admin/v5/buckets/{bucket}/settings";
 const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search";
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
+const V5_ACCESS_KEYS: &str = "/rustfs/admin/v5/accessKeys";
 const V5_ACCESS_KEY: &str = "/rustfs/admin/v5/accessKeys/{key}";
 const V5_SERVICE_ACCOUNTS: &str = "/rustfs/admin/v5/serviceAccounts";
 const V5_SERVICE_ACCOUNT: &str = "/rustfs/admin/v5/serviceAccounts/{service_account}";
@@ -81,6 +82,7 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
+    ruling("GET", V5_ACCESS_KEYS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling("GET", V5_ACCESS_KEY, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling("GET", V5_SERVICE_ACCOUNTS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling("GET", V5_SERVICE_ACCOUNT, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
@@ -216,6 +218,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["service-account-owner-authorization"],
         hand_on_body: false,
         note: "The handler verifies an explicit grant or an eligible self-service caller's ownership of the exact loaded account.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_ACCESS_KEYS,
+        checks: &["access-key-provider-and-parent-authorization"],
+        hand_on_body: false,
+        note: "The handler reauthorizes each page and requires ListUsers when the requested provider or parent differs from the caller.",
     },
     Retained {
         method: "GET",

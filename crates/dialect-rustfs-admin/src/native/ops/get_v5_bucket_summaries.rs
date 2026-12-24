@@ -119,14 +119,14 @@ impl AdminOperation for GetV5BucketSummaries {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 290,
+    precedence: 291,
     selector: "PathTemplate(\"/rustfs/admin/v5/bucketSummaries\") ∧ Method(GET)",
     action: "s3:ListAllMyBuckets",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/5c40d79ccf5f8493d9bcb642bd3ae00b199ccca7/rustfs/src/admin/handlers/bucket_summaries_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/1504b3b603c970d9dd4206c87a52dd20d3c02796/rustfs/src/admin/handlers/bucket_summaries_v5.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
