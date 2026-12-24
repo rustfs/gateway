@@ -183,6 +183,7 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         for method in ["PUT", "PATCH", "HEAD", "POST", "DELETE", "OPTIONS"] {
             let expected = match (method, path) {
                 ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota") => Some("rustfs:PatchV5BucketsByBucketQuota"),
+                ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings") => Some("rustfs:PatchV5BucketsByBucketSettings"),
                 _ => fallback,
             };
             assert_eq!(resolve(method, &target), expected, "{method} {target}");
@@ -407,6 +408,30 @@ fn native_v5_quota_writes_bind_the_bucket_and_buffer_signed_json() {
             .find(|row| row.operation == operation)
             .expect("native quota write");
         assert_eq!(row.action, "admin:SetBucketQuota");
+        assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+        assert_eq!(row.request_body, BodyKind::Buffered);
+        assert!(!row.anonymous && !row.caller_secret);
+    }
+}
+
+#[test]
+fn native_v5_bucket_tagging_writes_bind_the_bucket_and_buffer_signed_json() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    for (method, suffix, operation) in [
+        ("PATCH", "settings", "rustfs:PatchV5BucketsByBucketSettings"),
+        ("POST", "settings:clear", "rustfs:PostV5BucketsByBucketSettingsClear"),
+    ] {
+        let path = format!("/rustfs/admin/v5/buckets/photos/{suffix}");
+        assert_eq!(resolve(method, &path), Some(operation));
+        assert_eq!(resolve("DELETE", &path), Some("rustfs:AdminFallback"));
+        assert_eq!(resolve(method, &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+        assert_eq!(resolve(method, &path.replace("/photos/", "//")), Some("rustfs:AdminFallback"));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native settings write");
+        assert_eq!(row.action, "s3:PutBucketTagging");
         assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
         assert_eq!(row.request_body, BodyKind::Buffered);
         assert!(!row.anonymous && !row.caller_secret);

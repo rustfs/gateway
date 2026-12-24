@@ -129,14 +129,14 @@ impl AdminOperation for PostV5BucketsByBucketQuotaClear {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 464,
+    precedence: 465,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/quota:clear\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:SetBucketQuota",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/259e04c0fbb4cb05cbf8df19d5d662ffd863702b/rustfs/src/admin/handlers/quota.rs",
+        "https://github.com/rustfs/rustfs/blob/f046397cbb9b857c2d82f3c8709fc9fd4f4729a8/rustfs/src/admin/handlers/quota.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

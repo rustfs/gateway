@@ -451,7 +451,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&52));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&54));
     assert_eq!(census.by_surface.get("admin-v3"), Some(&285));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
     assert_eq!(census.with_minio_admin_alias, 308);

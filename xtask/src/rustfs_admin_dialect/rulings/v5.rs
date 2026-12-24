@@ -32,6 +32,7 @@ const V5_CLUSTER_SNAPSHOT: &str = "/rustfs/admin/v5/clusterSnapshot";
 const V5_BUCKET_SUMMARIES: &str = "/rustfs/admin/v5/bucketSummaries";
 const V5_OBJECT_ENTRIES: &str = "/rustfs/admin/v5/buckets/{bucket}/objectEntries";
 const V5_BUCKET_SETTINGS: &str = "/rustfs/admin/v5/buckets/{bucket}/settings";
+const V5_CLEAR_BUCKET_SETTING: &str = "/rustfs/admin/v5/buckets/{bucket}/settings:clear";
 const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search";
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
@@ -85,6 +86,8 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
+    ruling("PATCH", V5_BUCKET_SETTINGS, "S3Action", &[one("s3:PutBucketTagging")]),
+    ruling("POST", V5_CLEAR_BUCKET_SETTING, "S3Action", &[one("s3:PutBucketTagging")]),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
     ruling("GET", V5_ACCESS_KEYS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling(
@@ -305,6 +308,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-settings-sections"],
         hand_on_body: false,
         note: "The handler authorises each selected section on the requested bucket.",
+    },
+    Retained {
+        method: "PATCH",
+        path: V5_BUCKET_SETTINGS,
+        checks: &["bucket-tag-etag", "bucket-tag-binding", "bucket-tag-readback"],
+        hand_on_body: false,
+        note: "The handler checks bucket tagging permission and revisions and separately authorises the updated tag set.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_CLEAR_BUCKET_SETTING,
+        checks: &["bucket-tag-etag", "bucket-tag-binding", "bucket-tag-readback"],
+        hand_on_body: false,
+        note: "The handler checks bucket tagging permission and revisions before clearing the S3 tag set.",
     },
     Retained {
         method: "POST",

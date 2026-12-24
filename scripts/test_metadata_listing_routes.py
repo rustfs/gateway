@@ -421,12 +421,14 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
                     verify("GET", source.replace(old, new, 1), inventory.fail)
 
-    def test_quota_writes_require_buffered_input_and_the_path_bucket(self):
+    def test_bucket_settings_writes_require_buffered_input_and_the_path_bucket(self):
         v5 = metadata.admin_v5
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, method in [
             ("patch_v5_buckets_by_bucket_quota", "PATCH"),
             ("post_v5_buckets_by_bucket_quota_clear", "POST"),
+            ("patch_v5_buckets_by_bucket_settings", "PATCH"),
+            ("post_v5_buckets_by_bucket_settings_clear", "POST"),
         ]:
             source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
             v5.check_route(method, source, inventory.fail)
