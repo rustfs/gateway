@@ -457,14 +457,17 @@ class NativeV5PermissionTests(unittest.TestCase):
             self.assertIn(f'"{policy_action}"', source)
             object_lock = "s3:PutBucketObjectLockConfiguration"
             base = ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", policy_action)
-            extra = (object_lock,) if method == "PATCH" else ()
+            versioning = "s3:PutBucketVersioning"
+            extra = (object_lock, versioning) if method == "PATCH" else ()
             self.assertEqual(f'"{object_lock}"' in source, method == "PATCH")
+            self.assertEqual(f'"{versioning}"' in source, method == "PATCH")
             self.assertEqual(actions, base + extra)
             for wrong in [
                 ("s3:PutBucketTagging", other_cors, "s3:PutBucketEncryption", policy_action) + extra,
                 ("s3:PutBucketTagging", cors_action, "s3:GetBucketEncryption", policy_action) + extra,
                 ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", other_policy) + extra,
-                base + (("s3:GetBucketObjectLockConfiguration",) if method == "PATCH" else (object_lock,)),
+                base + (("s3:GetBucketObjectLockConfiguration", versioning) if method == "PATCH" else (object_lock,)),
+                base + ((object_lock, "s3:GetBucketVersioning") if method == "PATCH" else (versioning,)),
                 ("s3:PutBucketTagging", cors_action, object_lock),
             ]:
                 mutated = {**v5.OPS, module: (operation, wrong, resource, caller)}
