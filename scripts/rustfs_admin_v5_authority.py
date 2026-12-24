@@ -160,7 +160,7 @@ TIER_DELETION_OPS = {
     **LIFECYCLE_OPS,
     "get_v5_tiers_by_tier_deletion_check": ("GetV5TiersByTierDeletionCheck", ("admin:ListTier",), "Service", False),
 }
-OPS = {
+LIFECYCLE_RULE_OPS = {
     **TIER_DELETION_OPS,
     "post_v5_buckets_by_bucket_lifecycle_remove_rule": (
         "PostV5BucketsByBucketLifecycleRemoveRule", ("s3:PutBucketLifecycle",), "Bucket", False,
@@ -169,7 +169,18 @@ OPS = {
         "PostV5BucketsByBucketLifecycleSaveRule", ("s3:PutBucketLifecycle",), "Bucket", False,
     ),
 }
+OPS = {
+    **LIFECYCLE_RULE_OPS,
+    "post_v5_buckets_by_bucket_notifications_remove_rule": (
+        "PostV5BucketsByBucketNotificationsRemoveRule", ("s3:PutBucketNotification",), "Bucket", False,
+    ),
+    "post_v5_buckets_by_bucket_notifications_save_rule": (
+        "PostV5BucketsByBucketNotificationsSaveRule", ("s3:PutBucketNotification",), "Bucket", False,
+    ),
+}
 ROUTES = {
+    "PostV5BucketsByBucketNotificationsRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule"),
+    "PostV5BucketsByBucketNotificationsSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule"),
     "PostV5BucketsByBucketLifecycleRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule"),
     "PostV5BucketsByBucketLifecycleSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule"),
     "GetV5BucketsByBucketLifecycle": ("GET", "/rustfs/admin/v5/buckets/{bucket}/lifecycle"),
@@ -256,7 +267,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

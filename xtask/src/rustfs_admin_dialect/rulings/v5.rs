@@ -49,6 +49,8 @@ const V5_LIFECYCLE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle";
 const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule";
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
+const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
+const V5_REMOVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule";
 const V5_POOLS: &str = "/rustfs/admin/v5/pools";
 const V5_POOL: &str = "/rustfs/admin/v5/pools/{pool}";
 const V5_MAINTENANCE: &str = "/rustfs/admin/v5/poolMaintenance";
@@ -90,6 +92,8 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("POST", V5_SAVE_LIFECYCLE_RULE, "MultipleActions", &[one("s3:PutBucketLifecycle")]),
     ruling("POST", V5_REMOVE_LIFECYCLE_RULE, "MultipleActions", &[one("s3:PutBucketLifecycle")]),
+    ruling("POST", V5_SAVE_NOTIFICATION_RULE, "MultipleActions", &[one("s3:PutBucketNotification")]),
+    ruling("POST", V5_REMOVE_NOTIFICATION_RULE, "MultipleActions", &[one("s3:PutBucketNotification")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -236,6 +240,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-lifecycle-read-write-revision"],
         hand_on_body: false,
         note: "The handler also requires GetBucketLifecycle and compares the selected lifecycle revision before removing one rule.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_SAVE_NOTIFICATION_RULE,
+        checks: &["bucket-notification-read-write-revision"],
+        hand_on_body: false,
+        note: "The handler also requires GetBucketNotification and compares the bucket notification revision before saving one rule.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_REMOVE_NOTIFICATION_RULE,
+        checks: &["bucket-notification-read-write-revision"],
+        hand_on_body: false,
+        note: "The handler also requires GetBucketNotification and compares the bucket notification revision before removing one rule.",
     },
     Retained {
         method: "GET",
