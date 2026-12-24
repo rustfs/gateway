@@ -555,6 +555,24 @@ pub(super) fn validate_predicates(entry: &RouteEntry) -> Result<(), RouteBuildEr
                 detail: format!("header prefix for {name:?} is empty; use HeaderPresent to test for the header alone"),
             });
         }
+        if let super::selector::Predicate::QueryDecodedEquals(key, value) = predicate {
+            if key.is_empty()
+                || key
+                    .bytes()
+                    .any(|byte| matches!(byte, b'%' | b'+' | b' ' | b'&' | b'=') || byte <= 0x1F || byte == 0x7F)
+            {
+                return Err(RouteBuildError::InvalidPredicate {
+                    op_name: entry.op_name,
+                    detail: format!("decoded query key {key:?} must be a non-empty unescaped query name"),
+                });
+            }
+            if value.contains('\u{FFFD}') {
+                return Err(RouteBuildError::InvalidPredicate {
+                    op_name: entry.op_name,
+                    detail: format!("decoded query value for {key:?} must not contain U+FFFD"),
+                });
+            }
+        }
     }
     Ok(())
 }

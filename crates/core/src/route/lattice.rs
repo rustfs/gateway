@@ -57,8 +57,12 @@ enum QueryConstraint {
     Present,
     /// The key must be absent.
     Absent,
-    /// The key must be present with this exact value.
+    /// The key's first value, still percent-encoded, must equal this text.
     Equals(&'static str),
+    /// The key must appear once and its form-urlencoded value must decode to this text.
+    DecodedEquals(&'static str),
+    /// The key must appear once and its raw value must equal this text.
+    SingleRawEquals(&'static str),
 }
 
 impl QueryConstraint {
@@ -69,6 +73,14 @@ impl QueryConstraint {
             (Self::Absent, _) | (_, Self::Absent) => None,
             (Self::Present, keep) | (keep, Self::Present) => Some(keep),
             (Self::Equals(a), Self::Equals(b)) => (a == b).then_some(Self::Equals(a)),
+            (Self::DecodedEquals(a), Self::DecodedEquals(b)) => (a == b).then_some(Self::DecodedEquals(a)),
+            (Self::SingleRawEquals(a), Self::SingleRawEquals(b))
+            | (Self::Equals(a), Self::SingleRawEquals(b))
+            | (Self::SingleRawEquals(a), Self::Equals(b)) => (a == b).then_some(Self::SingleRawEquals(a)),
+            (Self::Equals(raw) | Self::SingleRawEquals(raw), Self::DecodedEquals(decoded))
+            | (Self::DecodedEquals(decoded), Self::Equals(raw) | Self::SingleRawEquals(raw)) => {
+                super::selector::form_decoded_equals(raw, decoded).then_some(Self::SingleRawEquals(raw))
+            }
         }
     }
 
@@ -76,8 +88,12 @@ impl QueryConstraint {
     fn implies(self, other: Self) -> bool {
         match (self, other) {
             (Self::Absent, Self::Absent) | (Self::Present, Self::Present) => true,
-            (Self::Equals(_), Self::Present) => true,
-            (Self::Equals(a), Self::Equals(b)) => a == b,
+            (Self::Equals(_) | Self::DecodedEquals(_) | Self::SingleRawEquals(_), Self::Present) => true,
+            (Self::Equals(a) | Self::SingleRawEquals(a), Self::Equals(b)) => a == b,
+            (Self::DecodedEquals(a), Self::DecodedEquals(b)) => a == b,
+            (Self::DecodedEquals(a), Self::Equals(b) | Self::SingleRawEquals(b)) => a.is_empty() && b.is_empty(),
+            (Self::SingleRawEquals(a), Self::SingleRawEquals(b)) => a == b,
+            (Self::SingleRawEquals(raw), Self::DecodedEquals(decoded)) => super::selector::form_decoded_equals(raw, decoded),
             _ => false,
         }
     }
@@ -199,6 +215,7 @@ impl Constraints {
                 Predicate::QueryPresent(key) => out.add_query(key, QueryConstraint::Present)?,
                 Predicate::QueryAbsent(key) => out.add_query(key, QueryConstraint::Absent)?,
                 Predicate::QueryEquals(key, value) => out.add_query(key, QueryConstraint::Equals(value))?,
+                Predicate::QueryDecodedEquals(key, value) => out.add_query(key, QueryConstraint::DecodedEquals(value))?,
                 Predicate::HeaderPrefix(name, prefix) => out.add_header(name, HeaderConstraint::Prefix(prefix))?,
                 Predicate::HeaderPresent { header, negated } => {
                     let constraint = if negated {
@@ -314,7 +331,10 @@ impl Constraints {
             .filter_map(|(key, constraint)| match constraint {
                 QueryConstraint::Absent => None,
                 QueryConstraint::Present => Some(((*key).to_owned(), String::new())),
-                QueryConstraint::Equals(value) => Some(((*key).to_owned(), (*value).to_owned())),
+                QueryConstraint::Equals(value) | QueryConstraint::SingleRawEquals(value) => {
+                    Some(((*key).to_owned(), (*value).to_owned()))
+                }
+                QueryConstraint::DecodedEquals(value) => Some(((*key).to_owned(), encode_query_witness(value))),
             })
             .collect();
         let headers = self
@@ -400,6 +420,19 @@ impl fmt::Display for OverlapError {
 
 impl std::error::Error for OverlapError {}
 
+fn encode_query_witness(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len());
+    for &byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
@@ -431,5 +464,52 @@ mod tests {
             overlap_witness(&a, &ac, &b, &bc).expect("consistent").is_some(),
             "mixed-case prefix selectors must overlap with a matching witness"
         );
+    }
+
+    #[test]
+    fn query_decoded_equals_lattice_overlaps_and_refinements_are_consistent() {
+        let decoded_enabled = RouteSelector::owned(vec![
+            Predicate::Method(Method::PUT),
+            Predicate::Target(TargetKind::Service),
+            Predicate::QueryDecodedEquals("status", "enabled"),
+        ]);
+        let decoded_disabled = RouteSelector::owned(vec![
+            Predicate::Method(Method::PUT),
+            Predicate::Target(TargetKind::Service),
+            Predicate::QueryDecodedEquals("status", "disabled"),
+        ]);
+        let raw_encoded = RouteSelector::owned(vec![
+            Predicate::Method(Method::PUT),
+            Predicate::Target(TargetKind::Service),
+            Predicate::QueryEquals("status", "%65nabled"),
+        ]);
+        let fallback = RouteSelector::owned(vec![Predicate::Method(Method::PUT), Predicate::Target(TargetKind::Service)]);
+        let ce = Constraints::of(&decoded_enabled).expect("valid enabled");
+        let cd = Constraints::of(&decoded_disabled).expect("valid disabled");
+        let cr = Constraints::of(&raw_encoded).expect("valid raw");
+        let cf = Constraints::of(&fallback).expect("valid fallback");
+
+        assert!(
+            overlap_witness(&decoded_enabled, &ce, &decoded_disabled, &cd)
+                .expect("consistent")
+                .is_none()
+        );
+        assert!(
+            overlap_witness(&decoded_disabled, &cd, &raw_encoded, &cr)
+                .expect("consistent")
+                .is_none()
+        );
+        assert!(
+            overlap_witness(&decoded_enabled, &ce, &raw_encoded, &cr)
+                .expect("consistent")
+                .is_some()
+        );
+        assert!(
+            overlap_witness(&decoded_enabled, &ce, &fallback, &cf)
+                .expect("consistent")
+                .is_some()
+        );
+        assert!(ce.refines(&cf));
+        assert!(!cr.refines(&ce));
     }
 }

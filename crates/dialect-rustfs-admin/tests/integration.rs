@@ -52,6 +52,9 @@ mod extensions;
 #[path = "integration/metadata_listing.rs"]
 mod metadata_listing;
 
+#[path = "integration/native_group_status.rs"]
+mod native_group_status;
+
 #[path = "integration/sts_form.rs"]
 mod sts_form;
 

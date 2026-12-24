@@ -447,6 +447,7 @@ fn n_an_anonymous_operation_is_the_inventorys_and_the_rulings_together() {
     const fn form(rule: Ruled, about: Option<About>, anonymous: bool) -> Form {
         Form {
             query: None,
+            query_decoded: false,
             rule,
             about,
             anonymous,

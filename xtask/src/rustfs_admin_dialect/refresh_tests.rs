@@ -205,6 +205,7 @@ fn native_group_status_requires_the_action_selected_by_status() {
             .iter()
             .find(|form| form.query == Some(("status", status)))
             .expect("exact status");
+        assert!(form.query_decoded);
         assert!(!form.anonymous);
         assert!(form.about.is_none());
         assert!(matches!(form.rule, Ruled::One(name) if name == action));

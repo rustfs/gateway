@@ -202,9 +202,9 @@ struct Route {
     response_body: String,
 }
 
-/// One form a route is declared as: the query that selects it, its rule, and the custom-auth
-/// class a ruling decided it for.
-type Planned = (Option<(&'static str, &'static str)>, Rule, Option<String>);
+/// One form a route is declared as: the query that selects it, whether that query value is
+/// form-decoded before comparison, its rule, and the custom-auth class a ruling decided it for.
+type Planned = (Option<(&'static str, &'static str)>, bool, Rule, Option<String>);
 
 /// One operation to generate.
 struct Declared {
@@ -217,6 +217,7 @@ struct Declared {
     path: String,
     alias: Option<String>,
     query: Option<(&'static str, &'static str)>,
+    query_decoded: bool,
     rule: Rule,
     ruled: Option<String>,
     /// The ruling's paragraph for the module documentation, or nothing.
@@ -306,7 +307,7 @@ fn forms(
             let rule = Rule::plain(action);
             match rule.fault(None) {
                 Some(why) => Err(format!("{at}: {why}")),
-                None => Ok((vec![(None, rule, None)], "")),
+                None => Ok((vec![(None, false, rule, None)], "")),
             }
         }
         (mode @ ("custom" | "anonymous"), Some(index)) => {
@@ -329,10 +330,13 @@ fn forms(
                 .forms
                 .iter()
                 .map(|form| {
+                    if form.query_decoded && form.query.is_none() {
+                        return Err(format!("{at}: a form without a query selector cannot decode its query value"));
+                    }
                     let rule = Rule::ruled(form.rule, form.about, form.anonymous);
                     match rule.fault(form.query) {
                         Some(why) => Err(format!("{at}: {why}")),
-                        None => Ok((form.query, rule, Some(ruling.auth_detail.to_owned()))),
+                        None => Ok((form.query, form.query_decoded, rule, Some(ruling.auth_detail.to_owned()))),
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -483,7 +487,7 @@ fn plan_through(
             "request-on-minio-alias" | "response-on-minio-alias" | "request-and-response-on-minio-alias" => true,
             other => return Err(format!("{at}: unknown caller-secret class {other:?}")),
         };
-        for (query, rule, ruled) in forms {
+        for (query, query_decoded, rule, ruled) in forms {
             if let Some(Bound::Query(param)) = &bucket {
                 if query.is_some_and(|(key, _)| key == *param) {
                     return Err(format!("{at}: a bucket query parameter is not the query key that selects the form"));
@@ -508,6 +512,7 @@ fn plan_through(
                 path: route.path.clone(),
                 alias: alias.clone(),
                 query,
+                query_decoded,
                 rule,
                 ruled,
                 note,

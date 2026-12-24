@@ -61,7 +61,7 @@ pub(crate) fn verify_operation_route(name: &str) -> Result<(), String> {
             Predicate::QueryPresent(key) => {
                 query.entry(*key).or_insert("");
             }
-            Predicate::QueryEquals(key, value) => {
+            Predicate::QueryEquals(key, value) | Predicate::QueryDecodedEquals(key, value) => {
                 query.insert(*key, *value);
             }
             Predicate::QueryAbsent(key) => {

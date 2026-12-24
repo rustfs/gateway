@@ -69,6 +69,9 @@ pub(super) enum About {
 /// account it acts on.
 pub(super) struct Form {
     pub(super) query: Option<(&'static str, &'static str)>,
+    /// Whether the route selector form-decodes `query`'s value before comparing it, matching host
+    /// handlers that deserialize the query string before selecting an authorization action.
+    pub(super) query_decoded: bool,
     pub(super) rule: Ruled,
     pub(super) about: Option<About>,
     /// Whether the operation opts in to anonymous requests (ADR-0026 (f)): only a route the
@@ -92,6 +95,7 @@ pub(super) struct Ruling {
 const fn one(action: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(action),
         about: None,
         anonymous: false,
@@ -101,6 +105,7 @@ const fn one(action: &'static str) -> Form {
 const fn any_of(actions: &'static [&'static str]) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::AnyOf(actions),
         about: None,
         anonymous: false,
@@ -110,6 +115,17 @@ const fn any_of(actions: &'static [&'static str]) -> Form {
 const fn service(value: &'static str, action: &'static str) -> Form {
     Form {
         query: Some(("action", value)),
+        query_decoded: false,
+        rule: Ruled::One(action),
+        about: None,
+        anonymous: false,
+    }
+}
+
+const fn decoded_query(key: &'static str, value: &'static str, action: &'static str) -> Form {
+    Form {
+        query: Some((key, value)),
+        query_decoded: true,
         rule: Ruled::One(action),
         about: None,
         anonymous: false,
@@ -121,6 +137,7 @@ const fn service(value: &'static str, action: &'static str) -> Form {
 const fn own(label: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(label),
         about: Some(About::Caller),
         anonymous: false,
@@ -134,6 +151,7 @@ const fn own(label: &'static str) -> Form {
 const fn bootstrap(label: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(label),
         about: None,
         anonymous: true,
@@ -145,6 +163,7 @@ const fn bootstrap(label: &'static str) -> Form {
 const fn named(action: &'static str, param: &'static str, aliases: &'static [&'static str], absent: Absent) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(action),
         about: Some(About::Query { param, aliases, absent }),
         anonymous: false,
@@ -160,6 +179,7 @@ const USER_DN: &[&str] = &["user-dn", "user"];
 /// and `admin:ListUsers` on top for `all=true` (ADR-0026 (c)).
 const BULK: &[Form] = &[Form {
     query: None,
+    query_decoded: false,
     rule: Ruled::One("admin:ListServiceAccounts"),
     about: Some(About::Set {
         param: "users",
@@ -470,20 +490,14 @@ const BACKCHANNEL_LOGOUT: Ruling = ruling(
     &[bootstrap("rustfs:OidcBackchannelLogout")],
 );
 
-// RustFS selects the permission from the status query before applying the change.
+// RustFS decodes the status query value before selecting the permission.
 const GROUP_STATUS: Ruling = ruling(
     "PUT",
     "/rustfs/admin/v3/set-group-status",
     "MultipleActions",
     &[
-        Form {
-            query: Some(("status", "enabled")),
-            ..one("admin:EnableGroup")
-        },
-        Form {
-            query: Some(("status", "disabled")),
-            ..one("admin:DisableGroup")
-        },
+        decoded_query("status", "enabled", "admin:EnableGroup"),
+        decoded_query("status", "disabled", "admin:DisableGroup"),
     ],
 );
 

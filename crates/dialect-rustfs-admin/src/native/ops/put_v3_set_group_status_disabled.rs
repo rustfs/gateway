@@ -43,7 +43,7 @@ pub const AUTH: AuthRequirement = AuthRequirement::new("admin:DisableGroup", Res
 
 static SELECTOR: &[Predicate] = &[
     Predicate::Method(http::Method::PUT),
-    Predicate::QueryEquals("status", "disabled"),
+    Predicate::QueryDecodedEquals("status", "disabled"),
 ];
 
 /// The canonical row, then the MinIO alias RustFS serves it under.
@@ -127,7 +127,7 @@ impl AdminOperation for PutV3SetGroupStatusDisabled {
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 443,
-    selector: "PathTemplate(\"/rustfs/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryEquals(\"status\", \"disabled\") ∨ PathTemplate(\"/minio/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryEquals(\"status\", \"disabled\")",
+    selector: "PathTemplate(\"/rustfs/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryDecodedEquals(\"status\", \"disabled\") ∨ PathTemplate(\"/minio/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryDecodedEquals(\"status\", \"disabled\")",
     action: "admin:DisableGroup",
     resource: ResourceShape::Service,
     success_status: 200,
