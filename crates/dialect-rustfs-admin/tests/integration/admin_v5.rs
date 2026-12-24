@@ -423,13 +423,13 @@ fn native_v5_bucket_settings_writes_bind_the_bucket_and_buffer_signed_json() {
             "PATCH",
             "settings",
             "rustfs:PatchV5BucketsByBucketSettings",
-            "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
+            "anyOf(s3:PutBucketTagging, s3:PutBucketCors, s3:PutBucketEncryption)",
         ),
         (
             "POST",
             "settings:clear",
             "rustfs:PostV5BucketsByBucketSettingsClear",
-            "anyOf(s3:PutBucketTagging, s3:DeleteBucketCors)",
+            "anyOf(s3:PutBucketTagging, s3:DeleteBucketCors, s3:PutBucketEncryption)",
         ),
     ] {
         let path = format!("/rustfs/admin/v5/buckets/photos/{suffix}");

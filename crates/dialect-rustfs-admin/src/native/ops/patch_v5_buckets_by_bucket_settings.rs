@@ -49,7 +49,10 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:PatchV5BucketsByBucketSettings";
 
 /// What authorises it, on the bucket its `{bucket}` parameter names.
-pub const AUTH: AuthRequirement = AuthRequirement::any_of(&["s3:PutBucketTagging", "s3:PutBucketCors"], ResourceShape::Bucket);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &["s3:PutBucketTagging", "s3:PutBucketCors", "s3:PutBucketEncryption"],
+    ResourceShape::Bucket,
+);
 
 /// The bucket it is authorised on, which the facade reads before authentication.
 pub const BUCKET: BucketParam = BucketParam::Path("bucket");
@@ -133,12 +136,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 329,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/settings\") ∧ Method(PATCH) ⇒ BucketParam(\"bucket\")",
-    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
+    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors, s3:PutBucketEncryption)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/6a1af1a60c7ddc4c9d6d6123a4a6b702e7d441b1/rustfs/src/admin/handlers/bucket_settings_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/c3f56e8dfaab590e049121c0d4f793dcb88eb2a4/rustfs/src/admin/handlers/bucket_settings_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
@@ -155,7 +158,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/buckets/{bucket}/settings",
     alias: None,
     query: None,
-    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
+    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors, s3:PutBucketEncryption)",
     ruled: Some("MultipleActions"),
     subject: None,
     bucket: Some(BUCKET),

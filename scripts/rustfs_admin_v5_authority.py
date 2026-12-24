@@ -126,10 +126,15 @@ TAGGING_OPS = {
     "patch_v5_buckets_by_bucket_settings": ("PatchV5BucketsByBucketSettings", ("s3:PutBucketTagging",), "Bucket", False),
     "post_v5_buckets_by_bucket_settings_clear": ("PostV5BucketsByBucketSettingsClear", ("s3:PutBucketTagging",), "Bucket", False),
 }
-OPS = {
+CORS_OPS = {
     **TAGGING_OPS,
     "patch_v5_buckets_by_bucket_settings": ("PatchV5BucketsByBucketSettings", ("s3:PutBucketTagging", "s3:PutBucketCors"), "Bucket", False),
     "post_v5_buckets_by_bucket_settings_clear": ("PostV5BucketsByBucketSettingsClear", ("s3:PutBucketTagging", "s3:DeleteBucketCors"), "Bucket", False),
+}
+OPS = {
+    **CORS_OPS,
+    "patch_v5_buckets_by_bucket_settings": ("PatchV5BucketsByBucketSettings", ("s3:PutBucketTagging", "s3:PutBucketCors", "s3:PutBucketEncryption"), "Bucket", False),
+    "post_v5_buckets_by_bucket_settings_clear": ("PostV5BucketsByBucketSettingsClear", ("s3:PutBucketTagging", "s3:DeleteBucketCors", "s3:PutBucketEncryption"), "Bucket", False),
 }
 ROUTES = {
     "PatchV5BucketsByBucketSettings": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings"),
@@ -213,7 +218,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
