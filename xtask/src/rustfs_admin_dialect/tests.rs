@@ -116,7 +116,7 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
     assert_eq!(drift(&root, &files), Vec::<String>::new());
     let native_dir = std::path::Path::new(super::OUTPUT).join("native");
     let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 100);
+    assert_eq!(native, 102);
     for op in [
         "get_v3_storage_units.rs",
         "put_v3_storage_units.rs",
@@ -136,6 +136,8 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
         "patch_v5_buckets_by_bucket_settings.rs",
         "post_v5_buckets_by_bucket_settings_clear.rs",
         "get_v5_buckets_by_bucket_lifecycle.rs",
+        "post_v5_buckets_by_bucket_lifecycle_remove_rule.rs",
+        "post_v5_buckets_by_bucket_lifecycle_save_rule.rs",
         "get_v5_tiers.rs",
         "get_v5_tiers_by_tier_deletion_check.rs",
     ] {

@@ -461,6 +461,33 @@ fn native_v5_bucket_settings_writes_bind_the_bucket_and_buffer_signed_json() {
 }
 
 #[test]
+fn native_v5_lifecycle_rule_writes_bind_the_bucket_and_buffer_signed_json() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    for (suffix, operation) in [
+        ("saveRule", "rustfs:PostV5BucketsByBucketLifecycleSaveRule"),
+        ("removeRule", "rustfs:PostV5BucketsByBucketLifecycleRemoveRule"),
+    ] {
+        let path = format!("/rustfs/admin/v5/buckets/photos/lifecycle:{suffix}");
+        assert_eq!(resolve("POST", &path), Some(operation));
+        for method in ["GET", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(resolve(method, &path), Some("rustfs:AdminFallback"));
+        }
+        assert_eq!(resolve("POST", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+        assert_eq!(resolve("POST", &path.replace("/photos/", "//")), Some("rustfs:AdminFallback"));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native lifecycle rule write");
+        assert_eq!(row.action, "s3:PutBucketLifecycle");
+        assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+        assert_eq!(row.retained, ["bucket-lifecycle-read-write-revision"]);
+        assert_eq!(row.request_body, BodyKind::Buffered);
+        assert!(!row.anonymous && !row.caller_secret);
+    }
+}
+
+#[test]
 fn native_v5_permission_checks_are_caller_only_and_post_only() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));

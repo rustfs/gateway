@@ -46,6 +46,8 @@ const V5_VECTOR_CHECK: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/in
 const V5_VECTOR_QUERY: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey";
 const V5_KV_VERIFY: &str = "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead";
 const V5_LIFECYCLE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle";
+const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule";
+const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_POOLS: &str = "/rustfs/admin/v5/pools";
 const V5_POOL: &str = "/rustfs/admin/v5/pools/{pool}";
@@ -86,6 +88,8 @@ pub(super) const READS: &[Ruling] = &[
         &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
     ),
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
+    ruling("POST", V5_SAVE_LIFECYCLE_RULE, "MultipleActions", &[one("s3:PutBucketLifecycle")]),
+    ruling("POST", V5_REMOVE_LIFECYCLE_RULE, "MultipleActions", &[one("s3:PutBucketLifecycle")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -218,6 +222,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-lifecycle-sections"],
         hand_on_body: false,
         note: "The handler checks the rules and versioning separately and requires ListTier for the tier directory.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_SAVE_LIFECYCLE_RULE,
+        checks: &["bucket-lifecycle-read-write-revision"],
+        hand_on_body: false,
+        note: "The handler also requires GetBucketLifecycle and compares the selected lifecycle revision before saving one rule.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_REMOVE_LIFECYCLE_RULE,
+        checks: &["bucket-lifecycle-read-write-revision"],
+        hand_on_body: false,
+        note: "The handler also requires GetBucketLifecycle and compares the selected lifecycle revision before removing one rule.",
     },
     Retained {
         method: "GET",
