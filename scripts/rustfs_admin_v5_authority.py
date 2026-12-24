@@ -178,7 +178,7 @@ NOTIFICATION_RULE_OPS = {
         "PostV5BucketsByBucketNotificationsSaveRule", ("s3:PutBucketNotification",), "Bucket", False,
     ),
 }
-OPS = {
+REPLICATION_READ_OPS = {
     **NOTIFICATION_RULE_OPS,
     "get_v5_buckets_by_bucket_replication": (
         "GetV5BucketsByBucketReplication", ("s3:GetReplicationConfiguration", "admin:GetBucketTarget"), "Bucket", False,
@@ -187,7 +187,14 @@ OPS = {
         "GetV5BucketsByBucketReplicationTargets", ("admin:GetBucketTarget",), "Bucket", False,
     ),
 }
+OPS = {
+    **REPLICATION_READ_OPS,
+    "post_v5_buckets_by_bucket_replication_remove_rule": (
+        "PostV5BucketsByBucketReplicationRemoveRule", ("s3:PutReplicationConfiguration",), "Bucket", False,
+    ),
+}
 ROUTES = {
+    "PostV5BucketsByBucketReplicationRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule"),
     "GetV5BucketsByBucketReplication": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replication"),
     "GetV5BucketsByBucketReplicationTargets": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replicationTargets"),
     "PostV5BucketsByBucketNotificationsRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule"),
@@ -278,7 +285,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

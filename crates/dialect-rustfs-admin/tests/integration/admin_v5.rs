@@ -580,3 +580,24 @@ fn native_v5_bucket_replication_reads_require_signed_bucket_routes() {
         assert!(!row.anonymous && !row.caller_secret);
     }
 }
+
+#[test]
+fn native_v5_replication_rule_removal_is_a_signed_bucket_write() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/buckets/photos/replication:removeRule";
+    let operation = "rustfs:PostV5BucketsByBucketReplicationRemoveRule";
+    assert_eq!(resolve("POST", path), Some(operation));
+    for method in ["GET", "PUT", "PATCH", "DELETE"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"));
+    }
+    assert_eq!(resolve("POST", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native replication write");
+    assert_eq!((row.action, row.ruled), ("s3:PutReplicationConfiguration", Some("MultipleActions")));
+    assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert!(!row.anonymous && !row.caller_secret);
+}

@@ -50,6 +50,7 @@ const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycl
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_REPLICATION: &str = "/rustfs/admin/v5/buckets/{bucket}/replication";
 const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
+const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
 const V5_REMOVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule";
@@ -96,6 +97,12 @@ pub(super) const READS: &[Ruling] = &[
     ruling("POST", V5_REMOVE_LIFECYCLE_RULE, "MultipleActions", &[one("s3:PutBucketLifecycle")]),
     ruling("POST", V5_SAVE_NOTIFICATION_RULE, "MultipleActions", &[one("s3:PutBucketNotification")]),
     ruling("POST", V5_REMOVE_NOTIFICATION_RULE, "MultipleActions", &[one("s3:PutBucketNotification")]),
+    ruling(
+        "POST",
+        V5_REMOVE_REPLICATION_RULE,
+        "MultipleActions",
+        &[one("s3:PutReplicationConfiguration")],
+    ),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -270,6 +277,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-replication-section-access"],
         hand_on_body: false,
         note: "The handler authorizes replication rules, the bucket target directory and server capabilities separately.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_REMOVE_REPLICATION_RULE,
+        checks: &["bucket-replication-read-write-revision"],
+        hand_on_body: false,
+        note: "The handler also requires GetReplicationConfiguration and compares the bucket incarnation and replication revision before removing one rule.",
     },
     Retained {
         method: "GET",
