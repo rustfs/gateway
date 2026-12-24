@@ -12808,6 +12808,24 @@ expect_fail check_generated_dto_packaged.sh \
     mut_escaping_generated_include \
     'include!("../../../../generated/error_status.rs") resolves to generated/error_status.rs, outside the crate directory crates/types'
 
+# The same escape with the literal on the line after the parenthesis. rustc reads both spellings
+# alike; a scanner that matched one line at a time read only the first.
+mut_escaping_generated_include_on_the_following_line() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/http/src/query_view.rs")
+text = path.read_text()
+old = 'include!("../generated/subresource_bits.rs");'
+if text.count(old) != 1:
+    raise SystemExit("the subresource table must be included exactly once")
+path.write_text(text.replace(old, 'include!(\n        "../../../generated/subresource_bits.rs"\n    );'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an escaping include! whose literal starts on the line after the parenthesis' \
+    mut_escaping_generated_include_on_the_following_line \
+    'include!("../../../generated/subresource_bits.rs") resolves to generated/subresource_bits.rs, outside the crate directory crates/http'
+
 mut_include_mount_copy_instead_of_symlink() {
     rm -f crates/http/generated
     mkdir crates/http/generated

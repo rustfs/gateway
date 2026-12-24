@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     # `include!` crosses the same boundary; it resolves from the file's directory, not a module's.
     source.write_text('mod inline {\n    include!("../../../outside.rs");\n}\n')
     check('crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs')
+    # The literal may start on a later line than the parenthesis.
+    source.write_text('include!(\n    "../../../outside.rs"\n);\n')
+    check('crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs')
     source.write_text('include!("../generated-root/table.rs");\n')
     check("crates/types/generated-root: missing")
     source.write_text(valid)

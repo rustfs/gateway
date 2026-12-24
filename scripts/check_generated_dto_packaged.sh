@@ -194,17 +194,19 @@ include_candidates() {
 
 # Every `include!("...")` in a source, one target per line. rustc resolves the argument from the
 # directory of the file that holds the invocation, whichever module it stands in, so no base is
-# reported. An argument that is not a string literal cannot be resolved here and is not reported.
+# reported. The source is matched as one text, not line by line, because the literal may start on
+# a later line than the parenthesis. An argument that is not a string literal cannot be resolved
+# here and is not reported.
 include_targets() {
     awk '
-        {
-            line = $0
-            while (match(line, /include![[:space:]]*\([[:space:]]*"[^"]*"/)) {
-                target = substr(line, RSTART, RLENGTH)
+        { text = text $0 "\n" }
+        END {
+            while (match(text, /include![[:space:]]*\([[:space:]]*"[^"\n]*"/)) {
+                target = substr(text, RSTART, RLENGTH)
                 sub(/^include![[:space:]]*\([[:space:]]*"/, "", target)
                 sub(/"$/, "", target)
                 print target
-                line = substr(line, RSTART + RLENGTH)
+                text = substr(text, RSTART + RLENGTH)
             }
         }
     ' "$1"
