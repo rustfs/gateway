@@ -95,6 +95,7 @@ pub(super) const READS: &[Ruling] = &[
             "s3:PutBucketCors",
             "s3:PutBucketEncryption",
             "s3:PutBucketPolicy",
+            "s3:PutBucketObjectLockConfiguration",
         ])],
     ),
     ruling(

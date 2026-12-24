@@ -423,7 +423,10 @@ fn native_v5_bucket_settings_writes_bind_the_bucket_and_buffer_signed_json() {
             "PATCH",
             "settings",
             "rustfs:PatchV5BucketsByBucketSettings",
-            "anyOf(s3:PutBucketTagging, s3:PutBucketCors, s3:PutBucketEncryption, s3:PutBucketPolicy)",
+            concat!(
+                "anyOf(s3:PutBucketTagging, s3:PutBucketCors, s3:PutBucketEncryption, ",
+                "s3:PutBucketPolicy, s3:PutBucketObjectLockConfiguration)",
+            ),
         ),
         (
             "POST",

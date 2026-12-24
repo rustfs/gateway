@@ -455,12 +455,17 @@ class NativeV5PermissionTests(unittest.TestCase):
             operation, actions, resource, caller = v5.OPS[module]
             self.assertIn('"s3:PutBucketEncryption"', source)
             self.assertIn(f'"{policy_action}"', source)
-            self.assertEqual(actions, ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", policy_action))
+            object_lock = "s3:PutBucketObjectLockConfiguration"
+            base = ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", policy_action)
+            extra = (object_lock,) if method == "PATCH" else ()
+            self.assertEqual(f'"{object_lock}"' in source, method == "PATCH")
+            self.assertEqual(actions, base + extra)
             for wrong in [
-                ("s3:PutBucketTagging", other_cors, "s3:PutBucketEncryption", policy_action),
-                ("s3:PutBucketTagging", cors_action, "s3:GetBucketEncryption", policy_action),
-                ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", other_policy),
-                ("s3:PutBucketTagging", cors_action),
+                ("s3:PutBucketTagging", other_cors, "s3:PutBucketEncryption", policy_action) + extra,
+                ("s3:PutBucketTagging", cors_action, "s3:GetBucketEncryption", policy_action) + extra,
+                ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", other_policy) + extra,
+                base + (("s3:GetBucketObjectLockConfiguration",) if method == "PATCH" else (object_lock,)),
+                ("s3:PutBucketTagging", cors_action, object_lock),
             ]:
                 mutated = {**v5.OPS, module: (operation, wrong, resource, caller)}
                 with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
