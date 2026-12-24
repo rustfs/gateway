@@ -172,24 +172,24 @@ fn c_sig_0321_a_header_signature_too_far_ahead_is_refused() {
     );
 }
 
-/// Negative — c-sig-0322: the POST-policy path is held to the same window as the other two.
+/// Negative — c-sig-0322: the POST-policy path keeps the window's future bound; its past bound is
+/// the policy's own `expiration` (rustfs/rustfs#10856).
 #[test]
-fn c_sig_0322_the_post_policy_path_is_held_to_the_same_window() {
+fn c_sig_0322_the_post_policy_path_keeps_the_future_bound() {
     let fields = post_form(SIGNED_AT);
     let borrowed = form_view(&fields);
     let headers = HeaderMap::new();
     let view = WireView::new(&headers, RawQuery::new("")).with_form_fields(&borrowed);
-    let late = RequestNow::from_unix_seconds(SIGNED_AT_UNIX + 16 * 60);
+    let early = RequestNow::from_unix_seconds(SIGNED_AT_UNIX - 16 * 60);
     let operation = s3_object_op().allow_post_policy();
     assert_eq!(
-        SecurityFloor::default().admit(view, &operation, late).err(),
+        SecurityFloor::default().admit(view, &operation, early).err(),
         Some(AuthError::RequestTimeTooSkewed)
     );
-    // ... and inside the window the same request is admitted, so the case is not vacuous.
-    assert!(matches!(
-        SecurityFloor::default().admit(view, &operation, now()),
-        Ok(Admission::Sealed(_))
-    ));
+    // ... and from signing onwards the same request is admitted, so the case is not vacuous.
+    for late in [now(), RequestNow::from_unix_seconds(SIGNED_AT_UNIX + 16 * 60)] {
+        assert!(matches!(SecurityFloor::default().admit(view, &operation, late), Ok(Admission::Sealed(_))));
+    }
 }
 
 /// Negative — c-sig-0333: every check in one admission reads one `RequestNow`, so a clock that
