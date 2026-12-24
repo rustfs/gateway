@@ -118,14 +118,14 @@ impl AdminOperation for GetV5ModuleSwitches {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 308,
+    precedence: 310,
     selector: "PathTemplate(\"/rustfs/admin/v5/moduleSwitches\") ∧ Method(GET)",
     action: "admin:ServerInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/399522f9a7e31b9896cd2c29ef492aa95246a9d0/rustfs/src/admin/handlers/module_switch.rs",
+        "https://github.com/rustfs/rustfs/blob/325e422e4f6a74c1ef16ce23c62766579a2134b7/rustfs/src/admin/handlers/module_switch.rs",
         record::ISSUE,
     ],
 };

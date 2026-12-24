@@ -547,3 +547,36 @@ fn native_v5_permission_checks_are_caller_only_and_post_only() {
         assert_eq!(resolve("POST", altered), Some("rustfs:AdminFallback"), "{altered}");
     }
 }
+
+#[test]
+fn native_v5_bucket_replication_reads_require_signed_bucket_routes() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    for (suffix, operation, action) in [
+        (
+            "replication",
+            "rustfs:GetV5BucketsByBucketReplication",
+            "anyOf(s3:GetReplicationConfiguration, admin:GetBucketTarget)",
+        ),
+        (
+            "replicationTargets",
+            "rustfs:GetV5BucketsByBucketReplicationTargets",
+            "admin:GetBucketTarget",
+        ),
+    ] {
+        let path = format!("/rustfs/admin/v5/buckets/photos/{suffix}");
+        assert_eq!(resolve("GET", &path), Some(operation));
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(resolve(method, &path), Some("rustfs:AdminFallback"));
+        }
+        assert_eq!(resolve("GET", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native bucket replication read");
+        assert_eq!((row.action, row.ruled), (action, Some("MultipleActions")));
+        assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+        assert_eq!(row.request_body, BodyKind::NotRead);
+        assert!(!row.anonymous && !row.caller_secret);
+    }
+}

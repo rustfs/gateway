@@ -48,6 +48,8 @@ const V5_KV_VERIFY: &str = "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRe
 const V5_LIFECYCLE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle";
 const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule";
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
+const V5_REPLICATION: &str = "/rustfs/admin/v5/buckets/{bucket}/replication";
+const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
 const V5_REMOVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule";
@@ -173,6 +175,13 @@ pub(super) const READS: &[Ruling] = &[
         "MultipleActions",
         &[any_of(&["s3:GetBucketLifecycle", "s3:GetBucketVersioning"])],
     ),
+    ruling(
+        "GET",
+        V5_REPLICATION,
+        "MultipleActions",
+        &[any_of(&["s3:GetReplicationConfiguration", "admin:GetBucketTarget"])],
+    ),
+    ruling("GET", V5_REPLICATION_TARGETS, "MultipleActions", &[one("admin:GetBucketTarget")]),
     ruling("GET", V5_NOTIFICATIONS, "MultipleActions", &[one("s3:GetBucketNotification")]),
     ruling("GET", V5_POOLS, "MultipleActions", POOL_READ_ACTIONS),
     ruling("GET", V5_POOL, "MultipleActions", POOL_READ_ACTIONS),
@@ -254,6 +263,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-notification-read-write-revision"],
         hand_on_body: false,
         note: "The handler also requires GetBucketNotification and compares the bucket notification revision before removing one rule.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_REPLICATION,
+        checks: &["bucket-replication-section-access"],
+        hand_on_body: false,
+        note: "The handler authorizes replication rules, the bucket target directory and server capabilities separately.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_REPLICATION_TARGETS,
+        checks: &["bucket-replication-target-access"],
+        hand_on_body: false,
+        note: "The handler authorizes the source bucket before opening the target directory cursor.",
     },
     Retained {
         method: "GET",
