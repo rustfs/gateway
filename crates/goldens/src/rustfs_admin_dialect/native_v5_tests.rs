@@ -126,7 +126,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 47);
+    assert_eq!(reads.len(), 50);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {
@@ -143,6 +143,8 @@ fn native_v5_requires_the_original_header_signed_request() {
             "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
         } else if path.ends_with("/replicationTargets") {
             "pageSize=2&pageToken=x%2Fy"
+        } else if path.ends_with("/migrationStatus") {
+            "view=MANAGEMENT"
         } else if path.ends_with("/settings") {
             "sections=versioning&sections=policy&sections=cors"
         } else if path.ends_with("/healthReport") {

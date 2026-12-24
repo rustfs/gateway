@@ -49,6 +49,9 @@ const V5_LIFECYCLE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle";
 const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule";
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_REPLICATION: &str = "/rustfs/admin/v5/buckets/{bucket}/replication";
+const V5_BUCKET_BACKFILL: &str = "/rustfs/admin/v5/buckets/{bucket}/backfill";
+const V5_BUCKET_MIGRATION: &str = "/rustfs/admin/v5/buckets/{bucket}/migration";
+const V5_BUCKET_MIGRATION_STATUS: &str = "/rustfs/admin/v5/buckets/{bucket}/migrationStatus";
 const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
 const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}";
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
@@ -292,6 +295,27 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-replication-target-revision-and-references"],
         hand_on_body: false,
         note: "The handler checks the target revision and rule references in the same bucket metadata transaction.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_BACKFILL,
+        checks: &["bucket-migration-instance-access"],
+        hand_on_body: false,
+        note: "The handler applies the existing migration read action and checks the current bucket incarnation.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_MIGRATION,
+        checks: &["bucket-migration-instance-access"],
+        hand_on_body: false,
+        note: "The handler applies the existing migration read action and checks the current bucket incarnation.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_MIGRATION_STATUS,
+        checks: &["bucket-migration-instance-access"],
+        hand_on_body: false,
+        note: "The handler applies the existing migration read action and checks the current bucket incarnation.",
     },
     Retained {
         method: "GET",

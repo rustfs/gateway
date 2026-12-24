@@ -118,14 +118,14 @@ impl AdminOperation for GetV5TemporaryAccountsByTemporaryAccount {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 325,
+    precedence: 328,
     selector: "PathTemplate(\"/rustfs/admin/v5/temporaryAccounts/{+temporary_account}\") ∧ Method(GET)",
     action: "admin:ListTemporaryAccounts",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/e903f5325cb0a2eedc2ba94d604678f30767ba0a/rustfs/src/admin/handlers/temporary_accounts_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/a069f177850acdef17255818490c32c827c9d643/rustfs/src/admin/handlers/temporary_accounts_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

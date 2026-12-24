@@ -622,3 +622,27 @@ fn native_v5_replication_target_deletion_requires_a_signed_bodyless_bucket_route
     assert_eq!(row.request_body, BodyKind::NotRead);
     assert!(!row.anonymous && !row.caller_secret);
 }
+
+#[test]
+fn native_v5_migration_reads_bind_the_bucket_and_require_the_existing_admin_action() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    for (resource, operation) in [
+        ("migration", "rustfs:GetV5BucketsByBucketMigration"),
+        ("migrationStatus", "rustfs:GetV5BucketsByBucketMigrationStatus"),
+        ("backfill", "rustfs:GetV5BucketsByBucketBackfill"),
+    ] {
+        let path = format!("/rustfs/admin/v5/buckets/photos/{resource}");
+        assert_eq!(resolve("POST", &path), Some("rustfs:AdminFallback"));
+        assert_eq!(resolve("GET", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+        assert_eq!(resolve("GET", &path), Some(operation));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("migration read route");
+        assert_eq!(row.action, "admin:GetBucketOnDemandMigration");
+        assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+        assert_eq!(row.request_body, BodyKind::NotRead);
+        assert!(!row.anonymous && !row.caller_secret);
+    }
+}
