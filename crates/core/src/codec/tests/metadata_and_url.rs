@@ -321,3 +321,22 @@ fn migration_headers_keep_the_listing_marker_outside_the_xml() {
         );
     }
 }
+
+#[test]
+fn n_prefix_scan_skips_opaque_values_and_keeps_matching_text_lines() {
+    let request = Request::builder()
+        .uri("/bucket/key")
+        .header("host", "host.invalid")
+        .header("x-note-id", "")
+        .header("x-note-id", [0xff].as_slice())
+        .header("x-note-id", "café".as_bytes())
+        .header("x-notes-id", "different prefix")
+        .body(())
+        .expect("valid field lines");
+    let wire = WireRequest::accept(request, &Limits::default()).expect("opaque extension value");
+    let view = MetaView::of(&wire, TargetKind::Object)
+        .expect("view")
+        .with_empty_headers_absent();
+    let lines: Vec<_> = view.headers_with_prefix("x-note-").collect();
+    assert_eq!(lines, [("id", ""), ("id", "café")]);
+}
