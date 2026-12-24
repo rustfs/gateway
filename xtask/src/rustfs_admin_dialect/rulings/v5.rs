@@ -50,6 +50,7 @@ const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycl
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_REPLICATION: &str = "/rustfs/admin/v5/buckets/{bucket}/replication";
 const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
+const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}";
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
@@ -284,6 +285,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-replication-read-write-revision"],
         hand_on_body: false,
         note: "The handler also requires GetReplicationConfiguration and compares the bucket incarnation and replication revision before removing one rule.",
+    },
+    Retained {
+        method: "DELETE",
+        path: V5_DELETE_REPLICATION_TARGET,
+        checks: &["bucket-replication-target-revision-and-references"],
+        hand_on_body: false,
+        note: "The handler checks the target revision and rule references in the same bucket metadata transaction.",
     },
     Retained {
         method: "GET",

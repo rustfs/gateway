@@ -189,11 +189,17 @@ REPLICATION_READ_OPS = {
 }
 OPS = {
     **REPLICATION_READ_OPS,
+    "delete_v5_buckets_by_bucket_replication_targets_by_target": (
+        "DeleteV5BucketsByBucketReplicationTargetsByTarget", ("admin:SetBucketTarget",), "Bucket", False,
+    ),
     "post_v5_buckets_by_bucket_replication_remove_rule": (
         "PostV5BucketsByBucketReplicationRemoveRule", ("s3:PutReplicationConfiguration",), "Bucket", False,
     ),
 }
 ROUTES = {
+    "DeleteV5BucketsByBucketReplicationTargetsByTarget": (
+        "DELETE", "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}",
+    ),
     "PostV5BucketsByBucketReplicationRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule"),
     "GetV5BucketsByBucketReplication": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replication"),
     "GetV5BucketsByBucketReplicationTargets": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replicationTargets"),

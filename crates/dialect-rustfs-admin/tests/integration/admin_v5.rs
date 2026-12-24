@@ -601,3 +601,24 @@ fn native_v5_replication_rule_removal_is_a_signed_bucket_write() {
     assert_eq!(row.request_body, BodyKind::Buffered);
     assert!(!row.anonymous && !row.caller_secret);
 }
+
+#[test]
+fn native_v5_replication_target_deletion_requires_a_signed_bodyless_bucket_route() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/buckets/photos/replicationTargets/arn%3Arustfs%3Areplication%3A%3Aremote%3Aarchive";
+    let operation = "rustfs:DeleteV5BucketsByBucketReplicationTargetsByTarget";
+    assert_eq!(resolve("DELETE", path), Some(operation));
+    for method in ["GET", "POST", "PUT", "PATCH"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"));
+    }
+    assert_eq!(resolve("DELETE", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native target deletion");
+    assert_eq!(row.action, "admin:SetBucketTarget");
+    assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+    assert_eq!(row.request_body, BodyKind::NotRead);
+    assert!(!row.anonymous && !row.caller_secret);
+}

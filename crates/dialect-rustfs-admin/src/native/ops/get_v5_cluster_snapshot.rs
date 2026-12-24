@@ -127,14 +127,14 @@ impl AdminOperation for GetV5ClusterSnapshot {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 302,
+    precedence: 303,
     selector: "PathTemplate(\"/rustfs/admin/v5/clusterSnapshot\") ∧ Method(GET)",
     action: "anyOf(admin:ServerInfo, admin:StorageInfo, admin:DataUsageInfo, s3:ListBucket)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/f07a702065c3f05d73bf496ad7aff752367716d3/rustfs/src/admin/handlers/cluster_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/e903f5325cb0a2eedc2ba94d604678f30767ba0a/rustfs/src/admin/handlers/cluster_v5.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
