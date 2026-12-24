@@ -196,7 +196,7 @@ REPLICATION_TARGET_DELETE_OPS = {
         "PostV5BucketsByBucketReplicationRemoveRule", ("s3:PutReplicationConfiguration",), "Bucket", False,
     ),
 }
-OPS = {
+MIGRATION_READ_OPS = {
     **REPLICATION_TARGET_DELETE_OPS,
     "get_v5_buckets_by_bucket_backfill": (
         "GetV5BucketsByBucketBackfill", ("admin:GetBucketOnDemandMigration",), "Bucket", False,
@@ -208,7 +208,14 @@ OPS = {
         "GetV5BucketsByBucketMigrationStatus", ("admin:GetBucketOnDemandMigration",), "Bucket", False,
     ),
 }
+OPS = {
+    **MIGRATION_READ_OPS,
+    "post_v5_buckets_by_bucket_backfill_cancel": (
+        "PostV5BucketsByBucketBackfillCancel", ("admin:SetBucketOnDemandMigration",), "Bucket", False,
+    ),
+}
 ROUTES = {
+    "PostV5BucketsByBucketBackfillCancel": ("POST", "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel"),
     "GetV5BucketsByBucketBackfill": ("GET", "/rustfs/admin/v5/buckets/{bucket}/backfill"),
     "GetV5BucketsByBucketMigration": ("GET", "/rustfs/admin/v5/buckets/{bucket}/migration"),
     "GetV5BucketsByBucketMigrationStatus": ("GET", "/rustfs/admin/v5/buckets/{bucket}/migrationStatus"),
@@ -306,7 +313,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

@@ -50,6 +50,7 @@ const V5_SAVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycl
 const V5_REMOVE_LIFECYCLE_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule";
 const V5_REPLICATION: &str = "/rustfs/admin/v5/buckets/{bucket}/replication";
 const V5_BUCKET_BACKFILL: &str = "/rustfs/admin/v5/buckets/{bucket}/backfill";
+const V5_CANCEL_BUCKET_BACKFILL: &str = "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel";
 const V5_BUCKET_MIGRATION: &str = "/rustfs/admin/v5/buckets/{bucket}/migration";
 const V5_BUCKET_MIGRATION_STATUS: &str = "/rustfs/admin/v5/buckets/{bucket}/migrationStatus";
 const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
@@ -302,6 +303,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-migration-instance-access"],
         hand_on_body: false,
         note: "The handler applies the existing migration read action and checks the current bucket incarnation.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_CANCEL_BUCKET_BACKFILL,
+        checks: &["bucket-migration-run-binding"],
+        hand_on_body: false,
+        note: "The handler checks the bucket incarnation, configuration revision, and run identity before cancelling.",
     },
     Retained {
         method: "GET",

@@ -646,3 +646,24 @@ fn native_v5_migration_reads_bind_the_bucket_and_require_the_existing_admin_acti
         assert!(!row.anonymous && !row.caller_secret);
     }
 }
+
+#[test]
+fn native_v5_backfill_cancel_is_a_signed_bucket_write() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/buckets/photos/backfill:cancel";
+    let operation = "rustfs:PostV5BucketsByBucketBackfillCancel";
+    assert_eq!(resolve("POST", path), Some(operation));
+    for method in ["GET", "PUT", "PATCH", "DELETE"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"));
+    }
+    assert_eq!(resolve("POST", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native backfill cancel");
+    assert_eq!(row.action, "admin:SetBucketOnDemandMigration");
+    assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert!(!row.anonymous && !row.caller_secret);
+}
