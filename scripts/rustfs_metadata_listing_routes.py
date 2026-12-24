@@ -523,6 +523,23 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail("native authority: missing caller-subject check for post_v4_account_permissions")
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
+    legacy_mfa = []
+    for method, vendor_action in (
+        ("activate", "Activate"),
+        ("disable", "Disable"),
+        ("enroll", "Enroll"),
+        ("recovery_codes", "RecoveryCodes"),
+    ):
+        module = f"post_v3_account_mfa_{method}"
+        if module not in op_specs:
+            continue
+        expected = (f"PostV3AccountMfa{vendor_action}", (f"rustfs:AccountMfa{vendor_action}",), "Service", True)
+        if op_specs[module] != expected:
+            fail(f"native authority: {module} requires the caller subject and its registered action")
+        legacy_mfa.append(module)
+    if v5 or legacy_mfa:
+        perm_fn = admin_v5.caller_permissions_prefix(perm_fn, v5, legacy_mfa, fail)
+        covered.update(legacy_mfa)
     if v5:
         perm_fn, v5_covered = admin_v5.permissions_prefix(perm_fn, v5, admin_actions, fail)
         covered.update(v5_covered)

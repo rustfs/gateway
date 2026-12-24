@@ -268,23 +268,28 @@ def service_permissions(body, mounted, admin_actions, fail):
     return body[match.end():]
 
 
-def permissions_prefix(body, mounted, admin_actions, fail):
-    arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH.action),"
-                    for module, (_, _, _, caller) in OPS.items() if caller and module in mounted)
-    prefix = "let v5_caller = match request.operation { " + arms + " _ => None, }; " + " ".join("""
-        if let Some(action) = v5_caller {
+def caller_permissions_prefix(body, mounted, legacy_mfa, fail):
+    operations = [*legacy_mfa, *(module for module, (_, _, _, caller) in OPS.items() if caller and module in mounted)]
+    arms = " ".join(f"ops::{module}::NAME => Some(ops::{module}::AUTH.action)," for module in operations)
+    binding = "caller_action" if legacy_mfa else "v5_caller"
+    denial = "admin operation requires the caller subject" if legacy_mfa else "v5 service reads require the caller subject"
+    prefix = f"let {binding} = match request.operation {{ {arms} _ => None, }}; " + " ".join("""
+        if let Some(action) = $binding {
             if request.action == action && request.resource == ResourceShape::Service
                 && matches!(request.subject, Some(Subject::Caller))
                 && request.bucket.is_none() && request.route_bucket.is_none()
                 && request.key.is_none() && request.route_key.is_none() && request.version_id.is_none()
                 && request.copy_source_identity.is_none()
             { return Ok(Permission::Caller); }
-            return Err(s3_error!(AccessDenied, "v5 service reads require the caller subject"));
+            return Err(s3_error!(AccessDenied, "$denial"));
         }
-    """.split())
+    """.replace("$binding", binding).replace("$denial", denial).split())
     if not body.startswith(prefix + " "):
-        fail("native authority: missing or unsupported v5 caller permission")
-    body = body[len(prefix):].lstrip()
+        fail("native authority: missing or unsupported caller permission")
+    return body[len(prefix):].lstrip()
+
+
+def permissions_prefix(body, mounted, admin_actions, fail):
     # Earlier hosts registered the two runtime reads through the general admin permission match.
     covered = mounted.difference(SERVER_READS)
     if "get_v5_cluster_snapshot" in mounted:

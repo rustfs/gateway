@@ -472,6 +472,10 @@ class NativeV5PermissionTests(unittest.TestCase):
             }
         """.split())
 
+    def parse_caller_and_bucket_permissions(self, source, mounted):
+        source = metadata.admin_v5.caller_permissions_prefix(source, mounted, (), inventory.fail)
+        return metadata.admin_v5.permissions_prefix(source, mounted, {}, inventory.fail)
+
     def test_v5_only_allows_caller_or_a_bound_bucket(self):
         source = self.caller + " " + " ".join("""
             if request.operation == ops::get_v5_buckets_by_bucket_quota::NAME {
@@ -484,8 +488,8 @@ class NativeV5PermissionTests(unittest.TestCase):
             }
             tail
         """.split())
-        parse = metadata.admin_v5.permissions_prefix
-        self.assertEqual(parse(source, set(self.specs), {}, inventory.fail), ("tail", set(self.specs)))
+        parse = self.parse_caller_and_bucket_permissions
+        self.assertEqual(parse(source, set(self.specs)), ("tail", set(self.specs)))
         for old, new in [
             ("get_v5_account::AUTH", "get_v5_storage_units::AUTH"),
             ("matches!(request.subject, Some(Subject::Caller))", "true"),
@@ -497,7 +501,7 @@ class NativeV5PermissionTests(unittest.TestCase):
         ]:
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
-                parse(source.replace(old, new), set(self.specs), {}, inventory.fail)
+                parse(source.replace(old, new), set(self.specs))
 
     def test_extended_v5_requires_each_static_bucket_action_and_route_scope(self):
         source = self.caller + " " + " ".join("""
@@ -517,11 +521,11 @@ class NativeV5PermissionTests(unittest.TestCase):
             }
             tail
         """.split())
-        parse = metadata.admin_v5.permissions_prefix
-        self.assertEqual(parse(source, set(self.extended), {}, inventory.fail),
+        parse = self.parse_caller_and_bucket_permissions
+        self.assertEqual(parse(source, set(self.extended)),
                          ("tail", set(self.extended) - {"get_v5_release_info", "get_v5_runtime_capabilities"}))
         with self.assertRaises(inventory.InventoryError):
-            parse(source, set(self.specs), {}, inventory.fail)
+            parse(source, set(self.specs))
         for old, new in [
             ("kv_overview::AUTH", "quota_stats::AUTH"),
             ("quota_stats::AUTH", "kv_overview::AUTH"),
@@ -538,7 +542,7 @@ class NativeV5PermissionTests(unittest.TestCase):
         ]:
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
-                parse(source.replace(old, new), set(self.extended), {}, inventory.fail)
+                parse(source.replace(old, new), set(self.extended))
 
     def test_cluster_host_checks_static_service_actions_before_section_policy(self):
         source = " ".join("""
@@ -768,6 +772,33 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
 
 
 class NativeMetadataTests(unittest.TestCase):
+    def test_mfa_mutations_require_their_registered_action_and_caller_subject(self):
+        module = "post_v3_account_mfa_enroll"
+        authority = " ".join("""
+            let caller_action = match request.operation {
+                ops::post_v3_account_mfa_enroll::NAME => Some(ops::post_v3_account_mfa_enroll::AUTH.action),
+                _ => None,
+            };
+            if let Some(action) = caller_action {
+                if request.action == action && request.resource == ResourceShape::Service
+                    && matches!(request.subject, Some(Subject::Caller))
+                    && request.bucket.is_none() && request.route_bucket.is_none()
+                    && request.key.is_none() && request.route_key.is_none() && request.version_id.is_none()
+                    && request.copy_source_identity.is_none()
+                { return Ok(Permission::Caller); }
+                return Err(s3_error!(AccessDenied, "admin operation requires the caller subject"));
+            }
+            tail
+        """.split())
+        check = metadata.admin_v5.caller_permissions_prefix
+        self.assertEqual(check(authority, (), [module], inventory.fail), "tail")
+        for wrong in (
+            authority.replace("::AUTH.action", "::AUTH.other_action"),
+            authority.replace("matches!(request.subject, Some(Subject::Caller))", "request.subject.is_some()"),
+        ):
+            with self.assertRaisesRegex(inventory.InventoryError, "unsupported caller permission"):
+                check(wrong, (), [module], inventory.fail)
+
     def test_replica_repair_requires_each_exact_route_floor(self):
         specs = {
             "get_v3_replication_legacy_metadata": ("Get", ("admin:ReplicationDiff",), "Service", False),
