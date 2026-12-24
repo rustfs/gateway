@@ -236,6 +236,11 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
         ("/policies", "GetV5Policies", "admin:ListUserPolicies"),
         ("/policies/{policy}", "GetV5PoliciesByPolicy", "admin:GetPolicy"),
+        (
+            "/temporaryAccounts/{temporary_account}",
+            "GetV5TemporaryAccountsByTemporaryAccount",
+            "admin:ListTemporaryAccounts",
+        ),
         ("/users", "GetV5Users", "admin:ListUsers"),
         ("/users/{user}", "GetV5UsersByUser", "admin:GetUser"),
         ("/users/{user}/mfa", "GetV5UsersByUserMfa", "admin:GetUser"),

@@ -118,14 +118,14 @@ impl AdminOperation for GetV5UsersByUserMfa {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 321,
+    precedence: 322,
     selector: "PathTemplate(\"/rustfs/admin/v5/users/{+user}/mfa\") ∧ Method(GET)",
     action: "admin:GetUser",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/2a1fdde5f61e65df57d24b7ede864860a1b67e04/rustfs/src/admin/handlers/users_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/eecfef6b31367bce6e93d7e489f405009a655c9d/rustfs/src/admin/handlers/users_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],
