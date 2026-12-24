@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, header};
-use rustfs_gateway::{Credentials, Handler, HandlerResult, Req, ServiceBuilder, SigV4Authenticator, StaticCredentials};
+use rustfs_gateway::{
+    Credentials, Handler, HandlerResult, Req, ServiceBuilder, ServiceConfig, SigV4Authenticator, StaticCredentials,
+};
 use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
@@ -82,7 +84,10 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
     let admin = Arc::new(Admin::default());
     let asked = Arc::new(Mutex::new(Vec::new()));
     let credentials = Credentials::new(ACCESS_KEY, SECRET_KEY.as_bytes()).expect("fixture credentials");
-    let builder = ServiceBuilder::new()
+    let (builder, _) =
+        ServiceBuilder::new().config(ServiceConfig::new(1024 * 1024).with_signed_admin_json_body_ceiling(8 * 1024 * 1024));
+    let builder = builder
+        .bound_claimed_route_bodies_as_legacy_rustfs()
         .security_floor(rustfs_profile_floor())
         .authenticator(
             SigV4Authenticator::new(

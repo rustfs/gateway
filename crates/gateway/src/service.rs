@@ -701,7 +701,11 @@ impl S3Service {
             head_presence
         };
         // Presenting nothing leaves no signature to verify first: legacy RustFS's claimed-route ceiling precedes the floor.
-        let claimed_ceiling = self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service);
+        let claimed_ceiling = if config.config().signed_admin_json_body_override(claimed, operation).is_some() {
+            None
+        } else {
+            self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service)
+        };
         let aws_credential_marker = self.inner.floor.credential_marker(&view);
         let presented = presence.any()
             || aws_credential_marker.is_some()

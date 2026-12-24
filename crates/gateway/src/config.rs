@@ -308,6 +308,7 @@ pub struct ServiceConfig {
     implicit_payload_prefixes: &'static [&'static str],
     implicit_payload_services: &'static [rustfs_gateway_sig::SigService],
     max_buffered_body_bytes: u64,
+    signed_admin_json_body_ceiling: Option<u64>,
     verbose_signature_errors: bool,
     handler_deadlines: HandlerDeadlineConfig,
     request_body_deadlines: RequestBodyDeadlineConfig,
@@ -320,6 +321,7 @@ impl ServiceConfig {
     pub const fn new(max_buffered_body_bytes: u64) -> Self {
         Self {
             max_buffered_body_bytes,
+            signed_admin_json_body_ceiling: None,
             implicit_payload_prefixes: &[],
             implicit_payload_services: &[],
             verbose_signature_errors: false,
@@ -358,10 +360,23 @@ impl ServiceConfig {
         }
     }
 
-    /// The most wire-body bytes one request may retain in memory.
+    /// The default limit on wire-body bytes one request may retain in memory.
     #[must_use]
     pub const fn max_buffered_body_bytes(&self) -> u64 {
         self.max_buffered_body_bytes
+    }
+
+    /// Reads recognized, signed RustFS Admin JSON requests under this ceiling and the
+    /// individual operation's ceiling. These requests use the v5 body limit response.
+    #[must_use]
+    pub const fn with_signed_admin_json_body_ceiling(mut self, bytes: u64) -> Self {
+        self.signed_admin_json_body_ceiling = Some(bytes);
+        self
+    }
+
+    pub(crate) fn signed_admin_json_body_override(&self, claimed: bool, operation: &str) -> Option<u64> {
+        self.signed_admin_json_body_ceiling
+            .filter(|_| claimed && crate::gate::signed_admin_json_limit(operation).is_some())
     }
 }
 
