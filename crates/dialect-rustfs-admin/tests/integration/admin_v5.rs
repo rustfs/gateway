@@ -228,6 +228,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/accessKeys/{key}", "GetV5AccessKeysByKey", "admin:ListServiceAccounts"),
         ("/auditTargets", "GetV5AuditTargets", "admin:GetBucketTarget"),
         ("/groups", "GetV5Groups", "admin:ListGroups"),
         ("/groups/{group}", "GetV5GroupsByGroup", "admin:GetGroup"),

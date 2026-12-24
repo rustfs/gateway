@@ -130,14 +130,14 @@ impl AdminOperation for PostV5BucketsByBucketObjectVersionsSearch {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 457,
+    precedence: 458,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/objectVersions:search\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "s3:ListBucketVersions",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/eecfef6b31367bce6e93d7e489f405009a655c9d/rustfs/src/admin/handlers/object_versions_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/5c40d79ccf5f8493d9bcb642bd3ae00b199ccca7/rustfs/src/admin/handlers/object_versions_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

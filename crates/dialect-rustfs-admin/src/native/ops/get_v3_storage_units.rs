@@ -136,7 +136,7 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/eecfef6b31367bce6e93d7e489f405009a655c9d/rustfs/src/admin/handlers/storage_units.rs",
+        "https://github.com/rustfs/rustfs/blob/5c40d79ccf5f8493d9bcb642bd3ae00b199ccca7/rustfs/src/admin/handlers/storage_units.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,
