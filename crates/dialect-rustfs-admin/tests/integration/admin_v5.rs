@@ -366,6 +366,26 @@ fn native_v5_access_key_search_requires_the_literal_buffered_post() {
 }
 
 #[test]
+fn native_v5_mfa_challenge_is_a_signed_caller_only_post() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/account:beginMfaChallenge";
+    let operation = "rustfs:PostV5AccountBeginMfaChallenge";
+    assert_eq!(resolve("POST", path), Some(operation));
+    assert_eq!(resolve("GET", path), Some("rustfs:AdminFallback"));
+    assert_eq!(resolve("POST", "/minio/admin/v5/account:beginMfaChallenge"), Some("rustfs:AdminFallback"));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native MFA challenge");
+    assert!(!row.anonymous && !row.caller_secret);
+    assert_eq!(row.subject, Some(rustfs_gateway_core::SubjectRule::Caller));
+    assert_eq!(row.action, "rustfs:BeginMfaChallengeV5 about caller");
+    assert_eq!(row.ruled, Some("CredentialOnly"));
+    assert_eq!(row.retained, ["mfa-login-challenge"]);
+}
+
+#[test]
 fn native_v5_permission_checks_are_caller_only_and_post_only() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));

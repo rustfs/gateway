@@ -108,11 +108,16 @@ ACCESS_KEY_DIRECTORY_READS = {
     **ACCESS_KEY_READS,
     "get_v5_access_keys": ("GetV5AccessKeys", ("admin:ListServiceAccounts",), "Service", False),
 }
-OPS = {
+ACCESS_KEY_SEARCH_READS = {
     **ACCESS_KEY_DIRECTORY_READS,
     "post_v5_access_keys_search": ("PostV5AccessKeysSearch", ("admin:ListServiceAccounts",), "Service", False),
 }
+OPS = {
+    **ACCESS_KEY_SEARCH_READS,
+    "post_v5_account_begin_mfa_challenge": ("PostV5AccountBeginMfaChallenge", ("rustfs:BeginMfaChallengeV5",), "Service", True),
+}
 READ_ROUTES = {
+    "PostV5AccountBeginMfaChallenge": ("POST", "/rustfs/admin/v5/account:beginMfaChallenge"),
     "PostV5AccessKeysSearch": ("POST", "/rustfs/admin/v5/accessKeys:search"),
     "GetV5AccessKeys": ("GET", "/rustfs/admin/v5/accessKeys"),
     "GetV5AccessKeysByKey": ("GET", "/rustfs/admin/v5/accessKeys/{key}"),
@@ -189,7 +194,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

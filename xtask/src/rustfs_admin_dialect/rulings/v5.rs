@@ -21,6 +21,7 @@
 use super::{Retained, Ruling, any_of, one, own, ruling};
 
 const V5_ACCOUNT_USAGE: &str = "/rustfs/admin/v5/account/usage";
+const V5_BEGIN_MFA_CHALLENGE: &str = "/rustfs/admin/v5/account:beginMfaChallenge";
 const V5_CHECK_PERMISSIONS: &str = "/rustfs/admin/v5/account:checkPermissions";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
 const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
@@ -66,6 +67,7 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", "/rustfs/admin/v5/account/mfa", "CredentialOnly", &[own("rustfs:GetAccountMfaV5")]),
     ruling("GET", V5_ACCOUNT_USAGE, "S3Action", &[own("rustfs:GetAccountUsageV5")]),
+    ruling("POST", V5_BEGIN_MFA_CHALLENGE, "CredentialOnly", &[own("rustfs:BeginMfaChallengeV5")]),
     ruling("POST", V5_CHECK_PERMISSIONS, "CredentialOnly", &[own("rustfs:CheckAccountPermissionsV5")]),
     ruling(
         "GET",
@@ -260,6 +262,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["account-usage-visibility"],
         hand_on_body: false,
         note: "The handler filters measurements to buckets where the caller can list, read the location or put objects.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_BEGIN_MFA_CHALLENGE,
+        checks: &["mfa-login-challenge"],
+        hand_on_body: false,
+        note: "Only the signing identity may get a challenge. The handler rejects a request with a query or body.",
     },
     Retained {
         method: "POST",
