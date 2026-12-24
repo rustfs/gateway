@@ -223,6 +223,56 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
 }
 
 #[test]
+fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let fallback = Some("rustfs:AdminFallback");
+    for (path, operation, action) in [
+        ("/auditTargets", "GetV5AuditTargets", "admin:GetBucketTarget"),
+        ("/groups", "GetV5Groups", "admin:ListGroups"),
+        ("/groups/{group}", "GetV5GroupsByGroup", "admin:GetGroup"),
+        ("/identityProviders", "GetV5IdentityProviders", "admin:ServerInfo"),
+        ("/identityProviders/{provider}", "GetV5IdentityProvidersByProvider", "admin:ServerInfo"),
+        ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
+        ("/policies", "GetV5Policies", "admin:ListUserPolicies"),
+        ("/policies/{policy}", "GetV5PoliciesByPolicy", "admin:GetPolicy"),
+        ("/users", "GetV5Users", "admin:ListUsers"),
+        ("/users/{user}", "GetV5UsersByUser", "admin:GetUser"),
+        ("/users/{user}/mfa", "GetV5UsersByUserMfa", "admin:GetUser"),
+    ] {
+        let path = format!("/rustfs/admin/v5{path}");
+        let operation = format!("rustfs:{operation}");
+        let target = path.replace(['{', '}'], "");
+        assert_eq!(resolve("GET", &target), Some(operation.as_str()), "{target}");
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native admin read");
+        assert_eq!((row.method, row.path, row.action), ("GET", path.as_str(), action));
+        assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
+        assert!(!row.anonymous && !row.caller_secret);
+        assert_eq!(row.request_body, BodyKind::NotRead);
+        if operation == "rustfs:GetV5UsersByUser" {
+            assert_eq!(row.ruled, Some("ContextualAuthorization"));
+            assert_eq!(row.retained, ["named-user-authorization"]);
+        }
+        assert_eq!(resolve("GET", &target.replace("/rustfs/", "/minio/")), fallback);
+        assert_eq!(resolve("GET", &format!("{target}/")), fallback);
+        for method in ["POST", "PUT", "HEAD", "DELETE"] {
+            assert_eq!(resolve(method, &target), fallback, "{method} {target}");
+        }
+    }
+    for target in [
+        "/rustfs/admin/v5/groups/engineering/extra",
+        "/rustfs/admin/v5/users//mfa",
+        "/rustfs/admin/v5/users/alice/MFA",
+        "/rustfs/admin/v5/identityproviders/example",
+    ] {
+        assert_eq!(resolve("GET", target), fallback, "{target}");
+    }
+}
+
+#[test]
 fn native_v5_object_actions_match_only_the_literal_post_and_bucket() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));

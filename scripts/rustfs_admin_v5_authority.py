@@ -55,13 +55,27 @@ OBJECT_READS = {
         "Bucket", False,
     ),
 }
-OPS = {
+ACCOUNT_READS = {
     **OBJECT_READS,
     "get_v5_account_admin_status": ("GetV5AccountAdminStatus", ("rustfs:GetAccountAdminStatusV5",), "Service", True),
     "get_v5_account_mfa": ("GetV5AccountMfa", ("rustfs:GetAccountMfaV5",), "Service", True),
     "get_v5_account_usage": ("GetV5AccountUsage", ("rustfs:GetAccountUsageV5",), "Service", True),
     "post_v5_account_check_permissions": ("PostV5AccountCheckPermissions", ("rustfs:CheckAccountPermissionsV5",), "Service", True),
     "get_v5_module_switches": ("GetV5ModuleSwitches", ("admin:ServerInfo",), "Service", False),
+}
+OPS = {
+    **ACCOUNT_READS,
+    "get_v5_audit_targets": ("GetV5AuditTargets", ("admin:GetBucketTarget",), "Service", False),
+    "get_v5_groups": ("GetV5Groups", ("admin:ListGroups",), "Service", False),
+    "get_v5_groups_by_group": ("GetV5GroupsByGroup", ("admin:GetGroup",), "Service", False),
+    "get_v5_identity_providers": ("GetV5IdentityProviders", ("admin:ServerInfo",), "Service", False),
+    "get_v5_identity_providers_by_provider": ("GetV5IdentityProvidersByProvider", ("admin:ServerInfo",), "Service", False),
+    "get_v5_notification_targets": ("GetV5NotificationTargets", ("admin:GetBucketTarget",), "Service", False),
+    "get_v5_policies": ("GetV5Policies", ("admin:ListUserPolicies",), "Service", False),
+    "get_v5_policies_by_policy": ("GetV5PoliciesByPolicy", ("admin:GetPolicy",), "Service", False),
+    "get_v5_users": ("GetV5Users", ("admin:ListUsers",), "Service", False),
+    "get_v5_users_by_user": ("GetV5UsersByUser", ("admin:GetUser",), "Service", False),
+    "get_v5_users_by_user_mfa": ("GetV5UsersByUserMfa", ("admin:GetUser",), "Service", False),
 }
 READ_ROUTES = {
     "GetV5AccountAdminStatus": ("GET", "/rustfs/admin/v5/account/adminStatus"),
@@ -72,6 +86,17 @@ READ_ROUTES = {
     "GetV5BucketsByBucketSettings": ("GET", "/rustfs/admin/v5/buckets/{bucket}/settings"),
     "PostV5BucketsByBucketObjectVersionsSearch": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search"),
     "PostV5BucketsByBucketObjectsInspect": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:inspect"),
+    "GetV5AuditTargets": ("GET", "/rustfs/admin/v5/auditTargets"),
+    "GetV5Groups": ("GET", "/rustfs/admin/v5/groups"),
+    "GetV5GroupsByGroup": ("GET", "/rustfs/admin/v5/groups/{group}"),
+    "GetV5IdentityProviders": ("GET", "/rustfs/admin/v5/identityProviders"),
+    "GetV5IdentityProvidersByProvider": ("GET", "/rustfs/admin/v5/identityProviders/{provider}"),
+    "GetV5NotificationTargets": ("GET", "/rustfs/admin/v5/notificationTargets"),
+    "GetV5Policies": ("GET", "/rustfs/admin/v5/policies"),
+    "GetV5PoliciesByPolicy": ("GET", "/rustfs/admin/v5/policies/{policy}"),
+    "GetV5Users": ("GET", "/rustfs/admin/v5/users"),
+    "GetV5UsersByUser": ("GET", "/rustfs/admin/v5/users/{user}"),
+    "GetV5UsersByUserMfa": ("GET", "/rustfs/admin/v5/users/{user}/mfa"),
 }
 
 
@@ -88,7 +113,7 @@ def check_route(method, source, fail):
             fail("native authority: v5 read disagrees with its method or path")
     elif method != "GET" or (method, path[1]) in READ_ROUTES.values():
         fail("native authority: unsupported v5 read")
-    template = path[1].replace("{bucket}", "{+bucket}")
+    template = re.sub(r"\{([a-z]+)\}", r"{+\1}", path[1])
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
     if row not in normalized:
         fail("native authority: v5 requires one canonical route")
@@ -112,7 +137,7 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -124,8 +149,18 @@ def auth_read_branch(mounted):
 
 def service_permissions(body, mounted, admin_actions, fail):
     """Check all mounted service reads, including those with handler-level authorization."""
-    variants = {"admin:ServerInfo": "ServerInfoAdminAction", "admin:OBDInfo": "HealthInfoAdminAction",
-                "admin:StorageInfo": "StorageInfoAdminAction"}
+    variants = {
+        "admin:GetBucketTarget": "GetBucketTargetAction",
+        "admin:GetGroup": "GetGroupAdminAction",
+        "admin:GetPolicy": "GetPolicyAdminAction",
+        "admin:GetUser": "GetUserAdminAction",
+        "admin:ListGroups": "ListGroupsAdminAction",
+        "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
+        "admin:ListUsers": "ListUsersAdminAction",
+        "admin:OBDInfo": "HealthInfoAdminAction",
+        "admin:ServerInfo": "ServerInfoAdminAction",
+        "admin:StorageInfo": "StorageInfoAdminAction",
+    }
     prefix = re.escape("let v5_service = match request.operation { ")
     for module, (_, actions, shape, caller) in sorted(OPS.items()):
         if module not in mounted or shape != "Service" or caller:

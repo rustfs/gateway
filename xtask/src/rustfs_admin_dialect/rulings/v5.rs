@@ -32,6 +32,7 @@ const V5_OBJECT_ENTRIES: &str = "/rustfs/admin/v5/buckets/{bucket}/objectEntries
 const V5_BUCKET_SETTINGS: &str = "/rustfs/admin/v5/buckets/{bucket}/settings";
 const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search";
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
+const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
 
 pub(super) const READS: &[Ruling] = &[
     ruling(
@@ -65,6 +66,7 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
+    ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
     ruling(
         "GET",
         V5_BUCKET_SETTINGS,
@@ -115,6 +117,13 @@ pub(super) const READS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_USER,
+        checks: &["named-user-authorization"],
+        hand_on_body: false,
+        note: "The handler resolves the requested user and enforces the caller's self-service or administrative permissions.",
+    },
     Retained {
         method: "GET",
         path: V5_ACCOUNT_USAGE,

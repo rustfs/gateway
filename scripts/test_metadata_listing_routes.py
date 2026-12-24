@@ -253,6 +253,29 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
                     v5.check_route(method, source.replace(old, new), inventory.fail)
 
+    def test_directory_target_and_provider_reads_bind_the_exact_action(self):
+        v5 = metadata.admin_v5
+        additions = {
+            "get_v5_audit_targets": ("GetV5AuditTargets", ("admin:GetBucketTarget",), "Service", False),
+            "get_v5_groups": ("GetV5Groups", ("admin:ListGroups",), "Service", False),
+            "get_v5_groups_by_group": ("GetV5GroupsByGroup", ("admin:GetGroup",), "Service", False),
+            "get_v5_identity_providers": ("GetV5IdentityProviders", ("admin:ServerInfo",), "Service", False),
+            "get_v5_identity_providers_by_provider": ("GetV5IdentityProvidersByProvider", ("admin:ServerInfo",), "Service", False),
+            "get_v5_notification_targets": ("GetV5NotificationTargets", ("admin:GetBucketTarget",), "Service", False),
+            "get_v5_policies": ("GetV5Policies", ("admin:ListUserPolicies",), "Service", False),
+            "get_v5_policies_by_policy": ("GetV5PoliciesByPolicy", ("admin:GetPolicy",), "Service", False),
+            "get_v5_users": ("GetV5Users", ("admin:ListUsers",), "Service", False),
+            "get_v5_users_by_user": ("GetV5UsersByUser", ("admin:GetUser",), "Service", False),
+            "get_v5_users_by_user_mfa": ("GetV5UsersByUserMfa", ("admin:GetUser",), "Service", False),
+        }
+        expected = {**self.account_and_switches, **additions}
+        self.assertEqual(v5.enabled(expected, inventory.fail), set(expected))
+        for module, (kind, actions, shape, _) in additions.items():
+            for wrong in [(kind, ("admin:ConfigUpdate",), shape, False), (kind, actions, "Bucket", False),
+                          (kind, actions, shape, True)]:
+                with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**expected, module: wrong}, inventory.fail)
+
     def test_native_bucket_settings_and_object_reads_bind_their_exact_actions_and_input(self):
         v5 = metadata.admin_v5
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"

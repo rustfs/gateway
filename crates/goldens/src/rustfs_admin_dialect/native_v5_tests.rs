@@ -36,8 +36,8 @@ use rustfs_gateway_sig::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    ACCESS_KEY, Admin, AdmitAll, Assembled, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, actions, amz_date,
-    presigned, rustfs_profile_floor, unsigned, wire,
+    ACCESS_KEY, Admin, AdmitAll, Assembled, BUCKET, ContextRequest, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, actions,
+    amz_date, concrete, presigned, rustfs_profile_floor, unsigned, wire,
 };
 
 struct RecordedJson(Arc<Admin>);
@@ -107,9 +107,9 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 20);
+    assert_eq!(reads.len(), 31);
     for row in reads {
-        let path = row.path.replace("{bucket}", "photos");
+        let path = concrete(row.path);
         let query = if path.ends_with("/account") {
             "view=BASIC"
         } else if path.ends_with("/account/usage") {
@@ -137,7 +137,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         assert_eq!(success.reached, [row.operation]);
         let [request] = success.handed.as_slice() else { panic!("expected one handoff") };
         assert_eq!(request.raw_query, query);
-        assert_eq!(request.bucket.as_deref(), row.bucket.map(|_| "photos"));
+        assert_eq!(request.bucket.as_deref(), row.bucket.map(|_| BUCKET));
         assert_eq!(request.subjects, if row.subject.is_some() { "caller" } else { "none" });
         let asked: Vec<_> = success
             .asked
@@ -162,7 +162,7 @@ fn native_v5_requires_the_original_header_signed_request() {
 
         let mut wrong_target = wire(&signed);
         let changed = if row.bucket.is_some() {
-            format!("{}?{query}", path.replace("photos", "archive"))
+            format!("{}?{query}", path.replace(BUCKET, "archive"))
         } else {
             format!("{path}?view=SESSION")
         };
