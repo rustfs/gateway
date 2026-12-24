@@ -397,17 +397,13 @@ pub struct RouteRequestParts<'a> {
 }
 
 impl<'a> RouteRequestParts<'a> {
-    /// The first value of a header, by lowercase name.
-    ///
-    /// Walks the map rather than building an [`http::HeaderName`], because constructing a name
-    /// from a `&str` can allocate for a non-standard name and this is the pre-auth path. Only the
-    /// two header predicates reach here, and only for entries that carry one.
+    /// The first UTF-8 field line for an exact lowercase name, including empty text.
     #[must_use]
-    fn first_header(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn first_header(&self, name: &str) -> Option<&'a str> {
         self.headers
-            .iter_text()
-            .find(|(header, _)| header.as_str() == name)
-            .map(|(_, value)| value)
+            .iter_raw()
+            .filter(|(header, _)| header.as_str() == name)
+            .find_map(|(_, value)| core::str::from_utf8(value.as_bytes()).ok())
     }
 }
 

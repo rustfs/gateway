@@ -22,7 +22,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use http::{HeaderMap, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use rustfs_gateway_core::codec::{legacy_rustfs_decodable, legacy_rustfs_target};
 use rustfs_gateway_core::route::{
     CompiledRouter, HostClass, RouteBucket, RouteRequestParts, RouteTable, SHADOWING, TargetKind, generated_entries,
@@ -103,6 +103,11 @@ fn main() {
     println!("route/RouteBucket: {} bytes (ceiling 64)", size_of::<RouteBucket>());
     let router = router();
     let object = RequestFixture::new(Method::GET, "/bucket/key", TargetKind::Object, "");
+    let mut put = RequestFixture::new(Method::PUT, "/bucket/key", TargetKind::Object, "");
+    put.headers.insert("host", HeaderValue::from_static("storage.example"));
+    put.headers
+        .insert("content-type", HeaderValue::from_static("application/octet-stream"));
+    put.headers.insert("x-amz-meta-note", HeaderValue::from_static("example"));
     let listing = RequestFixture::new(
         Method::GET,
         "/bucket",
@@ -141,6 +146,9 @@ fn main() {
 
     record_time("route/get_object_no_query", ITERATIONS, || {
         black_box(router.resolve(black_box(&object.parts())));
+    });
+    record_time("route/put_object_with_headers", ITERATIONS, || {
+        black_box(router.resolve(black_box(&put.parts())));
     });
     record_time("route/list_objects_v2_6params", ITERATIONS, || {
         black_box(router.resolve(black_box(&listing.parts())));

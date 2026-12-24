@@ -19,7 +19,7 @@
 //! `encode/get_object_response_head` rows — how many heap blocks one encode or decode costs,
 //! held to a committed ceiling, and how long it takes,
 //! printed and never asserted.
-//! Also measures the heap cost of reading a plain or escaped pagination token.
+//! Also measures pagination token decoding and managed encryption header validation.
 //! NOT responsible for: codec correctness, which the roundtrip suites own, or a time threshold.
 //! Upstream: the generated codecs through `OperationCodec`. Downstream: `perf-evidence.yml`.
 
@@ -31,6 +31,7 @@ use http::Request;
 use rustfs_gateway_core::MetaView;
 use rustfs_gateway_core::codec::{OperationCodec, RequestBody};
 use rustfs_gateway_core::route::TargetKind;
+use rustfs_gateway_core::sse::headers::{ManagedChannel, SseHeaders};
 use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_types::dto::{self, DeleteObjects, GetObject, ListObjectsV2};
 use rustfs_gateway_types::{BucketName, ETag, ObjectKey, Timestamp};
@@ -152,6 +153,47 @@ fn main() {
     black_box(ListObjectsV2::encode(listing(), &list_view, 200).expect("the listing encodes"));
     black_box(DeleteObjects::decode(&delete_view, RequestBody::Buffered(document.clone())).expect("the document decodes"));
     black_box(GetObject::encode(head(), &get_view, 200).expect("the head encodes"));
+
+    let plain = accepted(
+        "GET",
+        "/bucket/key",
+        &[
+            ("accept", "*/*"),
+            ("accept-encoding", "identity"),
+            ("user-agent", "example"),
+            ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"),
+        ],
+    );
+    let plain_view = MetaView::of(&plain, TargetKind::Object).expect("an object view");
+    record_time("sse/read_plain", 100_000, || {
+        black_box(SseHeaders::read(black_box(&plain_view)));
+    });
+
+    record_time("headers/metadata_absent", 100_000, || {
+        black_box(black_box(&plain_view).headers_with_prefix("x-amz-meta-").count());
+    });
+
+    for (name, algorithm, key_id) in [
+        ("sse/validate_aes256", "AES256", None),
+        ("sse/validate_kms", "aws:kms", Some("example-key")),
+    ] {
+        let channel = ManagedChannel {
+            algorithm: Some(algorithm.into()),
+            kms_key_id: key_id.map(Into::into),
+            context: None,
+            bucket_key_enabled: None,
+        };
+        let validate = || {
+            black_box(
+                black_box(&channel)
+                    .validate()
+                    .expect("valid managed headers")
+                    .expect("algorithm"),
+            );
+        };
+        gate(name, 0, allocations(validate));
+        record_time(name, 100_000, validate);
+    }
 
     for (name, suffix, ceiling) in [("plain", "", 0), ("escaped", "%3D", 1)] {
         let target = format!("/bucket?list-type=2&continuation-token={}{suffix}", "a".repeat(2048));

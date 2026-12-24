@@ -738,7 +738,7 @@ pub fn check_required(spec: &OperationSpec, request: &RouteRequestParts<'_>) -> 
     for param in spec.required_params {
         let present = match param.kind {
             ParamKind::Query => request.query.contains(param.name),
-            ParamKind::Header => request.headers.iter_text().any(|(name, _)| name.as_str() == param.name),
+            ParamKind::Header => request.first_header(param.name).is_some(),
         };
         if !present {
             // `Registry::register` has already proved this code is usable here. The fallback is

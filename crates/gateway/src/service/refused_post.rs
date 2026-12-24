@@ -31,7 +31,7 @@ use rustfs_gateway_core::{
 use rustfs_gateway_http::{FormReject, WireRequest};
 use rustfs_gateway_sig::{
     Admission, PayloadMode, RawQuery, RequestNow, SecurityFloor, UnroutedPostPolicy, UnroutedPostPolicyError, WireView,
-    detect_credentials,
+    detect_credentials, enforce_clock_skew,
 };
 use rustfs_gateway_stream::Body;
 use rustfs_gateway_types::ErrorCode;
@@ -182,7 +182,12 @@ where
         // verifies its policy before the method check, and enforces upload conditions only after
         // that check. The refusal has no route to authorization or a file reader.
         let presence = detect_credentials(&view);
-        let sealed = match service.inner.floor.admit(view, &post_floor, now) {
+        // This form's `expiration` is never read, so the window still bounds its age.
+        let floor = &service.inner.floor;
+        let admitted = floor
+            .admit(view, &post_floor, now)
+            .and_then(|admitted| enforce_clock_skew(&policy.signed_at(), now, floor.skew_window()).map(|_| admitted));
+        let sealed = match admitted {
             Ok(Admission::Sealed(sealed)) => sealed,
             Err(error) => {
                 service.hold_auth_failure_floor(auth_started).await;
