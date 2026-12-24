@@ -34,6 +34,7 @@ const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersio
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
 const V5_ACCESS_KEYS: &str = "/rustfs/admin/v5/accessKeys";
+const V5_SEARCH_ACCESS_KEYS: &str = "/rustfs/admin/v5/accessKeys:search";
 const V5_ACCESS_KEY: &str = "/rustfs/admin/v5/accessKeys/{key}";
 const V5_SERVICE_ACCOUNTS: &str = "/rustfs/admin/v5/serviceAccounts";
 const V5_SERVICE_ACCOUNT: &str = "/rustfs/admin/v5/serviceAccounts/{service_account}";
@@ -83,6 +84,12 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
     ruling("GET", V5_ACCESS_KEYS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
+    ruling(
+        "POST",
+        V5_SEARCH_ACCESS_KEYS,
+        "ContextualAuthorization",
+        &[one("admin:ListServiceAccounts")],
+    ),
     ruling("GET", V5_ACCESS_KEY, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling("GET", V5_SERVICE_ACCOUNTS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling("GET", V5_SERVICE_ACCOUNT, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
@@ -225,6 +232,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["access-key-provider-and-parent-authorization"],
         hand_on_body: false,
         note: "The handler reauthorizes each page and requires ListUsers when the requested provider or parent differs from the caller.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_SEARCH_ACCESS_KEYS,
+        checks: &["access-key-search-scope-authorization"],
+        hand_on_body: false,
+        note: "The handler validates the signed provider and principal selection, verifies ListUsers for delegated or full-directory searches, and reauthorizes every page.",
     },
     Retained {
         method: "GET",
