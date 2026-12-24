@@ -49,6 +49,7 @@ ADMIN = pathlib.Path("rustfs/src/admin")
 SECRET_REQUEST = ("read_compatible_admin_body", "read_optional_compatible_admin_body")
 SECRET_RESPONSE = ("encode_compatible_admin_payload", "encode_config_payload")
 BUFFERED_READS = (
+    "read_limited_json_body(",
     "store_all_limited",
     *SECRET_REQUEST,
     "read_body(",
@@ -503,9 +504,10 @@ def insert_sites(source):
             args = split_args(squash(text[open_index + 1:close]))
             if len(args) != 3:
                 fail(f"{relative}: insert with {len(args)} arguments: {args}")
-            handler = re.fullmatch(r"AdminOperation\(&(?:[a-z_]+::)*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\{\s*\})?\)", args[2])
-            if not handler:
+            operation = re.fullmatch(r"AdminOperation\((.*)\)", args[2])
+            if not operation:
                 fail(f"{relative}: unreadable operation {args[2]!r}")
+            handler, variant = variants.constructor(operation.group(1), fail)
             prefixes = [None]
             if re.search(r'format!\(\s*"[^"]*(?<!\{)\{prefix\}', args[1]):
                 if not loop:
@@ -515,7 +517,8 @@ def insert_sites(source):
                 sites.append({
                     "method": match.group(1),
                     "path": resolve_path(args[1], source, relative, prefix),
-                    "handler": handler.group(1),
+                    "handler": handler,
+                    "variant": variant,
                     "file": relative,
                     "function": enclosing_function(spans, match.start()),
                 })

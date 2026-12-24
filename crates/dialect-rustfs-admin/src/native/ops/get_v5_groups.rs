@@ -115,14 +115,14 @@ impl AdminOperation for GetV5Groups {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 298,
+    precedence: 300,
     selector: "PathTemplate(\"/rustfs/admin/v5/groups\") ∧ Method(GET)",
     action: "admin:ListGroups",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/000be916eb46c545fc8dbcf3279db17e117fb27c/rustfs/src/admin/handlers/groups_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/bcea81bbff0367a9e59d2fe06588a92eaa85362c/rustfs/src/admin/handlers/groups_v5.rs",
         record::ISSUE,
     ],
 };

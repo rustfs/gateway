@@ -223,6 +223,31 @@ class VariantTests(unittest.TestCase):
                 )
         self.assertEqual(inventory.body_facts("return ready();", set()), ("none", "not-read", "buffered"))
 
+    def test_direct_unit_variant_preserves_only_its_body_contract(self):
+        source = Source('''
+enum Handler { Read, Write }
+fn register_example_routes(router: &mut Router) {
+    router.insert(Method::GET, "/probe", AdminOperation(&Handler::Read))?;
+    router.insert(Method::POST, "/write", AdminOperation(&Handler::Write))?;
+}
+impl Operation for Handler {
+    async fn call(&self, req: Request) -> Result<Response> {
+        match self {
+            Self::Read => json_response("read"),
+            Self::Write => {
+                let body = read_compatible_admin_body(req.input);
+                json_response(body)
+            }
+        }
+    }
+}
+''')
+        sites = inventory.insert_sites(source)
+        self.assertEqual([site["variant"] for site in sites], [("Handler", "Read"), ("Handler", "Write")])
+        for site, expected in zip(sites, ("not-read", "buffered")):
+            _, body, streams = inventory.handler_body(source, site["handler"], site["variant"])
+            self.assertEqual(inventory.body_facts(body, streams, minio_alias=False)[1], expected)
+
     def test_loop_records_each_constructor_binding(self):
         sites = inventory.insert_sites(Source())
         self.assertEqual(

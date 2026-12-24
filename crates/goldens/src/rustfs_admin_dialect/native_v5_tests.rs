@@ -25,8 +25,10 @@ use http::{HeaderValue, Method, Request, header};
 use rustfs_gateway::{Credentials, Handler, HandlerResult, Req, ServiceBuilder, SigV4Authenticator, StaticCredentials};
 use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_object_versions_search as versions,
-    post_v5_buckets_by_bucket_objects_inspect as inspection,
+    post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
+    post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
+    post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
+    post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key as vector_query,
 };
 use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
 use rustfs_gateway_http::RawHost;
@@ -59,7 +61,12 @@ impl native::OperationFold for RegisterV5 {
     type Carry = ServiceBuilder;
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
-        if O::GROUP == "admin_v5" && !matches!(O::NAME, permissions::NAME | versions::NAME | inspection::NAME) {
+        if O::GROUP == "admin_v5"
+            && !matches!(
+                O::NAME,
+                permissions::NAME | versions::NAME | inspection::NAME | kv_verify::NAME | vector_keys::NAME | vector_query::NAME
+            )
+        {
             builder.register::<O, _>(Arc::clone(&self.0))
         } else {
             builder
@@ -94,6 +101,13 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .register::<permissions::PostV5AccountCheckPermissions, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<versions::PostV5BucketsByBucketObjectVersionsSearch, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<inspection::PostV5BucketsByBucketObjectsInspect, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<kv_verify::PostV5BucketsByBucketKvEntriesVerifyRead, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<vector_keys::PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys, _>(Arc::new(RecordedJson(
+            Arc::clone(&admin),
+        )))
+        .register::<vector_query::PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey, _>(Arc::new(RecordedJson(
+            Arc::clone(&admin),
+        )))
         .build()
         .expect("native v5 handlers");
     Assembled { service, admin, asked }
@@ -107,7 +121,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 31);
+    assert_eq!(reads.len(), 37);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") {
@@ -438,11 +452,14 @@ fn native_v5_signed_json_reads_verify_the_original_bounded_bytes_before_handoff(
         .collect();
     let batch = serde_json::to_vec(&serde_json::json!({"checks": checks})).expect("permission checks");
     for (row, raw, limit, bucket, subjects) in [
-        (&versions::RECORD, object, 16 * 1024, Some("photos"), "none"),
-        (&inspection::RECORD, object, 16 * 1024, Some("photos"), "none"),
+        (&versions::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
+        (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
+        (&kv_verify::RECORD, br#"{"key":"point"}"#.as_slice(), 16 * 1024, Some(BUCKET), "none"),
+        (&vector_keys::RECORD, br#"{"keys":["point"]}"#.as_slice(), 8 * 1024 * 1024, None, "none"),
+        (&vector_query::RECORD, br#"{"key":"point"}"#.as_slice(), 1024 * 1024, None, "none"),
     ] {
-        let path = row.path.replace("{bucket}", "photos");
+        let path = concrete(row.path);
         let mut raw = raw.to_vec();
         assert!(raw.len() < limit);
         raw.resize(limit, b' ');
@@ -493,8 +510,15 @@ fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests
     const HASH: &str = "x-amz-content-sha256";
     let service = assemble(true);
     let body = Bytes::from_static(br#"{"object":"a/b"}"#);
-    for row in [&versions::RECORD, &inspection::RECORD, &permissions::RECORD] {
-        let path = row.path.replace("{bucket}", "photos");
+    for row in [
+        &versions::RECORD,
+        &inspection::RECORD,
+        &permissions::RECORD,
+        &kv_verify::RECORD,
+        &vector_keys::RECORD,
+        &vector_query::RECORD,
+    ] {
+        let path = concrete(row.path);
         let signed = || signed_json(&path, body.clone(), digest(&body), true);
         let mut duplicate = signed();
         let hash = duplicate.headers().get(HASH).expect("signed digest").clone();
@@ -505,7 +529,7 @@ fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests
             .insert(header::HOST, HeaderValue::from_static("admin.example.org:9000"));
         let mut retargeted = signed();
         let target = if row.bucket.is_some() {
-            path.replace("photos", "archive")
+            path.replace(BUCKET, "archive")
         } else {
             inspection::RECORD.path.replace("{bucket}", "photos")
         };

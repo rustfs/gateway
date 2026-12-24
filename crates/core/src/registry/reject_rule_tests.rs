@@ -369,6 +369,19 @@ fn an_anonymous_operation_under_its_own_label_is_registrable() {
     assert_eq!(check_operation::<Rule<14>>(), Ok(()));
 }
 
+#[test]
+fn a_vectors_iam_action_requires_a_signed_dialect_operation() {
+    const AUTH: AuthRequirement = AuthRequirement::new("s3vectors:GetVectors", ResourceShape::Service);
+    static SIGNED: OperationSpec = OperationSpec::builder("acme:ReadVectors", 200, None).auth(AUTH).build();
+    static ANONYMOUS: OperationSpec = OperationSpec::builder("s3vectors:ReadVectors", 200, None).auth(AUTH).build();
+
+    assert_eq!(super::check_dialect_actions(&SIGNED, false), Ok(()));
+    assert!(matches!(
+        super::check_dialect_actions(&ANONYMOUS, true),
+        Err(RegistryError::InvalidAuthRule { .. })
+    ));
+}
+
 /// Negative — an anonymous operation may not borrow an IAM service's namespace or another
 /// vendor's, for any action of its rule, not only the first.
 #[test]

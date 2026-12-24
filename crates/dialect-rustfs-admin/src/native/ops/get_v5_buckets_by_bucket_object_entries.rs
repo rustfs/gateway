@@ -130,14 +130,14 @@ impl AdminOperation for GetV5BucketsByBucketObjectEntries {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 291,
+    precedence: 292,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/objectEntries\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "s3:ListBucket",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/000be916eb46c545fc8dbcf3279db17e117fb27c/rustfs/src/admin/handlers/object_entries_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/bcea81bbff0367a9e59d2fe06588a92eaa85362c/rustfs/src/admin/handlers/object_entries_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

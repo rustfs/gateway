@@ -35,7 +35,11 @@ use crate::wire_read::RequestBodyUnfinished;
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5AccountCheckPermissions" => Some(64 * 1024),
-        b"rustfs:PostV5BucketsByBucketObjectVersionsSearch" | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
+        b"rustfs:PostV5BucketsByBucketKvEntriesVerifyRead"
+        | b"rustfs:PostV5BucketsByBucketObjectVersionsSearch"
+        | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
+        b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
+        b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey" => Some(1024 * 1024),
         _ => None,
     }
 }
@@ -198,8 +202,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),
+        ("rustfs:PostV5BucketsByBucketKvEntriesVerifyRead", 16 * 1024),
+        ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", 8 * 1024 * 1024),
+        ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", 1024 * 1024),
     ] {
-        let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 1024 * 1024);
+        let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 16 * 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");
         assert_eq!(BodyCeilings::of(operation, 512).buffered, 512);
         assert_eq!(BodyCeilings::of(&format!("{operation}Expired"), 1024 * 1024).buffered, 1024 * 1024);

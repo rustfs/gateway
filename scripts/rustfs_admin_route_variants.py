@@ -14,11 +14,13 @@ import re
 PATH = r"(?:[A-Za-z_][A-Za-z0-9_]*::)*"
 
 
-def select_variant(text, enum, variant, close, split, fail):
-    """Retain common code and the reachable arms of `self.0` dispatch only."""
+def select_variant(text, enum, variant, close, split, fail, *, direct=False):
+    """Retain common code and the reachable arms of the registered variant."""
+    receiver = r"self(?!\.)" if direct else r"self\.0"
+    qualifier = rf"(?:{enum}|Self)" if direct else enum
     out = []
     while text:
-        branch = re.search(r"\bif\b[^{};]*\bself\.0\b|\bmatch\b[^{};]*\bself\.0\b", text)
+        branch = re.search(rf"\b(?:if|match)\b[^{{}};]*\b{receiver}\b", text)
         if not branch:
             return "".join(out) + text
         if re.search(r"\breturn\s*$", text[:branch.start()]):
@@ -27,14 +29,14 @@ def select_variant(text, enum, variant, close, split, fail):
         rest = text[branch.start():]
         if rest.startswith("match"):
             opening = rest.index("{")
-            if not re.fullmatch(r"match\s+self\.0\s*", rest[:opening]):
+            if not re.fullmatch(rf"match\s+{receiver}\s*", rest[:opening]):
                 fail(f"unreadable {enum} variant dispatch: {rest[:opening]!r}")
             ending = close(rest, opening, "{", "}")
             arms = rest[opening + 1:ending]
             chosen = None
             while arms.strip(" \t\r\n,"):
                 arms = arms.lstrip(" \t\r\n,")
-                arm = re.match(rf"({enum}::\w+(?:\s*\|\s*{enum}::\w+)*)\s*=>\s*", arms)
+                arm = re.match(rf"({qualifier}::\w+(?:\s*\|\s*{qualifier}::\w+)*)\s*=>\s*", arms)
                 if not arm:
                     fail(f"unreadable {enum} variant match arm: {arms[:80]!r}")
                 rhs = arms[arm.end():]
@@ -43,20 +45,20 @@ def select_variant(text, enum, variant, close, split, fail):
                 else:
                     value = split(rhs)[0]
                     end = len(value)
-                if variant in re.findall(rf"{enum}::(\w+)", arm.group(1)):
+                if variant in re.findall(rf"{qualifier}::(\w+)", arm.group(1)):
                     if chosen is not None:
                         fail(f"duplicate match arm for variant {enum}::{variant}")
                     chosen = rhs[:end]
                 arms = rhs[end:]
             if chosen is None:
                 fail(f"no match arm for variant {enum}::{variant}")
-            selected = select_variant(chosen, enum, variant, close, split, fail)
+            selected = select_variant(chosen, enum, variant, close, split, fail, direct=direct)
             out.append(selected)
             if returns_unconditionally(selected, close):
                 return "".join(out)
             text = rest[ending + 1:]
             continue
-        condition = re.match(rf"if\s+matches!\(\s*self\.0\s*,\s*({enum}::\w+(?:\s*\|\s*{enum}::\w+)*)\s*\)\s*\{{", rest)
+        condition = re.match(rf"if\s+matches!\(\s*{receiver}\s*,\s*({qualifier}::\w+(?:\s*\|\s*{qualifier}::\w+)*)\s*\)\s*\{{", rest)
         if not condition:
             fail(f"unreadable {enum} variant condition: {rest[:80]!r}")
         opening = condition.end() - 1
@@ -71,8 +73,8 @@ def select_variant(text, enum, variant, close, split, fail):
             tail = tail[no_end + 1:]
         elif re.match(r"\s*else\b", tail):
             fail(f"unreadable {enum} variant condition: else without a block")
-        selected = yes if variant in re.findall(rf"{enum}::(\w+)", condition.group(1)) else no
-        selected = select_variant(selected, enum, variant, close, split, fail)
+        selected = yes if variant in re.findall(rf"{qualifier}::(\w+)", condition.group(1)) else no
+        selected = select_variant(selected, enum, variant, close, split, fail, direct=direct)
         out.append("{" + selected + "}")
         # This supported early-return shape is unconditional. Nothing after it is reachable.
         if returns_unconditionally(selected, close):
@@ -201,13 +203,16 @@ def enum_array_sites(source, relative, text, close, split, resolve, module_file,
 
 
 def constructor(expression, fail):
-    """A reference to an ordinary handler, or to a tuple handler holding one unit variant."""
+    """Trace an ordinary handler, a unit enum variant, or a tuple wrapping a unit variant."""
     plain = re.fullmatch(r"&(?:[a-z_]+::)*([A-Za-z_]\w*)\s*(?:\{\s*\})?", expression)
     if plain:
         return plain.group(1), None
     bound = re.fullmatch(r"&([A-Za-z_]\w*)\(\s*([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*\)", expression)
     if bound:
         return bound.group(1), (bound.group(2), bound.group(3))
+    direct = re.fullmatch(r"&([A-Z]\w*)::([A-Za-z_]\w*)", expression)
+    if direct:
+        return direct.group(1), direct.groups()
     fail(f"unreadable registration handler constructor {expression!r}")
 
 
@@ -305,7 +310,8 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
         block = text[match.start():end]
         if variant is not None:
             enum, name = variant
-            if not re.search(rf"\bstruct\s+{type_name}\s*\(\s*{enum}\s*\)\s*;", text):
+            direct = type_name == enum
+            if not direct and not re.search(rf"\bstruct\s+{type_name}\s*\(\s*{enum}\s*\)\s*;", text):
                 fail(f"{relative}: {type_name} is not the registered tuple handler")
             declaration = re.search(rf"\benum\s+{enum}\s*\{{", text)
             if not declaration:
@@ -313,8 +319,9 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
             variants = text[declaration.end():matching_close(text, declaration.end() - 1, "{", "}")]
             if name not in [value.strip() for value in split_args(variants)]:
                 fail(f"{relative}: unknown unit variant {enum}::{name}")
-            block = normalize_dispatch_alias(block, matching_close, fail)
-            block = select_variant(block, enum, name, matching_close, split_args, fail)
+            if not direct:
+                block = normalize_dispatch_alias(block, matching_close, fail)
+            block = select_variant(block, enum, name, matching_close, split_args, fail, direct=direct)
             if re.search(rf"\bmatch\b[^{{}};]*\{{\s*{enum}::", block):
                 fail(f"{relative}: unresolved {enum} variant dispatch")
         # One level of same-file free functions: the work a handler delegates in its own file.

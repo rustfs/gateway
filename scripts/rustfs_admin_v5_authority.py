@@ -63,7 +63,7 @@ ACCOUNT_READS = {
     "post_v5_account_check_permissions": ("PostV5AccountCheckPermissions", ("rustfs:CheckAccountPermissionsV5",), "Service", True),
     "get_v5_module_switches": ("GetV5ModuleSwitches", ("admin:ServerInfo",), "Service", False),
 }
-OPS = {
+DIRECTORY_READS = {
     **ACCOUNT_READS,
     "get_v5_audit_targets": ("GetV5AuditTargets", ("admin:GetBucketTarget",), "Service", False),
     "get_v5_groups": ("GetV5Groups", ("admin:ListGroups",), "Service", False),
@@ -77,7 +77,28 @@ OPS = {
     "get_v5_users_by_user": ("GetV5UsersByUser", ("admin:GetUser",), "Service", False),
     "get_v5_users_by_user_mfa": ("GetV5UsersByUserMfa", ("admin:GetUser",), "Service", False),
 }
+OPS = {
+    **DIRECTORY_READS,
+    "get_v5_buckets_by_bucket_notifications": ("GetV5BucketsByBucketNotifications", ("s3:GetBucketNotification",), "Bucket", False),
+    "get_v5_decommissions": ("GetV5Decommissions", ("admin:ServerInfo", "admin:Decommission"), "Service", False),
+    "get_v5_pool_maintenance": ("GetV5PoolMaintenance", ("admin:ServerInfo", "admin:Decommission"), "Service", False),
+    "get_v5_pools": ("GetV5Pools", ("admin:ServerInfo", "admin:Decommission"), "Service", False),
+    "get_v5_pools_by_pool": ("GetV5PoolsByPool", ("admin:ServerInfo", "admin:Decommission"), "Service", False),
+    "get_v5_rebalance": ("GetV5Rebalance", ("admin:Rebalance",), "Service", False),
+    "post_v5_buckets_by_bucket_kv_entries_verify_read": ("PostV5BucketsByBucketKvEntriesVerifyRead", ("s3:GetObject",), "Bucket", False),
+    "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", ("s3vectors:GetVectors",), "Service", False),
+    "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", ("s3vectors:GetVectors", "s3vectors:QueryVectors"), "Service", False),
+}
 READ_ROUTES = {
+    "GetV5BucketsByBucketNotifications": ("GET", "/rustfs/admin/v5/buckets/{bucket}/notifications"),
+    "GetV5Decommissions": ("GET", "/rustfs/admin/v5/decommissions"),
+    "GetV5PoolMaintenance": ("GET", "/rustfs/admin/v5/poolMaintenance"),
+    "GetV5Pools": ("GET", "/rustfs/admin/v5/pools"),
+    "GetV5PoolsByPool": ("GET", "/rustfs/admin/v5/pools/{pool}"),
+    "GetV5Rebalance": ("GET", "/rustfs/admin/v5/rebalance"),
+    "PostV5BucketsByBucketKvEntriesVerifyRead": ("POST", "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead"),
+    "PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys": ("POST", "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:checkKeys"),
+    "PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey": ("POST", "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey"),
     "GetV5AccountAdminStatus": ("GET", "/rustfs/admin/v5/account/adminStatus"),
     "GetV5AccountMfa": ("GET", "/rustfs/admin/v5/account/mfa"),
     "GetV5AccountUsage": ("GET", "/rustfs/admin/v5/account/usage"),
@@ -113,7 +134,7 @@ def check_route(method, source, fail):
             fail("native authority: v5 read disagrees with its method or path")
     elif method != "GET" or (method, path[1]) in READ_ROUTES.values():
         fail("native authority: unsupported v5 read")
-    template = re.sub(r"\{([a-z]+)\}", r"{+\1}", path[1])
+    template = re.sub(r"\{([a-z_]+)\}", r"{+\1}", path[1])
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
     if row not in normalized:
         fail("native authority: v5 requires one canonical route")
@@ -137,7 +158,7 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, OPS):
+    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS, OPS):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -158,6 +179,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
+        "admin:Rebalance": "RebalanceAdminAction",
         "admin:ServerInfo": "ServerInfoAdminAction",
         "admin:StorageInfo": "StorageInfoAdminAction",
     }
@@ -171,7 +193,7 @@ def service_permissions(body, mounted, admin_actions, fail):
             if not admin_actions or admin_actions.get(variant) != actions[0]:
                 fail(f"native authority: {module} disagrees with {variant}")
             required = f"Some(AdminAction::{variant})"
-        value = re.escape(f"Some((ops::{module}::AUTH, {required}))")
+        value = r"Some\(\(\s*" + re.escape(f"ops::{module}::AUTH, {required}") + r",?\s*\)\)"
         prefix += re.escape(f"ops::{module}::NAME => ") + rf"(?:{value},|\{{ {value} \}},?) "
     prefix += re.escape(" ".join("""
         _ => None,

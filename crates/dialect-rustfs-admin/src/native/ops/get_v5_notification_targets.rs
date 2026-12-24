@@ -115,14 +115,14 @@ impl AdminOperation for GetV5NotificationTargets {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 304,
+    precedence: 306,
     selector: "PathTemplate(\"/rustfs/admin/v5/notificationTargets\") ∧ Method(GET)",
     action: "admin:GetBucketTarget",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/000be916eb46c545fc8dbcf3279db17e117fb27c/rustfs/src/admin/handlers/target_lists_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/bcea81bbff0367a9e59d2fe06588a92eaa85362c/rustfs/src/admin/handlers/target_lists_v5.rs",
         record::ISSUE,
     ],
 };

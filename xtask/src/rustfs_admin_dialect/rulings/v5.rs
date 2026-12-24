@@ -34,6 +34,17 @@ const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersio
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
 
+const V5_VECTOR_CHECK: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:checkKeys";
+const V5_VECTOR_QUERY: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey";
+const V5_KV_VERIFY: &str = "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead";
+const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
+const V5_POOLS: &str = "/rustfs/admin/v5/pools";
+const V5_POOL: &str = "/rustfs/admin/v5/pools/{pool}";
+const V5_MAINTENANCE: &str = "/rustfs/admin/v5/poolMaintenance";
+const V5_DECOMMISSIONS: &str = "/rustfs/admin/v5/decommissions";
+
+const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
+
 pub(super) const READS: &[Ruling] = &[
     ruling(
         "GET",
@@ -96,6 +107,19 @@ pub(super) const READS: &[Ruling] = &[
             "s3:GetObjectLegalHold",
         ])],
     ),
+    ruling("POST", V5_VECTOR_CHECK, "S3Action", &[one("s3vectors:GetVectors")]),
+    ruling(
+        "POST",
+        V5_VECTOR_QUERY,
+        "MultipleActions",
+        &[any_of(&["s3vectors:GetVectors", "s3vectors:QueryVectors"])],
+    ),
+    ruling("POST", V5_KV_VERIFY, "S3Action", &[one("s3:GetObject")]),
+    ruling("GET", V5_NOTIFICATIONS, "MultipleActions", &[one("s3:GetBucketNotification")]),
+    ruling("GET", V5_POOLS, "MultipleActions", POOL_READ_ACTIONS),
+    ruling("GET", V5_POOL, "MultipleActions", POOL_READ_ACTIONS),
+    ruling("GET", V5_MAINTENANCE, "MultipleActions", POOL_READ_ACTIONS),
+    ruling("GET", V5_DECOMMISSIONS, "MultipleActions", POOL_READ_ACTIONS),
     ruling("GET", V5_KV_OVERVIEW, "S3Action", &[one("s3:GetObject")]),
     ruling(
         "GET",
@@ -117,6 +141,62 @@ pub(super) const READS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: V5_VECTOR_CHECK,
+        checks: &["vector-index-read-access"],
+        hand_on_body: false,
+        note: "The handler binds GetVectors to the live index and returns only key presence.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_VECTOR_QUERY,
+        checks: &["vector-index-query-access"],
+        hand_on_body: false,
+        note: "The handler requires GetVectors and QueryVectors on the same live index before resolving the query key.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_KV_VERIFY,
+        checks: &["kv-object-key-access"],
+        hand_on_body: false,
+        note: "The handler checks GetObject on the exact signed key and verifies the active KV binding.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_NOTIFICATIONS,
+        checks: &["notification-section-access"],
+        hand_on_body: false,
+        note: "The handler checks bucket rule access and authorizes the server-wide module and target sections independently.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_POOLS,
+        checks: &["pool-operation-access"],
+        hand_on_body: false,
+        note: "The handler checks pool inventory access and separately authorizes rebalance progress.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_POOL,
+        checks: &["pool-operation-access"],
+        hand_on_body: false,
+        note: "The handler checks pool inventory access and separately authorizes rebalance progress.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_MAINTENANCE,
+        checks: &["pool-maintenance-access"],
+        hand_on_body: false,
+        note: "The handler checks pool inventory access and reports the current maintenance state.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_DECOMMISSIONS,
+        checks: &["decommission-read-access"],
+        hand_on_body: false,
+        note: "The handler checks pool inventory access and binds continuation to the deployment and topology.",
+    },
     Retained {
         method: "GET",
         path: V5_USER,
