@@ -445,19 +445,21 @@ class NativeV5PermissionTests(unittest.TestCase):
     def test_bucket_settings_writes_admit_only_their_section_actions(self):
         v5 = metadata.admin_v5
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
-        for module, method, cors_action, other_action in [
-            ("patch_v5_buckets_by_bucket_settings", "PATCH", "s3:PutBucketCors", "s3:DeleteBucketCors"),
-            ("post_v5_buckets_by_bucket_settings_clear", "POST", "s3:DeleteBucketCors", "s3:PutBucketCors"),
+        for module, method, cors_action, other_cors, policy_action, other_policy in [
+            ("patch_v5_buckets_by_bucket_settings", "PATCH", "s3:PutBucketCors", "s3:DeleteBucketCors", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy"),
+            ("post_v5_buckets_by_bucket_settings_clear", "POST", "s3:DeleteBucketCors", "s3:PutBucketCors", "s3:DeleteBucketPolicy", "s3:PutBucketPolicy"),
         ]:
             source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
             v5.check_route(method, source, inventory.fail)
             self.assertIn(f'"{cors_action}"', source)
             operation, actions, resource, caller = v5.OPS[module]
             self.assertIn('"s3:PutBucketEncryption"', source)
-            self.assertEqual(actions, ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption"))
+            self.assertIn(f'"{policy_action}"', source)
+            self.assertEqual(actions, ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", policy_action))
             for wrong in [
-                ("s3:PutBucketTagging", other_action, "s3:PutBucketEncryption"),
-                ("s3:PutBucketTagging", cors_action, "s3:GetBucketEncryption"),
+                ("s3:PutBucketTagging", other_cors, "s3:PutBucketEncryption", policy_action),
+                ("s3:PutBucketTagging", cors_action, "s3:GetBucketEncryption", policy_action),
+                ("s3:PutBucketTagging", cors_action, "s3:PutBucketEncryption", other_policy),
                 ("s3:PutBucketTagging", cors_action),
             ]:
                 mutated = {**v5.OPS, module: (operation, wrong, resource, caller)}

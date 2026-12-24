@@ -90,7 +90,12 @@ pub(super) const READS: &[Ruling] = &[
         "PATCH",
         V5_BUCKET_SETTINGS,
         "MultipleActions",
-        &[any_of(&["s3:PutBucketTagging", "s3:PutBucketCors", "s3:PutBucketEncryption"])],
+        &[any_of(&[
+            "s3:PutBucketTagging",
+            "s3:PutBucketCors",
+            "s3:PutBucketEncryption",
+            "s3:PutBucketPolicy",
+        ])],
     ),
     ruling(
         "POST",
@@ -100,6 +105,7 @@ pub(super) const READS: &[Ruling] = &[
             "s3:PutBucketTagging",
             "s3:DeleteBucketCors",
             "s3:PutBucketEncryption",
+            "s3:DeleteBucketPolicy",
         ])],
     ),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
