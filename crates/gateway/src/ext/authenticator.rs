@@ -217,6 +217,8 @@ pub struct Authentication<'a> {
     bucket: Option<&'a str>,
     /// Endpoint family classified by the `HostResolver`.
     host_class: HostClass,
+    /// Routed operation name when known to the pipeline.
+    operation: Option<&'static str>,
 }
 
 impl core::fmt::Debug for Authentication<'_> {
@@ -266,7 +268,13 @@ impl<'a> Authentication<'a> {
             verbose_signature_errors: false,
             bucket: None,
             host_class: HostClass::Standard,
+            operation: None,
         }
+    }
+
+    pub(crate) const fn with_operation(mut self, operation: &'static str) -> Self {
+        self.operation = Some(operation);
+        self
     }
 
     /// Attaches the normalized bucket name (or access point alias) addressed by the request.
@@ -809,17 +817,19 @@ impl Authenticator for SigV4Authenticator {
     }
 }
 
-/// Whether a request targets an S3 Express resource eligible for non-session `s3express` signing
-/// on shared S3 operations. Whenever a bucket is addressed it must be a syntactically valid
-/// directory bucket (`--<az>--x-s3`) or directory access-point alias (`--<az>--xa-s3`);
-/// bucketless requests are eligible only on [`HostClass::S3Express`] endpoints.
+/// Whether a request targets an S3 Express resource eligible for non-session `s3express` signing.
+/// Whenever a bucket is addressed it must be a syntactically valid directory bucket (`--<az>--x-s3`)
+/// or directory access-point alias (`--<az>--xa-s3`); bucketless requests are eligible on
+/// [`HostClass::S3Express`] endpoints or when custom-endpoint routing selected `ListDirectoryBuckets`.
 pub(super) fn is_express_signing_target(request: &Authentication<'_>) -> bool {
     match request.bucket() {
         Some(bucket) => {
             rustfs_gateway_types::is_valid_directory_bucket_name(bucket)
                 || rustfs_gateway_types::is_valid_directory_access_point_alias(bucket)
         }
-        None => request.host_class() == rustfs_gateway_core::HostClass::S3Express,
+        None => {
+            request.host_class() == rustfs_gateway_core::HostClass::S3Express || request.operation == Some("ListDirectoryBuckets")
+        }
     }
 }
 

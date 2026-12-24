@@ -159,7 +159,7 @@ fn an_x_id_named_once_is_the_operation() {
     assert_eq!(select(Method::GET, TargetKind::Service, "x-id=ListBuckets", &[]), op("ListBuckets"));
     assert_eq!(
         select(Method::GET, TargetKind::Service, "x-id=ListDirectoryBuckets", &[]),
-        LegacySelection::Undeclared
+        op("ListDirectoryBuckets")
     );
     assert_eq!(select(Method::HEAD, TargetKind::Object, "x-id=HeadObject", &[]), op("HeadObject"));
     assert_eq!(

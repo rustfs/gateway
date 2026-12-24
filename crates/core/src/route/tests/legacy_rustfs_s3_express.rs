@@ -67,7 +67,10 @@ fn s3_express_get_service_selects_list_directory_buckets_without_x_id() {
         LegacySelection::Selected("rustfs:ListenNotification")
     );
     assert_eq!(select_on(HostClass::Standard, ""), LegacySelection::Selected("ListBuckets"));
-    assert_eq!(select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"), LegacySelection::Undeclared);
+    assert_eq!(
+        select_on(HostClass::Standard, "x-id=ListDirectoryBuckets"),
+        LegacySelection::Selected("ListDirectoryBuckets")
+    );
     assert_eq!(
         select_on(HostClass::S3Express, "x-id=ListDirectoryBuckets"),
         LegacySelection::Selected("ListDirectoryBuckets")

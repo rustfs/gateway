@@ -51,8 +51,8 @@ use crate::error::PreAuthError;
 use crate::registry::{OperationSpec, Registry, check_required};
 use crate::route::{
     ClaimLookup, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, HostClass, InstalledFormClaim, LegacySelection,
-    Predicate, RouteBuildError, RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, generated_entries,
-    legacy_rustfs_selection_with,
+    Predicate, RouteBuildError, RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, TargetKind,
+    generated_entries, legacy_rustfs_selection_with,
 };
 
 /// The message a request that names no operation receives.
@@ -303,7 +303,10 @@ impl Router {
                             .predicates()
                             .iter()
                             .any(|predicate| matches!(predicate, Predicate::HostClass(HostClass::S3Express)))
-                            && request.host_class != HostClass::S3Express =>
+                            && request.host_class != HostClass::S3Express
+                            && !(entry.op_name == "ListDirectoryBuckets"
+                                && request.target == TargetKind::Service
+                                && request.query.count("x-id") == 1) =>
                     {
                         Ok(None)
                     }

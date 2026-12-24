@@ -210,7 +210,10 @@ const EXTENSIONS: &[Extension] = &[
 const COPY_SOURCE: &str = "x-amz-copy-source";
 
 const GET_SERVICE: Partition = Partition {
-    candidates: &[when("ListDirectoryBuckets", &[Host(HostClass::S3Express)])],
+    candidates: &[
+        when("ListDirectoryBuckets", &[Value("x-id", "ListDirectoryBuckets")]),
+        when("ListDirectoryBuckets", &[Host(HostClass::S3Express)]),
+    ],
     otherwise: Some("ListBuckets"),
 };
 

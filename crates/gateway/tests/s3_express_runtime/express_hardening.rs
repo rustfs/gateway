@@ -109,6 +109,7 @@ struct HardeningBackend {
     create_session: AtomicUsize,
     get_object: AtomicUsize,
     list_buckets: AtomicUsize,
+    list_directory_buckets: AtomicUsize,
     rename_object: AtomicUsize,
     put_object: AtomicUsize,
     copy_object: AtomicUsize,
@@ -151,6 +152,13 @@ impl Handler<dto::ListBuckets> for HardeningBackend {
     async fn call(&self, _request: Req<dto::ListBuckets>) -> HandlerResult<dto::ListBuckets> {
         self.list_buckets.fetch_add(1, Ordering::SeqCst);
         Ok(Resp::new(dto::ListBucketsOutput::default()))
+    }
+}
+
+impl Handler<dto::ListDirectoryBuckets> for HardeningBackend {
+    async fn call(&self, _request: Req<dto::ListDirectoryBuckets>) -> HandlerResult<dto::ListDirectoryBuckets> {
+        self.list_directory_buckets.fetch_add(1, Ordering::SeqCst);
+        Ok(Resp::new(dto::ListDirectoryBucketsOutput::default()))
     }
 }
 
@@ -321,6 +329,7 @@ fn build_service(
         .register::<dto::CreateSession, _>(Arc::clone(&backend))
         .register::<dto::GetObject, _>(Arc::clone(&backend))
         .register::<dto::ListBuckets, _>(Arc::clone(&backend))
+        .register::<dto::ListDirectoryBuckets, _>(Arc::clone(&backend))
         .register::<dto::RenameObject, _>(Arc::clone(&backend))
         .register::<dto::PutObject, _>(Arc::clone(&backend))
         .register::<dto::CopyObject, _>(Arc::clone(&backend))
@@ -705,4 +714,131 @@ async fn n_dialect_path_claim_does_not_downgrade_s3_express_host() {
     let resp = support::exchange_wire(&service, std).await;
     assert_eq!(resp.status(), StatusCode::OK, "control dialect: {}", String::from_utf8_lossy(resp.body()));
     assert_eq!(backend.dialect_calls.load(Ordering::SeqCst), 1);
+}
+
+/// Positive + Negative: Under `rustfs_profile()`, `GET /?x-id=ListDirectoryBuckets` on a custom
+/// (`HostClass::Standard`) endpoint preserves the existing `ListDirectoryBuckets` flow while
+/// enforcing every S3 Express authentication check (`s3express` scope required, `s3` rejected,
+/// `x-amz-s3session-token` rejected, SigV2 rejected, and plain `GET /` `ListBuckets` never accepts
+/// `s3express`).
+#[tokio::test]
+async fn p_custom_endpoint_list_directory_buckets_preserves_flow_and_express_auth() {
+    let (service, backend, creds, _) = build_service(true, false, false);
+
+    // Negative controls (all must reject before credential lookup and never call a handler):
+    let negative_cases = [
+        (
+            "custom endpoint ListDirectoryBuckets signed as s3",
+            sign_v4_header(
+                Method::GET,
+                BASE_DOMAIN,
+                "/",
+                "x-id=ListDirectoryBuckets",
+                &[],
+                long_term_creds(),
+                SigService::S3,
+            ),
+            StatusCode::BAD_REQUEST,
+            "AuthorizationHeaderMalformed",
+        ),
+        (
+            "custom endpoint ListDirectoryBuckets with Express session token",
+            sign_v4_header(
+                Method::GET,
+                BASE_DOMAIN,
+                "/",
+                "x-id=ListDirectoryBuckets",
+                &[],
+                express_creds(),
+                SigService::S3Express,
+            ),
+            StatusCode::FORBIDDEN,
+            "AccessDenied",
+        ),
+        (
+            "custom endpoint ListDirectoryBuckets with SigV2",
+            Request::builder()
+                .method(Method::GET)
+                .uri("/?x-id=ListDirectoryBuckets")
+                .header(HOST, BASE_DOMAIN)
+                .header("authorization", format!("AWS {LONG_TERM_KEY}:AAAAAAAAAAAAAAAAAAAAAAAAAAA="))
+                .header("date", "Fri, 02 Jan 2026 03:04:05 GMT")
+                .body(Bytes::new())
+                .expect("sigv2 request"),
+            StatusCode::FORBIDDEN,
+            "AccessDenied",
+        ),
+        (
+            "custom endpoint plain ListBuckets signed as s3express",
+            sign_v4_header(Method::GET, BASE_DOMAIN, "/", "", &[], long_term_creds(), SigService::S3Express),
+            StatusCode::BAD_REQUEST,
+            "AuthorizationHeaderMalformed",
+        ),
+    ];
+
+    for (label, req, status, code) in negative_cases {
+        let resp = support::exchange_wire(&service, req).await;
+        let body = String::from_utf8_lossy(resp.body());
+        assert_eq!(resp.status(), status, "{label}: {body}");
+        assert!(body.contains(&format!("<Code>{code}</Code>")), "{label}: {body}");
+    }
+    assert_eq!(creds.lookups.load(Ordering::SeqCst), 0, "must reject before credential lookup");
+    assert_eq!(backend.list_directory_buckets.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.list_buckets.load(Ordering::SeqCst), 0);
+
+    // Positive controls: SigV4 and SigV4a with long-term credentials + `s3express` succeed.
+    let v4 = sign_v4_header(
+        Method::GET,
+        BASE_DOMAIN,
+        "/",
+        "x-id=ListDirectoryBuckets",
+        &[],
+        long_term_creds(),
+        SigService::S3Express,
+    );
+    let resp = support::exchange_wire(&service, v4).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "custom endpoint ListDirectoryBuckets SigV4: {}",
+        String::from_utf8_lossy(resp.body())
+    );
+    assert_eq!(backend.list_directory_buckets.load(Ordering::SeqCst), 1);
+
+    let v4a = sign_v4a_header(
+        Method::GET,
+        BASE_DOMAIN,
+        "/",
+        "x-id=ListDirectoryBuckets",
+        long_term_creds(),
+        SigService::S3Express,
+    );
+    let resp = support::exchange_wire(&service, v4a).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "custom endpoint ListDirectoryBuckets SigV4a: {}",
+        String::from_utf8_lossy(resp.body())
+    );
+    assert_eq!(backend.list_directory_buckets.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.list_buckets.load(Ordering::SeqCst), 0);
+
+    // AWS table profile (`rustfs_profile = false`): `GET /?x-id=ListDirectoryBuckets` on a standard
+    // host still selects `ListBuckets` and rejects `s3express` signing before credential lookup.
+    let (aws_service, aws_backend, aws_creds, _) = build_service(false, false, false);
+    let aws_req = sign_v4_header(
+        Method::GET,
+        BASE_DOMAIN,
+        "/",
+        "x-id=ListDirectoryBuckets",
+        &[],
+        long_term_creds(),
+        SigService::S3Express,
+    );
+    let resp = support::exchange_wire(&aws_service, aws_req).await;
+    let body = String::from_utf8_lossy(resp.body());
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "aws table profile: {body}");
+    assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
+    assert_eq!(aws_creds.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(aws_backend.list_directory_buckets.load(Ordering::SeqCst), 0);
 }

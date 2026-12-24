@@ -269,6 +269,7 @@ impl S3Service {
                     .with_verbose_signature_errors(config.verbose_signature_errors())
                     .with_bucket(addressed_bucket)
                     .with_host_class(host_class)
+                    .with_operation(operation)
                     // Offered before the verdict and read long after it. An `aws-chunked` body's chunk
                     // chain is verified with the same key and seed the request signature was, and
                     // neither survives `Verdict` — see `crate::ext::ChunkVerification`.
