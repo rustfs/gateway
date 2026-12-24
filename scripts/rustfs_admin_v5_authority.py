@@ -145,11 +145,20 @@ OBJECT_LOCK_OPS = {
     **POLICY_OPS,
     "patch_v5_buckets_by_bucket_settings": ("PatchV5BucketsByBucketSettings", ("s3:PutBucketTagging", "s3:PutBucketCors", "s3:PutBucketEncryption", "s3:PutBucketPolicy", "s3:PutBucketObjectLockConfiguration"), "Bucket", False),
 }
-OPS = {
+VERSIONING_OPS = {
     **OBJECT_LOCK_OPS,
     "patch_v5_buckets_by_bucket_settings": ("PatchV5BucketsByBucketSettings", ("s3:PutBucketTagging", "s3:PutBucketCors", "s3:PutBucketEncryption", "s3:PutBucketPolicy", "s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning"), "Bucket", False),
 }
+OPS = {
+    **VERSIONING_OPS,
+    "get_v5_buckets_by_bucket_lifecycle": (
+        "GetV5BucketsByBucketLifecycle", ("s3:GetBucketLifecycle", "s3:GetBucketVersioning"), "Bucket", False,
+    ),
+    "get_v5_tiers": ("GetV5Tiers", ("admin:ListTier",), "Service", False),
+}
 ROUTES = {
+    "GetV5BucketsByBucketLifecycle": ("GET", "/rustfs/admin/v5/buckets/{bucket}/lifecycle"),
+    "GetV5Tiers": ("GET", "/rustfs/admin/v5/tiers"),
     "PatchV5BucketsByBucketSettings": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings"),
     "PostV5BucketsByBucketSettingsClear": ("POST", "/rustfs/admin/v5/buckets/{bucket}/settings:clear"),
     "PatchV5BucketsByBucketQuota": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota"),
@@ -231,7 +240,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -253,6 +262,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
         "admin:ListServiceAccounts": "ListServiceAccountsAdminAction",
         "admin:ListTemporaryAccounts": "ListTemporaryAccountsAdminAction",
+        "admin:ListTier": "ListTierAction",
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
         "admin:Rebalance": "RebalanceAdminAction",

@@ -45,6 +45,7 @@ const V5_SERVICE_ACCOUNT: &str = "/rustfs/admin/v5/serviceAccounts/{service_acco
 const V5_VECTOR_CHECK: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:checkKeys";
 const V5_VECTOR_QUERY: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey";
 const V5_KV_VERIFY: &str = "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead";
+const V5_LIFECYCLE: &str = "/rustfs/admin/v5/buckets/{bucket}/lifecycle";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_POOLS: &str = "/rustfs/admin/v5/pools";
 const V5_POOL: &str = "/rustfs/admin/v5/pools/{pool}";
@@ -158,6 +159,12 @@ pub(super) const READS: &[Ruling] = &[
         &[any_of(&["s3vectors:GetVectors", "s3vectors:QueryVectors"])],
     ),
     ruling("POST", V5_KV_VERIFY, "S3Action", &[one("s3:GetObject")]),
+    ruling(
+        "GET",
+        V5_LIFECYCLE,
+        "MultipleActions",
+        &[any_of(&["s3:GetBucketLifecycle", "s3:GetBucketVersioning"])],
+    ),
     ruling("GET", V5_NOTIFICATIONS, "MultipleActions", &[one("s3:GetBucketNotification")]),
     ruling("GET", V5_POOLS, "MultipleActions", POOL_READ_ACTIONS),
     ruling("GET", V5_POOL, "MultipleActions", POOL_READ_ACTIONS),
@@ -204,6 +211,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["kv-object-key-access"],
         hand_on_body: false,
         note: "The handler checks GetObject on the exact signed key and verifies the active KV binding.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_LIFECYCLE,
+        checks: &["bucket-lifecycle-sections"],
+        hand_on_body: false,
+        note: "The handler checks the rules and versioning separately and requires ListTier for the tier directory.",
     },
     Retained {
         method: "GET",
