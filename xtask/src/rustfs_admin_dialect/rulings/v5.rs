@@ -33,6 +33,8 @@ const V5_BUCKET_SETTINGS: &str = "/rustfs/admin/v5/buckets/{bucket}/settings";
 const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search";
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
+const V5_SERVICE_ACCOUNTS: &str = "/rustfs/admin/v5/serviceAccounts";
+const V5_SERVICE_ACCOUNT: &str = "/rustfs/admin/v5/serviceAccounts/{service_account}";
 
 const V5_VECTOR_CHECK: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:checkKeys";
 const V5_VECTOR_QUERY: &str = "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey";
@@ -78,6 +80,8 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
+    ruling("GET", V5_SERVICE_ACCOUNTS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
+    ruling("GET", V5_SERVICE_ACCOUNT, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling(
         "GET",
         V5_BUCKET_SETTINGS,
@@ -196,6 +200,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["decommission-read-access"],
         hand_on_body: false,
         note: "The handler checks pool inventory access and binds continuation to the deployment and topology.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_SERVICE_ACCOUNTS,
+        checks: &["service-account-parent-authorization"],
+        hand_on_body: false,
+        note: "The handler reauthorizes the requested parent on every page and applies explicit denies to eligible self-service callers.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_SERVICE_ACCOUNT,
+        checks: &["service-account-owner-authorization"],
+        hand_on_body: false,
+        note: "The handler verifies an explicit grant or an eligible self-service caller's ownership of the exact loaded account.",
     },
     Retained {
         method: "GET",

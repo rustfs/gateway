@@ -77,7 +77,7 @@ DIRECTORY_READS = {
     "get_v5_users_by_user": ("GetV5UsersByUser", ("admin:GetUser",), "Service", False),
     "get_v5_users_by_user_mfa": ("GetV5UsersByUserMfa", ("admin:GetUser",), "Service", False),
 }
-OPS = {
+OPERATIONS_READS = {
     **DIRECTORY_READS,
     "get_v5_buckets_by_bucket_notifications": ("GetV5BucketsByBucketNotifications", ("s3:GetBucketNotification",), "Bucket", False),
     "get_v5_decommissions": ("GetV5Decommissions", ("admin:ServerInfo", "admin:Decommission"), "Service", False),
@@ -88,6 +88,11 @@ OPS = {
     "post_v5_buckets_by_bucket_kv_entries_verify_read": ("PostV5BucketsByBucketKvEntriesVerifyRead", ("s3:GetObject",), "Bucket", False),
     "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", ("s3vectors:GetVectors",), "Service", False),
     "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", ("s3vectors:GetVectors", "s3vectors:QueryVectors"), "Service", False),
+}
+OPS = {
+    **OPERATIONS_READS,
+    "get_v5_service_accounts": ("GetV5ServiceAccounts", ("admin:ListServiceAccounts",), "Service", False),
+    "get_v5_service_accounts_by_service_account": ("GetV5ServiceAccountsByServiceAccount", ("admin:ListServiceAccounts",), "Service", False),
 }
 READ_ROUTES = {
     "GetV5BucketsByBucketNotifications": ("GET", "/rustfs/admin/v5/buckets/{bucket}/notifications"),
@@ -115,6 +120,8 @@ READ_ROUTES = {
     "GetV5NotificationTargets": ("GET", "/rustfs/admin/v5/notificationTargets"),
     "GetV5Policies": ("GET", "/rustfs/admin/v5/policies"),
     "GetV5PoliciesByPolicy": ("GET", "/rustfs/admin/v5/policies/{policy}"),
+    "GetV5ServiceAccounts": ("GET", "/rustfs/admin/v5/serviceAccounts"),
+    "GetV5ServiceAccountsByServiceAccount": ("GET", "/rustfs/admin/v5/serviceAccounts/{service_account}"),
     "GetV5Users": ("GET", "/rustfs/admin/v5/users"),
     "GetV5UsersByUser": ("GET", "/rustfs/admin/v5/users/{user}"),
     "GetV5UsersByUserMfa": ("GET", "/rustfs/admin/v5/users/{user}/mfa"),
@@ -158,7 +165,10 @@ def check_route(method, source, fail):
 
 def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
-    if mounted and mounted not in (INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS, OPS):
+    if mounted and mounted not in (
+        INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
+        OPERATIONS_READS, OPS,
+    ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
@@ -177,6 +187,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:GetUser": "GetUserAdminAction",
         "admin:ListGroups": "ListGroupsAdminAction",
         "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
+        "admin:ListServiceAccounts": "ListServiceAccountsAdminAction",
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
         "admin:Rebalance": "RebalanceAdminAction",
