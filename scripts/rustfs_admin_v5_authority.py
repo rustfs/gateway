@@ -89,10 +89,16 @@ OPERATIONS_READS = {
     "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", ("s3vectors:GetVectors",), "Service", False),
     "post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key": ("PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", ("s3vectors:GetVectors", "s3vectors:QueryVectors"), "Service", False),
 }
-OPS = {
+SERVICE_ACCOUNT_READS = {
     **OPERATIONS_READS,
     "get_v5_service_accounts": ("GetV5ServiceAccounts", ("admin:ListServiceAccounts",), "Service", False),
     "get_v5_service_accounts_by_service_account": ("GetV5ServiceAccountsByServiceAccount", ("admin:ListServiceAccounts",), "Service", False),
+}
+OPS = {
+    **SERVICE_ACCOUNT_READS,
+    "get_v5_temporary_accounts_by_temporary_account": (
+        "GetV5TemporaryAccountsByTemporaryAccount", ("admin:ListTemporaryAccounts",), "Service", False,
+    ),
 }
 READ_ROUTES = {
     "GetV5BucketsByBucketNotifications": ("GET", "/rustfs/admin/v5/buckets/{bucket}/notifications"),
@@ -122,6 +128,7 @@ READ_ROUTES = {
     "GetV5PoliciesByPolicy": ("GET", "/rustfs/admin/v5/policies/{policy}"),
     "GetV5ServiceAccounts": ("GET", "/rustfs/admin/v5/serviceAccounts"),
     "GetV5ServiceAccountsByServiceAccount": ("GET", "/rustfs/admin/v5/serviceAccounts/{service_account}"),
+    "GetV5TemporaryAccountsByTemporaryAccount": ("GET", "/rustfs/admin/v5/temporaryAccounts/{temporary_account}"),
     "GetV5Users": ("GET", "/rustfs/admin/v5/users"),
     "GetV5UsersByUser": ("GET", "/rustfs/admin/v5/users/{user}"),
     "GetV5UsersByUserMfa": ("GET", "/rustfs/admin/v5/users/{user}/mfa"),
@@ -167,7 +174,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -188,6 +195,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ListGroups": "ListGroupsAdminAction",
         "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
         "admin:ListServiceAccounts": "ListServiceAccountsAdminAction",
+        "admin:ListTemporaryAccounts": "ListTemporaryAccountsAdminAction",
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
         "admin:Rebalance": "RebalanceAdminAction",
