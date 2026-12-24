@@ -442,6 +442,21 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
                     v5.check_route(method, source.replace(old, new), inventory.fail)
 
+    def test_bucket_settings_writes_admit_only_their_cors_and_tagging_actions(self):
+        v5 = metadata.admin_v5
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        for module, method, cors_action, other_action in [
+            ("patch_v5_buckets_by_bucket_settings", "PATCH", "s3:PutBucketCors", "s3:DeleteBucketCors"),
+            ("post_v5_buckets_by_bucket_settings_clear", "POST", "s3:DeleteBucketCors", "s3:PutBucketCors"),
+        ]:
+            source = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+            v5.check_route(method, source, inventory.fail)
+            self.assertIn(f'"{cors_action}"', source)
+            operation, actions, resource, caller = v5.OPS[module]
+            mutated = {**v5.OPS, module: (operation, tuple(other_action if a == cors_action else a for a in actions), resource, caller)}
+            with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                v5.enabled(mutated, inventory.fail)
+
     def test_v5_bucket_rows_cannot_drop_or_redirect_the_bucket_parameter(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (_, _, shape, _) in self.extended.items():

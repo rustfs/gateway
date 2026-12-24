@@ -415,12 +415,22 @@ fn native_v5_quota_writes_bind_the_bucket_and_buffer_signed_json() {
 }
 
 #[test]
-fn native_v5_bucket_tagging_writes_bind_the_bucket_and_buffer_signed_json() {
+fn native_v5_bucket_settings_writes_bind_the_bucket_and_buffer_signed_json() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));
-    for (method, suffix, operation) in [
-        ("PATCH", "settings", "rustfs:PatchV5BucketsByBucketSettings"),
-        ("POST", "settings:clear", "rustfs:PostV5BucketsByBucketSettingsClear"),
+    for (method, suffix, operation, action) in [
+        (
+            "PATCH",
+            "settings",
+            "rustfs:PatchV5BucketsByBucketSettings",
+            "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
+        ),
+        (
+            "POST",
+            "settings:clear",
+            "rustfs:PostV5BucketsByBucketSettingsClear",
+            "anyOf(s3:PutBucketTagging, s3:DeleteBucketCors)",
+        ),
     ] {
         let path = format!("/rustfs/admin/v5/buckets/photos/{suffix}");
         assert_eq!(resolve(method, &path), Some(operation));
@@ -431,7 +441,7 @@ fn native_v5_bucket_tagging_writes_bind_the_bucket_and_buffer_signed_json() {
             .iter()
             .find(|row| row.operation == operation)
             .expect("native settings write");
-        assert_eq!(row.action, "s3:PutBucketTagging");
+        assert_eq!((row.action, row.ruled), (action, Some("MultipleActions")));
         assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
         assert_eq!(row.request_body, BodyKind::Buffered);
         assert!(!row.anonymous && !row.caller_secret);

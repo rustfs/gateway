@@ -86,8 +86,18 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", V5_BUCKET_SUMMARIES, "S3Action", &[one("s3:ListAllMyBuckets")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
-    ruling("PATCH", V5_BUCKET_SETTINGS, "S3Action", &[one("s3:PutBucketTagging")]),
-    ruling("POST", V5_CLEAR_BUCKET_SETTING, "S3Action", &[one("s3:PutBucketTagging")]),
+    ruling(
+        "PATCH",
+        V5_BUCKET_SETTINGS,
+        "MultipleActions",
+        &[any_of(&["s3:PutBucketTagging", "s3:PutBucketCors"])],
+    ),
+    ruling(
+        "POST",
+        V5_CLEAR_BUCKET_SETTING,
+        "MultipleActions",
+        &[any_of(&["s3:PutBucketTagging", "s3:DeleteBucketCors"])],
+    ),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
     ruling("GET", V5_ACCESS_KEYS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
     ruling(
@@ -312,16 +322,16 @@ pub(super) const CHECKS: &[Retained] = &[
     Retained {
         method: "PATCH",
         path: V5_BUCKET_SETTINGS,
-        checks: &["bucket-tag-etag", "bucket-tag-binding", "bucket-tag-readback"],
+        checks: &["bucket-settings-etag", "bucket-tag-binding", "bucket-settings-readback"],
         hand_on_body: false,
-        note: "The handler checks bucket tagging permission and revisions and separately authorises the updated tag set.",
+        note: "The handler checks the selected section write action and revision and separately authorises its readback.",
     },
     Retained {
         method: "POST",
         path: V5_CLEAR_BUCKET_SETTING,
-        checks: &["bucket-tag-etag", "bucket-tag-binding", "bucket-tag-readback"],
+        checks: &["bucket-settings-etag", "bucket-tag-binding", "bucket-settings-readback"],
         hand_on_body: false,
-        note: "The handler checks bucket tagging permission and revisions before clearing the S3 tag set.",
+        note: "The handler checks the selected section clear action and revision and separately authorises its readback.",
     },
     Retained {
         method: "POST",

@@ -22,10 +22,10 @@
 //! Upstream: the recorded inventory and `crate::admin`. Downstream: `crate::table`, which lists it,
 //! and a deployment that registers a handler for [`PatchV5BucketsByBucketSettings`].
 //!
-//! The inventory records custom authentication (`S3Action`); its route action follows ADR-0025's rules.
+//! The inventory records custom authentication (`MultipleActions`); its route action follows ADR-0025's rules.
 //!
-//! The handler checks bucket tagging permission and revisions and separately authorises the updated
-//! tag set.
+//! The handler checks the selected section write action and revision and separately authorises its
+//! readback.
 //!
 //! Its `{bucket}` parameter is the bucket the operation is authorised on (`BucketParam::Path`,
 //! ADR-0025 (c), ADR-0030): the raw segment meets the S3 bucket-name rules before authentication, and
@@ -49,7 +49,7 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:PatchV5BucketsByBucketSettings";
 
 /// What authorises it, on the bucket its `{bucket}` parameter names.
-pub const AUTH: AuthRequirement = AuthRequirement::new("s3:PutBucketTagging", ResourceShape::Bucket);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(&["s3:PutBucketTagging", "s3:PutBucketCors"], ResourceShape::Bucket);
 
 /// The bucket it is authorised on, which the facade reads before authentication.
 pub const BUCKET: BucketParam = BucketParam::Path("bucket");
@@ -133,12 +133,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 329,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/settings\") ∧ Method(PATCH) ⇒ BucketParam(\"bucket\")",
-    action: "s3:PutBucketTagging",
+    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/f046397cbb9b857c2d82f3c8709fc9fd4f4729a8/rustfs/src/admin/handlers/bucket_settings_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/6a1af1a60c7ddc4c9d6d6123a4a6b702e7d441b1/rustfs/src/admin/handlers/bucket_settings_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
@@ -155,8 +155,8 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/buckets/{bucket}/settings",
     alias: None,
     query: None,
-    action: "s3:PutBucketTagging",
-    ruled: Some("S3Action"),
+    action: "anyOf(s3:PutBucketTagging, s3:PutBucketCors)",
+    ruled: Some("MultipleActions"),
     subject: None,
     bucket: Some(BUCKET),
     anonymous: false,
@@ -164,5 +164,5 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::Buffered,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &["bucket-tag-etag", "bucket-tag-binding", "bucket-tag-readback"],
+    retained: &["bucket-settings-etag", "bucket-tag-binding", "bucket-settings-readback"],
 };
