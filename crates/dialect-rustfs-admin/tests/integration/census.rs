@@ -492,13 +492,15 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        517
+        518
     );
-    assert!(native::STAYING.iter().any(|route| {
-        route.method == "PUT"
-            && route.path == "/rustfs/admin/v3/site-replication/admin-endpoint"
-            && route.group == "site_replication"
-    }));
+    for method in ["GET", "PUT"] {
+        assert!(native::STAYING.iter().any(|route| {
+            route.method == method
+                && route.path == "/rustfs/admin/v3/site-replication/admin-endpoint"
+                && route.group == "site_replication"
+        }));
+    }
 
     let status = native::ROUTES
         .iter()

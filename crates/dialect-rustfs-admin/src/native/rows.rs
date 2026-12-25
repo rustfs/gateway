@@ -26,7 +26,7 @@ use crate::record::{FormRouteRecord, PendingGroup, RouteRecord, StayingRoute};
 use rustfs_gateway_core::dialect::{FormRoute, OverlayRow};
 use rustfs_gateway_core::route::FormClaim;
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "c2aa388fcec056ad5726e4cb5c7b5a1da6880f03";
+pub const RUSTFS_SOURCE_COMMIT: &str = "f5bd449bbd5c7359e83b3539d9ac0e14f849dff7";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -43,6 +43,12 @@ pub static STAYING: &[StayingRoute] = &[
         path: "/health/ready",
         group: "health",
         reason: "The server's probe layer, ahead of the S3 service (ADR-0026 (h)).",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/v3/site-replication/admin-endpoint",
+        group: "site_replication",
+        reason: "The RustFS control-plane router authorizes reading the peer registration revision (ADR-0032 (b)).",
     },
     StayingRoute {
         method: "HEAD",
@@ -69,8 +75,8 @@ pub static FORM_ROUTES: &[FormRouteRecord] = &[ops::sts_form_post::RECORD];
 
 const STS_CLAIM: FormClaim = FormClaim {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/c2aa388fcec056ad5726e4cb5c7b5a1da6880f03/rustfs/src/server/layer.rs",
-        "https://github.com/rustfs/rustfs/blob/c2aa388fcec056ad5726e4cb5c7b5a1da6880f03/rustfs/src/admin/router.rs",
+        "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/server/layer.rs",
+        "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/admin/router.rs",
     ],
     ..ops::sts_form_post::CLAIM
 };
@@ -80,7 +86,7 @@ pub(super) const STS_ROUTE: FormRoute = FormRoute {
 };
 const STS_ROW: OverlayRow = OverlayRow {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/c2aa388fcec056ad5726e4cb5c7b5a1da6880f03/rustfs/src/admin/handlers/sts.rs",
+        "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/admin/handlers/sts.rs",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0041-form-claims-and-the-rustfs-sts-endpoint.md",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0044-sts-action-credentials-and-claimed-signing.md",
         crate::record::ISSUE,

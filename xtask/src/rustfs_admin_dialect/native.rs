@@ -35,11 +35,18 @@ use super::{
 };
 use rustfs_gateway_core::route::generated_entries;
 
-const NATIVE_STAYS: &[(&str, &str, &str)] = &[(
-    "PUT",
-    "/rustfs/admin/v3/site-replication/admin-endpoint",
-    "The RustFS control-plane router verifies signed peer registration and persists the binding (ADR-0032 (b)).",
-)];
+const NATIVE_STAYS: &[(&str, &str, &str)] = &[
+    (
+        "GET",
+        "/rustfs/admin/v3/site-replication/admin-endpoint",
+        "The RustFS control-plane router authorizes reading the peer registration revision (ADR-0032 (b)).",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/v3/site-replication/admin-endpoint",
+        "The RustFS control-plane router verifies signed peer registration and persists the binding (ADR-0032 (b)).",
+    ),
+];
 
 #[derive(Deserialize)]
 struct InventoryV2 {
