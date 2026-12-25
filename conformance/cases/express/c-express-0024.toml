@@ -1,0 +1,62 @@
+[case]
+id = "c-express-0024"
+schema_version = 3
+title = "Directory bucket access point host routes HEAD and GET with x-amz-access-point-alias=true"
+rationale = """
+An access point alias host <alias>.s3express-<zone>.<region>.<domain> ending in --<zone>--xa-s3
+classifies as ExpressEndpointKind::AccessPoint, reports x-amz-access-point-alias=true on HeadBucket,
+and serves object reads from the aliased target."""
+polarity = "positive"
+operation = "HeadBucket"
+tags = ["routing", "vhost", "head", "naming"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets.html"
+summary = "Directory bucket access point aliases end in --zone-id--xa-s3 on the zonal s3express endpoint."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "myap--use1-az1--xa-s3"
+
+[[setup.objects]]
+bucket = "myap--use1-az1--xa-s3"
+key = "note.txt"
+body = { utf8 = "via-access-point" }
+
+[[exchanges]]
+name = "head-access-point-reports-alias-true"
+
+[exchanges.request]
+method = "HEAD"
+target = "/"
+host = "myap--use1-az1--xa-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.headers_present]
+"x-amz-access-point-alias" = "true"
+"x-amz-bucket-location-name" = "use1-az1"
+"x-amz-bucket-location-type" = "AvailabilityZone"
+
+[[exchanges]]
+name = "get-object-through-access-point"
+
+[exchanges.request]
+method = "GET"
+target = "/note.txt"
+host = "myap--use1-az1--xa-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = "via-access-point"

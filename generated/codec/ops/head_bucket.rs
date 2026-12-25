@@ -51,11 +51,31 @@ impl OperationCodec for dto::HeadBucket {
     fn encode(output: Self::Output, request: &MetaView<'_>, status: u16) -> Result<EncodedResponse, CodecError> {
         let mut response = EncodedResponse::of(status);
         response.status = status_code(status)?;
+        // BucketArn — header `x-amz-bucket-arn`.
+        if let Some(v) = output.bucket_arn.as_ref() {
+            let rendered = v.as_str();
+            response.set_header("x-amz-bucket-arn", rendered);
+        }
+        // BucketLocationType — header `x-amz-bucket-location-type`.
+        if let Some(v) = output.bucket_location_type.as_ref() {
+            let rendered = v.as_str();
+            response.set_header("x-amz-bucket-location-type", rendered);
+        }
+        // BucketLocationName — header `x-amz-bucket-location-name`.
+        if let Some(v) = output.bucket_location_name.as_ref() {
+            let rendered = v.as_str();
+            response.set_header("x-amz-bucket-location-name", rendered);
+        }
         // BucketRegion — header `x-amz-bucket-region`.
         {
             let v = &output.bucket_region;
             let rendered = v.as_str();
             response.set_header("x-amz-bucket-region", rendered);
+        }
+        // AccessPointAlias — header `x-amz-access-point-alias`.
+        if let Some(v) = output.access_point_alias.as_ref() {
+            let rendered = if *v { "true" } else { "false" };
+            response.set_header("x-amz-access-point-alias", rendered);
         }
         // The `response-*` overrides are applied once, after every header this operation
         // declares — so "the override wins" is true by construction and not by ordering.

@@ -85,7 +85,7 @@ use crate::render::{S3Error, from_handler};
 const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 
 /// The scope services legacy RustFS verifies, in the order its refusal names them.
-const SIGNING_SERVICES: [&str; 3] = ["s3", "sts", "s3tables"];
+const SIGNING_SERVICES: [&str; 4] = ["s3", "sts", "s3tables", "s3express"];
 
 /// Whether an assembly answers a header signature's pre-lookup refusals as legacy RustFS does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

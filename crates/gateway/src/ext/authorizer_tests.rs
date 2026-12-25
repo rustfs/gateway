@@ -56,7 +56,16 @@ fn authz_headers_observed_empty_is_distinct_from_unavailable() {
     let policy = PolicySnapshot::of(std::sync::Arc::new(()));
     let now = RequestNow::from_unix_seconds(0);
     let wire = accepted("/");
-    let context = RequestContext::from_request(now, &policy, AuthSchemeRef::Anonymous, None, &wire, wire.query().as_str());
+    let context = RequestContext::from_request(
+        now,
+        &policy,
+        AuthSchemeRef::Anonymous,
+        None,
+        &wire,
+        wire.query().as_str(),
+        HostClass::Standard,
+        None,
+    );
     assert!(context.headers().is_some(), "an observed map is still available");
     assert_eq!(context.headers().expect("available").iter_raw().count(), 1, "the host line");
     assert_eq!(context.raw_query(), Some(""), "an observed empty query is still available");
@@ -100,6 +109,8 @@ fn n_the_debug_rendering_prints_no_query() {
         None,
         &wire,
         wire.query().as_str(),
+        HostClass::Standard,
+        None,
     );
     assert_eq!(context.raw_query(), Some("X-Amz-Signature=deadbeef"));
     let rendered = format!("{context:?}");

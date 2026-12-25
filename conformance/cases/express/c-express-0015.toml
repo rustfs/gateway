@@ -1,0 +1,78 @@
+[case]
+id = "c-express-0015"
+schema_version = 3
+title = "RenameObject moves source key to destination key on a zonal Express host and removes source"
+rationale = """
+PUT /<dst>?renameObject with x-amz-rename-source on a zonal S3 Express host moves the object
+atomically within the directory bucket, preserving its bytes at destination and removing source."""
+polarity = "positive"
+operation = "RenameObject"
+tags = ["routing", "vhost", "round-trip"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_RenameObject.html"
+summary = "RenameObject atomically renames an existing object within a directory bucket."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "src.txt"
+body = { utf8 = "moved-payload" }
+
+[[exchanges]]
+name = "rename-source-to-destination"
+
+[exchanges.request]
+method = "PUT"
+target = "/dst.txt?renameObject"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-rename-source" = "src.txt" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = ""
+
+[[exchanges]]
+name = "destination-carries-original-bytes"
+
+[exchanges.request]
+method = "GET"
+target = "/dst.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = "moved-payload"
+
+[[exchanges]]
+name = "source-is-gone"
+
+[exchanges.request]
+method = "GET"
+target = "/src.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 404
+connection_after = "open"
+
+[exchanges.expect.error]
+code = "NoSuchKey"
+request_id_present = true

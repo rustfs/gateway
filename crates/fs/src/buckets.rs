@@ -204,6 +204,7 @@ impl Handler<CreateBucket> for FsBackend {
                 }
                 return Ok(Resp::new(CreateBucketOutput {
                     location: Some(format!("/{bucket}")),
+                    ..Default::default()
                 }));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -226,6 +227,7 @@ impl Handler<CreateBucket> for FsBackend {
                 temp_guard.disarm();
                 Ok(Resp::new(CreateBucketOutput {
                     location: Some(format!("/{bucket}")),
+                    ..Default::default()
                 }))
             }
             Err(error) if matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty) => {
@@ -236,6 +238,7 @@ impl Handler<CreateBucket> for FsBackend {
                 }
                 Ok(Resp::new(CreateBucketOutput {
                     location: Some(format!("/{bucket}")),
+                    ..Default::default()
                 }))
             }
             Err(_) => Err(storage_error()),
@@ -248,6 +251,7 @@ impl Handler<HeadBucket> for FsBackend {
         self.require_bucket(request.input().bucket.as_str()).await?;
         Ok(Resp::new(HeadBucketOutput {
             bucket_region: self.region().to_owned(),
+            ..Default::default()
         }))
     }
 }

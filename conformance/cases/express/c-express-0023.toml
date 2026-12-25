@@ -1,0 +1,43 @@
+[case]
+id = "c-express-0023"
+schema_version = 3
+title = "DeleteObjects refuses a negative per-object Size in XML with 400 InvalidArgument"
+rationale = """
+ObjectIdentifier.Size enforces a non-negative 64-bit integer bound at decode time. A batch delete
+request containing <Size>-1</Size> must fail closed with 400 InvalidArgument before deleting anything."""
+polarity = "negative"
+operation = "DeleteObjects"
+tags = ["delete", "batch", "xml", "validation", "boundary"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ObjectIdentifier.html"
+summary = "ObjectIdentifier.Size is a non-negative byte size condition."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "safe.txt"
+body = { utf8 = "kept" }
+
+[request]
+method = "POST"
+target = "/?delete"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "content-type" = "application/xml" }
+content_md5 = "computed"
+body = { utf8 = '<Delete><Object><Key>safe.txt</Key><Size>-1</Size></Object></Delete>' }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidArgument"
+request_id_present = true

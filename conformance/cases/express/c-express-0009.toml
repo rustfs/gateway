@@ -1,0 +1,36 @@
+[case]
+id = "c-express-0009"
+schema_version = 3
+title = "CreateSession refuses requests presenting x-amz-s3session-token (DisableS3ExpressSessionAuth)"
+rationale = """
+An existing S3 Express session token cannot mint a new session via CreateSession. The security floor
+enforces DisableS3ExpressSessionAuth and rejects the request before credential lookup."""
+polarity = "negative"
+operation = "CreateSession"
+tags = ["signature", "sigv4", "security"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateSession.html"
+summary = "CreateSession does not support S3 Express session authentication tokens."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "GET"
+target = "/?session"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-s3session-token" = "FQoGZXIvYXdzEExistingExpressSession" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 403
+connection_after = "open"
+
+[expect.error]
+code = "AccessDenied"
+request_id_present = true

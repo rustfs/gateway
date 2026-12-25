@@ -231,6 +231,7 @@ pub(super) async fn put_object(
     let guard_before_mutation = conditional_write_guards_before_mutation();
     let conditional = input.if_match.is_some() || input.if_none_match.is_some();
     let guard = guard_write(existing.as_ref(), input.if_match.as_deref(), input.if_none_match.as_deref(), now);
+    let bytes = super::handlers_express::apply_write_offset(existing.as_ref(), input.write_offset_bytes, bytes)?;
     let mut object = StoredObject::new(bytes, input.content_type.clone(), now);
     if let Some(checksum) = input.checksum_spec {
         object.checksum = Some(checksum);

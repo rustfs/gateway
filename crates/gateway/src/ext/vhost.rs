@@ -75,9 +75,12 @@
 //!   presigned URL on a non-default port would be refused, s3s#438).
 
 use rustfs_gateway_core::TargetKind;
-use rustfs_gateway_types::BucketName;
+use rustfs_gateway_types::{
+    BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, is_valid_directory_bucket_name, parse_directory_access_point_az,
+    parse_directory_bucket_az,
+};
 
-use crate::ext::host::{HostQuery, HostResolver, ResolvedHost, is_ipv4_literal, target_of_path, vhost_hint};
+use crate::ext::host::{HostQuery, HostRefusal, HostResolver, ResolvedHost, is_ipv4_literal, target_of_path, vhost_hint};
 
 /// The longest base domain this resolver will hold, in bytes.
 ///
@@ -87,6 +90,12 @@ pub const MAX_BASE_DOMAIN_BYTES: usize = 253;
 
 /// The label that separates a bucket from a region inside a virtual-hosted prefix.
 const SERVICE_LABEL: &str = "s3";
+
+/// The label naming the S3 Express One Zone regional control endpoint.
+const EXPRESS_CONTROL_LABEL: &str = "s3express-control";
+
+/// The prefix of an S3 Express One Zone zonal service label (`s3express-<zone-id>`).
+const EXPRESS_ZONAL_PREFIX: &str = "s3express-";
 
 /// The longest region label read out of a host.
 const MAX_REGION_BYTES: usize = 32;
@@ -297,6 +306,18 @@ impl HostResolver for VirtualHostStyle {
                 let Some(prefix) = domain.prefix_of(host) else {
                     continue;
                 };
+                match parse_express_prefix(prefix) {
+                    Some(ExpressPrefix::MalformedExpress) => {
+                        return ResolvedHost::standard(target_of_path(query.path));
+                    }
+                    Some(express) => {
+                        if let Some(resolved) = resolved_host_from_express(express, query.path) {
+                            return resolved;
+                        }
+                        return ResolvedHost::standard(target_of_path(query.path));
+                    }
+                    None => {}
+                }
                 if let Some((bucket, region)) = split_prefix(prefix) {
                     return ResolvedHost::virtual_hosted(target_of_vhost_path(query.path), bucket, region);
                 }
@@ -310,6 +331,159 @@ impl HostResolver for VirtualHostStyle {
         // s3s#643: configuring domains must leave every other host exactly as usable as it was.
         ResolvedHost::standard(target_of_path(query.path)).with_diagnostic(vhost_hint(query))
     }
+
+    fn refusal(&self, query: &HostQuery<'_>) -> Option<HostRefusal> {
+        let host = query.host.host_without_port();
+        if !host.starts_with('[') && !is_ipv4_literal(host) {
+            for domain in &self.domains {
+                let Some(prefix) = domain.prefix_of(host) else {
+                    continue;
+                };
+                return match parse_express_prefix(prefix) {
+                    Some(ExpressPrefix::MalformedExpress) => Some(HostRefusal::UnusableHost),
+                    Some(ExpressPrefix::RegionalControl) => regional_control_target(query.path).err(),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+}
+
+/// Parsed S3 Express One Zone host prefix shape in front of a configured base domain.
+pub(crate) enum ExpressPrefix<'a> {
+    /// Regional control plane: `s3express-control.<region>`.
+    RegionalControl,
+    /// Zonal data plane: `<bucket>.s3express-<zone-id>.<region>`.
+    ZonalData {
+        bucket: &'a str,
+        zone_id: &'a str,
+        region: &'a str,
+    },
+    /// Directory bucket access point: `<alias>.s3express-<zone-id>.<region>` where `<alias>` ends
+    /// with `--<zone-id>--xa-s3`.
+    AccessPoint {
+        alias: &'a str,
+        zone_id: &'a str,
+        region: &'a str,
+    },
+    /// A host carrying `s3express-<zone-id>.<region>` with a malformed, non-directory, or
+    /// zone-mismatched bucket/access-point label that must not fall back to `ZonalData` or a
+    /// dotted bucket.
+    MalformedExpress,
+}
+
+/// Parses an explicit S3 Express One Zone host prefix in front of a configured base domain.
+///
+/// Never classifies a plain single-label `<bucket>` or ordinary `<bucket>.s3[.<region>]` host as
+/// S3 Express; an explicit `s3express-control.<region>` (`region != "s3"`) or
+/// `<bucket-or-alias>.s3express-<zone-id>.<region>` label is required. Any other multi-label
+/// prefix containing an `s3express-*` label fails closed as [`ExpressPrefix::MalformedExpress`].
+pub(crate) fn parse_express_prefix(prefix: &str) -> Option<ExpressPrefix<'_>> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut labels = prefix.split('.');
+    let first = labels.next()?;
+    let second = labels.next()?;
+    let third = labels.next();
+    let fourth = labels.next();
+
+    // Preserve ordinary `<bucket>.s3.<domain>` and `<bucket>.s3.<region>.<domain>` buckets even
+    // when the bucket name itself starts with `s3express-` (including `s3express-control`),
+    // unless the third label itself is an `s3express-*` label.
+    if second == SERVICE_LABEL && fourth.is_none() && third.is_none_or(|label| !label.starts_with(EXPRESS_ZONAL_PREFIX)) {
+        return None;
+    }
+
+    match (third, fourth) {
+        // `s3express-control.<region>` (`second != "s3"` already guaranteed above)
+        (None, _) if first == EXPRESS_CONTROL_LABEL && is_region_label(second) => Some(ExpressPrefix::RegionalControl),
+        // `<bucket-or-alias>.s3express-<zone-id>.<region>`
+        (Some(region), None) if is_region_label(region) && second.starts_with(EXPRESS_ZONAL_PREFIX) => {
+            let zone_id = second.strip_prefix(EXPRESS_ZONAL_PREFIX)?;
+            if !is_zone_id_label(zone_id) {
+                return Some(ExpressPrefix::MalformedExpress);
+            }
+            if first.ends_with(DIRECTORY_ACCESS_POINT_SUFFIX) {
+                if parse_directory_access_point_az(first) == Some(zone_id) {
+                    Some(ExpressPrefix::AccessPoint {
+                        alias: first,
+                        zone_id,
+                        region,
+                    })
+                } else {
+                    Some(ExpressPrefix::MalformedExpress)
+                }
+            } else if parse_directory_bucket_az(first) == Some(zone_id) {
+                Some(ExpressPrefix::ZonalData {
+                    bucket: first,
+                    zone_id,
+                    region,
+                })
+            } else {
+                Some(ExpressPrefix::MalformedExpress)
+            }
+        }
+        _ => prefix
+            .split('.')
+            .any(|label| label.starts_with(EXPRESS_ZONAL_PREFIX))
+            .then_some(ExpressPrefix::MalformedExpress),
+    }
+}
+
+/// Target kind legal on `s3express-control.<region>.<domain>`: `/` (`TargetKind::Service`) or
+/// `/{bucket}` / `/{bucket}/` where `{bucket}` is a syntactically valid directory bucket name
+/// (`TargetKind::Bucket`). Non-directory bucket paths fail with [`HostRefusal::RefusedBucket`]
+/// (`400 InvalidBucketName`), and object or malformed paths fail with [`HostRefusal::UnusableHost`]
+/// (`400 InvalidRequest`) so callers never classify general-purpose targets as `HostClass::S3Express`.
+pub(crate) fn regional_control_target(path: &str) -> Result<TargetKind, HostRefusal> {
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    if trimmed.is_empty() {
+        return Ok(TargetKind::Service);
+    }
+    match trimmed.split_once('/') {
+        None => is_valid_directory_bucket_name(trimmed)
+            .then_some(TargetKind::Bucket)
+            .ok_or(HostRefusal::RefusedBucket),
+        Some((bucket, rest)) if rest.is_empty() && !bucket.is_empty() => is_valid_directory_bucket_name(bucket)
+            .then_some(TargetKind::Bucket)
+            .ok_or(HostRefusal::RefusedBucket),
+        Some(_) => Err(HostRefusal::UnusableHost),
+    }
+}
+
+fn resolved_host_from_express(express: ExpressPrefix<'_>, path: &str) -> Option<ResolvedHost> {
+    match express {
+        ExpressPrefix::RegionalControl => regional_control_target(path).ok().map(ResolvedHost::s3_express_control),
+        ExpressPrefix::ZonalData { bucket, zone_id, region } => {
+            let bucket = BucketName::new(bucket).ok()?;
+            Some(ResolvedHost::s3_express_zonal(
+                target_of_vhost_path(path),
+                bucket,
+                Some(region.to_owned().into_boxed_str()),
+                zone_id.to_owned(),
+            ))
+        }
+        ExpressPrefix::AccessPoint { alias, zone_id, region } => {
+            let bucket = BucketName::new(alias).ok()?;
+            Some(ResolvedHost::s3_express_access_point(
+                target_of_vhost_path(path),
+                bucket,
+                Some(region.to_owned().into_boxed_str()),
+                alias.to_owned(),
+                zone_id.to_owned(),
+            ))
+        }
+        ExpressPrefix::MalformedExpress => None,
+    }
+}
+
+/// Whether `label` is a syntactically valid zone identifier for an `s3express-<zone-id>` host
+/// label. Excludes `"control"` so `<label>.s3express-control.<region>.<domain>` is never
+/// misclassified as a zonal data host.
+fn is_zone_id_label(label: &str) -> bool {
+    label != "control" && !label.contains("--") && is_region_label(label)
 }
 
 /// Reads a bucket and an optional region out of the labels in front of a base domain.

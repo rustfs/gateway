@@ -675,12 +675,10 @@ pub fn aws_bucket_rules(name: &str) -> Result<(), NameRejection> {
     if name.starts_with("xn--") || name.starts_with("sthree-") {
         return Err(NameRejection::Reserved);
     }
-    // `--x-s3` and `--ol-s3` name S3 Express and Object Lambda buckets, whose naming rules are not
-    // these. Accepting one here would route a directory bucket through the general-purpose rules.
-    if name.ends_with("-s3alias") || name.ends_with("--ol-s3") || name.ends_with("--x-s3") {
+    if name.ends_with("-s3alias") || name.ends_with("--ol-s3") {
         return Err(NameRejection::Reserved);
     }
-    Ok(())
+    super::directory_bucket::check_express_suffix(name)
 }
 
 /// Whether the name is four dot-separated decimal octets, which would make a path-style URL

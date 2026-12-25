@@ -51,7 +51,7 @@ static SPEC: OperationSpec = OperationSpec::standard("HeadBucket")
     .build();
 
 /// Header signatures only, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin("HeadBucket", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("HeadBucket", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for HeadBucket {
     const NAME: &'static str = "HeadBucket";

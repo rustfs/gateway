@@ -258,7 +258,7 @@ async fn n_rename_source_denial_never_reaches_handler() {
     let request = signed_rename(
         EXPRESS_HOST,
         SigService::S3Express,
-        "/bucket/dst/new.txt?renameObject",
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
         &[("x-amz-rename-source", "dir/secret%20file.txt")],
     );
     let (status, body) = exchange(&h.service, request).await;
@@ -273,7 +273,7 @@ async fn n_rename_source_denial_never_reaches_handler() {
         trace.derived,
         vec![(
             RENAME_SOURCE_ACTION.to_owned(),
-            Some("bucket".to_owned()),
+            Some("bucket--use1-az4--x-s3".to_owned()),
             Some("dir/secret file.txt".to_owned()),
         )]
     );
@@ -286,7 +286,7 @@ async fn n_rename_route_denial_never_reaches_input_authz_or_handler() {
     let request = signed_rename(
         EXPRESS_HOST,
         SigService::S3Express,
-        "/bucket/dst/new.txt?renameObject",
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
         &[("x-amz-rename-source", "dir/old.txt")],
     );
     let (status, body) = exchange(&h.service, request).await;
@@ -324,7 +324,7 @@ async fn n_unsafe_rename_source_keys_refused_before_input_authz() {
         let request = signed_rename(
             EXPRESS_HOST,
             SigService::S3Express,
-            "/bucket/dst/new.txt?renameObject",
+            "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
             &[("x-amz-rename-source", source)],
         );
         let (status, body) = exchange(&h.service, request).await;
@@ -343,7 +343,7 @@ async fn n_custom_name_validator_refuses_rename_source_before_input_authz() {
     let request = signed_rename(
         EXPRESS_HOST,
         SigService::S3Express,
-        "/bucket/dst/new.txt?renameObject",
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
         &[("x-amz-rename-source", "restricted/secret.txt")],
     );
     let (status, body) = exchange(&h.service, request).await;
@@ -368,7 +368,7 @@ async fn n_malformed_or_list_conditional_etags_refused_before_handler() {
             let request = signed_rename(
                 EXPRESS_HOST,
                 SigService::S3Express,
-                "/bucket/dst/new.txt?renameObject",
+                "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
                 &[("x-amz-rename-source", "dir/old.txt"), (header, bad)],
             );
             let (status, body) = exchange(&h.service, request).await;
@@ -388,7 +388,7 @@ async fn n_rename_signed_for_s3_instead_of_s3express_is_refused() {
     let request = signed_rename(
         EXPRESS_HOST,
         SigService::S3,
-        "/bucket/dst/new.txt?renameObject",
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
         &[("x-amz-rename-source", "dir/old.txt")],
     );
     let (status, body) = exchange(&h.service, request).await;
@@ -407,7 +407,7 @@ async fn n_rename_on_standard_host_never_falls_through_to_put_or_copy() {
         &[("x-amz-rename-source", "dir/old.txt"), ("x-amz-copy-source", "/other/src")][..],
     ] {
         let h = assemble(RenameAuthPolicy::AllowAll, None);
-        let request = signed_rename(STANDARD_HOST, SigService::S3, "/bucket/dst/new.txt?renameObject", extra);
+        let request = signed_rename(STANDARD_HOST, SigService::S3, "/bucket--use1-az4--x-s3/dst/new.txt?renameObject", extra);
         let (status, body) = exchange(&h.service, request).await;
 
         assert!(
@@ -424,7 +424,12 @@ async fn n_rename_on_standard_host_never_falls_through_to_put_or_copy() {
 #[tokio::test]
 async fn n_missing_rename_source_header_is_refused_as_rename_object() {
     let h = assemble(RenameAuthPolicy::AllowAll, None);
-    let request = signed_rename(EXPRESS_HOST, SigService::S3Express, "/bucket/dst/new.txt?renameObject", &[]);
+    let request = signed_rename(
+        EXPRESS_HOST,
+        SigService::S3Express,
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
+        &[],
+    );
     let (status, body) = exchange(&h.service, request).await;
 
     assert_eq!(status, http::StatusCode::BAD_REQUEST, "{body}");
@@ -441,7 +446,7 @@ async fn rename_object_authorizes_normalized_source_seals_raw_header_and_binds_c
     let request = signed_rename(
         EXPRESS_HOST,
         SigService::S3Express,
-        "/bucket/dst/new.txt?renameObject",
+        "/bucket--use1-az4--x-s3/dst/new.txt?renameObject",
         &[
             ("x-amz-rename-source", "dir/old%20file.txt"),
             ("if-match", "\"dst-etag\""),
@@ -465,7 +470,7 @@ async fn rename_object_authorizes_normalized_source_seals_raw_header_and_binds_c
         trace.derived,
         vec![(
             RENAME_SOURCE_ACTION.to_owned(),
-            Some("bucket".to_owned()),
+            Some("bucket--use1-az4--x-s3".to_owned()),
             Some("dir/old file.txt".to_owned()),
         )]
     );
@@ -474,7 +479,7 @@ async fn rename_object_authorizes_normalized_source_seals_raw_header_and_binds_c
         observed,
         ObservedRename {
             raw_erased: true,
-            source_bucket: "bucket".to_owned(),
+            source_bucket: "bucket--use1-az4--x-s3".to_owned(),
             source_key: "dir/old file.txt".to_owned(),
             destination_if_match: Some(ETag::new("dst-etag").expect("etag")),
             destination_if_none_match: Some(ETag::ANY),

@@ -110,7 +110,7 @@ use bytes::Bytes;
 use http::{Method, Request, Response};
 use rustfs_gateway_core::cors::CorsPolicy;
 use rustfs_gateway_core::{
-    Decision, ErrorContext, HandlerError, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
+    Decision, ErrorContext, HandlerError, HostClass, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
     RouteRequestParts, SseConfig, TransportSecurity,
     dispatch::{NO_ROUTE_MESSAGE, NOT_REGISTERED_MESSAGE, SERVICE_NOT_REGISTERED_MESSAGE},
 };
@@ -126,7 +126,7 @@ use crate::close::ConnectionIntent;
 use crate::config::{ConfigSnapshot, ConfigStore};
 use crate::ext::{
     AuthSchemeRef, Authenticator, BucketOwnerSource, CachedCorsSource, ClassKind, ClientAddr, ClientFacts, Governor,
-    GovernorRequest, HostResolver, RequestContext, RequestEvent, ResponseView, RoutedView,
+    GovernorRequest, HostResolver, RequestEvent, ResponseView, RoutedView,
 };
 use crate::gate::{MetadataAdmission, SealedBody};
 use crate::logging::{Extension, Refused};
@@ -467,8 +467,22 @@ impl S3Service {
         let target_origin = resolved.origin();
 
         // ── CORS preflight (S3-only) ─────────────────────────────────────────────────────
-        if !non_s3
-            && let Some(response) = self
+        // Refuse unusable hosts (including malformed S3 Express hosts) before preflight so an
+        // `OPTIONS` request can never fall back to path-style CORS lookup on a victim bucket.
+        if !non_s3 {
+            match extension_guards::unusable_host_refusal_safely(
+                &self.inner.names,
+                &*self.inner.host_resolver,
+                router,
+                &wire,
+                &resolved,
+                Some(outcome.trace),
+            ) {
+                Ok(Ok(())) => {}
+                Ok(Err(refusal)) => return outcome.refuse_at(Refused::Wire, from_codec(refusal, response_kind)),
+                Err(error) => return outcome.refuse_handler(error),
+            }
+            if let Some(response) = self
                 .maybe_serve_preflight(
                     wire.method(),
                     wire.raw_path().as_str(),
@@ -480,8 +494,9 @@ impl S3Service {
                     client_addr,
                 )
                 .await
-        {
-            return response;
+            {
+                return response;
+            }
         }
         // The RustFS profile's SigV4 header guard, where legacy RustFS asks it: before routing.
         let guard_started = self.inner.authz_clock.monotonic();
@@ -671,15 +686,7 @@ impl S3Service {
             Some(fields) => head_view.with_form_fields(fields),
             None => head_view,
         };
-        let signed_head = crate::builder::view_policy::header_signatures::SignedHead {
-            validate_scope: self.inner.view_policy.validate_sigv4_scope,
-            implicit_payload_services: config.config().implicit_payload_services(claimed, wire.raw_path().as_str()),
-            method: wire.method(),
-            headers: &headers,
-            query: wire.query().as_str(),
-            now,
-            window: self.inner.floor.skew_window(),
-        };
+        let signed_head = self.signed_head(config.config(), claimed, &wire, &headers, now);
         let body_owed = wire.framing().has_body();
         if let Some(response) = self
             .pre_lookup_auth_refusal(
@@ -712,7 +719,13 @@ impl S3Service {
         {
             return outcome.refuse(refusal);
         }
-        let (admission, prepared_sealed, replacement_verdict) = match self.inner.floor.admit(view, M::floor(&op), now) {
+        // S3 Express endpoints refuse SigV2 under every policy, including across all shared S3 ops.
+        let effective_floor = if resolved.host_class == HostClass::S3Express {
+            M::floor(&op).refuse_sigv2_under_every_policy()
+        } else {
+            *M::floor(&op)
+        };
+        let (admission, prepared_sealed, replacement_verdict) = match self.inner.floor.admit(view, &effective_floor, now) {
             Ok(Admission::Sealed(sealed)) => {
                 let prepared = match self
                     .prepare_sealed_payload(
@@ -756,7 +769,7 @@ impl S3Service {
                 authenticate::AuthStageInput {
                     auth_started,
                     operation,
-                    operation_floor: M::floor(&op),
+                    operation_floor: &effective_floor,
                     request_body_mode,
                     declared_length,
                     external_bound,
@@ -765,6 +778,8 @@ impl S3Service {
                     bearer_verified_claim,
                     secret_scope,
                     vhost_bucket: vhost_bucket.as_deref(),
+                    addressed_bucket: meta.bucket().map(rustfs_gateway_types::BucketName::as_str),
+                    host_class: resolved.host_class,
                     now,
                     response_kind,
                     headers: &headers,
@@ -878,6 +893,7 @@ impl S3Service {
         let route_post_fields = post_fields.as_deref();
         let route_post_expected_owner = post_expected_owner.as_deref();
         let route_subjects = subjects.as_ref();
+        let route_resolved = &resolved;
         // Only the one-shot route callback writes this value. Dispatch drops
         // its borrow before the response (including an error) is rendered.
         let mut cors_slot = None;
@@ -932,7 +948,7 @@ impl S3Service {
             };
             let policy = route_policy.get_or_init(|| policy);
             let authz_context =
-                RequestContext::from_request(now, policy, auth_scheme, route_verdict.verified_scope(), route_wire, route_query);
+                authz_support::authz_context(now, policy, auth_scheme, route_verdict, route_wire, route_query, route_resolved);
             let route_started = route_service.inner.authz_clock.monotonic();
             // A subject is an account, and an anonymous caller has none: refused without asking,
             // even when a deployment delegates anonymous admission to the authorizer (ADR-0025).
@@ -1167,6 +1183,7 @@ impl S3Service {
         let addressed = resolved.addressed(meta.bucket(), effective_key);
         let input_effective_key = effective_key;
         let input_subjects = subjects.as_ref();
+        let input_resolved = &resolved;
         let input_policy = &policy_slot;
         let authorize_input = move |state: ReadForDecode, resources: Vec<OwnedResource>| async move {
             let config = state.config.decoded();
@@ -1193,7 +1210,7 @@ impl S3Service {
             );
             let input_request = input_questions.input_request();
             let authz_context =
-                RequestContext::from_request(now, policy, auth_scheme, input_verdict.verified_scope(), input_wire, input_query);
+                authz_support::authz_context(now, policy, auth_scheme, input_verdict, input_wire, input_query, input_resolved);
             let input_started = input_service.inner.authz_clock.monotonic();
             let input_decisions =
                 match catch_boxed_future(|| input_runtime.authorizer.authorize_input(&authz_context, &input_request)).await {
@@ -1274,7 +1291,8 @@ impl S3Service {
                 input_verdict,
                 caller_secret,
                 (!headers_mutated).then_some(state.headers),
-            );
+            )
+            .map(|ctx| ctx.with_host_context(input_resolved.host_class, input_resolved.express_endpoint.clone()));
             let context = authz_support::finish_handler_context(
                 context,
                 post_success_check,

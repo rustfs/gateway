@@ -90,7 +90,9 @@ impl Handler<dto::GetObject> for ExpressBackend {
         self.get_object_calls.fetch_add(1, Ordering::SeqCst);
         let principal = request.context().principal().expect("authenticated principal");
         assert_eq!(principal.scheme().service(), SigService::S3Express);
-        assert!(principal.scheme().is_temporary());
+        if principal.access_key_id() == EXPRESS_KEY {
+            assert!(principal.scheme().is_temporary());
+        }
         Ok(Resp::new(dto::GetObjectOutput::default()))
     }
 }
@@ -279,7 +281,15 @@ async fn n_create_session_refuses_non_s3express_scopes_even_under_legacy_service
         let (service, backend, _) = assemble(legacy, false, false);
         for wrong_service in [SigService::S3, SigService::Sts, SigService::S3ObjectLambda] {
             let creds = SigningCredentials::new(LONG_TERM_KEY, SECRET).expect("creds");
-            let req = sign_header(Method::GET, "/dir-bucket", "session", &[], creds, wrong_service, Bytes::new());
+            let req = sign_header(
+                Method::GET,
+                "/dir-bucket--use1-az4--x-s3",
+                "session",
+                &[],
+                creds,
+                wrong_service,
+                Bytes::new(),
+            );
             let (status, _, body) = exchange(&service, req).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "legacy={legacy} {wrong_service:?}: {body}");
             assert!(
@@ -299,7 +309,15 @@ async fn n_create_session_refuses_s3session_token_header() {
     let creds = SigningCredentials::new(EXPRESS_KEY, SECRET)
         .expect("creds")
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-    let req = sign_header(Method::GET, "/dir-bucket", "session", &[], creds, SigService::S3Express, Bytes::new());
+    let req = sign_header(
+        Method::GET,
+        "/dir-bucket--use1-az4--x-s3",
+        "session",
+        &[],
+        creds,
+        SigService::S3Express,
+        Bytes::new(),
+    );
     let (status, _, body) = exchange(&service, req).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("<Code>AccessDenied</Code>"), "{body}");
@@ -316,20 +334,60 @@ async fn n_sts_and_s3_express_tokens_cannot_cross_authenticate_surfaces() {
     let (service, backend, _) = assemble(false, false, false);
     let cases = [
         // 1. S3 Express token in x-amz-security-token against CreateSession (s3express).
-        (EXPRESS_KEY, EXPRESS_TOKEN, false, false, "/dir-bucket", "session", SigService::S3Express),
+        (
+            EXPRESS_KEY,
+            EXPRESS_TOKEN,
+            false,
+            false,
+            "/dir-bucket--use1-az4--x-s3",
+            "session",
+            SigService::S3Express,
+        ),
         // 2. S3 Express token in x-amz-security-token (header & presigned) against GetObject (s3).
-        (EXPRESS_KEY, EXPRESS_TOKEN, false, false, "/dir-bucket/obj", "", SigService::S3),
-        (EXPRESS_KEY, EXPRESS_TOKEN, false, true, "/dir-bucket/obj", "", SigService::S3),
+        (
+            EXPRESS_KEY,
+            EXPRESS_TOKEN,
+            false,
+            false,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            SigService::S3,
+        ),
+        (
+            EXPRESS_KEY,
+            EXPRESS_TOKEN,
+            false,
+            true,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            SigService::S3,
+        ),
         // 3. STS token in x-amz-s3session-token (header & presigned) against GetObject (s3express).
-        (STS_KEY, STS_TOKEN, true, false, "/dir-bucket/obj", "", SigService::S3Express),
-        (STS_KEY, STS_TOKEN, true, true, "/dir-bucket/obj", "", SigService::S3Express),
+        (
+            STS_KEY,
+            STS_TOKEN,
+            true,
+            false,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            SigService::S3Express,
+        ),
+        (
+            STS_KEY,
+            STS_TOKEN,
+            true,
+            true,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            SigService::S3Express,
+        ),
         // 4. Expired S3 Express token on x-amz-security-token -> uniform InvalidAccessKeyId, never ExpiredToken.
         (
             EXPIRED_EXPRESS_KEY,
             EXPIRED_EXPRESS_TOKEN,
             false,
             false,
-            "/dir-bucket/obj",
+            "/dir-bucket--use1-az4--x-s3/obj",
             "",
             SigService::S3,
         ),
@@ -382,7 +440,7 @@ async fn n_create_session_refuses_presigned_and_anonymous_requests() {
     let (service, backend, _) = assemble(false, false, false);
 
     let creds = SigningCredentials::new(LONG_TERM_KEY, SECRET).expect("creds");
-    let presigned = sign_presigned(Method::GET, "/dir-bucket", "session", creds, SigService::S3Express);
+    let presigned = sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3", "session", creds, SigService::S3Express);
     let (status, _, body) = exchange(&service, presigned).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("<Code>AccessDenied</Code>"), "{body}");
@@ -408,7 +466,15 @@ async fn n_s3session_token_refuses_s3_scope_even_under_legacy_services() {
         let creds_hdr = SigningCredentials::new(EXPRESS_KEY, SECRET)
             .expect("creds")
             .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-        let req_hdr = sign_header(Method::GET, "/dir-bucket/obj", "", &[], creds_hdr, SigService::S3, Bytes::new());
+        let req_hdr = sign_header(
+            Method::GET,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            &[],
+            creds_hdr,
+            SigService::S3,
+            Bytes::new(),
+        );
         let (status, _, body) = exchange(&service, req_hdr).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "hdr legacy={legacy}: {body}");
         assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
@@ -416,7 +482,7 @@ async fn n_s3session_token_refuses_s3_scope_even_under_legacy_services() {
         let creds_q = SigningCredentials::new(EXPRESS_KEY, SECRET)
             .expect("creds")
             .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-        let req_q = sign_presigned(Method::GET, "/dir-bucket/obj", "", creds_q, SigService::S3);
+        let req_q = sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3/obj", "", creds_q, SigService::S3);
         let (status, _, body) = exchange(&service, req_q).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "query legacy={legacy}: {body}");
         assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
@@ -435,7 +501,15 @@ async fn n_wrong_or_expired_s3session_token_is_refused() {
         .with_s3_express_session_token(SessionToken::new("wrong-express-token").expect("token"));
     let (status, _, body) = exchange(
         &service,
-        sign_header(Method::GET, "/dir-bucket/obj", "", &[], swapped, SigService::S3Express, Bytes::new()),
+        sign_header(
+            Method::GET,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            &[],
+            swapped,
+            SigService::S3Express,
+            Bytes::new(),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -447,7 +521,15 @@ async fn n_wrong_or_expired_s3session_token_is_refused() {
         .with_s3_express_session_token(SessionToken::new(EXPIRED_EXPRESS_TOKEN).expect("token"));
     let (status, _, body) = exchange(
         &service,
-        sign_header(Method::GET, "/dir-bucket/obj", "", &[], expired_hdr, SigService::S3Express, Bytes::new()),
+        sign_header(
+            Method::GET,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            &[],
+            expired_hdr,
+            SigService::S3Express,
+            Bytes::new(),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -458,7 +540,7 @@ async fn n_wrong_or_expired_s3session_token_is_refused() {
         .with_s3_express_session_token(SessionToken::new(EXPIRED_EXPRESS_TOKEN).expect("token"));
     let (status, _, body) = exchange(
         &service,
-        sign_presigned(Method::GET, "/dir-bucket/obj", "", expired_q, SigService::S3Express),
+        sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3/obj", "", expired_q, SigService::S3Express),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -471,7 +553,15 @@ async fn n_wrong_or_expired_s3session_token_is_refused() {
 async fn n_unsigned_s3session_token_header_is_refused_end_to_end() {
     let (service, backend, _) = assemble(false, false, false);
     let creds = SigningCredentials::new(EXPRESS_KEY, SECRET).expect("creds");
-    let mut req = sign_header(Method::GET, "/dir-bucket/obj", "", &[], creds, SigService::S3Express, Bytes::new());
+    let mut req = sign_header(
+        Method::GET,
+        "/dir-bucket--use1-az4--x-s3/obj",
+        "",
+        &[],
+        creds,
+        SigService::S3Express,
+        Bytes::new(),
+    );
     req.headers_mut()
         .insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static(EXPRESS_TOKEN));
     let (status, _, body) = exchange(&service, req).await;
@@ -491,7 +581,15 @@ async fn n_verbose_signature_mismatch_redacts_s3session_token_in_header_and_quer
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
     let (status, _, body_hdr) = exchange(
         &service,
-        sign_header(Method::GET, "/dir-bucket/obj", "", &[], bad_hdr, SigService::S3Express, Bytes::new()),
+        sign_header(
+            Method::GET,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            &[],
+            bad_hdr,
+            SigService::S3Express,
+            Bytes::new(),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body_hdr}");
@@ -502,8 +600,11 @@ async fn n_verbose_signature_mismatch_redacts_s3session_token_in_header_and_quer
     let bad_q = SigningCredentials::new(EXPRESS_KEY, WRONG_SECRET)
         .expect("creds")
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-    let (status, _, body_q) =
-        exchange(&service, sign_presigned(Method::GET, "/dir-bucket/obj", "", bad_q, SigService::S3Express)).await;
+    let (status, _, body_q) = exchange(
+        &service,
+        sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3/obj", "", bad_q, SigService::S3Express),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body_q}");
     assert!(body_q.contains("<Code>SignatureDoesNotMatch</Code>"), "{body_q}");
     assert!(body_q.contains("X-Amz-S3session-Token=__REDACTED__"), "{body_q}");
@@ -518,7 +619,15 @@ async fn n_duplicate_s3session_token_header_is_refused_at_wire_acceptance() {
     let creds = SigningCredentials::new(EXPRESS_KEY, SECRET)
         .expect("creds")
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-    let mut req = sign_header(Method::GET, "/dir-bucket/obj", "", &[], creds, SigService::S3Express, Bytes::new());
+    let mut req = sign_header(
+        Method::GET,
+        "/dir-bucket--use1-az4--x-s3/obj",
+        "",
+        &[],
+        creds,
+        SigService::S3Express,
+        Bytes::new(),
+    );
     req.headers_mut()
         .append(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static("second-token"));
     let (status, _, body) = exchange(&service, req).await;
@@ -527,7 +636,7 @@ async fn n_duplicate_s3session_token_header_is_refused_at_wire_acceptance() {
     let creds_q = SigningCredentials::new(EXPRESS_KEY, SECRET)
         .expect("creds")
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
-    let mut req_q = sign_presigned(Method::GET, "/dir-bucket/obj", "", creds_q, SigService::S3Express);
+    let mut req_q = sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3/obj", "", creds_q, SigService::S3Express);
     let dup_uri = format!("{}&X-Amz-S3session-Token=second-token", req_q.uri());
     *req_q.uri_mut() = dup_uri.parse().expect("valid dup uri");
     let (status, _, body) = exchange(&service, req_q).await;
@@ -571,7 +680,7 @@ async fn create_session_succeeds_with_long_term_and_sts_credentials_under_s3expr
     ] {
         let req = sign_header(
             Method::GET,
-            "/dir-bucket",
+            "/dir-bucket--use1-az4--x-s3",
             "session",
             &sse_headers,
             creds,
@@ -604,7 +713,15 @@ async fn get_object_with_s3session_token_header_and_presigned_query_succeeds() {
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
     let (status, _, body) = exchange(
         &service,
-        sign_header(Method::GET, "/dir-bucket/obj", "", &[], creds_hdr, SigService::S3Express, Bytes::new()),
+        sign_header(
+            Method::GET,
+            "/dir-bucket--use1-az4--x-s3/obj",
+            "",
+            &[],
+            creds_hdr,
+            SigService::S3Express,
+            Bytes::new(),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -614,7 +731,7 @@ async fn get_object_with_s3session_token_header_and_presigned_query_succeeds() {
         .with_s3_express_session_token(SessionToken::new(EXPRESS_TOKEN).expect("token"));
     let (status, _, body) = exchange(
         &service,
-        sign_presigned(Method::GET, "/dir-bucket/obj", "", creds_q, SigService::S3Express),
+        sign_presigned(Method::GET, "/dir-bucket--use1-az4--x-s3/obj", "", creds_q, SigService::S3Express),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -683,9 +800,9 @@ async fn promoted_analytics_put_and_delete_succeed_end_to_end() {
     assert_eq!(backend.delete_analytics_calls.load(Ordering::SeqCst), 1);
 }
 
-/// Positive + Negative — under `ServiceBuilder::rustfs_profile()`, `CreateSession` and
-/// `x-amz-s3session-token` requests succeed on directory bucket names (`--x-s3`), while an
-/// ordinary `GetObject` without a session token signed with `s3express` still answers legacy `501`.
+/// Positive + Negative — under `ServiceBuilder::rustfs_profile()`, `CreateSession`,
+/// `x-amz-s3session-token` requests, and non-session `s3express`-signed shared S3 operations
+/// succeed on directory bucket names (`--x-s3`), while an unsupported service still answers legacy `501`.
 #[tokio::test]
 async fn s3_express_under_rustfs_profile_serves_express_only_on_its_routes() {
     let backend = Arc::new(ExpressBackend::default());
@@ -732,8 +849,8 @@ async fn s3_express_under_rustfs_profile_serves_express_only_on_its_routes() {
     let (status, _, body) = exchange(&service, get_express).await;
     assert_eq!(status, StatusCode::OK, "GetObject with s3session token under rustfs_profile: {body}");
 
-    // Negative control: ordinary S3 GetObject without x-amz-s3session-token under s3express still gets legacy 501.
-    let get_wrong_scope = sign_header(
+    // Positive: non-session GetObject signed with s3express succeeds under rustfs_profile too.
+    let get_no_session_express = sign_header(
         Method::GET,
         "/dir-bucket--use1-az4--x-s3/obj",
         "",
@@ -742,9 +859,34 @@ async fn s3_express_under_rustfs_profile_serves_express_only_on_its_routes() {
         SigService::S3Express,
         Bytes::new(),
     );
+    let (status, _, body) = exchange(&service, get_no_session_express).await;
+    assert_eq!(status, StatusCode::OK, "non-session s3express GetObject: {body}");
+
+    // Negative control: unsupported scope service still gets legacy 501 naming the 4 services.
+    let get_wrong_scope = sign_header(
+        Method::GET,
+        "/dir-bucket--use1-az4--x-s3/obj",
+        "",
+        &[],
+        SigningCredentials::new(LONG_TERM_KEY, SECRET).expect("creds"),
+        SigService::S3Outposts,
+        Bytes::new(),
+    );
     let (status, _, body) = exchange(&service, get_wrong_scope).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("<Code>AuthorizationHeaderMalformed</Code>"), "{body}");
     assert_eq!(backend.create_session_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.get_object_calls.load(Ordering::SeqCst), 2);
 }
+
+#[path = "s3_express_runtime/express_fuzz_replay.rs"]
+mod express_fuzz_replay;
+
+#[path = "s3_express_runtime/s3_express_protocol.rs"]
+mod s3_express_protocol;
+
+#[path = "s3_express_runtime/sigv2_refusal.rs"]
+mod sigv2_refusal;
+
+#[path = "s3_express_runtime/express_hardening.rs"]
+mod express_hardening;

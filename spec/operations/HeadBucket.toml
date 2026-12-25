@@ -68,10 +68,47 @@ hot = false
 quirks = []
 
 [[output]]
+name = "BucketArn"
+wire_name = "x-amz-bucket-arn"
+binding = "Header"
+type = "String"
+required = false
+hot = false
+quirks = []
+
+[[output]]
+name = "BucketLocationType"
+wire_name = "x-amz-bucket-location-type"
+binding = "Header"
+type = "StringEnum"
+required = false
+hot = false
+values = ["AvailabilityZone", "LocalZone"]
+quirks = []
+
+[[output]]
+name = "BucketLocationName"
+wire_name = "x-amz-bucket-location-name"
+binding = "Header"
+type = "String"
+required = false
+hot = false
+quirks = []
+
+[[output]]
 name = "BucketRegion"
 wire_name = "x-amz-bucket-region"
 binding = "Header"
 type = "String"
 required = true
 hot = true
+quirks = []
+
+[[output]]
+name = "AccessPointAlias"
+wire_name = "x-amz-access-point-alias"
+binding = "Header"
+type = "Boolean"
+required = false
+hot = false
 quirks = []
