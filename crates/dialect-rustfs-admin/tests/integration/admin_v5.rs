@@ -623,6 +623,14 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             None,
             BodyKind::NotRead,
         ),
+        (
+            "GET",
+            "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/results",
+            "rustfs:GetV5OperationsByOperationResults",
+            "s3:GetReplicationConfiguration",
+            None,
+            BodyKind::NotRead,
+        ),
     ];
     for (method, path, operation, action, bucket, request_body) in routes {
         assert_eq!(resolve(method, path), Some(operation));

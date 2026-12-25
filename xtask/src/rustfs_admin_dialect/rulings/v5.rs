@@ -58,6 +58,7 @@ const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/re
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
 const V5_SAVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule";
 const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
+const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
 const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
@@ -118,6 +119,12 @@ pub(super) const READS: &[Ruling] = &[
         &[one("s3:PutReplicationConfiguration")],
     ),
     ruling("GET", V5_OPERATION, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
+    ruling(
+        "GET",
+        V5_OPERATION_RESULTS,
+        "ContextualAuthorization",
+        &[one("s3:GetReplicationConfiguration")],
+    ),
     ruling("GET", V5_OPERATIONS, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
@@ -314,6 +321,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["operation-owner-and-resource-read"],
         hand_on_body: false,
         note: "The handler resolves the caller-owned receipt and checks read access to its original bucket incarnation.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OPERATION_RESULTS,
+        checks: &["operation-owner-and-resource-read", "operation-results-page-scope"],
+        hand_on_body: false,
+        note: "The handler checks ownership and read access to the original bucket incarnation before returning recorded results.",
     },
     Retained {
         method: "GET",

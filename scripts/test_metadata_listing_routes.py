@@ -491,6 +491,16 @@ class NativeV5PermissionTests(unittest.TestCase):
         with self.assertRaises(inventory.InventoryError):
             v5.check_route("GET", source.replace("/rustfs/admin/v5/operations", "/rustfs/admin/v5/otherOperations"), inventory.fail)
 
+    def test_operation_results_cannot_drop_the_operation_resource_or_change_its_action(self):
+        v5 = metadata.admin_v5
+        module = "get_v5_operations_by_operation_results"
+        operation = "GetV5OperationsByOperationResults"
+        self.assertEqual(v5.ROUTES.get(operation), ("GET", "/rustfs/admin/v5/operations/{operation}/results"))
+        self.assertEqual(v5.OPS.get(module), (operation, ("s3:GetReplicationConfiguration",), "Service", False))
+        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(v5.OPS))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**v5.OPS, module: (operation, ("admin:ServerInfo",), "Service", False)}, inventory.fail)
+
     def test_v5_bucket_rows_cannot_drop_or_redirect_the_bucket_parameter(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (_, _, shape, _) in self.extended.items():

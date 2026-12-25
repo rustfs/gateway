@@ -134,14 +134,14 @@ impl AdminOperation for PostV3AccountMfaActivate {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 365,
+    precedence: 366,
     selector: "PathTemplate(\"/rustfs/admin/v3/account/mfa/activate\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/account/mfa/activate\") ∧ Method(POST)",
     action: "rustfs:AccountMfaActivate about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7b792f8649ad69e1ce6e5657bc68519921d68051/rustfs/src/admin/handlers/mfa.rs",
+        "https://github.com/rustfs/rustfs/blob/6c1b0b21884c88050b1304d84ef01389ebcfb110/rustfs/src/admin/handlers/mfa.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

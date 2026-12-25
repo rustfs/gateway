@@ -125,14 +125,14 @@ impl AdminOperation for PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQu
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 486,
+    precedence: 487,
     selector: "PathTemplate(\"/rustfs/admin/v5/vectorBuckets/{+vector_bucket}/indexes/{+index}/vectors:queryByKey\") ∧ Method(POST)",
     action: "anyOf(s3vectors:GetVectors, s3vectors:QueryVectors)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7b792f8649ad69e1ce6e5657bc68519921d68051/rustfs/src/admin/handlers/vector_query_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/6c1b0b21884c88050b1304d84ef01389ebcfb110/rustfs/src/admin/handlers/vector_query_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

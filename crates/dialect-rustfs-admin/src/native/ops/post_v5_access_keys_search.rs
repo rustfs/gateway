@@ -121,14 +121,14 @@ impl AdminOperation for PostV5AccessKeysSearch {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 470,
+    precedence: 471,
     selector: "PathTemplate(\"/rustfs/admin/v5/accessKeys:search\") ∧ Method(POST)",
     action: "admin:ListServiceAccounts",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7b792f8649ad69e1ce6e5657bc68519921d68051/rustfs/src/admin/handlers/access_keys_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/6c1b0b21884c88050b1304d84ef01389ebcfb110/rustfs/src/admin/handlers/access_keys_v5.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
