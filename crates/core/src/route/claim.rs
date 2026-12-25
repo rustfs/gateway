@@ -66,6 +66,7 @@
 //! segment (ADR-0040). Encoded separators and dot segments are data; raw `/` still separates
 //! segments. The ordinary `{name}` spelling stays strict. Bucket bindings retain their own
 //! validation; an opaque capture is never evidence that its value is safe as a filesystem path.
+//! A terminal v5 `{name}:action` binds the strict parameter before the literal action suffix.
 
 use std::fmt;
 use std::str::FromStr;
@@ -218,8 +219,8 @@ enum Segment {
     /// with a trailing `/`, which matches a request path with that trailing `/` and nothing else
     /// (ADR-0030): RustFS registers `POST /rustfs/admin/v3/heal/` that way.
     Literal(&'static str),
-    /// Matches one raw segment and binds it to this name.
-    Parameter(&'static str),
+    /// Binds one raw segment, after stripping an optional literal action suffix.
+    Parameter(&'static str, &'static str),
     /// `{+name}`: one nonempty raw segment, decoded as opaque UTF-8 data (ADR-0040).
     OpaqueParameter(&'static str),
     /// `{*name}`, only as the last segment: matches the rest of the raw path after the separator
@@ -232,7 +233,7 @@ impl Segment {
     /// The name a parameter or a catch-all binds.
     const fn name(self) -> Option<&'static str> {
         match self {
-            Self::Parameter(name) | Self::OpaqueParameter(name) | Self::CatchAll(name) => Some(name),
+            Self::Parameter(name, _) | Self::OpaqueParameter(name) | Self::CatchAll(name) => Some(name),
             Self::Literal(_) => None,
         }
     }
@@ -252,8 +253,7 @@ pub enum TemplateRejection {
     ForbiddenCharacter,
     /// A parameter that is not `{name}`, `{+name}` or `{*name}` with a lowercase name.
     MalformedParameter,
-    /// A parameter sharing its segment with literal text, such as `{id}.zip`. Not supported yet: the
-    /// one RustFS route that needs it is recorded in ADR-0024's migration plan.
+    /// A parameter sharing its segment with unsupported literal text, such as `{id}.zip`.
     ParameterWithAffix,
     /// The same parameter name twice.
     DuplicateParameter,
@@ -272,7 +272,7 @@ impl TemplateRejection {
             Self::DotSegment => "a template has no '.' or '..' literal segment",
             Self::ForbiddenCharacter => "a template literal uses unreserved bytes or a terminal v5 resource:action",
             Self::MalformedParameter => "a parameter is a whole segment `{name}`, `{+name}` or `{*name}` with a lowercase name",
-            Self::ParameterWithAffix => "a parameter is a whole segment; literal text beside it is not supported",
+            Self::ParameterWithAffix => "only a final v5 strict parameter may have a literal action suffix",
             Self::DuplicateParameter => "a parameter name appears once per template",
             Self::CatchAllNotLast => "a catch-all parameter `{*name}` is the template's last segment",
         }
@@ -293,10 +293,17 @@ fn is_parameter_name(name: &str) -> bool {
 
 /// A terminal v5 resource:action segment is one raw literal. Encoded colons never match.
 fn is_admin_action(segment: &str) -> bool {
-    let word = |s: &str| !s.is_empty() && s.bytes().all(|byte| byte.is_ascii_alphanumeric());
     segment
         .split_once(':')
-        .is_some_and(|(resource, action)| word(resource) && word(action))
+        .is_some_and(|(resource, action)| is_action_word(resource) && is_action_word(action))
+}
+
+fn is_action_word(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn parameter_value<'p>(raw: &'p str, suffix: &str) -> Option<&'p str> {
+    raw.strip_suffix(suffix).filter(|value| is_one_segment_value(value))
 }
 
 /// Exactly one well-formed `{name}` with literal text beside it.
@@ -355,7 +362,7 @@ impl PathTemplate {
     /// nor any longer path (ADR-0030). Every other empty segment is refused. A template may end in
     /// one catch-all `{*name}`, which nothing may follow (ADR-0036). `{+name}` accepts one
     /// nonempty raw segment at any position and decodes it as opaque UTF-8 data (ADR-0040).
-    /// Only a final `resource:action` literal under `/rustfs/admin/v5/` may include a colon.
+    /// A final v5 action under `/rustfs/admin/v5/` may follow a literal or a strict parameter.
     ///
     /// # Errors
     ///
@@ -378,7 +385,15 @@ impl PathTemplate {
                 segments.push(Segment::Literal(segment));
                 continue;
             }
-            if let Some(inner) = segment.strip_prefix('{').and_then(|inner| inner.strip_suffix('}')) {
+            let action_position = raw.peek().is_none() && text.starts_with("/rustfs/admin/v5/");
+            if let Some((inner, suffix)) =
+                segment
+                    .strip_prefix('{')
+                    .and_then(|inner| inner.split_once('}'))
+                    .filter(|(_, suffix)| {
+                        suffix.is_empty() || (action_position && suffix.strip_prefix(':').is_some_and(is_action_word))
+                    })
+            {
                 let (name, kind) = inner
                     .strip_prefix('*')
                     .map(|name| (name, '*'))
@@ -387,6 +402,9 @@ impl PathTemplate {
                 if !is_parameter_name(name) {
                     return Err(TemplateRejection::MalformedParameter);
                 }
+                if !suffix.is_empty() && kind != ' ' {
+                    return Err(TemplateRejection::ParameterWithAffix);
+                }
                 if segments.iter().any(|seen| seen.name() == Some(name)) {
                     return Err(TemplateRejection::DuplicateParameter);
                 }
@@ -394,7 +412,7 @@ impl PathTemplate {
                     '+' => Segment::OpaqueParameter(name),
                     '*' if raw.peek().is_some() => return Err(TemplateRejection::CatchAllNotLast),
                     '*' => Segment::CatchAll(name),
-                    _ => Segment::Parameter(name),
+                    _ => Segment::Parameter(name, suffix),
                 });
                 continue;
             }
@@ -408,7 +426,7 @@ impl PathTemplate {
             if segment == "." || segment == ".." {
                 return Err(TemplateRejection::DotSegment);
             }
-            let action = raw.peek().is_none() && text.starts_with("/rustfs/admin/v5/") && is_admin_action(segment);
+            let action = action_position && is_admin_action(segment);
             if !action && !segment.bytes().all(is_unreserved) {
                 return Err(TemplateRejection::ForbiddenCharacter);
             }
@@ -482,9 +500,14 @@ impl PathTemplate {
             };
             match segment {
                 Segment::Literal(literal) if value == *literal => {}
-                Segment::Parameter(name) if is_one_segment_value(value) => bind(name, value, false),
+                Segment::Parameter(name, suffix) => {
+                    let Some(raw) = parameter_value(value, suffix) else {
+                        return false;
+                    };
+                    bind(name, raw, false);
+                }
                 Segment::OpaqueParameter(name) if !value.is_empty() => bind(name, value, true),
-                Segment::Literal(_) | Segment::Parameter(_) | Segment::OpaqueParameter(_) | Segment::CatchAll(_) => return false,
+                Segment::Literal(_) | Segment::OpaqueParameter(_) | Segment::CatchAll(_) => return false,
             }
         }
         ended
@@ -573,11 +596,15 @@ impl PathTemplate {
         let mut path = String::new();
         for (mine, theirs) in short.iter().zip(long) {
             path.push('/');
-            path.push_str(meet(*mine, *theirs)?);
+            let (value, suffix) = meet(*mine, *theirs)?;
+            path.push_str(value);
+            path.push_str(suffix);
         }
         for segment in extra {
             path.push('/');
-            path.push_str(instance(*segment));
+            let (value, suffix) = instance(*segment);
+            path.push_str(value);
+            path.push_str(suffix);
         }
         if long_rest {
             path.push_str("/p");
@@ -604,40 +631,38 @@ impl PathTemplate {
 }
 
 /// One raw segment both segments match, or `None` when none does. Fixed segments only.
-fn meet(mine: Segment, theirs: Segment) -> Option<&'static str> {
+fn meet(mine: Segment, theirs: Segment) -> Option<(&'static str, &'static str)> {
     match (mine, theirs) {
-        (Segment::Literal(a), Segment::Literal(b)) if a == b => Some(a),
-        // A parameter never matches an empty segment, so a trailing `/` and a parameter in the
-        // same position share no path (ADR-0030).
-        (Segment::Literal(""), Segment::Parameter(_) | Segment::OpaqueParameter(_))
-        | (Segment::Parameter(_) | Segment::OpaqueParameter(_), Segment::Literal("")) => None,
-        (Segment::Literal(literal), Segment::Parameter(_) | Segment::OpaqueParameter(_))
-        | (Segment::Parameter(_) | Segment::OpaqueParameter(_), Segment::Literal(literal)) => Some(literal),
-        (Segment::Parameter(_) | Segment::OpaqueParameter(_), Segment::Parameter(_) | Segment::OpaqueParameter(_)) => Some("p"),
-        (Segment::Literal(_), Segment::Literal(_)) | (Segment::CatchAll(_), _) | (_, Segment::CatchAll(_)) => None,
+        (Segment::Literal(value), parameter) | (parameter, Segment::Literal(value)) => {
+            within(Segment::Literal(value), parameter).then_some((value, ""))
+        }
+        (Segment::Parameter(_, a), Segment::Parameter(_, b)) if a.is_empty() || a == b => Some(("p", b)),
+        (Segment::Parameter(_, a), Segment::Parameter(_, "")) => Some(("p", a)),
+        (Segment::Parameter(_, suffix), Segment::OpaqueParameter(_))
+        | (Segment::OpaqueParameter(_), Segment::Parameter(_, suffix)) => Some(("p", suffix)),
+        (Segment::OpaqueParameter(_), Segment::OpaqueParameter(_)) => Some(("p", "")),
+        _ => None,
     }
 }
 
 /// Whether every raw segment `mine` matches, `theirs` matches too. Fixed segments only.
 fn within(mine: Segment, theirs: Segment) -> bool {
     match (mine, theirs) {
-        // An empty literal is matched by no parameter (ADR-0030).
-        (Segment::Literal(""), Segment::Parameter(_) | Segment::OpaqueParameter(_)) => false,
-        (Segment::Literal(_) | Segment::Parameter(_), Segment::Parameter(_) | Segment::OpaqueParameter(_)) => true,
-        (Segment::OpaqueParameter(_), Segment::OpaqueParameter(_)) => true,
-        (Segment::OpaqueParameter(_), Segment::Parameter(_)) => false,
+        (Segment::Literal(value), Segment::Parameter(_, suffix)) => parameter_value(value, suffix).is_some(),
+        (Segment::Literal(value), Segment::OpaqueParameter(_)) => !value.is_empty(),
+        (Segment::Parameter(_, a), Segment::Parameter(_, b)) => b.is_empty() || a == b,
+        (Segment::Parameter(..) | Segment::OpaqueParameter(_), Segment::OpaqueParameter(_)) => true,
         (Segment::Literal(a), Segment::Literal(b)) => a == b,
-        (Segment::Parameter(_) | Segment::OpaqueParameter(_), Segment::Literal(_))
-        | (Segment::CatchAll(_), _)
-        | (_, Segment::CatchAll(_)) => false,
+        _ => false,
     }
 }
 
 /// One raw segment a fixed segment matches.
-fn instance(segment: Segment) -> &'static str {
+fn instance(segment: Segment) -> (&'static str, &'static str) {
     match segment {
-        Segment::Literal(literal) => literal,
-        Segment::Parameter(_) | Segment::OpaqueParameter(_) | Segment::CatchAll(_) => "p",
+        Segment::Literal(literal) => (literal, ""),
+        Segment::Parameter(_, suffix) => ("p", suffix),
+        Segment::OpaqueParameter(_) | Segment::CatchAll(_) => ("p", ""),
     }
 }
 

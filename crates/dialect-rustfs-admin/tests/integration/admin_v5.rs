@@ -619,7 +619,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "s3:GetReplicationConfiguration",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey)",
             None,
             BodyKind::NotRead,
         ),
@@ -644,6 +644,31 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
         assert_eq!((row.action, row.bucket, row.request_body), (action, bucket, request_body));
         assert!(!row.anonymous && !row.caller_secret);
     }
+}
+
+#[test]
+fn native_v5_operation_cancellation_requires_its_literal_action_suffix() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let name = "/rustfs/admin/v5/operations/kms-rekey-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "rustfs:PostV5OperationsByOperationCancel";
+    assert_eq!(resolve("POST", &format!("{name}:cancel")), Some(operation));
+    for path in [
+        name.to_owned(),
+        format!("{name}%3Acancel"),
+        format!("{name}:other"),
+        format!("{name}:cancel/"),
+    ] {
+        assert_eq!(resolve("POST", &path), Some("rustfs:AdminFallback"));
+    }
+    assert_eq!(resolve("GET", name), Some("rustfs:GetV5OperationsByOperation"));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("native cancellation route");
+    assert_eq!(row.action, "anyOf(admin:Rebalance, kms:Rekey)");
+    assert_eq!((row.bucket, row.request_body), (None, BodyKind::Buffered));
+    assert!(!row.anonymous && !row.caller_secret);
 }
 
 #[test]

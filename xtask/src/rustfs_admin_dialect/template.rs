@@ -247,7 +247,7 @@ pub(super) fn type_name(method: &str, surface: &Surface, path: &str, query: Opti
             Segment::Affixed(param, suffix) => {
                 words.push("By");
                 words.extend(param.split('_'));
-                words.extend(suffix.split(['-', '_', '.']));
+                words.extend(suffix.split(['-', '_', '.', ':']));
             }
             Segment::Literal(text) if method == "POST" && path.starts_with("/rustfs/admin/v5/") && text.contains(':') => {
                 if parts.peek().is_some() {

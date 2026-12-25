@@ -24,8 +24,8 @@
 //!
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
-//! The handler resolves the caller-owned receipt and checks read access to its original bucket
-//! incarnation.
+//! The handler selects the permission for the operation kind and validates the original bucket
+//! incarnation or the named run generation.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -45,7 +45,10 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:GetV5OperationsByOperation";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement = AuthRequirement::new("s3:GetReplicationConfiguration", ResourceShape::Service);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &["s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey"],
+    ResourceShape::Service,
+);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::GET)];
 
@@ -123,14 +126,14 @@ impl AdminOperation for GetV5OperationsByOperation {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 317,
+    precedence: 318,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}\") ∧ Method(GET)",
-    action: "s3:GetReplicationConfiguration",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/6c1b0b21884c88050b1304d84ef01389ebcfb110/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/1dc9722dc8c85cc2c3e796c209cda2fe6b5569e4/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -146,7 +149,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}",
     alias: None,
     query: None,
-    action: "s3:GetReplicationConfiguration",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

@@ -62,10 +62,16 @@ fn selector(declared: &Declared) -> String {
 /// routes and its table catalog alike hand the handler the raw segment, so an Iceberg namespace
 /// whose levels are joined by `%1F` reaches the catalog (rustfs/gateway#1232). Inventory paths are
 /// kept untouched; only the rendered templates capture opaquely. An affixed parameter (`{id}.zip`)
-/// is one opaque capture of its whole segment, suffix included.
+/// is one opaque capture of its whole segment, suffix included. A terminal v5 action
+/// keeps its literal suffix and binds only the resource name.
 fn claimed_template(path: &str) -> String {
+    let action = path
+        .starts_with("/rustfs/admin/v5/")
+        .then(|| path.rsplit('/').next())
+        .flatten();
     path.split('/')
         .map(|segment| match segment.strip_prefix('{').and_then(|inner| inner.split_once('}')) {
+            Some((_, suffix)) if action == Some(segment) && suffix.starts_with(':') => segment.to_owned(),
             Some((name, _)) if !name.starts_with('*') => format!("{{+{name}}}"),
             _ => segment.to_owned(),
         })

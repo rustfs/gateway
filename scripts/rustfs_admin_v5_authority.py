@@ -229,16 +229,28 @@ OPERATION_LIST_OPS = {
         "GetV5Operations", ("s3:GetReplicationConfiguration",), "Service", False,
     ),
 }
-OPS = {
+OPERATION_RESULTS_OPS = {
     **OPERATION_LIST_OPS,
     "get_v5_operations_by_operation_results": (
         "GetV5OperationsByOperationResults", ("s3:GetReplicationConfiguration",), "Service", False,
+    ),
+}
+OPS = {
+    **OPERATION_RESULTS_OPS,
+    "get_v5_kms_rekey_status": ("GetV5KmsRekeyStatus", ("kms:Rekey",), "Service", False),
+    "get_v5_operations_by_operation": (
+        "GetV5OperationsByOperation", ("s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey"), "Service", False,
+    ),
+    "post_v5_operations_by_operation_cancel": (
+        "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey"), "Service", False,
     ),
 }
 ROUTES = {
     "GetV5Operations": ("GET", "/rustfs/admin/v5/operations"),
     "GetV5OperationsByOperation": ("GET", "/rustfs/admin/v5/operations/{operation}"),
     "GetV5OperationsByOperationResults": ("GET", "/rustfs/admin/v5/operations/{operation}/results"),
+    "GetV5KmsRekeyStatus": ("GET", "/rustfs/admin/v5/kms/rekeyStatus"),
+    "PostV5OperationsByOperationCancel": ("POST", "/rustfs/admin/v5/operations/{operation}:cancel"),
     "PostV5BucketsByBucketReplicationSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule"),
     "PostV5BucketsByBucketBackfillCancel": ("POST", "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel"),
     "GetV5BucketsByBucketBackfill": ("GET", "/rustfs/admin/v5/buckets/{bucket}/backfill"),
@@ -312,7 +324,10 @@ def check_route(method, source, fail):
             fail("native authority: v5 read disagrees with its method or path")
     elif method != "GET" or (method, path[1]) in ROUTES.values():
         fail("native authority: unsupported v5 read")
-    template = re.sub(r"\{([a-z_]+)\}", r"{+\1}", path[1])
+    if operation[1] == "PostV5OperationsByOperationCancel":
+        template = path[1]
+    else:
+        template = re.sub(r"\{([a-z_]+)\}", r"{+\1}", path[1])
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
     if row not in normalized:
         fail("native authority: v5 requires one canonical route")
@@ -338,7 +353,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

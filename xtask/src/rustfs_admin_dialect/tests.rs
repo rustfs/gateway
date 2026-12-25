@@ -151,6 +151,10 @@ fn names_follow_the_method_the_path_and_the_query() {
         type_name("GET", ADMIN, "/rustfs/admin/v3/object-zip-downloads/{id}.zip", None).as_deref(),
         Some("GetV3ObjectZipDownloadsByIdZip")
     );
+    assert_eq!(
+        type_name("POST", ADMIN, "/rustfs/admin/v5/operations/{operation}:cancel", None).as_deref(),
+        Some("PostV5OperationsByOperationCancel")
+    );
     assert_eq!(snake("PostV3SpeedtestClientDevnull"), "post_v3_speedtest_client_devnull");
     assert_eq!(
         type_name("GET", ICEBERG, "/_iceberg/v1/config", None).as_deref(),

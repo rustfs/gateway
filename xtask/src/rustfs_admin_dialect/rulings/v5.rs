@@ -58,6 +58,7 @@ const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/re
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
 const V5_SAVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule";
 const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
+const V5_OPERATION_CANCEL: &str = "/rustfs/admin/v5/operations/{operation}:cancel";
 const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
 const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
@@ -118,7 +119,18 @@ pub(super) const READS: &[Ruling] = &[
         "MultipleActions",
         &[one("s3:PutReplicationConfiguration")],
     ),
-    ruling("GET", V5_OPERATION, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
+    ruling(
+        "GET",
+        V5_OPERATION,
+        "ContextualAuthorization",
+        &[any_of(&["s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey"])],
+    ),
+    ruling(
+        "POST",
+        V5_OPERATION_CANCEL,
+        "ContextualAuthorization",
+        &[any_of(&["admin:Rebalance", "kms:Rekey"])],
+    ),
     ruling(
         "GET",
         V5_OPERATION_RESULTS,
@@ -320,7 +332,14 @@ pub(super) const CHECKS: &[Retained] = &[
         path: V5_OPERATION,
         checks: &["operation-owner-and-resource-read"],
         hand_on_body: false,
-        note: "The handler resolves the caller-owned receipt and checks read access to its original bucket incarnation.",
+        note: "The handler selects the permission for the operation kind and validates the original bucket incarnation or the named run generation.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_OPERATION_CANCEL,
+        checks: &["operation-cancel-permission-and-run", "operation-cancel-request-claim"],
+        hand_on_body: false,
+        note: "The route matches the literal action suffix. The handler reauthorizes the selected operation kind and binds retries to the named run.",
     },
     Retained {
         method: "GET",

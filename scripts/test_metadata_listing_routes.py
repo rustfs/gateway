@@ -501,6 +501,27 @@ class NativeV5PermissionTests(unittest.TestCase):
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**v5.OPS, module: (operation, ("admin:ServerInfo",), "Service", False)}, inventory.fail)
 
+    def test_operation_cancel_declares_the_suffix_and_both_run_permissions(self):
+        v5 = metadata.admin_v5
+        module = "post_v5_operations_by_operation_cancel"
+        self.assertEqual(v5.ROUTES["PostV5OperationsByOperationCancel"], (
+            "POST", "/rustfs/admin/v5/operations/{operation}:cancel",
+        ))
+        self.assertEqual(v5.OPS[module], (
+            "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey"), "Service", False,
+        ))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**v5.OPS, module: ("PostV5OperationsByOperationCancel", ("admin:Rebalance",), "Service", False)}, inventory.fail)
+
+        path = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+        source = inventory.strip_comments(path.read_text(encoding="utf-8"))
+        v5.check_route("POST", source, inventory.fail)
+        canonical = 'template: "/rustfs/admin/v5/operations/{operation}:cancel"'
+        self.assertIn(canonical, source)
+        for invalid in (canonical.replace(":cancel", ""), canonical.replace("{operation}", "{+operation}")):
+            with self.subTest(template=invalid), self.assertRaises(inventory.InventoryError):
+                v5.check_route("POST", source.replace(canonical, invalid), inventory.fail)
+
     def test_v5_bucket_rows_cannot_drop_or_redirect_the_bucket_parameter(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (_, _, shape, _) in self.extended.items():
