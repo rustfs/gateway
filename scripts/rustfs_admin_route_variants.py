@@ -245,19 +245,22 @@ def shared_seals(source, called, admin, matching_close, seals):
     return lent
 
 
-def removal_body_reader(source, relative, block, close, fail):
-    """Follow the removal module's parent JSON reader, only down the literal plaintext branch it calls."""
+def site_replication_body_reader(source, relative, block, close, fail):
+    """Follow a site-replication child handler to its parent's literal plaintext JSON reader."""
     field = "read_site_replication_json"
     parent = "rustfs/src/admin/handlers/site_replication.rs"
-    if relative != parent[:-3] + "/removal.rs" or not re.search(rf"\b{field}\s*\(", block):
+    module = relative.removeprefix(parent[:-3] + "/").removesuffix(".rs")
+    if module not in ("removal", "admin_endpoint") or not re.search(rf"\b{field}\s*\(", block):
         return ""
     body = r'read_site_replication_json\(\s*req,\s*"",\s*false\s*\)'
     child = source.files[relative]
     owner = source.files.get(parent, "")
-    if (not re.search(r"^use super::\*;", child, re.M) or re.search(rf"\bfn {field}\b", child)
-            or not re.search(r"^mod removal;", owner, re.M)
+    imports = re.search(r"^use super::\{([^}]+)\};", child, re.M)
+    names = imports[1].split(",") if imports else ()
+    if ((not re.search(r"^use super::\*;", child, re.M) and not any(name.strip() == field for name in names))
+            or re.search(rf"\bfn {field}\b", child) or not re.search(rf"^mod {module};", owner, re.M)
             or len(re.findall(body, block)) != len(re.findall(rf"\b{field}\s*\(", block))):
-        fail(f"{relative}: unresolved site-removal body reader")
+        fail(f"{relative}: unresolved site-replication body reader")
 
     def function(name):
         matches = list(re.finditer(rf"^async fn {name}\b[^;{{}}]*\{{", owner, re.M))
@@ -340,7 +343,7 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":
             helpers.append(storage_update_body(text, block, matching_close, fail))
-        helpers.append(removal_body_reader(source, relative, reached, matching_close, fail))
+        helpers.append(site_replication_body_reader(source, relative, reached, matching_close, fail))
         lent = shared_seals(source, set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", reached)), admin,
                             matching_close, seals)
         helpers.extend(f"/* sealed by a shared helper: {marker} */" for marker in lent)

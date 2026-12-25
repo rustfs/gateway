@@ -452,9 +452,9 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
     assert_eq!(census.by_surface.get("admin-v5"), Some(&82));
-    assert_eq!(census.by_surface.get("admin-v3"), Some(&285));
+    assert_eq!(census.by_surface.get("admin-v3"), Some(&286));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
-    assert_eq!(census.with_minio_admin_alias, 308);
+    assert_eq!(census.with_minio_admin_alias, 309);
     let index = value["routes"]
         .as_array()
         .unwrap()

@@ -35,6 +35,12 @@ use super::{
 };
 use rustfs_gateway_core::route::generated_entries;
 
+const NATIVE_STAYS: &[(&str, &str, &str)] = &[(
+    "PUT",
+    "/rustfs/admin/v3/site-replication/admin-endpoint",
+    "The RustFS control-plane router verifies signed peer registration and persists the binding (ADR-0032 (b)).",
+)];
+
 #[derive(Deserialize)]
 struct InventoryV2 {
     format: String,
@@ -250,7 +256,8 @@ pub(super) fn generate(root: &Path, text: &str, installed: bool) -> Result<BTree
         routes,
         extension_routes: vec![],
     };
-    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, STAYS, FORMS, &[])?;
+    let stays = [STAYS, NATIVE_STAYS].concat();
+    let mut native = plan(&admin, &rulings::native_rulings(), QUERY_BUCKETS, &stays, FORMS, &[])?;
     retain(&mut native.declared, &rulings::native_retained())?;
     // Keep the public combined tables backed by their independent v1 inventory.
     super::unique_operations(&native.declared, &legacy.extensions)?;

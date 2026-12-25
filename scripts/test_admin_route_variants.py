@@ -432,7 +432,7 @@ impl Operation for Handler {
         source = Source(FIXTURE + "static EXAMPLE_HANDLER: crate::admin::handlers::example::Handler = Handler(Kind::Read);\n")
         self.assertEqual(inventory.handler_type(source, "EXAMPLE_HANDLER", FILE), "Handler")
 
-    def test_child_removal_handler_reads_plain_body_via_parent(self):
+    def test_site_replication_child_handlers_read_plain_body_via_parent(self):
         parent = "rustfs/src/admin/handlers/site_replication.rs"
         child = parent[:-3] + "/removal.rs"
         call = 'read_site_replication_json(req, "", false).await?'
@@ -455,9 +455,9 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
     Ok(body.to_vec())
 }
 """
-        def facts(body, definitions):
+        def facts(body, definitions, module=child, imports="use super::*;"):
             source = Source()
-            source.files = {parent: definitions, child: "use super::*;\nimpl Operation for Removal { "
+            source.files = {parent: definitions, module: imports + "\nimpl Operation for Removal { "
                             "async fn call(&self, req: AdminRequest) { " + body + "; } }"}
             _, code, streams = inventory.handler_body(source, "Removal")
             return inventory.body_facts(code, streams)
@@ -469,6 +469,15 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
                                   (call, reader.replace("mod removal;", ""))):
             with self.subTest(body=body, definitions=definitions), self.assertRaises(inventory.InventoryError):
                 facts(body, definitions)
+
+        registration = parent[:-3] + "/admin_endpoint.rs"
+        registration_reader = reader.replace("mod removal;", "mod admin_endpoint;")
+        imports = "use super::{AdminRequest,\n    read_site_replication_json,};"
+        self.assertEqual(facts(call, registration_reader, registration, imports), ("none", "buffered", "buffered"))
+        for invalid_imports in ("use super::{AdminRequest};",
+                                "use super::{AdminRequest, read_site_replication_json as another_name};"):
+            with self.subTest(imports=invalid_imports), self.assertRaises(inventory.InventoryError):
+                facts(call, registration_reader, registration, invalid_imports)
 
     def test_a_shared_sealing_helper_seals_the_response(self):
         for call in ("super::owned_admin_json_response(path, &secret, &payload)",
