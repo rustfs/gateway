@@ -210,7 +210,13 @@ fn n_response_cache_control_refuses_a_value_a_header_cannot_hold() {
 
 #[test]
 fn n_response_content_disposition_refuses_a_value_a_header_cannot_hold() {
-    refuses_every_injection(&OVERRIDES[1]);
+    let entry = &OVERRIDES[1];
+    refuses_every_injection(entry);
+    for (what, escape) in INJECTIONS {
+        let target = format!("/photos/key?{}=attachment%3B%20filename%3D%E6%AD%B3{escape}.xlsx", entry.query);
+        assert_refused(&decode_get(&target).expect_err("control in UTF-8 filename"), entry, what);
+        assert_refused(&decode_head(&target).expect_err("control in UTF-8 filename"), entry, what);
+    }
 }
 
 #[test]
@@ -312,4 +318,17 @@ fn a_non_ascii_override_is_carried_rather_than_refused() {
         Some("attachment; filename=\"café.txt\"".as_bytes()),
         "the refusal is about the control class, not about ASCII"
     );
+}
+
+#[test]
+fn get_and_head_preserve_an_unquoted_utf8_download_name() {
+    let target = "/photos/key?response-content-disposition=attachment%3B%20filename%3D%EF%BC%93%E6%AD%B3.xlsx";
+    let expected = "attachment; filename=３歳.xlsx".as_bytes();
+    assert_eq!(encoded_header(target, "content-disposition").as_deref(), Some(expected));
+
+    let request = accepted("HEAD", target);
+    let view = MetaView::of(&request, TargetKind::Object).expect("the path has both labels");
+    dto::HeadObject::decode(&view, RequestBody::None).expect("a UTF-8 download name decodes");
+    let response = dto::HeadObject::encode(dto::HeadObjectOutput::default(), &view, 200).expect("encodes");
+    assert_eq!(response.headers["content-disposition"].as_bytes(), expected);
 }
