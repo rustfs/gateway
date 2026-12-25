@@ -122,14 +122,14 @@ impl AdminOperation for PutV3SiteReplicationRemoveV2 {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 459,
+    precedence: 461,
     selector: "PathTemplate(\"/rustfs/admin/v3/site-replication/remove-v2\") ∧ Method(PUT) ∨ PathTemplate(\"/minio/admin/v3/site-replication/remove-v2\") ∧ Method(PUT)",
     action: "admin:SiteReplicationRemove",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/70e3bf483acad709001011083068ed4dc5a7eddd/rustfs/src/admin/handlers/site_replication/removal.rs",
+        "https://github.com/rustfs/rustfs/blob/9d7f51d9bc1c382a15bb5627bf5e0146ea7c5260/rustfs/src/admin/handlers/site_replication/removal.rs",
         record::ISSUE,
     ],
 };

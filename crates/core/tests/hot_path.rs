@@ -170,7 +170,10 @@ fn the_subresource_keys_are_exactly_the_keys_the_table_routes_on() {
 
 fn query_key(predicate: &Predicate) -> Option<&'static str> {
     match *predicate {
-        Predicate::QueryPresent(key) | Predicate::QueryEquals(key, _) | Predicate::QueryAbsent(key) => Some(key),
+        Predicate::QueryPresent(key)
+        | Predicate::QueryEquals(key, _)
+        | Predicate::QueryDecodedEquals(key, _)
+        | Predicate::QueryAbsent(key) => Some(key),
         _ => None,
     }
 }

@@ -33,14 +33,15 @@
 //! makes that property checkable by reading one file, and it is also what makes the build-time
 //! overlap decision in `lattice` possible at all: an opaque callback has no lattice.
 //!
-//! # Values are matched as they arrived
+//! # Values are matched as they arrived on the S3 table
 //!
 //! [`Predicate::QueryEquals`] compares against the still-percent-encoded value, because that is
 //! what [`QueryView`](rustfs_gateway_http::QueryView) hands out and because decoding here would be
 //! a second decode of a value the decoder will decode again. Every routing value in the model is
 //! an ASCII token (`list-type=2`), so the two spellings coincide; a client that sent `list-type=%32`
-//! would not be routed to `ListObjectsV2`. That is recorded as a known limitation rather than
-//! hidden: the alternative is decoding on the pre-auth path.
+//! would not be routed to `ListObjectsV2`. Claimed host routes whose handlers decode a single
+//! form-urlencoded query parameter before choosing an action use [`Predicate::QueryDecodedEquals`],
+//! which compares the decoded bytes in place without allocating.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -253,7 +254,9 @@ impl ArnForm {
 
 /// One question a route entry asks about a request.
 ///
-/// The list is closed and mirrors `spec/ir.schema.json`'s `predicate` definition one for one.
+/// The list is closed; the S3-table variants mirror `spec/ir.schema.json`'s `predicate` definition
+/// one for one, and [`Predicate::QueryDecodedEquals`] extends claimed dialect rows whose host
+/// handlers form-decode a single query parameter before selecting an authorization action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Predicate {
     /// The request method.
@@ -264,6 +267,8 @@ pub enum Predicate {
     QueryPresent(&'static str),
     /// The query key is present with this exact (still-encoded) value.
     QueryEquals(&'static str, &'static str),
+    /// The query key appears once and its form-urlencoded value decodes to this exact text.
+    QueryDecodedEquals(&'static str, &'static str),
     /// The query key is absent.
     QueryAbsent(&'static str),
     /// The endpoint family the request arrived on.
@@ -303,6 +308,9 @@ impl Predicate {
             Self::Target(target) => request.target == target,
             Self::QueryPresent(key) => request.query.contains(key),
             Self::QueryEquals(key, value) => request.query.get(key) == Some(value),
+            Self::QueryDecodedEquals(key, value) => {
+                request.query.count(key) == 1 && request.query.get(key).is_some_and(|raw| form_decoded_equals(raw, value))
+            }
             Self::QueryAbsent(key) => !request.query.contains(key),
             Self::HostClass(class) => request.host_class == class,
             Self::PathLiteral(path) => request.path == path,
@@ -327,9 +335,53 @@ impl Predicate {
     #[must_use]
     pub(crate) fn query_key(&self) -> Option<&'static str> {
         match *self {
-            Self::QueryPresent(key) | Self::QueryEquals(key, _) | Self::QueryAbsent(key) => Some(key),
+            Self::QueryPresent(key) | Self::QueryEquals(key, _) | Self::QueryDecodedEquals(key, _) | Self::QueryAbsent(key) => {
+                Some(key)
+            }
             _ => None,
         }
+    }
+}
+
+/// Zero-allocation form-urlencoded value test (`+` as space and `%HH` hex escapes decoded once).
+///
+/// Matches `serde_urlencoded` / `form_urlencoded` on valid UTF-8 target values that contain no
+/// `U+FFFD` replacement character: malformed `%` sequences stay literal `%` bytes, and any raw
+/// byte sequence that is not valid UTF-8 cannot equal `expected.as_bytes()`.
+#[must_use]
+pub(crate) fn form_decoded_equals(raw: &str, expected: &str) -> bool {
+    let mut raw = raw.as_bytes();
+    let mut expected = expected.as_bytes();
+    while let [byte, rest @ ..] = raw {
+        let (decoded, next_raw) = match *byte {
+            b'+' => (b' ', rest),
+            b'%' => match rest {
+                [hi, lo, tail @ ..] => match (hex_nibble(*hi), hex_nibble(*lo)) {
+                    (Some(hi), Some(lo)) => ((hi << 4) | lo, tail),
+                    _ => (b'%', rest),
+                },
+                _ => (b'%', rest),
+            },
+            other => (other, rest),
+        };
+        let [exp, next_expected @ ..] = expected else {
+            return false;
+        };
+        if decoded != *exp {
+            return false;
+        }
+        raw = next_raw;
+        expected = next_expected;
+    }
+    expected.is_empty()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
     }
 }
 
@@ -352,6 +404,7 @@ impl fmt::Display for Predicate {
             Self::Target(target) => write!(f, "Target({})", target.as_str()),
             Self::QueryPresent(key) => write!(f, "QueryPresent({key:?})"),
             Self::QueryEquals(key, value) => write!(f, "QueryEquals({key:?}, {value:?})"),
+            Self::QueryDecodedEquals(key, value) => write!(f, "QueryDecodedEquals({key:?}, {value:?})"),
             Self::QueryAbsent(key) => write!(f, "QueryAbsent({key:?})"),
             Self::HostClass(class) => write!(f, "HostClass({})", class.as_str()),
             Self::PathLiteral(path) => write!(f, "PathLiteral({path:?})"),

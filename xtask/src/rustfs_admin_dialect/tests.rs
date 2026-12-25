@@ -116,10 +116,13 @@ fn the_committed_dialect_is_what_the_inventory_generates() {
     assert_eq!(drift(&root, &files), Vec::<String>::new());
     let native_dir = std::path::Path::new(super::OUTPUT).join("native");
     let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 42);
+    assert_eq!(native, 45);
     for op in [
         "get_v3_storage_units.rs",
         "put_v3_storage_units.rs",
+        "post_v3_oidc_backchannel_logout_by_provider_id.rs",
+        "put_v3_set_group_status_enabled.rs",
+        "put_v3_set_group_status_disabled.rs",
         "get_v3_tier_by_tier_mutation.rs",
         "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
         "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",
@@ -413,6 +416,7 @@ fn n_a_subject_rule_outside_the_adrs_shapes_is_refused() {
     const fn form(rule: Ruled, about: About) -> Form {
         Form {
             query: None,
+            query_decoded: false,
             rule,
             about: Some(about),
             anonymous: false,
@@ -422,10 +426,8 @@ fn n_a_subject_rule_outside_the_adrs_shapes_is_refused() {
     const CALLER_FOREIGN: &[Form] = &[form(Ruled::One("minio:Self"), About::Caller)];
     const CALLER_TWO: &[Form] = &[form(Ruled::AnyOf(&["rustfs:A", "rustfs:B"]), About::Caller)];
     const LABEL_UNOWNED: &[Form] = &[Form {
-        query: None,
-        rule: Ruled::One("rustfs:Anything"),
         about: None,
-        anonymous: false,
+        ..form(Ruled::One("rustfs:Anything"), About::Caller)
     }];
     const LABEL_NAMED: &[Form] = &[form(
         Ruled::One("rustfs:Anything"),
@@ -443,16 +445,20 @@ fn n_a_subject_rule_outside_the_adrs_shapes_is_refused() {
             absent: Absent::Refuse,
         },
     )];
-    const SELECTOR_PARAM: &[Form] = &[Form {
-        query: Some(("accessKey", "x")),
-        rule: Ruled::One("admin:GetUser"),
-        about: Some(About::Query {
-            param: "accessKey",
-            aliases: &[],
-            absent: Absent::Caller,
-        }),
-        anonymous: false,
-    }];
+    const fn selector_form(key: &'static str, aliases: &'static [&'static str]) -> Form {
+        Form {
+            query: Some((key, "x")),
+            ..form(
+                Ruled::One("admin:GetUser"),
+                About::Query {
+                    param: "accessKey",
+                    aliases,
+                    absent: Absent::Caller,
+                },
+            )
+        }
+    }
+    const SELECTOR_PARAM: &[Form] = &[selector_form("accessKey", &[])];
     const BAD_ALIAS: &[Form] = &[form(
         Ruled::One("admin:GetUser"),
         About::Query {
@@ -477,16 +483,7 @@ fn n_a_subject_rule_outside_the_adrs_shapes_is_refused() {
             absent: Absent::Caller,
         },
     )];
-    const SELECTOR_ALIAS: &[Form] = &[Form {
-        query: Some(("access-key", "x")),
-        rule: Ruled::One("admin:GetUser"),
-        about: Some(About::Query {
-            param: "accessKey",
-            aliases: &["access-key"],
-            absent: Absent::Caller,
-        }),
-        anonymous: false,
-    }];
+    const SELECTOR_ALIAS: &[Form] = &[selector_form("access-key", &["access-key"])];
     const FLAG_IS_PARAM: &[Form] = &[form(
         Ruled::One("admin:ListServiceAccounts"),
         About::Set {

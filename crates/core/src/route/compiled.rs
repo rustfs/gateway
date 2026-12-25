@@ -205,7 +205,7 @@ fn compile_entry(entry: &RouteEntry, bits: &SubresourceBits) -> Result<Compiled,
                     forbidden_mask |= mask;
                 }
             }
-            Predicate::QueryEquals(key, _) => {
+            Predicate::QueryEquals(key, _) | Predicate::QueryDecodedEquals(key, _) => {
                 // The bit says the key is there; only a predicate can say what its value is.
                 let mask = bits.mask_for(key);
                 if mask != 0 {

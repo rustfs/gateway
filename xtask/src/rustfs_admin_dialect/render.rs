@@ -53,7 +53,12 @@ pub(super) const LICENSE: &str = "// Copyright 2026 RustFS Team
 fn selector(declared: &Declared) -> String {
     let mut predicates = format!("Predicate::Method(http::Method::{})", declared.method);
     if let Some((key, value)) = declared.query {
-        let _ = write!(predicates, ", Predicate::QueryEquals({key:?}, {value:?})");
+        let predicate = if declared.query_decoded {
+            "QueryDecodedEquals"
+        } else {
+            "QueryEquals"
+        };
+        let _ = write!(predicates, ", Predicate::{predicate}({key:?}, {value:?})");
     }
     predicates
 }
@@ -79,7 +84,12 @@ fn rendered_selector(declared: &Declared) -> String {
         let template = claimed_template(template);
         let mut rendered = format!("PathTemplate({template:?}) ∧ Method({})", declared.method);
         if let Some((key, value)) = declared.query {
-            let _ = write!(rendered, " ∧ QueryEquals({key:?}, {value:?})");
+            let predicate = if declared.query_decoded {
+                "QueryDecodedEquals"
+            } else {
+                "QueryEquals"
+            };
+            let _ = write!(rendered, " ∧ {predicate}({key:?}, {value:?})");
         }
         rendered
     };

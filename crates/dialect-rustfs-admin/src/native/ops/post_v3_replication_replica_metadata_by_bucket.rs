@@ -137,14 +137,14 @@ impl AdminOperation for PostV3ReplicationReplicaMetadataByBucket {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 385,
+    precedence: 386,
     selector: "PathTemplate(\"/rustfs/admin/v3/replication/replica-metadata/{+bucket}\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/replication/replica-metadata/{+bucket}\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:RepairReplicationMetadata",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/70e3bf483acad709001011083068ed4dc5a7eddd/rustfs/src/admin/handlers/replication/metadata_repair.rs",
+        "https://github.com/rustfs/rustfs/blob/9d7f51d9bc1c382a15bb5627bf5e0146ea7c5260/rustfs/src/admin/handlers/replication/metadata_repair.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
