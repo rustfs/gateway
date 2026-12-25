@@ -235,7 +235,7 @@ OPERATION_RESULTS_OPS = {
         "GetV5OperationsByOperationResults", ("s3:GetReplicationConfiguration",), "Service", False,
     ),
 }
-OPS = {
+CANCEL_OPS = {
     **OPERATION_RESULTS_OPS,
     "get_v5_kms_rekey_status": ("GetV5KmsRekeyStatus", ("kms:Rekey",), "Service", False),
     "get_v5_operations_by_operation": (
@@ -245,7 +245,30 @@ OPS = {
         "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey"), "Service", False,
     ),
 }
+OPS = {
+    **CANCEL_OPS,
+    "get_v5_operations_by_operation": (
+        "GetV5OperationsByOperation",
+        ("s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey", "admin:ExportIAM"),
+        "Service",
+        False,
+    ),
+    "post_v5_uploads": ("PostV5Uploads", ("admin:ImportIAM",), "Service", False),
+    "get_v5_uploads_by_upload": ("GetV5UploadsByUpload", ("admin:ImportIAM",), "Service", False),
+    "delete_v5_uploads_by_upload": ("DeleteV5UploadsByUpload", ("admin:ImportIAM",), "Service", False),
+    "put_media_v5_uploads_by_upload": ("PutMediaV5UploadsByUpload", ("admin:ImportIAM",), "Service", False),
+    "post_v5_iam_exports": ("PostV5IamExports", ("admin:ExportIAM",), "Service", False),
+    "get_v5_artifacts_by_artifact": ("GetV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
+    "get_media_v5_artifacts_by_artifact": ("GetMediaV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
+}
 ROUTES = {
+    "PostV5Uploads": ("POST", "/rustfs/admin/v5/uploads"),
+    "GetV5UploadsByUpload": ("GET", "/rustfs/admin/v5/uploads/{upload}"),
+    "DeleteV5UploadsByUpload": ("DELETE", "/rustfs/admin/v5/uploads/{upload}"),
+    "PutMediaV5UploadsByUpload": ("PUT", "/rustfs/admin/media/v5/uploads/{upload}"),
+    "PostV5IamExports": ("POST", "/rustfs/admin/v5/iamExports"),
+    "GetV5ArtifactsByArtifact": ("GET", "/rustfs/admin/v5/artifacts/{artifact}"),
+    "GetMediaV5ArtifactsByArtifact": ("GET", "/rustfs/admin/media/v5/artifacts/{artifact}"),
     "GetV5Operations": ("GET", "/rustfs/admin/v5/operations"),
     "GetV5OperationsByOperation": ("GET", "/rustfs/admin/v5/operations/{operation}"),
     "GetV5OperationsByOperationResults": ("GET", "/rustfs/admin/v5/operations/{operation}/results"),
@@ -314,7 +337,7 @@ ROUTES = {
 def check_route(method, source, fail):
     """Check the mounted row and the runtime specification as well as the inventory record."""
     normalized = " ".join(source.split())
-    path = re.search(r'\bpath: "(/rustfs/admin/v5/[^"]+)", alias: None, query: None,', normalized)
+    path = re.search(r'\bpath: "(/rustfs/admin/(?:media/)?v5/[^"]+)", alias: None, query: None,', normalized)
     operation = re.search(r'pub const NAME: &str = "rustfs:(\w+)";', normalized)
     if not path or not operation:
         fail("native authority: v5 requires a named RustFS-only endpoint")
@@ -337,23 +360,29 @@ def check_route(method, source, fail):
         "bucket: Some(BUCKET),",
     )):
         fail("native authority: v5 bucket reads must use the path bucket")
-    if method in ("PATCH", "POST"):
+    if operation[1] == "PutMediaV5UploadsByUpload":
+        if not all(part in normalized for part in (
+            "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Streaming;",
+            "request_body: BodyKind::Buffered,", "type Input = ByteStream;", "admin::streamed(body)",
+        )):
+            fail("native authority: the upload handler must receive and limit the live body")
+    elif method in ("PATCH", "POST"):
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::Buffered,", "type Input = Bytes;", "admin::buffered(body)",
         )):
             fail("native authority: v5 JSON operations require the buffered request bytes")
     elif "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::None;" not in normalized or "request_body: BodyKind::NotRead," not in normalized:
-        fail("native authority: v5 GETs must not consume a request body")
+        fail("native authority: this v5 operation must not consume a request body")
     if "static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);" not in normalized or "caller_secret: false," not in normalized:
         fail("native authority: v5 must not request a caller secret")
 
 
 def enabled(op_specs, fail):
-    mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_v5_", module)}
+    mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -367,10 +396,12 @@ def auth_read_branch(mounted):
 def service_permissions(body, mounted, admin_actions, fail):
     """Check all mounted service reads, including those with handler-level authorization."""
     variants = {
+        "admin:ExportIAM": "ExportIAMAction",
         "admin:GetBucketTarget": "GetBucketTargetAction",
         "admin:GetGroup": "GetGroupAdminAction",
         "admin:GetPolicy": "GetPolicyAdminAction",
         "admin:GetUser": "GetUserAdminAction",
+        "admin:ImportIAM": "ImportIAMAction",
         "admin:ListGroups": "ListGroupsAdminAction",
         "admin:ListUserPolicies": "ListUserPoliciesAdminAction",
         "admin:ListServiceAccounts": "ListServiceAccountsAdminAction",

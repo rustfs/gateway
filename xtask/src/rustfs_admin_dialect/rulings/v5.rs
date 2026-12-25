@@ -61,6 +61,12 @@ const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
 const V5_OPERATION_CANCEL: &str = "/rustfs/admin/v5/operations/{operation}:cancel";
 const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
 const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
+const V5_UPLOADS: &str = "/rustfs/admin/v5/uploads";
+const V5_UPLOAD: &str = "/rustfs/admin/v5/uploads/{upload}";
+const V5_UPLOAD_CONTENT: &str = "/rustfs/admin/media/v5/uploads/{upload}";
+const V5_IAM_EXPORTS: &str = "/rustfs/admin/v5/iamExports";
+const V5_ARTIFACT: &str = "/rustfs/admin/v5/artifacts/{artifact}";
+const V5_ARTIFACT_CONTENT: &str = "/rustfs/admin/media/v5/artifacts/{artifact}";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
 const V5_REMOVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule";
@@ -123,7 +129,12 @@ pub(super) const READS: &[Ruling] = &[
         "GET",
         V5_OPERATION,
         "ContextualAuthorization",
-        &[any_of(&["s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey"])],
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:Rebalance",
+            "kms:Rekey",
+            "admin:ExportIAM",
+        ])],
     ),
     ruling(
         "POST",
@@ -138,6 +149,13 @@ pub(super) const READS: &[Ruling] = &[
         &[one("s3:GetReplicationConfiguration")],
     ),
     ruling("GET", V5_OPERATIONS, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
+    ruling("POST", V5_UPLOADS, "ContextualAuthorization", &[one("admin:ImportIAM")]),
+    ruling("GET", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
+    ruling("DELETE", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
+    ruling("PUT", V5_UPLOAD_CONTENT, "ContextualAuthorization", &[one("admin:ImportIAM")]),
+    ruling("POST", V5_IAM_EXPORTS, "ContextualAuthorization", &[one("admin:ExportIAM")]),
+    ruling("GET", V5_ARTIFACT, "ContextualAuthorization", &[one("admin:ExportIAM")]),
+    ruling("GET", V5_ARTIFACT_CONTENT, "ContextualAuthorization", &[one("admin:ExportIAM")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -354,6 +372,20 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["operation-owner-and-resource-read", "operation-list-page-scope"],
         hand_on_body: false,
         note: "The handler projects only caller-owned receipts with current read access before paginating the visible operations.",
+    },
+    Retained {
+        method: "PUT",
+        path: V5_UPLOAD_CONTENT,
+        checks: &["upload-owner-and-purpose", "declared-upload-size-and-digest"],
+        hand_on_body: true,
+        note: "The handler checks ownership and import permission before reading the body under the reserved upload size, and rechecks permission before committing the verified bytes.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_ARTIFACT_CONTENT,
+        checks: &["artifact-owner-and-expiry", "artifact-source-permission"],
+        hand_on_body: false,
+        note: "The handler rechecks that the artifact is active and its owner still has export permission before returning the archive.",
     },
     Retained {
         method: "DELETE",

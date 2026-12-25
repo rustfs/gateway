@@ -619,7 +619,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM)",
             None,
             BodyKind::NotRead,
         ),
@@ -669,6 +669,43 @@ fn native_v5_operation_cancellation_requires_its_literal_action_suffix() {
     assert_eq!(row.action, "anyOf(admin:Rebalance, kms:Rekey)");
     assert_eq!((row.bucket, row.request_body), (None, BodyKind::Buffered));
     assert!(!row.anonymous && !row.caller_secret);
+}
+
+#[test]
+fn native_v5_upload_and_artifact_routes_keep_media_on_the_separate_prefix() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    for (method, template, request_body, response_body) in [
+        ("POST", "/rustfs/admin/v5/uploads", BodyKind::Buffered, BodyKind::Buffered),
+        ("GET", "/rustfs/admin/v5/uploads/{upload}", BodyKind::NotRead, BodyKind::Buffered),
+        ("DELETE", "/rustfs/admin/v5/uploads/{upload}", BodyKind::NotRead, BodyKind::Buffered),
+        ("PUT", "/rustfs/admin/media/v5/uploads/{upload}", BodyKind::Buffered, BodyKind::Buffered),
+        ("POST", "/rustfs/admin/v5/iamExports", BodyKind::Buffered, BodyKind::Buffered),
+        ("GET", "/rustfs/admin/v5/artifacts/{artifact}", BodyKind::NotRead, BodyKind::Buffered),
+        (
+            "GET",
+            "/rustfs/admin/media/v5/artifacts/{artifact}",
+            BodyKind::NotRead,
+            BodyKind::Buffered,
+        ),
+    ] {
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.method == method && row.path == template)
+            .unwrap_or_else(|| panic!("missing native route {method} {template}"));
+        assert_eq!((row.request_body, row.response_body), (request_body, response_body));
+        assert!(row.alias.is_none() && row.bucket.is_none() && !row.anonymous && !row.caller_secret);
+        let canonical = template.replace("{upload}", id).replace("{artifact}", id);
+        assert_eq!(resolve(method, &canonical), Some(row.operation));
+        assert_ne!(resolve(method, &canonical.replacen("/rustfs/", "/minio/", 1)), Some(row.operation));
+        assert_ne!(resolve("PATCH", &canonical), Some(row.operation));
+    }
+    assert_eq!(resolve("PUT", &format!("/rustfs/admin/v5/uploads/{id}")), Some("rustfs:AdminFallback"));
+    assert_eq!(
+        resolve("DELETE", &format!("/rustfs/admin/media/v5/uploads/{id}")),
+        Some("rustfs:AdminFallback")
+    );
 }
 
 #[test]

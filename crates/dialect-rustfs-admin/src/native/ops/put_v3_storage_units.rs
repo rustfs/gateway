@@ -122,14 +122,14 @@ impl AdminOperation for PutV3StorageUnits {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 538,
+    precedence: 545,
     selector: "PathTemplate(\"/rustfs/admin/v3/storage-units\") ∧ Method(PUT) ∨ PathTemplate(\"/minio/admin/v3/storage-units\") ∧ Method(PUT)",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1dc9722dc8c85cc2c3e796c209cda2fe6b5569e4/rustfs/src/admin/handlers/storage_units.rs",
+        "https://github.com/rustfs/rustfs/blob/2307da0be1049c7baa60d373313aff8321c45aa8/rustfs/src/admin/handlers/storage_units.rs",
         record::ISSUE,
     ],
 };

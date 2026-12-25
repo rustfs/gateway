@@ -115,14 +115,14 @@ impl AdminOperation for GetV5KmsRekeyStatus {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 314,
+    precedence: 317,
     selector: "PathTemplate(\"/rustfs/admin/v5/kms/rekeyStatus\") ∧ Method(GET)",
     action: "kms:Rekey",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1dc9722dc8c85cc2c3e796c209cda2fe6b5569e4/rustfs/src/admin/handlers/operation_cancel_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/2307da0be1049c7baa60d373313aff8321c45aa8/rustfs/src/admin/handlers/operation_cancel_v5.rs",
         record::ISSUE,
     ],
 };

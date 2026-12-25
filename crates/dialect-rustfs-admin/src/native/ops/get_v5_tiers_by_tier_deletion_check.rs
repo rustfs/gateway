@@ -118,14 +118,14 @@ impl AdminOperation for GetV5TiersByTierDeletionCheck {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 334,
+    precedence: 337,
     selector: "PathTemplate(\"/rustfs/admin/v5/tiers/{+tier}/deletionCheck\") ∧ Method(GET)",
     action: "admin:ListTier",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1dc9722dc8c85cc2c3e796c209cda2fe6b5569e4/rustfs/src/admin/handlers/tier.rs",
+        "https://github.com/rustfs/rustfs/blob/2307da0be1049c7baa60d373313aff8321c45aa8/rustfs/src/admin/handlers/tier.rs",
         record::ADR_0027,
         record::ISSUE,
     ],
