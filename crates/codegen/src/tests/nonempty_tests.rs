@@ -189,7 +189,7 @@ fn only_readers_with_conditional_members_take_the_reading() {
             "PutBucketLifecycleConfiguration" | "RestoreObject" => 5,
             "PutBucketReplication" => 15,
             "PutBucketAnalyticsConfiguration" | "PutBucketIntelligentTieringConfiguration" | "PutBucketMetricsConfiguration" => 4,
-            "CompleteMultipartUpload" | "PutBucketTagging" | "PutObjectTagging" => 2,
+            "CompleteMultipartUpload" | "CreateBucket" | "PutBucketTagging" | "PutObjectTagging" => 2,
             _ => 0,
         };
         let rendered = operation_for_test(op, &artifacts.codec_rules, &artifacts.error_codes).expect("renders");

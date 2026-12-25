@@ -213,6 +213,7 @@ mod tests {
         assert_eq!(crate::ops::head_bucket::REGION_HEADER_DUTY, RegionHeaderDuty::SuccessAndRedirect);
         let success = dto::HeadBucketOutput {
             bucket_region: "eu-west-1".to_owned(),
+            ..Default::default()
         };
         assert_eq!(success.bucket_region, "eu-west-1");
 
@@ -222,6 +223,7 @@ mod tests {
         assert_eq!(crate::ops::create_bucket::REGION_HEADER_DUTY, RegionHeaderDuty::RedirectOnly);
         let created = dto::CreateBucketOutput {
             location: Some("/b".to_owned()),
+            ..Default::default()
         };
         assert_eq!(created.location.as_deref(), Some("/b"));
         assert_eq!(crate::ops::delete_bucket::REGION_HEADER_DUTY, RegionHeaderDuty::RedirectOnly);

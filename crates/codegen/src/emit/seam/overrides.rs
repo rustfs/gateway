@@ -326,16 +326,11 @@ pub const MEMBERS: &[MemberOverride] = &[
     // and sets none of the outputs.
     ("CopyObjectInput", "annotation_directive", Rule::S3sOnly(NOT_IN_MODEL)),
     ("CreateBucketInput", "bucket_namespace", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("CreateBucketOutput", "bucket_arn", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("CreateBucketConfiguration", "bucket", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("CreateBucketConfiguration", "location", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("CreateBucketConfiguration", "tags", Rule::S3sOnly(NOT_IN_MODEL)),
     // Legacy RustFS answers HeadBucket with no region (rustfs/rustfs e870a6d25b
     // `rustfs/src/app/bucket_usecase.rs:1535`), which the gateway shape, requiring one, cannot hold;
     // `ServiceBuilder::answer_heads_as_legacy_rustfs` writes the empty region as none
     // (rustfs/gateway#1148).
     ("HeadBucketOutput", "bucket_region", Rule::AbsentAsEmpty(UNNAMED_REGION)),
-    ("HeadBucketOutput", "access_point_alias", Rule::S3sOnly(NOT_IN_MODEL)),
     // Legacy RustFS holds a listing entry's modification time and storage class as optional and
     // writes an entry without the one it lacks, which the gateway shape, requiring both, cannot
     // hold; `ServiceBuilder::write_responses_as_rustfs` writes the placeholder as no element
@@ -345,9 +340,6 @@ pub const MEMBERS: &[MemberOverride] = &[
     ("Object", "storage_class", Rule::AbsentAsPlaceholder(UNHELD_ENTRY_FACT)),
     ("ObjectVersion", "last_modified", Rule::AbsentAsPlaceholder(UNHELD_ENTRY_FACT)),
     ("ObjectVersion", "storage_class", Rule::AbsentAsPlaceholder(UNHELD_ENTRY_FACT)),
-    ("HeadBucketOutput", "bucket_arn", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("HeadBucketOutput", "bucket_location_name", Rule::S3sOnly(NOT_IN_MODEL)),
-    ("HeadBucketOutput", "bucket_location_type", Rule::S3sOnly(NOT_IN_MODEL)),
 ];
 
 const SEALED: &str = "the gateway authorizes the copy source as a derived resource and clears the input member";

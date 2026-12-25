@@ -47,6 +47,7 @@ impl HostResolver for ExpressAwareHosts {
         ResolvedHost {
             target,
             host_class,
+            express_endpoint: None,
             arn_form: None,
             addressing: Addressing::Path,
             diagnostic: None,

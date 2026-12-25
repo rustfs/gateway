@@ -50,8 +50,9 @@ use std::sync::{Arc, OnceLock};
 use crate::error::PreAuthError;
 use crate::registry::{OperationSpec, Registry, check_required};
 use crate::route::{
-    ClaimLookup, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, InstalledFormClaim, LegacySelection, RouteBuildError,
-    RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, generated_entries, legacy_rustfs_selection_with,
+    ClaimLookup, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, HostClass, InstalledFormClaim, LegacySelection,
+    Predicate, RouteBuildError, RouteEntry, RouteRequestParts, RouteTable, RowError, SHADOWING, Selection, TargetKind,
+    generated_entries, legacy_rustfs_selection_with,
 };
 
 /// The message a request that names no operation receives.
@@ -296,6 +297,19 @@ impl Router {
                 LegacySelection::Unknown => Ok(None),
                 LegacySelection::Undeclared => Err(PreAuthError::invalid_request(UNDECLARED_OPERATION_MESSAGE)),
                 LegacySelection::Selected(name) => match self.table.entries().iter().find(|entry| entry.op_name == name) {
+                    Some(entry)
+                        if entry
+                            .selector
+                            .predicates()
+                            .iter()
+                            .any(|predicate| matches!(predicate, Predicate::HostClass(HostClass::S3Express)))
+                            && request.host_class != HostClass::S3Express
+                            && !(entry.op_name == "ListDirectoryBuckets"
+                                && request.target == TargetKind::Service
+                                && request.query.count("x-id") == 1) =>
+                    {
+                        Ok(None)
+                    }
                     Some(entry) => Ok(Some(entry)),
                     None => Err(PreAuthError::not_implemented(NOT_REGISTERED_MESSAGE).about(name)),
                 },

@@ -324,18 +324,7 @@ macro_rules! recording {
 
 recording! {
     complete_multipart_upload(CompleteMultipartUploadInput) -> CompleteMultipartUploadOutput: |input| format!("{:?}", input.multipart_upload);
-    // The three members of an AWS model revision the gateway model does not carry are validated by
-    // both stacks and read by neither RustFS nor the seam (`overrides.rs`, `NOT_IN_MODEL`): what is
-    // compared is the configuration without them.
-    create_bucket(CreateBucketInput) -> CreateBucketOutput: |input| {
-        let configuration = input.create_bucket_configuration.clone().map(|mut configuration| {
-            configuration.bucket = None;
-            configuration.location = None;
-            configuration.tags = None;
-            configuration
-        });
-        format!("{configuration:?}")
-    };
+    create_bucket(CreateBucketInput) -> CreateBucketOutput: |input| format!("{:?}", input.create_bucket_configuration);
     delete_objects(DeleteObjectsInput) -> DeleteObjectsOutput: |input| format!("{:?}", input.delete);
     put_bucket_accelerate_configuration(PutBucketAccelerateConfigurationInput) -> PutBucketAccelerateConfigurationOutput:
         |input| format!("{:?}", input.accelerate_configuration);

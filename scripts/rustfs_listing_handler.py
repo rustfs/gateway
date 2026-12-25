@@ -28,7 +28,16 @@ def verify(host, read, function, one, shapes, fail, *, with_bucket_engine):
                function(host, "serve"), "listing authorization order")
         return False
 
+    directory_guard = (
+        r"let app_ctx = self\.server_ctx\.app_context\(\); "
+        r"if crate::app::express_usecase::ExpressUsecase::resolve_directory_target\(app_ctx\.as_deref\(\), &bucket\) "
+        r"\.await \.is_some\(\) \{ return Err\(handler_error\(s3_error!\( "
+        r'NotImplemented, "Metadata listing is not supported on S3 Express One Zone directory buckets" '
+        r"\)\)\); \} "
+        if "express_usecase::" in host else ""
+    )
     shapes(admit + r"\s*\.await\s*\.map_err\(handler_error\)\?; " + bucket + r"handler_error\(" + missing + r"\)\)" + owned
+           + directory_guard
            + r"let authorized = metadata_listing::authorize\(&mut envelope, O::LISTING, &bucket\)\.await; "
            + r"let deferred = request\.sse\(\)\.deferred_refusal\(\)\.map\(\|refusal\| refusal\.error\(\)\.clone\(\)\); "
            + r"super::authorized_then\(authorized, deferred, \|\| \{ record_s3_op\(O::METRIC\); async move \{ "

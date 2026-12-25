@@ -1,0 +1,35 @@
+[case]
+id = "c-express-0011"
+schema_version = 3
+title = "CreateSession refuses presigned URL authentication"
+rationale = """
+CreateSession mints temporary credentials and forbids query-string presigned authentication at the
+security floor, failing closed with 403 AccessDenied."""
+polarity = "negative"
+operation = "CreateSession"
+tags = ["signature", "presigned", "security"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateSession.html"
+summary = "CreateSession requires header-signed SigV4 authentication and disallows presigned URLs."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "GET"
+target = "/?session"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "presigned_v4", service = "s3express", region = "us-east-1", credential = "valid", expires_s = 300 }
+
+[expect]
+kind = "response"
+status = 403
+connection_after = "open"
+
+[expect.error]
+code = "AccessDenied"
+request_id_present = true

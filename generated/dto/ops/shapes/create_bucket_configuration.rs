@@ -31,6 +31,12 @@
 pub struct CreateBucketConfiguration {
     /// Wire `LocationConstraint`, bound as BodyXml. Optional.
     pub location_constraint: Option<crate::ops::enums::LocationConstraint>,
+    /// Wire `Location`, bound as BodyXml. Optional.
+    pub location: Option<crate::ops::shapes::LocationInfo>,
+    /// Wire `Bucket`, bound as BodyXml. Optional.
+    pub bucket: Option<crate::ops::shapes::BucketInfo>,
+    /// Wire `Tags`, bound as BodyXml. Optional.
+    pub tags: Option<Vec<crate::ops::shapes::Tag>>,
 }
 
 impl CreateBucketConfiguration {

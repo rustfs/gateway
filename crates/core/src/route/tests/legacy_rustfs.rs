@@ -156,6 +156,7 @@ fn an_x_id_named_once_is_the_operation() {
         select(Method::DELETE, TargetKind::Object, "x-id=AbortMultipartUpload", &[]),
         op("AbortMultipartUpload")
     );
+    assert_eq!(select(Method::GET, TargetKind::Service, "x-id=ListBuckets", &[]), op("ListBuckets"));
     assert_eq!(
         select(Method::GET, TargetKind::Service, "x-id=ListDirectoryBuckets", &[]),
         op("ListDirectoryBuckets")
@@ -645,7 +646,7 @@ fn n_a_versioned_put_object_with_other_keys_or_headers_keeps_legacy_selection() 
     );
     assert_eq!(
         select(Method::PUT, TargetKind::Object, "renameObject&versionId=v1", &[]),
-        op("RenameObject")
+        LegacySelection::Unknown
     );
     assert_eq!(
         select(Method::PUT, TargetKind::Object, "encryption&versionId=v1", &[]),

@@ -71,7 +71,7 @@ use rustfs_gateway_types::{BucketName, ObjectKey};
 
 use crate::authz::{Subject, Subjects};
 use crate::codec::view::LifecycleRequestDates;
-use crate::route::PathParams;
+use crate::route::{ExpressEndpointKind, HostClass, PathParams};
 
 #[path = "request_context_post.rs"]
 mod post;
@@ -370,6 +370,8 @@ struct RequestFacts {
     target: TargetText,
     raw_query: Box<str>,
     addressed: Addressed,
+    host_class: HostClass,
+    express_endpoint: Option<ExpressEndpointKind>,
     headers: HeaderMap,
     transport_extensions: TransportExtensions,
     principal: Option<RequestPrincipal>,
@@ -399,6 +401,8 @@ impl RequestContextView {
             target: self.0.target.clone(),
             raw_query: self.0.raw_query.clone(),
             addressed: self.0.addressed.clone(),
+            host_class: self.0.host_class,
+            express_endpoint: self.0.express_endpoint.clone(),
             headers: self.0.headers.clone(),
             transport_extensions: self.0.transport_extensions.clone(),
             principal: self.0.principal.as_ref().map(|principal| RequestPrincipal {
@@ -501,6 +505,8 @@ impl RequestContextView {
             ),
             raw_query,
             addressed,
+            host_class: HostClass::Standard,
+            express_endpoint: None,
             headers,
             transport_extensions: wire.transport_extensions().clone(),
             principal,
@@ -570,6 +576,8 @@ impl RequestContextView {
                 bucket: None,
                 key: None,
             },
+            host_class: HostClass::Standard,
+            express_endpoint: None,
             headers: HeaderMap::new(),
             transport_extensions: TransportExtensions::default(),
             principal: None,
@@ -662,37 +670,10 @@ impl RequestContextView {
         &self.0.raw_query
     }
 
-    /// The effective host `rustfs-gateway-http` decided once at acceptance.
-    #[must_use]
-    pub fn host(&self) -> &str {
-        &self.0.target.text[self.0.target.path_end..self.0.target.host_end]
-    }
-
     /// The HTTP version the request arrived on; `HTTP/1.1` for a detached context.
     #[must_use]
     pub const fn version(&self) -> Version {
         self.0.version
-    }
-
-    /// The request target's scheme as the transport handed it over: present for an absolute-form
-    /// HTTP/1.1 target and for an HTTP/2 request, absent for an origin-form target and for a
-    /// detached context.
-    ///
-    /// For a handler that must rebuild the target it was sent — the RustFS adapter hands it to the
-    /// legacy request URI (rustfs/gateway#1148). The host the request was routed and authorized by
-    /// is [`Self::host`].
-    #[must_use]
-    pub fn target_scheme(&self) -> Option<&str> {
-        let target = &self.0.target;
-        target.scheme_end.map(|end| &target.text[target.host_end..end])
-    }
-
-    /// The request target's authority as the transport handed it over, for the reason
-    /// [`Self::target_scheme`] is: present for an absolute-form HTTP/1.1 target and for an HTTP/2
-    /// request with `:authority`, which carries no `Host` line.
-    #[must_use]
-    pub fn target_authority(&self) -> Option<&str> {
-        self.0.target.authority_start.map(|start| &self.0.target.text[start..])
     }
 
     /// How the request named its bucket.
@@ -794,6 +775,7 @@ impl RequestContextView {
 }
 
 mod debug;
+mod host_context;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]

@@ -1,0 +1,64 @@
+[case]
+id = "c-express-0020"
+schema_version = 3
+title = "DeleteObject with mismatched x-amz-if-match-size returns 412 PreconditionFailed and preserves the object"
+rationale = """
+When x-amz-if-match-size disagrees with the stored object byte length, DeleteObject must answer
+412 PreconditionFailed and leave the object readable."""
+polarity = "negative"
+operation = "DeleteObject"
+tags = ["delete", "conditional", "preconditions"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
+summary = "DeleteObject returns 412 PreconditionFailed if x-amz-if-match-size does not match the object size."
+kind = "aws-doc"
+
+[clock]
+fixed = "2026-01-01T00:00:00Z"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "item.txt"
+body = { utf8 = "12345" }
+
+[[exchanges]]
+name = "mismatched-size-refused"
+
+[exchanges.request]
+method = "DELETE"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-if-match-size" = "999" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 412
+connection_after = "open"
+
+[exchanges.expect.error]
+code = "PreconditionFailed"
+request_id_present = true
+
+[[exchanges]]
+name = "object-still-present"
+
+[exchanges.request]
+method = "GET"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = "12345"

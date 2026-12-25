@@ -104,8 +104,8 @@ pub use self::client_facts::ClientFacts;
 pub use self::cors::{CORS_PREFLIGHT, CachedCorsSource, CorsCacheConfig, CorsSource, CorsSourceError, NoCors};
 pub use self::credential_guard::{CredentialGuardConfig, GuardedCredentialProvider, ProviderMetrics};
 pub use self::credentials::{
-    Credential, CredentialLookup, CredentialProvider, CredentialRefusal, Credentials, CredentialsError, ProviderError,
-    SessionBinding, SessionBindingError, StaticCredentials, fn_credential_provider,
+    Credential, CredentialLookup, CredentialLookupContext, CredentialProvider, CredentialRefusal, Credentials, CredentialsError,
+    ProviderError, SessionBinding, SessionBindingError, SessionSurface, StaticCredentials, fn_credential_provider,
 };
 pub use self::filter::{
     FROZEN_WIRE_HEADERS, FrozenHeader, ResponseView, RoutedView, StageFilter, WireHead, response_filter, routed_filter,
@@ -115,7 +115,9 @@ pub use self::governor::{
     BodyQuota, BodyQuotaExceeded, ClassKind, ClientAddr, DefaultGovernor, Governor, GovernorRates, GovernorRequest,
     LayeredGovernor, Lease, Rate, Unlimited, VerifiedBodyProgress,
 };
-pub use self::host::{Addressing, HostQuery, HostRefusal, HostResolver, PathStyleOnly, ResolvedHost, TargetOrigin, VhostHint};
+pub use self::host::{
+    Addressing, ExpressEndpointKind, HostQuery, HostRefusal, HostResolver, PathStyleOnly, ResolvedHost, TargetOrigin, VhostHint,
+};
 pub(crate) use self::host::{resolve_host, target_of_path};
 pub use self::legacy_vhost::{LegacyDomainError, LegacyRustfsVirtualHosts};
 pub(crate) use self::observer::observe_safely;

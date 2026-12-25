@@ -27,14 +27,15 @@
 use http::header::HeaderName;
 use rustfs_gateway_sig::{
     AUTHORIZATION_HEADER, AmzDate, AuthError, AuthScheme, CanonicalRequestSpec, EcdsaDerSignature, ExpectedScope, PayloadMode,
-    PresentedRegionSet, ServiceReading, SigIdentity, SigLocation, SigV4aAuthorization, SigV4aCredentialScope,
+    PresentedRegionSet, ServiceReading, SigIdentity, SigLocation, SigService, SigV4aAuthorization, SigV4aCredentialScope,
     SigV4aPresignedParams, SigV4aVerifyingKey, SignatureMatch, SignatureMismatchDetail, Unimplemented, Verdict,
     X_AMZ_REGION_SET_HEADER, X_AMZ_S3SESSION_TOKEN, X_AMZ_S3SESSION_TOKEN_HEADER, X_AMZ_SECURITY_TOKEN,
     X_AMZ_SECURITY_TOKEN_HEADER, enforce_sigv4a_scope, timing, verify_sigv4a_signature,
 };
 
-use super::super::credentials::{CredentialLookup, CredentialProvider, Credentials, SessionSurface};
+use super::super::credentials::{CredentialLookup, CredentialLookupContext, CredentialProvider, Credentials, SessionSurface};
 use super::super::{PendingSessionRefusal, session_answer};
+use super::presented::presented_session_from_wire;
 use super::{Authentication, ChunkVerification, SigV4Authenticator, VerificationFailure, VerifiedWithSecret};
 
 enum PresentedSigV4a {
@@ -133,6 +134,13 @@ impl PresentedSigV4a {
             SigLocation::Query if view.query_contains(X_AMZ_S3SESSION_TOKEN) => {
                 credentials.admit_query_param_pending(view.query(), X_AMZ_S3SESSION_TOKEN, SessionSurface::S3Express, now)
             }
+            SigLocation::Query => credentials.admit_surface_pending(
+                view.headers()
+                    .get(X_AMZ_SECURITY_TOKEN_HEADER)
+                    .map(http::HeaderValue::as_bytes),
+                SessionSurface::Sts,
+                now,
+            ),
             _ => {
                 if let Some(value) = view.headers().get(X_AMZ_S3SESSION_TOKEN_HEADER) {
                     credentials.admit_surface_pending(Some(value.as_bytes()), SessionSurface::S3Express, now)
@@ -177,12 +185,35 @@ impl SigV4Authenticator {
         let presented = PresentedSigV4a::read(sealed, location, services)?;
 
         // H5 — cross-check scope day, region set, and service before any verification.
-        let expected = self.scope_policy.apply(ExpectedScope::new(service, &self.regions));
+        if service == SigService::S3Express && !super::is_express_signing_target(request) {
+            return Err(if location == SigLocation::Query {
+                AuthError::AuthorizationQueryParametersError
+            } else {
+                AuthError::AuthorizationHeaderMalformed
+            }
+            .into());
+        }
+        let base_expected = if sealed.also_accepts_s3_express() && super::is_express_signing_target(request) {
+            ExpectedScope::new(service, &self.regions).also_accepting_s3_express()
+        } else {
+            ExpectedScope::new(service, &self.regions)
+        };
+        let expected = self.scope_policy.apply(base_expected);
         let verified = enforce_sigv4a_scope(presented.scope(), presented.region_set(), sealed.clock(), &expected)
             .map_err(VerificationFailure::Scope)?;
+        let verified_service = SigService::parse(verified.service()).unwrap_or(service);
 
         let akid = presented.scope().access_key_id().access_key_id();
-        let resolved = self.credentials.lookup(akid).await;
+        let (session_token, session_surface) = presented_session_from_wire(sealed, location);
+        let lookup_ctx = CredentialLookupContext {
+            access_key_id: akid,
+            session_token: session_token.as_deref(),
+            session_surface,
+            sig_service: verified_service,
+            bucket: request.bucket(),
+            host_class: request.host_class(),
+        };
+        let resolved = self.credentials.lookup_with_context(&lookup_ctx).await;
         // Timing parity (T1): unknown access keys still derive a P-256 verifying key and verify
         // every path candidate against the placeholder secret before answering uniformly.
         let secret = match &resolved {
@@ -209,7 +240,7 @@ impl SigV4Authenticator {
             return Err(AuthError::SignatureDoesNotMatch.into());
         }
 
-        let paths = self.path_candidates(request.raw_path(), request.claimed, service)?;
+        let paths = self.path_candidates(request.raw_path(), request.claimed, verified_service)?;
         let query = view.query();
         let mut spec = CanonicalRequestSpec::new(
             request.method(),
@@ -220,7 +251,7 @@ impl SigV4Authenticator {
             request.host(),
             payload.canonical_payload_token(),
         )
-        .for_service(service);
+        .for_service(verified_service);
         if location.is_presigned() {
             spec = spec.presigned();
         }
@@ -274,8 +305,8 @@ impl SigV4Authenticator {
             None => SigIdentity::LongTerm,
         };
         let scheme = match location {
-            SigLocation::Query => AuthScheme::sigv4a_presigned(identity_axis, service),
-            SigLocation::Header => AuthScheme::sigv4a_header(identity_axis, service),
+            SigLocation::Query => AuthScheme::sigv4a_presigned(identity_axis, verified_service),
+            SigLocation::Header => AuthScheme::sigv4a_header(identity_axis, verified_service),
             _ => return Err(AuthError::AuthorizationHeaderMalformed.into()),
         };
 

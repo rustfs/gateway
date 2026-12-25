@@ -72,35 +72,12 @@ pub struct LegacyOnly {
     pub value: &'static str,
 }
 
-/// The members of [`LegacyOnly`]: `CreateBucketConfiguration`'s directory-bucket and tag members
-/// of an AWS model revision the gateway model does not carry.
-pub const LEGACY_ONLY: &[LegacyOnly] = &[
-    LegacyOnly {
-        shape: "CreateBucketConfiguration",
-        element: "Location",
-        entry: None,
-        value: "LocationInfo",
-    },
-    LegacyOnly {
-        shape: "CreateBucketConfiguration",
-        element: "Bucket",
-        entry: None,
-        value: "BucketInfo",
-    },
-    LegacyOnly {
-        shape: "CreateBucketConfiguration",
-        element: "Tags",
-        entry: Some("Tag"),
-        value: "Tag",
-    },
-];
+/// The members of [`LegacyOnly`]: currently empty now that `CreateBucketConfiguration`'s
+/// directory-bucket and tag members are part of the gateway model.
+pub const LEGACY_ONLY: &[LegacyOnly] = &[];
 
 /// The structures [`LEGACY_ONLY`] reaches, each an unknown-refusing set of optional text members.
-pub const LEGACY_ONLY_SHAPES: &[(&str, &[&str])] = &[
-    ("LocationInfo", &["Name", "Type"]),
-    ("BucketInfo", &["DataRedundancy", "Type"]),
-    ("Tag", &["Key", "Value"]),
-];
+pub const LEGACY_ONLY_SHAPES: &[(&str, &[&str])] = &[];
 
 /// What an empty body is for the operations where legacy RustFS does not answer it as a missing
 /// body, as `(operation, EmptyBody variant)`: a malformed document for the three its reader

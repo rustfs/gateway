@@ -7,6 +7,8 @@ CASES     c-cond-0012 — A conditional PUT returns NoSuchKey when the destinati
           c-copy-0034 — A copy from a missing key answers NoSuchKey and from a missing bucket answers NoSuchBucket
           c-copy-0038 — A copy that fails after its head is flushed answers with an Error document under a success status
           c-cors-0033 — A post-authorisation failure still carries the CORS headers
+          c-express-0015 — RenameObject moves source key to destination key on a zonal Express host and removes source
+          c-express-0019 — DeleteObject with matching x-amz-if-match-size and x-amz-if-match-last-modified-time deletes the object
           c-lock-0035 — An object write carrying lock headers into a bucket without object lock is InvalidRequest and creates nothing
           c-lock-0037 — A retain-until header in HTTP-date form is refused, because this header alone is ISO 8601
           c-lock-0038 — A lock mode header without a retain-until header is refused, and so is a date without a mode

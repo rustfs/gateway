@@ -20,7 +20,9 @@
 //! (`super::governor`). Upstream: a deployment's [`CredentialProvider`]. Downstream:
 //! [`super::SigV4Authenticator`].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -31,11 +33,12 @@ use std::time::Duration;
 
 use futures_timer::Delay;
 use rustfs_gateway_core::BoxFuture;
+use rustfs_gateway_http::crypto::Sha256;
 use rustfs_gateway_sig::timing::LookupBudget;
 
 use crate::clock::{MonotonicClock, MonotonicNow, SystemMonotonic};
 
-use super::credentials::{CredentialLookup, CredentialProvider, ProviderError};
+use super::credentials::{CredentialLookup, CredentialLookupContext, CredentialProvider, ProviderError, SessionSurface};
 
 /// Framework defaults for the hard timeout and bounded negative cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +278,40 @@ impl CredentialProvider for GuardedCredentialProvider {
             }
         })
     }
+
+    fn lookup_with_context<'a>(
+        &'a self,
+        ctx: &'a CredentialLookupContext<'a>,
+    ) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+        // Negative caching stays enabled on every wire surface (including S3 Express) so forged
+        // `x-amz-s3session-token` requests cannot bypass the guard. S3 Express entries are keyed
+        // by a digest of `(access_key_id, session_surface, bucket, session_token)` so a wrong-
+        // bucket or tampered-token miss cannot poison a legitimate token under the same key.
+        let cache_key = negative_cache_key(ctx);
+        if self.is_fresh_negative(&cache_key) {
+            self.metrics.negative_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Box::pin(async { Ok(CredentialLookup::NotFound) });
+        }
+
+        let started = catch_unwind(AssertUnwindSafe(|| self.inner.lookup_with_context(ctx)));
+        Box::pin(async move {
+            let result = match started {
+                Ok(future) => lookup_before_deadline(future, self.config.budget.timeout()).await,
+                Err(_) => Err(ProviderError::Panicked),
+            };
+            match result {
+                Ok(CredentialLookup::NotFound) => {
+                    self.store_negative(&cache_key);
+                    Ok(CredentialLookup::NotFound)
+                }
+                Ok(found @ CredentialLookup::Found(_)) => Ok(found),
+                Err(error) => {
+                    self.record_error(error);
+                    Err(error)
+                }
+            }
+        })
+    }
 }
 
 struct PanicBoundary<'a> {
@@ -297,6 +334,38 @@ async fn lookup_before_deadline(
     crate::request_deadline::race_after_first_poll(lookup, timeout, Delay::new)
         .await
         .unwrap_or(Err(ProviderError::Timeout))
+}
+
+fn negative_cache_key<'a>(ctx: &'a CredentialLookupContext<'a>) -> Cow<'a, str> {
+    if ctx.session_surface != Some(SessionSurface::S3Express) {
+        return Cow::Borrowed(ctx.access_key_id);
+    }
+    let mut hasher = Sha256::new();
+    let feed = |hasher: &mut Sha256, field: &[u8]| {
+        hasher.update(&(field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    };
+    let feed_opt = |hasher: &mut Sha256, field: Option<&str>| match field {
+        Some(value) => {
+            hasher.update(&[1]);
+            feed(hasher, value.as_bytes());
+        }
+        None => hasher.update(&[0]),
+    };
+    feed(&mut hasher, b"s3express");
+    feed(&mut hasher, ctx.access_key_id.as_bytes());
+    feed(&mut hasher, ctx.host_class.as_str().as_bytes());
+    feed(&mut hasher, ctx.sig_service.as_str().as_bytes());
+    feed_opt(&mut hasher, ctx.bucket);
+    feed_opt(&mut hasher, ctx.session_token);
+    let digest = hasher.finalize();
+    // Leading NUL cannot appear in a valid AWS AccessKeyId, keeping namespaces disjoint.
+    let mut key = String::with_capacity(5 + 64);
+    key.push_str("\0s3e:");
+    for byte in digest {
+        let _ = write!(&mut key, "{byte:02x}");
+    }
+    Cow::Owned(key)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -678,5 +747,128 @@ mod tests {
                 .iter()
                 .all(|value| *value >= Duration::from_secs(30) && *value < Duration::from_secs(60))
         );
+    }
+
+    /// Positive & negative — S3 Express `NotFound` results ARE negatively cached by a digest of
+    /// `(access_key_id, host_class, sig_service, bucket, session_token)` (with explicit `Option`
+    /// presence tags) so forged tokens cannot bypass the guard, while a wrong-bucket,
+    /// wrong-`HostClass`, wrong-`SigService`, or tampered-token miss cannot poison a legitimate
+    /// token under the same key.
+    #[tokio::test]
+    async fn s3_express_negative_cache_blocks_replay_without_cross_bucket_or_host_class_poisoning() {
+        use rustfs_gateway_core::HostClass;
+        use rustfs_gateway_sig::SigService;
+
+        struct ExpressSelectiveProvider(AtomicUsize);
+        impl CredentialProvider for ExpressSelectiveProvider {
+            fn lookup<'a>(&'a self, _access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(CredentialLookup::NotFound) })
+            }
+            fn lookup_with_context<'a>(
+                &'a self,
+                ctx: &'a CredentialLookupContext<'a>,
+            ) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                if ctx.session_surface == Some(SessionSurface::S3Express)
+                    && ctx.host_class == HostClass::S3Express
+                    && ctx.sig_service == SigService::S3Express
+                    && ctx.access_key_id == "ASIAEXPRESS1"
+                    && ctx.bucket == Some("good--use1-az1--x-s3")
+                    && ctx.session_token == Some("valid-token")
+                {
+                    let creds = crate::ext::Credentials::new("ASIAEXPRESS1", b"secret-key-fixture")
+                        .unwrap_or_else(|err| panic!("valid credentials fixture: {err}"));
+                    Box::pin(async move { Ok(CredentialLookup::Found(creds)) })
+                } else {
+                    Box::pin(async { Ok(CredentialLookup::NotFound) })
+                }
+            }
+        }
+
+        let inner = Arc::new(ExpressSelectiveProvider(AtomicUsize::new(0)));
+        let guarded = GuardedCredentialProvider::new(Arc::clone(&inner) as Arc<dyn CredentialProvider>);
+
+        let forged_ctx = CredentialLookupContext {
+            access_key_id: "ASIAEXPRESS1",
+            session_token: Some("forged-token"),
+            session_surface: Some(SessionSurface::S3Express),
+            sig_service: SigService::S3Express,
+            bucket: Some("wrong--use1-az1--x-s3"),
+            host_class: HostClass::S3Express,
+        };
+        for _ in 0..50 {
+            assert!(matches!(guarded.lookup_with_context(&forged_ctx).await, Ok(CredentialLookup::NotFound)));
+        }
+        assert_eq!(inner.0.load(Ordering::SeqCst), 1, "repeated forged Express token must hit negative cache");
+        assert_eq!(guarded.metrics().negative_cache_hits, 49);
+
+        // Misaddressed request carrying the EXACT valid token + bucket against HostClass::Standard
+        // returns NotFound and gets negatively cached ONLY for HostClass::Standard, never poisoning
+        // HostClass::S3Express.
+        let wrong_host_class_ctx = CredentialLookupContext {
+            access_key_id: "ASIAEXPRESS1",
+            session_token: Some("valid-token"),
+            session_surface: Some(SessionSurface::S3Express),
+            sig_service: SigService::S3Express,
+            bucket: Some("good--use1-az1--x-s3"),
+            host_class: HostClass::Standard,
+        };
+        assert!(matches!(
+            guarded.lookup_with_context(&wrong_host_class_ctx).await,
+            Ok(CredentialLookup::NotFound)
+        ));
+        assert!(matches!(
+            guarded.lookup_with_context(&wrong_host_class_ctx).await,
+            Ok(CredentialLookup::NotFound)
+        ));
+        assert_eq!(inner.0.load(Ordering::SeqCst), 2, "repeated wrong-HostClass miss hits negative cache");
+
+        // Same access_key_id/bucket/token with wrong SigService also cannot poison SigService::S3Express.
+        let wrong_service_ctx = CredentialLookupContext {
+            access_key_id: "ASIAEXPRESS1",
+            session_token: Some("valid-token"),
+            session_surface: Some(SessionSurface::S3Express),
+            sig_service: SigService::S3,
+            bucket: Some("good--use1-az1--x-s3"),
+            host_class: HostClass::S3Express,
+        };
+        assert!(matches!(
+            guarded.lookup_with_context(&wrong_service_ctx).await,
+            Ok(CredentialLookup::NotFound)
+        ));
+        assert_eq!(inner.0.load(Ordering::SeqCst), 3);
+
+        // Explicit Option presence tags: None vs Some("") must produce distinct negative cache keys.
+        let none_bucket = CredentialLookupContext {
+            access_key_id: "ASIAEXPRESS1",
+            session_token: None,
+            session_surface: Some(SessionSurface::S3Express),
+            sig_service: SigService::S3Express,
+            bucket: None,
+            host_class: HostClass::S3Express,
+        };
+        let empty_bucket = CredentialLookupContext {
+            bucket: Some(""),
+            ..none_bucket
+        };
+        assert_ne!(negative_cache_key(&none_bucket), negative_cache_key(&empty_bucket));
+        let empty_token = CredentialLookupContext {
+            session_token: Some(""),
+            ..none_bucket
+        };
+        assert_ne!(negative_cache_key(&none_bucket), negative_cache_key(&empty_token));
+
+        // Legitimate HostClass::S3Express + SigService::S3Express request must NOT be poisoned!
+        let valid_ctx = CredentialLookupContext {
+            access_key_id: "ASIAEXPRESS1",
+            session_token: Some("valid-token"),
+            session_surface: Some(SessionSurface::S3Express),
+            sig_service: SigService::S3Express,
+            bucket: Some("good--use1-az1--x-s3"),
+            host_class: HostClass::S3Express,
+        };
+        assert!(matches!(guarded.lookup_with_context(&valid_ctx).await, Ok(CredentialLookup::Found(_))));
+        assert_eq!(inner.0.load(Ordering::SeqCst), 4);
     }
 }

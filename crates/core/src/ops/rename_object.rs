@@ -50,8 +50,9 @@ static SPEC: OperationSpec = OperationSpec::standard("RenameObject")
     .auth(AuthRequirement::new(RENAME_SOURCE_ACTION, ResourceShape::Object))
     .build();
 
-/// Rename requests run on the S3 Express directory-bucket surface and carry no request body.
-static FLOOR: OperationFloor = OperationFloor::builtin("RenameObject", SigService::S3Express);
+/// Rename requests run on the S3 Express directory-bucket surface, carry no request body, and
+/// refuse SigV2 because SigV2 does not sign `Host`, signing service, or `?renameObject`.
+static FLOOR: OperationFloor = OperationFloor::builtin("RenameObject", SigService::S3Express).refuse_sigv2_under_every_policy();
 
 /// A rename-source value this gateway refuses, with the S3 error code it renders as.
 ///

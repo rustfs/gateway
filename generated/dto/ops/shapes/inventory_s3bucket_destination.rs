@@ -32,7 +32,7 @@ pub struct InventoryS3BucketDestination {
     /// Wire `AccountId`, bound as BodyXml. Optional.
     pub account_id: Option<String>,
     /// Wire `Bucket`, bound as BodyXml. Required.
-    pub bucket: crate::BucketName,
+    pub bucket: String,
     /// Wire `Format`, bound as BodyXml. Required.
     pub format: crate::ops::enums::Format,
     /// Wire `Prefix`, bound as BodyXml. Optional.

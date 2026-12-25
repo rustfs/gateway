@@ -1238,6 +1238,24 @@ class NativeMetadataTests(unittest.TestCase):
                 with self.assertRaises(inventory.InventoryError):
                     self._run_extension_inventory({**files, path: files[path].replace(before, after)})
 
+        # A directory-bucket refusal may precede this check, but may not replace it.
+        listing = metadata.NATIVE_HANDLER
+        before = "let authorized = metadata_listing::authorize"
+        refusal = """
+            let app_ctx = self.server_ctx.app_context();
+            if crate::app::express_usecase::ExpressUsecase::resolve_directory_target(app_ctx.as_deref(), &bucket)
+                .await .is_some() {
+                return Err(handler_error(s3_error!(
+                    NotImplemented, "Metadata listing is not supported on S3 Express One Zone directory buckets"
+                )));
+            }
+        """
+        guarded = files[listing].replace(before, refusal + before)
+        self.assertIn("express_usecase::", guarded)
+        self._run_extension_inventory({**files, listing: guarded})
+        with self.assertRaises(inventory.InventoryError):
+            self._run_extension_inventory({**files, listing: guarded.replace(".is_some()", ".is_none()")})
+
         # The bucket-engine dialect and handler must both be installed, and listings must
         # refuse an engine bucket after authorization and before reading the object layer.
         stack = metadata.NATIVE_STACK

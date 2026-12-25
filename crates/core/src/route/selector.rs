@@ -152,6 +152,69 @@ impl HostClass {
     }
 }
 
+/// Which AWS S3 Express One Zone endpoint shape a request arrived on.
+///
+/// Populated only when the request host matches an explicit S3 Express hostname pattern
+/// (`s3express-control.<region>.<domain>` or `<label>.s3express-<zone-id>.<region>.<domain>`),
+/// never inferred solely from a bucket name's `--x-s3` suffix.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ExpressEndpointKind {
+    /// Regional control endpoint: `s3express-control.<region>.<domain>` (path-style routing).
+    RegionalControl,
+    /// Availability or Local Zone data endpoint: `<bucket>.s3express-<zone-id>.<region>.<domain>`.
+    ZonalData {
+        /// Zone identifier parsed from the `s3express-<zone-id>` host label.
+        zone_id: String,
+    },
+    /// Directory bucket access point endpoint: `<alias>.s3express-<zone-id>.<region>.<domain>`
+    /// where `<alias>` ends with `--<zone-id>--xa-s3`.
+    AccessPoint {
+        /// Access point alias extracted from the virtual-host label.
+        alias: String,
+        /// Zone identifier parsed from the `s3express-<zone-id>` host label.
+        zone_id: String,
+    },
+}
+
+impl ExpressEndpointKind {
+    /// The zone identifier carried by a zonal data or access-point endpoint, or `None` for the
+    /// regional control endpoint.
+    #[must_use]
+    pub fn zone_id(&self) -> Option<&str> {
+        match self {
+            Self::RegionalControl => None,
+            Self::ZonalData { zone_id } | Self::AccessPoint { zone_id, .. } => Some(zone_id.as_str()),
+        }
+    }
+
+    /// The access point alias for [`Self::AccessPoint`], or `None` for other endpoint kinds.
+    #[must_use]
+    pub fn access_point_alias(&self) -> Option<&str> {
+        match self {
+            Self::AccessPoint { alias, .. } => Some(alias.as_str()),
+            Self::RegionalControl | Self::ZonalData { .. } => None,
+        }
+    }
+
+    /// Whether this is the regional control endpoint (`s3express-control.<region>.<domain>`).
+    #[must_use]
+    pub const fn is_regional_control(&self) -> bool {
+        matches!(self, Self::RegionalControl)
+    }
+
+    /// Whether this is a zonal data endpoint (`<bucket>.s3express-<zone-id>.<region>.<domain>`).
+    #[must_use]
+    pub const fn is_zonal_data(&self) -> bool {
+        matches!(self, Self::ZonalData { .. })
+    }
+
+    /// Whether this is a directory bucket access point endpoint.
+    #[must_use]
+    pub const fn is_access_point(&self) -> bool {
+        matches!(self, Self::AccessPoint { .. })
+    }
+}
+
 /// The ARN shape occupying the bucket position of the path.
 ///
 /// Orthogonal to [`TargetKind`]: an access-point ARN followed by a key is still an `Object`

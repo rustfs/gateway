@@ -182,6 +182,7 @@ const REGISTERED: &[Registered] = &[
             (value_of(case, &["offset-date"]) && ["ExpiryUpdatedAt", "Date", "RetainUntilDate"].contains(&member(case)))
                 || (member(case) == "ETag"
                     && value_of(case, &["empty", "cdata", "tag-with-quote", "leading-space", "trailing-space"]))
+                || (case.op == Op::DeleteObjects && member(case) == "Size" && value_of(case, &["negative"]))
         },
     },
     Registered {

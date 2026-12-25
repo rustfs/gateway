@@ -62,7 +62,7 @@ impl SecurityFloor {
         if form || marker.location() == SigLocation::FormField || matches!(marker.family(), SigFamily::V2) {
             return Err(AuthError::AccessDenied);
         }
-        if operation.refuses_s3_express_session_auth() || !matches!(operation.service(), SigService::S3 | SigService::S3Express) {
+        if !operation.admits_service(SigService::S3Express) || operation.refuses_s3_express_session_auth() {
             return Err(AuthError::AccessDenied);
         }
         if query {
@@ -78,6 +78,9 @@ impl SecurityFloor {
                 return Err(AuthError::AuthorizationQueryParametersError);
             }
         } else if let Some(raw) = header {
+            if marker.location() != SigLocation::Header {
+                return Err(AuthError::AuthorizationHeaderMalformed);
+            }
             let text = raw.to_str().map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
             if text.is_empty() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
