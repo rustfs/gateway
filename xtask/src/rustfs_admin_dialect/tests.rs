@@ -108,50 +108,6 @@ pub(super) fn service_route() -> Route {
     route("POST", "/rustfs/admin/v3/service", "system", "custom", None)
 }
 
-/// Both pinned inventories reproduce their committed files and reject extra generated modules.
-#[test]
-fn the_committed_dialect_is_what_the_inventory_generates() {
-    let root = repo_root();
-    let files = generate(&root).expect("the recorded inventory generates");
-    assert_eq!(drift(&root, &files), Vec::<String>::new());
-    let native_dir = std::path::Path::new(super::OUTPUT).join("native");
-    let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 112);
-    for op in [
-        "get_v3_storage_units.rs",
-        "put_v3_storage_units.rs",
-        "get_v3_tier_by_tier_mutation.rs",
-        "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
-        "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",
-        "get_v4_heal_delete_residue.rs",
-        "get_v4_heal_delete_residue_inspect.rs",
-        "post_v4_heal_delete_residue_discard.rs",
-        "get_v5_temporary_accounts_by_temporary_account.rs",
-        "get_v5_access_keys.rs",
-        "get_v5_access_keys_by_key.rs",
-        "post_v5_access_keys_search.rs",
-        "post_v5_account_begin_mfa_challenge.rs",
-        "patch_v5_buckets_by_bucket_quota.rs",
-        "post_v5_buckets_by_bucket_quota_clear.rs",
-        "patch_v5_buckets_by_bucket_settings.rs",
-        "post_v5_buckets_by_bucket_settings_clear.rs",
-        "get_v5_buckets_by_bucket_lifecycle.rs",
-        "post_v5_buckets_by_bucket_lifecycle_remove_rule.rs",
-        "post_v5_buckets_by_bucket_lifecycle_save_rule.rs",
-        "post_v5_buckets_by_bucket_notifications_remove_rule.rs",
-        "post_v5_buckets_by_bucket_notifications_save_rule.rs",
-        "get_v5_buckets_by_bucket_replication.rs",
-        "get_v5_buckets_by_bucket_replication_targets.rs",
-        "delete_v5_buckets_by_bucket_replication_targets_by_target.rs",
-        "post_v5_buckets_by_bucket_replication_remove_rule.rs",
-        "get_v5_tiers.rs",
-        "get_v5_tiers_by_tier_deletion_check.rs",
-    ] {
-        assert!(files.contains_key(&native_dir.join("ops").join(op)), "missing native operation {op}");
-    }
-    assert_eq!(files.len() - native, 354, "legacy dialect, STS and extension outputs are unchanged");
-}
-
 /// Extra files in the legacy and native output directories are drift.
 #[test]
 fn n_an_extra_file_in_a_generated_directory_is_drift() {

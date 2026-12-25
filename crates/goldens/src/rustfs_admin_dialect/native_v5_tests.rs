@@ -126,7 +126,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 50);
+    assert_eq!(reads.len(), 52);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {

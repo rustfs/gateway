@@ -474,6 +474,23 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
                     v5.enabled(mutated, inventory.fail)
 
+    def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
+        v5 = metadata.admin_v5
+        module = "get_v5_operations"
+        expected = {
+            **{name: spec for name, spec in v5.OPS.items() if name != module},
+            module: ("GetV5Operations", ("s3:GetReplicationConfiguration",), "Service", False),
+        }
+        self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**expected, module: ("GetV5Operations", ("admin:ServerInfo",), "Service", False)}, inventory.fail)
+
+        path = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+        source = inventory.strip_comments(path.read_text(encoding="utf-8"))
+        v5.check_route("GET", source, inventory.fail)
+        with self.assertRaises(inventory.InventoryError):
+            v5.check_route("GET", source.replace("/rustfs/admin/v5/operations", "/rustfs/admin/v5/otherOperations"), inventory.fail)
+
     def test_v5_bucket_rows_cannot_drop_or_redirect_the_bucket_parameter(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (_, _, shape, _) in self.extended.items():

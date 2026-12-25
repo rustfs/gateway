@@ -603,6 +603,42 @@ fn native_v5_replication_rule_removal_is_a_signed_bucket_write() {
 }
 
 #[test]
+fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let routes = [
+        (
+            "POST",
+            "/rustfs/admin/v5/buckets/photos/replication:saveRule",
+            "rustfs:PostV5BucketsByBucketReplicationSaveRule",
+            "s3:PutReplicationConfiguration",
+            Some(BucketParam::Path("bucket")),
+            BodyKind::Buffered,
+        ),
+        (
+            "GET",
+            "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "rustfs:GetV5OperationsByOperation",
+            "s3:GetReplicationConfiguration",
+            None,
+            BodyKind::NotRead,
+        ),
+    ];
+    for (method, path, operation, action, bucket, request_body) in routes {
+        assert_eq!(resolve(method, path), Some(operation));
+        assert_eq!(resolve(method, &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
+        let other_method = if method == "GET" { "POST" } else { "GET" };
+        assert_eq!(resolve(other_method, path), Some("rustfs:AdminFallback"));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native route");
+        assert_eq!((row.action, row.bucket, row.request_body), (action, bucket, request_body));
+        assert!(!row.anonymous && !row.caller_secret);
+    }
+}
+
+#[test]
 fn native_v5_replication_target_deletion_requires_a_signed_bodyless_bucket_route() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));

@@ -118,14 +118,14 @@ impl AdminOperation for GetV5PoliciesByPolicy {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 317,
+    precedence: 319,
     selector: "PathTemplate(\"/rustfs/admin/v5/policies/{+policy}\") ∧ Method(GET)",
     action: "admin:GetPolicy",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/9fbbe334f97a23b2a675f502cea4267f64ccf564/rustfs/src/admin/handlers/policies_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/7b792f8649ad69e1ce6e5657bc68519921d68051/rustfs/src/admin/handlers/policies_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

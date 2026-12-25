@@ -24,6 +24,7 @@
 
 use rustfs_gateway_core::dialect::{ClaimedRoute, Dialect, DialectBuilder, DialectError, DialectOverlay};
 
+mod evidence;
 pub mod extensions;
 mod fold;
 pub mod ops;

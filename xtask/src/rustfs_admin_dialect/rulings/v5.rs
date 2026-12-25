@@ -56,6 +56,9 @@ const V5_BUCKET_MIGRATION_STATUS: &str = "/rustfs/admin/v5/buckets/{bucket}/migr
 const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets";
 const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}";
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
+const V5_SAVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule";
+const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
+const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 const V5_NOTIFICATIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications";
 const V5_SAVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule";
 const V5_REMOVE_NOTIFICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule";
@@ -108,6 +111,14 @@ pub(super) const READS: &[Ruling] = &[
         "MultipleActions",
         &[one("s3:PutReplicationConfiguration")],
     ),
+    ruling(
+        "POST",
+        V5_SAVE_REPLICATION_RULE,
+        "MultipleActions",
+        &[one("s3:PutReplicationConfiguration")],
+    ),
+    ruling("GET", V5_OPERATION, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
+    ruling("GET", V5_OPERATIONS, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -289,6 +300,27 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-replication-read-write-revision"],
         hand_on_body: false,
         note: "The handler also requires GetReplicationConfiguration and compares the bucket incarnation and replication revision before removing one rule.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_SAVE_REPLICATION_RULE,
+        checks: &["bucket-replication-read-write-revision", "replication-request-claim"],
+        hand_on_body: false,
+        note: "The handler checks replication read access, target permissions for target changes, configuration revisions, and the durable request binding.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OPERATION,
+        checks: &["operation-owner-and-resource-read"],
+        hand_on_body: false,
+        note: "The handler resolves the caller-owned receipt and checks read access to its original bucket incarnation.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OPERATIONS,
+        checks: &["operation-owner-and-resource-read", "operation-list-page-scope"],
+        hand_on_body: false,
+        note: "The handler projects only caller-owned receipts with current read access before paginating the visible operations.",
     },
     Retained {
         method: "DELETE",
