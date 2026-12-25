@@ -54,8 +54,9 @@
 //! 4. **The scheme allow-list**, so a presigned request aimed at an admin operation is refused
 //!    before its timestamp is even read.
 //! 5. **Clock skew**, on whichever of the three paths carried the timestamp: both bounds for a
-//!    header signature, the future bound for a presigned URL or a POST policy, whose past bound
-//!    is its own `expiration` (rustfs/rustfs#10856).
+//!    header signature, the future bound for a presigned URL (paired immediately with step 6), and
+//!    the future bound plus the seven-day signing-key ceiling for a POST policy, whose narrower
+//!    `expiration` is enforced by [`crate::PostPolicy::parse_with`] (rustfs/rustfs#10856).
 //! 6. **Presigned expiry**, which needs the receipt step 5 produced, and is a presigned URL's
 //!    past bound (rustfs/gateway#723; see [`crate::clock`]).
 //!
@@ -68,7 +69,7 @@ use core::fmt;
 use http::HeaderMap;
 
 use crate::bearer::BearerAdmission;
-use crate::clock::{RequestNow, SkewWindow, enforce_clock_skew, enforce_future_clock_skew};
+use crate::clock::{RequestNow, SkewWindow, enforce_clock_skew, enforce_future_clock_skew, enforce_post_policy_clock_window};
 use crate::header_token::{HeaderTokenAdmission, HeaderTokenClaim};
 use crate::operation::{OperationFloor, SchemeSlot, SigV2Presigned};
 use crate::parse::{AmzDate, X_AMZ_ALGORITHM, X_AMZ_CREDENTIAL, X_AMZ_DATE, X_AMZ_SIGNED_HEADERS};
@@ -592,11 +593,12 @@ impl SecurityFloor {
         // 5. H1 — clock skew, on whichever path carried the timestamp.
         let signed_at = self.signed_timestamp(&view, marker.location())?;
         let presigned = marker.location().is_presigned();
-        // A POST policy signs its own `expiration`, which `PostPolicy::parse_with` always enforces.
-        let clock = if presigned || matches!(marker.location(), SigLocation::FormField) {
-            enforce_future_clock_skew(&signed_at, now, self.skew)?
-        } else {
-            enforce_clock_skew(&signed_at, now, self.skew)?
+        let clock = match marker.location() {
+            SigLocation::Query => enforce_future_clock_skew(&signed_at, now, self.skew)?,
+            // A POST policy signs its own `expiration` (enforced by `PostPolicy::parse_with`),
+            // while the floor caps `x-amz-date` at the seven-day SigV4 derived signing-key ceiling.
+            SigLocation::FormField => enforce_post_policy_clock_window(&signed_at, now, self.skew)?,
+            _ => enforce_clock_skew(&signed_at, now, self.skew)?,
         };
 
         // 6. H2 — the presigned lifetime, from the receipt step 5 produced; for a presigned URL
