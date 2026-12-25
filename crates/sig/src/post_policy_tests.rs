@@ -743,3 +743,45 @@ fn post_key_constraints_debug_does_not_reveal_key_values() {
     assert!(!debug.contains("uploads"), "{debug}");
     assert!(!debug.contains("report"), "{debug}");
 }
+
+const POLICY_FAR_FUTURE: &str = "eyJleHBpcmF0aW9uIjoiMjA5OS0xMi0zMVQyMzo1OTo1OVoiLCJjb25kaXRpb25zIjpbeyJidWNrZXQiOiJleGFtcGxlLWJ1Y2tldCJ9LFsic3RhcnRzLXdpdGgiLCIka2V5IiwidXBsb2Fkcy8iXSx7IngtYW16LWFsZ29yaXRobSI6IkFXUzQtSE1BQy1TSEEyNTYifSx7IngtYW16LWNyZWRlbnRpYWwiOiJBS0lERVhBTVBMRS8yMDE1MDgzMC91cy1lYXN0LTEvczMvYXdzNF9yZXF1ZXN0In0seyJ4LWFtei1kYXRlIjoiMjAxNTA4MzBUMTIzNjAwWiJ9XX0=";
+const POLICY_AT_SIGNING: &str = "eyJleHBpcmF0aW9uIjoiMjAxNS0wOC0zMFQxMjozNjowMFoiLCJjb25kaXRpb25zIjpbeyJidWNrZXQiOiJleGFtcGxlLWJ1Y2tldCJ9LFsic3RhcnRzLXdpdGgiLCIka2V5IiwidXBsb2Fkcy8iXSx7IngtYW16LWFsZ29yaXRobSI6IkFXUzQtSE1BQy1TSEEyNTYifSx7IngtYW16LWNyZWRlbnRpYWwiOiJBS0lERVhBTVBMRS8yMDE1MDgzMC91cy1lYXN0LTEvczMvYXdzNF9yZXF1ZXN0In0seyJ4LWFtei1kYXRlIjoiMjAxNTA4MzBUMTIzNjAwWiJ9XX0=";
+
+#[test]
+fn n_post_policy_enforces_seven_day_signing_key_ceiling_and_positive_ttl() {
+    let signature = "0".repeat(64);
+    let signed_at: i64 = 1_440_938_160;
+    let seven_days = i64::try_from(crate::MAX_PRESIGNED_EXPIRY_SECONDS).expect("seven days fits i64");
+    let far = fields_with_policy(&signature, POLICY_FAR_FUTURE);
+    assert!(
+        PostPolicy::parse(
+            &far,
+            "report.txt",
+            PostPolicyLimits::default(),
+            RequestNow::from_unix_seconds(signed_at + seven_days)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        PostPolicy::parse(
+            &far,
+            "report.txt",
+            PostPolicyLimits::default(),
+            RequestNow::from_unix_seconds(signed_at + seven_days + 1)
+        )
+        .err(),
+        Some(PostPolicyError::Expired)
+    );
+    // A zero-TTL policy (expiration == signed_at) must fail even under slight negative clock skew.
+    let zero_ttl = fields_with_policy(&signature, POLICY_AT_SIGNING);
+    assert_eq!(
+        PostPolicy::parse(
+            &zero_ttl,
+            "report.txt",
+            PostPolicyLimits::default(),
+            RequestNow::from_unix_seconds(signed_at - 10)
+        )
+        .err(),
+        Some(PostPolicyError::Expired)
+    );
+}

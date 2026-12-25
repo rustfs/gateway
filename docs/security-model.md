@@ -451,9 +451,11 @@ not install a replay store by default, and never exposes replay state through an
 
 A presigned URL's validity window is its signed lifetime, not the clock-skew window. The skew
 window (fifteen minutes, narrowable, never widenable) holds both bounds for a header-signed
-request, which carries no signed lifetime. A POST policy signs its own `expiration`, so the window
-holds only its future bound (rustfs/rustfs#10856); an object-path form, which is refused without
-reading that `expiration`, keeps both. For a SigV4 presigned URL it holds only
+request, which carries no signed lifetime. A POST policy signs its own `expiration`, so the floor
+holds the future skew bound and caps `x-amz-date` at seven days (matching AWS SigV4's derived
+signing-key lifetime, rustfs/rustfs#10856), while `PostPolicy::parse_with` enforces the policy's
+`expiration` and the same seven-day ceiling; an object-path form, which is refused without reading
+that `expiration`, narrows the past bound to the skew window. For a SigV4 presigned URL it holds only
 the future bound: a URL dated more than the window ahead is `RequestTimeTooSkewed`, so no URL
 starts working at a time of the signer's choosing. Its past bound is `X-Amz-Date` plus
 `X-Amz-Expires` (`AccessDenied`, "expired"), and `X-Amz-Expires` stays capped at seven days.

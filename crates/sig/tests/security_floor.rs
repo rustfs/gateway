@@ -15,8 +15,9 @@
 //! The security-floor time and scope cases (`c-sig-0301` .. `c-sig-0347`).
 //!
 //! Responsible for: the positive admissions, the clock-skew window on all three signing paths
-//! (H1) — both bounds on the header and POST-policy paths, the future bound on the presigned path,
-//! whose past bound is its lifetime (`c-sig-0309`, `c-sig-0310`, `c-sig-0336` .. `c-sig-0339`) —
+//! (H1) — both bounds on the header path, the future bound plus the seven-day signing-key ceiling
+//! on the POST-policy path, and the future bound on the presigned path, whose past bound is its
+//! lifetime (`c-sig-0309`, `c-sig-0310`, `c-sig-0336` .. `c-sig-0339`) —
 //! the presigned expiry rules (H2), and the credential-scope cross-check (H5).
 //! NOT responsible for: the presented-credential rule, the duplicate-parameter rule, the
 //! privileged surface and the sealed boundary — those are `tests/security_floor_schemes.rs`; nor
@@ -172,8 +173,8 @@ fn c_sig_0321_a_header_signature_too_far_ahead_is_refused() {
     );
 }
 
-/// Negative — c-sig-0322: the POST-policy path keeps the window's future bound; its past bound is
-/// the policy's own `expiration` (rustfs/rustfs#10856).
+/// Negative — c-sig-0322: the POST-policy path keeps the window's future bound and caps past age
+/// at the seven-day SigV4 signing-key ceiling, even when `policy` is empty (rustfs/rustfs#10856).
 #[test]
 fn c_sig_0322_the_post_policy_path_keeps_the_future_bound() {
     let fields = post_form(SIGNED_AT);
@@ -186,10 +187,32 @@ fn c_sig_0322_the_post_policy_path_keeps_the_future_bound() {
         SecurityFloor::default().admit(view, &operation, early).err(),
         Some(AuthError::RequestTimeTooSkewed)
     );
-    // ... and from signing onwards the same request is admitted, so the case is not vacuous.
-    for late in [now(), RequestNow::from_unix_seconds(SIGNED_AT_UNIX + 16 * 60)] {
+    let seven_days = i64::try_from(MAX_PRESIGNED_EXPIRY_SECONDS).expect("seven days fits i64");
+    for late in [
+        now(),
+        RequestNow::from_unix_seconds(SIGNED_AT_UNIX + 16 * 60),
+        RequestNow::from_unix_seconds(SIGNED_AT_UNIX + seven_days),
+    ] {
         assert!(matches!(SecurityFloor::default().admit(view, &operation, late), Ok(Admission::Sealed(_))));
     }
+    let too_old = RequestNow::from_unix_seconds(SIGNED_AT_UNIX + seven_days + 1);
+    assert_eq!(
+        SecurityFloor::default().admit(view, &operation, too_old).err(),
+        Some(AuthError::RequestTimeTooSkewed)
+    );
+    // An empty policy field must never let the floor hand out an unbounded ClockChecked receipt.
+    let mut empty_policy = post_form(SIGNED_AT);
+    for (name, value) in &mut empty_policy {
+        if *name == "policy" {
+            value.clear();
+        }
+    }
+    let borrowed_empty = form_view(&empty_policy);
+    let empty_view = WireView::new(&headers, RawQuery::new("")).with_form_fields(&borrowed_empty);
+    assert_eq!(
+        SecurityFloor::default().admit(empty_view, &operation, too_old).err(),
+        Some(AuthError::RequestTimeTooSkewed)
+    );
 }
 
 /// Negative — c-sig-0333: every check in one admission reads one `RequestNow`, so a clock that

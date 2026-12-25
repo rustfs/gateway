@@ -209,7 +209,7 @@ impl PostPolicy {
         if algorithm != ALGORITHM {
             return Err(PostPolicyError::Malformed);
         }
-        let (encoded, conditions) = parse_policy_document(&fields, limits, now, PolicyReading::StrictSigV4)?;
+        let (encoded, conditions, expiry) = parse_policy_document(&fields, limits, now, PolicyReading::StrictSigV4)?;
 
         let credential = fields.required("x-amz-credential")?;
         let scope = CredentialScope::parse_with(credential, rule).map_err(|_| PostPolicyError::Malformed)?;
@@ -217,6 +217,14 @@ impl PostPolicy {
         let signed_at = AmzDate::parse(date).map_err(|_| PostPolicyError::Malformed)?;
         if scope.date().as_str() != &signed_at.as_str()[..8] {
             return Err(PostPolicyError::Malformed);
+        }
+        let signed_at_unix = crate::clock::unix_seconds(&signed_at).ok_or(PostPolicyError::Malformed)?;
+        let age = now
+            .unix_seconds()
+            .checked_sub(signed_at_unix)
+            .ok_or(PostPolicyError::Expired)?;
+        if expiry <= signed_at_unix || age > i64::try_from(crate::MAX_PRESIGNED_EXPIRY_SECONDS).unwrap_or(i64::MAX) {
+            return Err(PostPolicyError::Expired);
         }
         let signature = parse_signature(fields.required("x-amz-signature")?)?;
         let exact_bound = |name: &str, value: &str| {
@@ -409,7 +417,7 @@ impl SigV2PostPolicy {
         let fields = FieldSet::parse(fields)?;
         fields.required("awsaccesskeyid")?;
         fields.required("signature")?;
-        let (encoded, conditions) = parse_policy_document(&fields, limits, now, reading)?;
+        let (encoded, conditions, _) = parse_policy_document(&fields, limits, now, reading)?;
         let common = enforce_policy_fields(&fields, raw_filename, limits, encoded, &conditions, reading)?;
         Ok(Self {
             encoded: common.encoded,
@@ -506,7 +514,7 @@ fn parse_policy_document(
     limits: PostPolicyLimits,
     now: RequestNow,
     reading: PolicyReading,
-) -> Result<(String, Vec<Condition>), PostPolicyError> {
+) -> Result<(String, Vec<Condition>, i64), PostPolicyError> {
     let encoded = fields.required("policy")?;
     if encoded.is_empty() || encoded.len() > limits.max_encoded_bytes {
         return Err(PostPolicyError::Malformed);
@@ -518,7 +526,7 @@ fn parse_policy_document(
     if now.unix_seconds() >= expiry {
         return Err(PostPolicyError::Expired);
     }
-    Ok((encoded.to_owned(), conditions))
+    Ok((encoded.to_owned(), conditions, expiry))
 }
 
 fn enforce_policy_fields(
