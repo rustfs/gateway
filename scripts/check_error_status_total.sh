@@ -152,7 +152,7 @@ type_text = read(TYPE_SOURCE)
 # example is not a table; and a commented-out `include!` is not an include, which is exactly how a
 # substring test would have read it.
 code = "\n".join(line for line in type_text.splitlines() if not line.lstrip().startswith(("///", "//!", "//")))
-if 'include!("../../../../generated/error_status.rs");' not in code:
+if 'include!("../../generated-root/error_status.rs");' not in code:
     fail(f"{TYPE_SOURCE} no longer includes the generated table")
 hand_written = re.findall(r"StatusCode::[A-Z_]+", code)
 if hand_written:

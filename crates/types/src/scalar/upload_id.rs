@@ -32,7 +32,7 @@
 use super::{BucketName, ErrorCode, ObjectKey};
 use crate::placeholder::WirePlaceholder;
 
-include!("../../../../generated/upload_id_contracts.rs");
+include!("../../generated-root/upload_id_contracts.rs");
 
 const NO_SUCH_UPLOAD: &str =
     "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.";
