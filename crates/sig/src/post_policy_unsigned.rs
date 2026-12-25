@@ -106,7 +106,7 @@ impl UnsignedPostPolicy {
     ) -> Result<Self, PostPolicyRefusal> {
         let reading = PolicyReading::LegacyRustfsSigV2Form;
         let fields = FieldSet::parse(fields)?;
-        let (encoded, conditions) = parse_policy_document(&fields, limits, now, reading)?;
+        let (encoded, conditions, _) = parse_policy_document(&fields, limits, now, reading)?;
         let common = enforce_policy_fields(&fields, raw_filename, limits, encoded, &conditions, reading)?;
         Ok(Self {
             bucket: common.bucket,
@@ -215,7 +215,7 @@ mod tests {
         list.extend_from_slice(extra);
         let fields = FieldSet::parse(&list).expect("fields");
         let limits = PostPolicyLimits::default();
-        let (encoded, conditions) =
+        let (encoded, conditions, _) =
             parse_policy_document(&fields, limits, RequestNow::from_unix_seconds(0), reading).expect("policy");
         enforce_policy_fields(&fields, "", limits, encoded, &conditions, reading)
             .map(|_| ())

@@ -33,6 +33,7 @@ use crate::support;
 const BOUNDARY: &str = "signed-filename";
 const POLICY: &[u8; 257] = br#"{"expiration":"2026-01-02T04:04:05Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
 const EXACT_POLICY: &[u8; 254] = br#"{"expiration":"2026-01-02T04:04:05Z","conditions":[{"bucket":"example-bucket"},{"key":"uploads/approved.txt"},{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
+const LONG_LIVED_POLICY: &[u8; 257] = br#"{"expiration":"2099-12-31T23:59:59Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
 
 #[derive(Default)]
 struct Backend(Mutex<Vec<(String, Bytes)>>);
@@ -77,12 +78,8 @@ fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-fn signed_form(key: &str, filename: Option<&str>, tamper: bool, exact: bool) -> Vec<u8> {
-    let policy = if exact {
-        encode_base64_exact(EXACT_POLICY)
-    } else {
-        encode_base64_exact(POLICY)
-    };
+fn signed_form_with_policy<const N: usize>(policy_json: &[u8; N], key: &str, filename: Option<&str>, tamper: bool) -> Vec<u8> {
+    let policy = encode_base64_exact(policy_json);
     let mut signing_key = hmac(b"AWS4secret", b"20260102");
     for part in ["us-east-1", "s3", "aws4_request"] {
         signing_key = hmac(&signing_key, part.as_bytes());
@@ -113,6 +110,14 @@ fn signed_form(key: &str, filename: Option<&str>, tamper: bool, exact: bool) -> 
             .as_bytes(),
     );
     body
+}
+
+fn signed_form(key: &str, filename: Option<&str>, tamper: bool, exact: bool) -> Vec<u8> {
+    if exact {
+        signed_form_with_policy(EXACT_POLICY, key, filename, tamper)
+    } else {
+        signed_form_with_policy(POLICY, key, filename, tamper)
+    }
 }
 
 async fn send(
@@ -201,8 +206,13 @@ async fn signed_exact_key_requires_the_resolved_filename() {
 }
 
 /// Posts the same signed form four times at once to one service whose clock reads `offset` seconds
-/// after signing, and returns the answer all four must share. The policy lasts one hour.
-async fn send_together_at(legacy: bool, uri: &str, offset: i64) -> (StatusCode, String, usize) {
+/// after signing, and returns the answer all four must share.
+async fn send_policy_together_at<const N: usize>(
+    policy_json: &[u8; N],
+    legacy: bool,
+    uri: &str,
+    offset: i64,
+) -> (StatusCode, String, usize) {
     const SIGNED_AT_UNIX: i64 = 1_767_323_045;
     let backend = Arc::new(Backend::default());
     let builder = support::wired()
@@ -223,7 +233,12 @@ async fn send_together_at(legacy: bool, uri: &str, offset: i64) -> (StatusCode, 
             .uri(uri)
             .header("host", "host.invalid")
             .header("content-type", format!("multipart/form-data; boundary={BOUNDARY}"))
-            .body(Bytes::from(signed_form("uploads/fixed", Some("report.txt"), false, false)))
+            .body(Bytes::from(signed_form_with_policy(
+                policy_json,
+                "uploads/fixed",
+                Some("report.txt"),
+                false,
+            )))
             .expect("valid request");
         support::exchange(&service, request)
     };
@@ -233,6 +248,10 @@ async fn send_together_at(legacy: bool, uri: &str, offset: i64) -> (StatusCode, 
     }
     let stored = backend.0.lock().expect("observation lock").len();
     (first.0, first.1, stored)
+}
+
+async fn send_together_at(legacy: bool, uri: &str, offset: i64) -> (StatusCode, String, usize) {
+    send_policy_together_at(POLICY, legacy, uri, offset).await
 }
 
 /// rustfs/rustfs#10856: the policy's `expiration`, not the clock-skew window, bounds a form's age.
@@ -258,6 +277,25 @@ async fn signed_form_dated_beyond_the_window_ahead_is_refused() {
         let (status, body, stored) = send_together_at(legacy, "http://host.invalid/example-bucket", -901).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "legacy={legacy}");
         assert!(body.contains("<Code>RequestTimeTooSkewed</Code>"), "{body}");
+        assert_eq!(stored, 0);
+    }
+}
+
+/// A SigV4 derived signing key expires after seven days even when the policy's `expiration` is
+/// far in the future.
+#[tokio::test]
+async fn signed_form_older_than_seven_days_is_refused_before_expiration() {
+    const SEVEN_DAYS: i64 = 604_800;
+    for legacy in [false, true] {
+        let (status, body, stored) =
+            send_policy_together_at(LONG_LIVED_POLICY, legacy, "http://host.invalid/example-bucket", SEVEN_DAYS).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "legacy={legacy}: {body}");
+        assert_eq!(stored, 4);
+
+        let (status, body, stored) =
+            send_policy_together_at(LONG_LIVED_POLICY, legacy, "http://host.invalid/example-bucket", SEVEN_DAYS + 1).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "legacy={legacy}: {body}");
+        assert!(body.contains("<Code>RequestTimeTooSkewed</Code>"), "legacy={legacy}: {body}");
         assert_eq!(stored, 0);
     }
 }
