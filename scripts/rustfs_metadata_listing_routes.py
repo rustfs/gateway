@@ -1361,6 +1361,19 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 if "delete_v3_target_by_target_type_by_target_name" in mounted_modules
                 else r""
             )
+            upload_error = ""
+            if "put_media_v5_uploads_by_upload" in mounted_modules:
+                direct_item(
+                    control,
+                    r"\buse rustfs_gateway_dialect_rustfs_admin::native::ops::put_media_v5_uploads_by_upload as write_upload;",
+                    "upload operation import",
+                    close,
+                    fail,
+                )
+                upload_error = (
+                    r"if request\.operation == write_upload::NAME \{ "
+                    r"return Err\(upload_handler_error\(error\)\); \} "
+                )
             shapes(
                 r"if !served\(request\.operation\) \{ return Ok\(routed\(request\)\); \} "
                 r"let head = context \.server_extensions\(\) \.get::<ClaimedHead>\(\) "
@@ -1374,7 +1387,8 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 + r"if let Err\(error\) = native_authority::authorize\(context, request, head"
                 + (r", &self\.server_ctx" if scoped else "")
                 + r"\)\.await \{ "
-                r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
+                + upload_error
+                + r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
                 r"return Err\(handler_error\(error\)\); \} \} "
                 r"Ok\(Decision::Allow\)",
                 function(control, "route"),

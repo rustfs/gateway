@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import gen_rustfs_admin_route_inventory as inventory
 import rustfs_metadata_listing_routes as metadata
@@ -1965,6 +1966,29 @@ class NativeMetadataTests(unittest.TestCase):
                     self._run_extension_inventory(files)
         files[metadata.CONTROL_HOST] = host.replace(signed, f"{observe} {signed}")
         self._run_extension_inventory(files)
+
+    def test_native_upload_admission_maps_only_upload_errors(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        files = self._host_fixture_files(pin, with_native_routes=True)
+        host = files[metadata.CONTROL_HOST]
+        module = "put_media_v5_uploads_by_upload"
+        alias = f"use rustfs_gateway_dialect_rustfs_admin::native::ops::{module} as write_upload;"
+        marker = "if error.code() == &rustfs_s3_types::S3ErrorCode::AccessDenied {"
+        upload = "if request.operation == write_upload::NAME { return Err(upload_handler_error(error)); }"
+        mounted = {"delete_v3_target_by_target_type_by_target_name", module}
+        with patch.object(metadata, "native_claimed_routes", return_value=mounted):
+            files[metadata.CONTROL_HOST] = alias + host.replace(marker, f"{upload} {marker}", 1)
+            self._run_extension_inventory(files)
+
+            for branch in (
+                "",
+                upload.replace("write_upload::NAME", "NAME"),
+                upload.replace("return Err(upload_handler_error(error));", "return Ok(Decision::Allow);"),
+            ):
+                with self.subTest(branch=branch), self.assertRaisesRegex(inventory.InventoryError, "unsupported host admission"):
+                    files[metadata.CONTROL_HOST] = alias + host.replace(marker, f"{branch} {marker}", 1)
+                    self._run_extension_inventory(files)
 
     def test_native_claimed_routes_fail_closed_on_tampered_or_get_shapes(self):
         repo = Path(__file__).resolve().parents[1]
