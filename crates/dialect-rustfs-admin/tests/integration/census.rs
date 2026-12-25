@@ -465,8 +465,9 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all 435 host routes accounted for,
-/// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
+/// Positive — the v2 native dialect assembles cleanly with all 438 host routes accounted for,
+/// including the six pool maintenance and hot-reload operations, the scanner progress and speed
+/// controls, and the unread step-up MFA body.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
     use rustfs_gateway_core::codec::OperationCodec;
@@ -492,7 +493,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        435
+        438
     );
 
     let status = native::ROUTES
