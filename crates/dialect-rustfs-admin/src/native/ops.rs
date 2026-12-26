@@ -32,7 +32,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -99,6 +99,7 @@ pub mod get_v5_kms_backup_status;
 pub mod get_v5_kms_config;
 pub mod get_v5_kms_rekey_status;
 pub mod get_v5_kms_status;
+pub mod get_v5_legacy_replica_metadata;
 pub mod get_v5_module_switches;
 pub mod get_v5_notification_targets;
 pub mod get_v5_object_data_cache;
@@ -112,8 +113,12 @@ pub mod get_v5_pools;
 pub mod get_v5_pools_by_pool;
 pub mod get_v5_profiling_status;
 pub mod get_v5_rebalance;
+pub mod get_v5_recovery_records;
+pub mod get_v5_recovery_records_by_record;
 pub mod get_v5_release_info;
 pub mod get_v5_replacement_recovery;
+pub mod get_v5_replication_failures;
+pub mod get_v5_replication_metrics;
 pub mod get_v5_runtime_capabilities;
 pub mod get_v5_scanner;
 pub mod get_v5_service_accounts;
@@ -127,10 +132,16 @@ pub mod get_v5_site_resyncs_by_resync;
 pub mod get_v5_storage;
 pub mod get_v5_storage_units;
 pub mod get_v5_temporary_accounts_by_temporary_account;
+pub mod get_v5_tier_stats;
 pub mod get_v5_tiers;
 pub mod get_v5_tiers_by_tier_deletion_check;
+pub mod get_v5_tiers_by_tier_latest_mutation;
+pub mod get_v5_tiers_by_tier_mutations_by_mutation;
 pub mod get_v5_tls_certificate;
 pub mod get_v5_tls_diagnostics;
+pub mod get_v5_transition_jobs_by_job;
+pub mod get_v5_transition_state;
+pub mod get_v5_transition_transactions_by_transaction;
 pub mod get_v5_uploads_by_upload;
 pub mod get_v5_usage_recovery_intents_by_intent;
 pub mod get_v5_users;
@@ -158,7 +169,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -176,6 +187,10 @@ pub mod post_v5_buckets_by_bucket_backfill_cancel;
 pub mod post_v5_buckets_by_bucket_backfill_start;
 pub mod post_v5_buckets_by_bucket_durability_reset;
 pub mod post_v5_buckets_by_bucket_etag_config_reset;
+pub mod post_v5_buckets_by_bucket_integrity_jobs;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_pause;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_resume;
 pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
 pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
 pub mod post_v5_buckets_by_bucket_lifecycle_save_rule;
@@ -186,10 +201,13 @@ pub mod post_v5_buckets_by_bucket_object_deletions;
 pub mod post_v5_buckets_by_bucket_object_versions_search;
 pub mod post_v5_buckets_by_bucket_objects_inspect;
 pub mod post_v5_buckets_by_bucket_objects_modify_tags;
+pub mod post_v5_buckets_by_bucket_quota_check;
 pub mod post_v5_buckets_by_bucket_quota_clear;
+pub mod post_v5_buckets_by_bucket_recover;
 pub mod post_v5_buckets_by_bucket_replication_remove_rule;
 pub mod post_v5_buckets_by_bucket_replication_save_rule;
 pub mod post_v5_buckets_by_bucket_settings_clear;
+pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
 pub mod post_v5_groups;
 pub mod post_v5_groups_batch_modify_members;
@@ -201,6 +219,8 @@ pub mod post_v5_iam_exports;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_site_replication_test_network;
+pub mod post_v5_tiers_by_tier_verify;
 pub mod post_v5_uploads;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;

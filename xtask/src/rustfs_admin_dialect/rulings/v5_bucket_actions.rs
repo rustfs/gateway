@@ -29,7 +29,15 @@ const ZIP_DOWNLOADS: &str = "/rustfs/admin/v5/objectZipDownloads";
 const HOURLY: &str = "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle";
 const USAGE: &str = "/rustfs/admin/v5/buckets/{bucket}/usage";
 
+const QUOTA_CHECK: &str = "/rustfs/admin/v5/buckets/{bucket}/quota:check";
+
 pub(super) const ACTIONS: &[Ruling] = &[
+    ruling(
+        "POST",
+        QUOTA_CHECK,
+        "MultipleActions",
+        &[any_of(&["s3:GetBucketQuota", "admin:SetBucketQuota"])],
+    ),
     ruling("GET", HOURLY, "S3Action", &[one("s3:GetLifecycleConfiguration")]),
     ruling("PATCH", HOURLY, "S3Action", &[one("s3:PutLifecycleConfiguration")]),
     ruling("GET", USAGE, "MultipleActions", &[any_of(&["admin:DataUsageInfo", "s3:ListBucket"])]),
@@ -90,6 +98,90 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs",
+        checks: &["integrity-audit-selection"],
+        hand_on_body: false,
+        note: "The handler selects a bounded set of versions under the current bucket incarnation.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:pause",
+        checks: &["integrity-control-revision"],
+        hand_on_body: false,
+        note: "The handler checks the signed deployment precondition, bucket incarnation, job and observed checkpoint before changing state.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:resume",
+        checks: &["integrity-control-revision"],
+        hand_on_body: false,
+        note: "The handler checks the signed deployment precondition, bucket incarnation, job and observed checkpoint before changing state.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:cancel",
+        checks: &["integrity-control-revision"],
+        hand_on_body: false,
+        note: "The handler checks the signed deployment precondition, bucket incarnation, job and observed checkpoint before changing state.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/tiers/{tier}/mutations/{mutation}",
+        checks: &["tier-mutation-ownership"],
+        hand_on_body: false,
+        note: "The handler checks that the requested mutation belongs to the named tier.",
+    },
+    Retained {
+        method: "POST",
+        path: QUOTA_CHECK,
+        checks: &["quota-check-bucket-kind"],
+        hand_on_body: false,
+        note: "The handler requires quota read on ordinary buckets or the quota administration action on vector buckets.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets:migrateQuotaProtocol",
+        checks: &["quota-protocol-targets"],
+        hand_on_body: false,
+        note: "The handler checks each selected bucket and separates validation from execution.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/replicationMetrics",
+        checks: &["replication-selected-resource"],
+        hand_on_body: false,
+        note: "The handler checks the selected bucket and any prefix before exposing replication evidence.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/replicationFailures",
+        checks: &["replication-selected-resource"],
+        hand_on_body: false,
+        note: "The handler checks the selected bucket and any prefix before exposing replication evidence.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/legacyReplicaMetadata",
+        checks: &["replication-selected-resource"],
+        hand_on_body: false,
+        note: "The handler checks the selected bucket and any prefix before exposing replication evidence.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/siteReplication:testNetwork",
+        checks: &["site-network-selected-peers"],
+        hand_on_body: false,
+        note: "The handler checks the named peers and caller before the bounded network test.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}:recover",
+        checks: &["orphaned-bucket-incarnation"],
+        hand_on_body: false,
+        note: "The handler requires the requested bucket to match its exact orphaned incarnation.",
+    },
     Retained {
         method: "PATCH",
         path: "/rustfs/admin/v5/buckets/{bucket}/durability",

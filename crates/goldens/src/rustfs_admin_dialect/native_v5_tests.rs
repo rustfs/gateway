@@ -22,6 +22,7 @@ mod bucket_actions;
 mod bucket_observations;
 mod maintenance_reads;
 mod object_workflows;
+mod recovery;
 
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +74,7 @@ impl native::OperationFold for RegisterV5 {
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
         if O::GROUP == "admin_v5"
+            && !recovery::records_json(O::NAME)
             && !bucket_observations::records_json(O::NAME)
             && !object_workflows::records_json(O::NAME)
             && !matches!(
@@ -126,6 +128,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         })
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
+    let builder = recovery::register_json(builder, &admin);
     let builder = bucket_observations::register_json(builder, &admin);
     let builder = object_workflows::register_json(builder, &admin);
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
@@ -160,7 +163,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 84);
+    assert_eq!(reads.len(), 95);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {

@@ -174,7 +174,10 @@ fn site_repair_status_permission_is_available_only_on_the_direct_operation_read(
         &native::ops::get_v5_operations_by_operation_results::RECORD,
     ] {
         let direct = row.operation == "rustfs:GetV5OperationsByOperation";
-        assert_eq!(row.action.contains("admin:SiteReplicationOperation"), direct);
+        assert_eq!(
+            row.action.contains("admin:SiteReplicationOperation"),
+            direct || row.operation == "rustfs:GetV5Operations"
+        );
         assert_eq!(row.retained.contains(&"site-repair-status-access"), direct);
     }
 }

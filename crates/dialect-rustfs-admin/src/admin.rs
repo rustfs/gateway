@@ -174,6 +174,19 @@ pub fn buffered(body: RequestBody) -> Result<Bytes, CodecError> {
     body.into_buffered()
 }
 
+/// Validate a probe that accepts no request document before calling the handler.
+///
+/// # Errors
+///
+/// Reject any bytes, including whitespace, or a body the pipeline did not buffer.
+pub fn require_empty(body: RequestBody) -> Result<(), CodecError> {
+    if buffered(body)?.is_empty() {
+        Ok(())
+    } else {
+        Err(CodecError::invalid_request("Tier verification accepts no request body"))
+    }
+}
+
 /// The body RustFS streams, as a live producer; an absent body is an empty stream.
 ///
 /// # Errors

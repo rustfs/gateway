@@ -568,6 +568,60 @@ class NativeV5PermissionTests(unittest.TestCase):
              "buckets/{bucket}/usage", "Bucket", ("admin:DataUsageInfo", "s3:ListBucket")),
         ])
 
+    def test_recovery_routes_require_their_own_scope_actions_and_body_mode(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.BUCKET_OBSERVATION_OPS, [
+            ("post_v5_buckets_by_bucket_integrity_jobs", "PostV5BucketsByBucketIntegrityJobs", "POST",
+             "buckets/{bucket}/integrityJobs", "Bucket", ("admin:StartBatchJob",)),
+            ("post_v5_buckets_by_bucket_integrity_jobs_by_job_pause", "PostV5BucketsByBucketIntegrityJobsByJobPause", "POST",
+             "buckets/{bucket}/integrityJobs/{job}:pause", "Bucket", ("admin:StartBatchJob",)),
+            ("post_v5_buckets_by_bucket_integrity_jobs_by_job_resume", "PostV5BucketsByBucketIntegrityJobsByJobResume", "POST",
+             "buckets/{bucket}/integrityJobs/{job}:resume", "Bucket", ("admin:StartBatchJob",)),
+            ("post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel", "PostV5BucketsByBucketIntegrityJobsByJobCancel", "POST",
+             "buckets/{bucket}/integrityJobs/{job}:cancel", "Bucket", ("admin:StartBatchJob",)),
+            ("get_v5_tier_stats", "GetV5TierStats", "GET",
+             "tierStats", "Service", ("admin:ListTier",)),
+            ("post_v5_tiers_by_tier_verify", "PostV5TiersByTierVerify", "POST",
+             "tiers/{tier}:verify", "Service", ("admin:ListTier",)),
+            ("get_v5_tiers_by_tier_latest_mutation", "GetV5TiersByTierLatestMutation", "GET",
+             "tiers/{tier}/latestMutation", "Service", ("admin:ListTier",)),
+            ("get_v5_tiers_by_tier_mutations_by_mutation", "GetV5TiersByTierMutationsByMutation", "GET",
+             "tiers/{tier}/mutations/{mutation}", "Service", ("admin:ListTier",)),
+            ("get_v5_transition_jobs_by_job", "GetV5TransitionJobsByJob", "GET",
+             "transitionJobs/{job}", "Service", ("admin:SetTier",)),
+            ("get_v5_transition_transactions_by_transaction", "GetV5TransitionTransactionsByTransaction", "GET",
+             "transitionTransactions/{transaction}", "Service", ("admin:ListTier",)),
+            ("get_v5_transition_state", "GetV5TransitionState", "GET",
+             "transitionState", "Service", ("admin:ListTier",)),
+            ("get_v5_recovery_records", "GetV5RecoveryRecords", "GET",
+             "recoveryRecords", "Service", ("admin:ListTier",)),
+            ("get_v5_recovery_records_by_record", "GetV5RecoveryRecordsByRecord", "GET",
+             "recoveryRecords/{record}", "Service", ("admin:ListTier",)),
+            ("post_v5_buckets_by_bucket_quota_check", "PostV5BucketsByBucketQuotaCheck", "POST",
+             "buckets/{bucket}/quota:check", "Bucket", ("s3:GetBucketQuota", "admin:SetBucketQuota")),
+            ("post_v5_buckets_migrate_quota_protocol", "PostV5BucketsMigrateQuotaProtocol", "POST",
+             "buckets:migrateQuotaProtocol", "Service", ("admin:SetBucketQuota",)),
+            ("get_v5_replication_metrics", "GetV5ReplicationMetrics", "GET",
+             "replicationMetrics", "Service", ("admin:GetReplicationMetrics",)),
+            ("get_v5_replication_failures", "GetV5ReplicationFailures", "GET",
+             "replicationFailures", "Service", ("admin:ReplicationDiff",)),
+            ("get_v5_legacy_replica_metadata", "GetV5LegacyReplicaMetadata", "GET",
+             "legacyReplicaMetadata", "Service", ("admin:ReplicationDiff",)),
+            ("post_v5_site_replication_test_network", "PostV5SiteReplicationTestNetwork", "POST",
+             "siteReplication:testNetwork", "Service", ("admin:SiteReplicationOperation",)),
+            ("post_v5_buckets_by_bucket_recover", "PostV5BucketsByBucketRecover", "POST",
+             "buckets/{bucket}:recover", "Bucket", ("admin:RecoverOrphanedBucket",)),
+        ])
+
+    def test_tier_verification_cannot_drop_a_nonempty_body(self):
+        source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops/post_v5_tiers_by_tier_verify.rs"
+        body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+        metadata.admin_v5.check_route("POST", body, inventory.fail)
+        for old, new in [("admin::require_empty(body)", "admin::buffered(body).map(drop)"),
+                         ("BodyKind::NotRead", "BodyKind::Buffered"), ("type Input = ();", "type Input = Bytes;")]:
+            self.assertIn(old, body)
+            with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                metadata.admin_v5.check_route("POST", body.replace(old, new), inventory.fail)
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -606,10 +660,12 @@ class NativeV5PermissionTests(unittest.TestCase):
             "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion",
             "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging",
             "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload", "kms:Decrypt",
-            "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration",
+            "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**expected, module: ("GetV5Operations", actions[:-1], "Service", False)}, inventory.fail)
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**expected, module: ("GetV5Operations", ("admin:ServerInfo",), "Service", False)}, inventory.fail)
 

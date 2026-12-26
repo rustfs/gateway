@@ -136,14 +136,14 @@ impl AdminOperation for GetV5OperationsByOperationResults {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 338,
+    precedence: 339,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}/results\") ∧ Method(GET)",
     action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

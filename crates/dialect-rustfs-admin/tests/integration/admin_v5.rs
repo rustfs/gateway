@@ -35,6 +35,8 @@ mod named_reads;
 mod object_workflows;
 #[path = "admin_v5_provision.rs"]
 mod provision;
+#[path = "admin_v5_recovery.rs"]
+mod recovery;
 
 #[test]
 fn native_v5_reads_only_match_their_rustfs_get_paths() {

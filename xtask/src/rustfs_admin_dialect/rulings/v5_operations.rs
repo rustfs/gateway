@@ -114,6 +114,7 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "kms:Decrypt",
             "kms:GenerateDataKey",
             "admin:GetBucketOnDemandMigration",
+            "admin:SiteReplicationOperation",
         ])],
     ),
 ];
@@ -129,10 +130,12 @@ pub(super) const CHECKS: &[Retained] = &[
             "bucket-provision-owner-and-actions",
             "object-transfer-owner-and-actions",
             "bucket-backfill-read-access",
+            "site-network-operation-access",
+            "quota-migration-operation-access",
             "site-repair-status-access",
         ],
         hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. A site repair reference requires the site replication operation permission.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. A site repair reference requires the site replication operation permission.",
     },
     Retained {
         method: "POST",
@@ -170,8 +173,10 @@ pub(super) const CHECKS: &[Retained] = &[
             "bucket-provision-owner-and-actions",
             "object-transfer-owner-and-actions",
             "bucket-backfill-read-access",
+            "site-network-operation-access",
+            "quota-migration-operation-access",
         ],
         hand_on_body: false,
-        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access.",
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations.",
     },
 ];

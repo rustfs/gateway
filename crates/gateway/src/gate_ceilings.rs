@@ -36,7 +36,15 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5AccountCheckPermissions" | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
         b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
-        b"rustfs:PatchV5BucketsByBucketDurability"
+        b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
+        b"rustfs:PostV5BucketsByBucketIntegrityJobs"
+        | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobPause"
+        | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobResume"
+        | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobCancel"
+        | b"rustfs:PostV5BucketsByBucketQuotaCheck"
+        | b"rustfs:PostV5SiteReplicationTestNetwork"
+        | b"rustfs:PostV5BucketsByBucketRecover"
+        | b"rustfs:PatchV5BucketsByBucketDurability"
         | b"rustfs:PatchV5BucketsByBucketEtagConfig"
         | b"rustfs:PostV5BucketsByBucketDurabilityReset"
         | b"rustfs:PostV5BucketsByBucketEtagConfigReset"
@@ -229,6 +237,14 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PatchV5BucketsByBucketEtagConfig", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketEtagConfigReset", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketHourlyLifecycle", 256 * 1024),
+        ("rustfs:PostV5BucketsByBucketIntegrityJobs", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketIntegrityJobsByJobPause", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketIntegrityJobsByJobResume", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketIntegrityJobsByJobCancel", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketQuotaCheck", 16 * 1024),
+        ("rustfs:PostV5BucketsMigrateQuotaProtocol", 128 * 1024),
+        ("rustfs:PostV5SiteReplicationTestNetwork", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketRecover", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketMigrationReset", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketBackfillStart", 16 * 1024),

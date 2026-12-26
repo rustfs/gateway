@@ -356,6 +356,12 @@ fn operation(declared: &Declared, native: bool) -> String {
             "admin::streamed(body)",
             "The live body, handed on unread: RustFS buffers it, but only after a check the handler keeps.",
         ),
+        "NotRead" if native && d.method == "POST" && d.path == "/rustfs/admin/v5/tiers/{tier}:verify" => (
+            "()",
+            "Full",
+            "admin::require_empty(body)",
+            "Tier verification rejects a nonempty request before contacting the remote tier.",
+        ),
         "NotRead" if native && super::native_pack::buffers_unused_control_plane_body(d) => (
             "()",
             "Full",

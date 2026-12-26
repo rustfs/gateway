@@ -131,14 +131,14 @@ impl AdminOperation for PostV5BucketsByBucketReplicationSaveRule {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 528,
+    precedence: 544,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/replication:saveRule\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "s3:PutReplicationConfiguration",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/handlers/bucket_replication_v5/save.rs",
+        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/bucket_replication_v5/save.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

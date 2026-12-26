@@ -1,0 +1,237 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Native claims for tier, site, recovery, quota and integrity operations.
+//!
+//! Responsible for: proving method, path, scope, body and authority stay together.
+//! NOT responsible for: deciding which integrity checkpoints can advance.
+//! Upstream: the native admin dialect. Downstream: the integration test runner.
+
+use super::{BodyKind, BucketParam, native, resolver};
+
+#[test]
+fn native_recovery_routes_do_not_share_authority_or_listeners() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let data_only = resolver(None);
+    let bucket = Some(BucketParam::Path("bucket"));
+    for (method, suffix, operation, scope, action, body) in [
+        (
+            "POST",
+            "buckets/{bucket}/integrityJobs",
+            "rustfs:PostV5BucketsByBucketIntegrityJobs",
+            bucket,
+            "admin:StartBatchJob",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}/integrityJobs/{job}:pause",
+            "rustfs:PostV5BucketsByBucketIntegrityJobsByJobPause",
+            bucket,
+            "admin:StartBatchJob",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}/integrityJobs/{job}:resume",
+            "rustfs:PostV5BucketsByBucketIntegrityJobsByJobResume",
+            bucket,
+            "admin:StartBatchJob",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}/integrityJobs/{job}:cancel",
+            "rustfs:PostV5BucketsByBucketIntegrityJobsByJobCancel",
+            bucket,
+            "admin:StartBatchJob",
+            BodyKind::Buffered,
+        ),
+        ("GET", "tierStats", "rustfs:GetV5TierStats", None, "admin:ListTier", BodyKind::NotRead),
+        (
+            "POST",
+            "tiers/{tier}:verify",
+            "rustfs:PostV5TiersByTierVerify",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "tiers/{tier}/latestMutation",
+            "rustfs:GetV5TiersByTierLatestMutation",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "tiers/{tier}/mutations/{mutation}",
+            "rustfs:GetV5TiersByTierMutationsByMutation",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "transitionJobs/{job}",
+            "rustfs:GetV5TransitionJobsByJob",
+            None,
+            "admin:SetTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "transitionTransactions/{transaction}",
+            "rustfs:GetV5TransitionTransactionsByTransaction",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "transitionState",
+            "rustfs:GetV5TransitionState",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "recoveryRecords",
+            "rustfs:GetV5RecoveryRecords",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "recoveryRecords/{record}",
+            "rustfs:GetV5RecoveryRecordsByRecord",
+            None,
+            "admin:ListTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}/quota:check",
+            "rustfs:PostV5BucketsByBucketQuotaCheck",
+            bucket,
+            "anyOf(s3:GetBucketQuota, admin:SetBucketQuota)",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets:migrateQuotaProtocol",
+            "rustfs:PostV5BucketsMigrateQuotaProtocol",
+            None,
+            "admin:SetBucketQuota",
+            BodyKind::Buffered,
+        ),
+        (
+            "GET",
+            "replicationMetrics",
+            "rustfs:GetV5ReplicationMetrics",
+            None,
+            "admin:GetReplicationMetrics",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "replicationFailures",
+            "rustfs:GetV5ReplicationFailures",
+            None,
+            "admin:ReplicationDiff",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "legacyReplicaMetadata",
+            "rustfs:GetV5LegacyReplicaMetadata",
+            None,
+            "admin:ReplicationDiff",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "siteReplication:testNetwork",
+            "rustfs:PostV5SiteReplicationTestNetwork",
+            None,
+            "admin:SiteReplicationOperation",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}:recover",
+            "rustfs:PostV5BucketsByBucketRecover",
+            bucket,
+            "admin:RecoverOrphanedBucket",
+            BodyKind::Buffered,
+        ),
+    ] {
+        let path = format!("/rustfs/admin/v5/{suffix}");
+        let request = path
+            .replace("{bucket}", "photos")
+            .replace("{tier}", "ARCHIVE")
+            .replace("{mutation}", "mutation-id")
+            .replace("{record}", "record-id")
+            .replace("{transaction}", "transaction-id")
+            .replace("{job}", "job-id");
+        assert_eq!(resolve(method, &request), Some(operation), "{method} {request}");
+        assert_ne!(data_only(method, &request), Some(operation));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native route");
+        assert_eq!((row.method, row.path, row.group), (method, path.as_str(), "admin_v5"));
+        assert_eq!((row.action, row.bucket, row.request_body), (action, scope, body));
+        assert!(row.alias.is_none() && row.query.is_none() && row.subject.is_none());
+        assert!(!row.anonymous && !row.caller_secret);
+        for other in ["GET", "DELETE", "PUT", "POST", "PATCH", "HEAD"] {
+            if method != other {
+                assert_ne!(resolve(other, &request), Some(operation), "{other} {request}");
+            }
+        }
+        for other in [
+            request.replace("/rustfs/", "/minio/"),
+            request.replace("/v5/", "/v3/"),
+            format!("{request}/"),
+            format!("{request}/extra"),
+        ] {
+            assert_ne!(resolve(method, &other), Some(operation), "{other}");
+        }
+        if request.contains(':') {
+            assert_ne!(resolve(method, &request.replace(':', "%3A")), Some(operation));
+        }
+    }
+}
+
+#[test]
+fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
+    for row in [
+        &native::ops::get_v5_operations::RECORD,
+        &native::ops::get_v5_operations_by_operation::RECORD,
+        &native::ops::post_v5_operations_by_operation_cancel::RECORD,
+        &native::ops::get_v5_operations_by_operation_results::RECORD,
+    ] {
+        let read = matches!(row.operation, "rustfs:GetV5Operations" | "rustfs:GetV5OperationsByOperation");
+        for action in ["admin:SiteReplicationOperation", "admin:SetBucketQuota"] {
+            assert_eq!(row.action.contains(action), read);
+        }
+        for check in ["site-network-operation-access", "quota-migration-operation-access"] {
+            assert_eq!(row.retained.contains(&check), read);
+        }
+    }
+}

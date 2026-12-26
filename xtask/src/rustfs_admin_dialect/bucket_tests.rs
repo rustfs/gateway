@@ -137,6 +137,11 @@ fn n_a_template_outside_the_rule_is_refused() {
             "an affixed parameter cannot bind a bucket",
         ),
         (
+            "/rustfs/admin/v5/buckets/{bucket}:recover",
+            &["bucket"][..],
+            "an affixed parameter cannot bind a bucket",
+        ),
+        (
             "/rustfs/admin/v3/zip/{Id}.zip",
             &["Id"][..],
             "an affixed parameter is one lowercase identifier",

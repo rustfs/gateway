@@ -26,8 +26,9 @@
 //!
 //! The handler checks the original bucket incarnation or run generation for resource operations.
 //! Group batches, bucket setups, deletions and transfers require the owner and recorded
-//! permissions. Backfill requires migration read access. A site repair reference requires the site
-//! replication operation permission.
+//! permissions. Backfill requires migration read access. The handler rechecks the caller and
+//! original site or quota permissions for network tests and quota migrations. A site repair
+//! reference requires the site replication operation permission.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -154,14 +155,14 @@ impl AdminOperation for GetV5OperationsByOperation {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 337,
+    precedence: 338,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}\") ∧ Method(GET)",
     action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -193,6 +194,8 @@ pub const RECORD: RouteRecord = RouteRecord {
         "bucket-provision-owner-and-actions",
         "object-transfer-owner-and-actions",
         "bucket-backfill-read-access",
+        "site-network-operation-access",
+        "quota-migration-operation-access",
         "site-repair-status-access",
     ],
 };

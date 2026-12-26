@@ -114,7 +114,10 @@ pub(super) fn template_params(route: &Route, at: &str) -> Result<Template, Strin
                     if catch_all {
                         return Err(format!("{at}: a catch-all cannot bind a bucket"));
                     }
-                    if affixed {
+                    // The native recovery route requires a literal action. Core strips it
+                    // before binding the bucket, unlike legacy affixes matched as opaque text.
+                    let recovery = route.method == "POST" && route.path == "/rustfs/admin/v5/buckets/{bucket}:recover";
+                    if affixed && !recovery {
                         return Err(format!("{at}: an affixed parameter cannot bind a bucket"));
                     }
                     if bucket.is_some() {
