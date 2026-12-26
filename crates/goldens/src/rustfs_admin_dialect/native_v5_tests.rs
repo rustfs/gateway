@@ -146,7 +146,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 57);
+    assert_eq!(reads.len(), 59);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {
@@ -273,6 +273,26 @@ fn native_v5_account_views_sign_the_caller_scope_without_requiring_server_info()
     assert_eq!(accepted.status, 200);
     assert_eq!(accepted.reached, ["rustfs:GetV5ModuleSwitches"]);
     assert!(accepted.asked.iter().all(|ask| ask.action == "admin:ServerInfo"));
+}
+
+#[test]
+fn native_v5_kms_reads_require_service_control_without_configure() {
+    let control = assemble_with_policy(|_, action| action == "kms:ServiceControl");
+    let other_kms = assemble_with_policy(|_, action| matches!(action, "kms:Configure" | "kms:Rekey"));
+    for (path, operation) in [
+        ("/rustfs/admin/v5/kms", "rustfs:GetV5Kms"),
+        ("/rustfs/admin/v5/kms/status", "rustfs:GetV5KmsStatus"),
+    ] {
+        let signed = ContextRequest::get("admin.example.org:9001", path, "").signed(REGION);
+        let accepted = control.exchange(wire(&signed));
+        assert_eq!(accepted.status, 200, "{path}");
+        assert_eq!(accepted.reached, [operation]);
+        assert!(!accepted.asked.is_empty());
+        assert!(accepted.asked.iter().all(|ask| ask.action == "kms:ServiceControl"));
+        let refused = other_kms.exchange(wire(&signed));
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(refused.reached.is_empty());
+    }
 }
 
 #[test]

@@ -131,14 +131,14 @@ impl AdminOperation for PostV5BucketsByBucketNotificationsRemoveRule {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 483,
+    precedence: 485,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/notifications:removeRule\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "s3:PutBucketNotification",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a47b82b48dcaaebc5e31157e5362d1acc9f613c2/rustfs/src/admin/handlers/bucket_notifications_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/0191bc1785e1d69c629d4b22cdc5b85bc9d60ae6/rustfs/src/admin/handlers/bucket_notifications_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

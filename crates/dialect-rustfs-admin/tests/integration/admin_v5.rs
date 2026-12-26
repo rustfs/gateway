@@ -70,6 +70,8 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             Some("S3Action"),
             None,
         ),
+        ("/rustfs/admin/v5/kms", "rustfs:GetV5Kms", "kms:ServiceControl", None, None),
+        ("/rustfs/admin/v5/kms/status", "rustfs:GetV5KmsStatus", "kms:ServiceControl", None, None),
         (
             "/rustfs/admin/v5/moduleSwitches",
             "rustfs:GetV5ModuleSwitches",
@@ -177,6 +179,7 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         assert_eq!(row.request_body, BodyKind::NotRead);
         match path.rsplit('/').next() {
             Some("usage") => assert_eq!(row.retained, ["account-usage-visibility"]),
+            Some("kms") => assert_eq!(row.retained, ["kms-configuration-visibility"]),
             Some("moduleSwitches") => assert_eq!(row.retained, ["module-switch-update-permission"]),
             Some("quota") => assert_eq!(row.retained, ["quota-view-and-bucket-action"]),
             Some("quotaStats") => assert_eq!(row.retained, ["quota-stats-bucket-action"]),

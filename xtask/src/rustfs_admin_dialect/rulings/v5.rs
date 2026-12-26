@@ -599,6 +599,13 @@ pub(super) const CHECKS: &[Retained] = &[
     },
     Retained {
         method: "GET",
+        path: "/rustfs/admin/v5/kms",
+        checks: &["kms-configuration-visibility"],
+        hand_on_body: false,
+        note: "The handler includes configuration only when the caller also has kms:Configure.",
+    },
+    Retained {
+        method: "GET",
         path: "/rustfs/admin/v5/moduleSwitches",
         checks: &["module-switch-update-permission"],
         hand_on_body: false,

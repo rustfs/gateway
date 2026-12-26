@@ -584,6 +584,35 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
             inventory.insert_sites(Source(text))
 
 
+class KmsRegistrationTests(unittest.TestCase):
+    def test_kms_status_and_overview_are_exact_service_control_reads(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        self.assertEqual(v5.enabled(v5.GROUP_BATCH_OPS, inventory.fail), frozenset(v5.GROUP_BATCH_OPS))
+        for module, operation, path in [
+            ("get_v5_kms", "GetV5Kms", "/rustfs/admin/v5/kms"),
+            ("get_v5_kms_status", "GetV5KmsStatus", "/rustfs/admin/v5/kms/status"),
+        ]:
+            with self.subTest(module=module):
+                self.assertEqual(v5.ROUTES.get(operation), ("GET", path))
+                self.assertEqual(v5.OPS.get(module), (operation, ("kms:ServiceControl",), "Service", False))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.GROUP_BATCH_OPS, module: v5.OPS[module]}, inventory.fail)
+                for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure")]:
+                    with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: (operation, wrong, "Service", False)}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route("GET", body, inventory.fail)
+                for old, new in [(path, path + "/extra"), ("alias: None", "alias: Some(alias)"),
+                                 ("query: None", "query: Some(selector)"), ("RequestBodyMode::None", "RequestBodyMode::Full")]:
+                    self.assertIn(old, body)
+                    with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                        v5.check_route("GET", body.replace(old, new), inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("PUT", body, inventory.fail)
+
+
 class GroupRegistrationTests(unittest.TestCase):
     def test_batch_membership_requires_both_handler_actions_and_a_literal_collection_path(self):
         metadata = inventory.metadata_listing

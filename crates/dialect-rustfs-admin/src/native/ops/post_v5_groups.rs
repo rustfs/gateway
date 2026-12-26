@@ -119,14 +119,14 @@ impl AdminOperation for PostV5Groups {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 491,
+    precedence: 493,
     selector: "PathTemplate(\"/rustfs/admin/v5/groups\") ∧ Method(POST)",
     action: "admin:AddUserToGroup",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a47b82b48dcaaebc5e31157e5362d1acc9f613c2/rustfs/src/admin/handlers/groups_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/0191bc1785e1d69c629d4b22cdc5b85bc9d60ae6/rustfs/src/admin/handlers/groups_v5.rs",
         record::ISSUE,
     ],
 };
