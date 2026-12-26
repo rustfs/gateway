@@ -478,10 +478,8 @@ class NativeV5PermissionTests(unittest.TestCase):
     def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
         v5 = metadata.admin_v5
         module = "get_v5_operations"
-        expected = {
-            **{name: spec for name, spec in v5.OPS.items() if name != module},
-            module: ("GetV5Operations", ("s3:GetReplicationConfiguration",), "Service", False),
-        }
+        actions = ("s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup")
+        expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**expected, module: ("GetV5Operations", ("admin:ServerInfo",), "Service", False)}, inventory.fail)
@@ -497,19 +495,20 @@ class NativeV5PermissionTests(unittest.TestCase):
         module = "get_v5_operations_by_operation_results"
         operation = "GetV5OperationsByOperationResults"
         self.assertEqual(v5.ROUTES.get(operation), ("GET", "/rustfs/admin/v5/operations/{operation}/results"))
-        self.assertEqual(v5.OPS.get(module), (operation, ("s3:GetReplicationConfiguration",), "Service", False))
+        actions = ("s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup", "admin:GetGroup")
+        self.assertEqual(v5.OPS.get(module), (operation, actions, "Service", False))
         self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(v5.OPS))
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**v5.OPS, module: (operation, ("admin:ServerInfo",), "Service", False)}, inventory.fail)
 
-    def test_operation_cancel_declares_the_suffix_and_both_run_permissions(self):
+    def test_operation_cancel_declares_the_suffix_and_run_permissions(self):
         v5 = metadata.admin_v5
         module = "post_v5_operations_by_operation_cancel"
         self.assertEqual(v5.ROUTES["PostV5OperationsByOperationCancel"], (
             "POST", "/rustfs/admin/v5/operations/{operation}:cancel",
         ))
         self.assertEqual(v5.OPS[module], (
-            "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey"), "Service", False,
+            "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey", "admin:AddUserToGroup", "admin:RemoveUserFromGroup"), "Service", False,
         ))
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**v5.OPS, module: ("PostV5OperationsByOperationCancel", ("admin:Rebalance",), "Service", False)}, inventory.fail)

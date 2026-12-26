@@ -42,6 +42,68 @@ fn native_v5_group_creation_is_a_signed_collection_write() {
 }
 
 #[test]
+fn batch_membership_changes_require_the_exact_collection_action() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let operation = "rustfs:PostV5GroupsBatchModifyMembers";
+    let path = "/rustfs/admin/v5/groups:batchModifyMembers";
+    assert_eq!(resolve("POST", path), Some(operation));
+    assert_eq!(resolve("POST", "/rustfs/admin/v5/groups"), Some("rustfs:PostV5Groups"));
+    assert_eq!(resolve("GET", "/rustfs/admin/v5/groups"), Some("rustfs:GetV5Groups"));
+    for method in ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"), "{method}");
+    }
+    for other in [
+        "/minio/admin/v5/groups:batchModifyMembers",
+        "/rustfs/admin/v3/groups:batchModifyMembers",
+        "/rustfs/admin/v5/groups%3AbatchModifyMembers",
+        "/rustfs/admin/v5/groups:batch%4DodifyMembers",
+        "/rustfs/admin/v5/groups/batchModifyMembers",
+        "/rustfs/admin/v5/groups/:batchModifyMembers",
+        "/rustfs/admin/v5/groups/team:batchModifyMembers",
+        "/rustfs/admin/v5/groups:batchmodifymembers",
+        "/rustfs/admin/v5/groups:batchModifyMembers/",
+        "/rustfs/admin/v5/groups:batchModifyMembersExtra",
+    ] {
+        assert_eq!(resolve("POST", other), Some("rustfs:AdminFallback"), "{other}");
+    }
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("batch route");
+    assert_eq!((row.method, row.path, row.group), ("POST", path, "admin_v5"));
+    assert_eq!(row.rustfs_handler, "BatchModifyGroupMembersV5Handler");
+    assert_eq!(row.ruled, Some("MultipleActions"));
+    assert_eq!(row.action, "anyOf(admin:AddUserToGroup, admin:RemoveUserFromGroup)");
+    assert_eq!(row.retained, ["group-batch-member-authorization", "group-update-revision"]);
+    assert_eq!((row.request_body, row.response_body), (BodyKind::Buffered, BodyKind::Buffered));
+    assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
+    assert!(!row.anonymous && !row.caller_secret);
+}
+
+#[test]
+fn group_batch_receipts_keep_their_owner_and_action_checks() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let list = &native::ops::get_v5_operations::RECORD;
+    assert_eq!(resolve("GET", "/rustfs/admin/v5/operations"), Some(list.operation));
+    assert_eq!(
+        list.action,
+        "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)"
+    );
+    for row in [
+        list,
+        &native::ops::get_v5_operations_by_operation::RECORD,
+        &native::ops::post_v5_operations_by_operation_cancel::RECORD,
+        &native::ops::get_v5_operations_by_operation_results::RECORD,
+    ] {
+        assert_eq!(row.ruled, Some("ContextualAuthorization"));
+        assert!(row.retained.contains(&"group-batch-owner-and-actions"), "{}", row.operation);
+        assert_eq!(row.retained.contains(&"group-batch-result-read"), row.path.ends_with("/results"));
+    }
+}
+
+#[test]
 fn group_actions_require_the_exact_terminal_suffix() {
     use native::ops::{
         post_v5_groups_by_group_add_members, post_v5_groups_by_group_disable, post_v5_groups_by_group_enable,

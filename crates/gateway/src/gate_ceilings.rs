@@ -40,6 +40,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
         b"rustfs:PostV5Groups"
+        | b"rustfs:PostV5GroupsBatchModifyMembers"
         | b"rustfs:PostV5GroupsByGroupAddMembers"
         | b"rustfs:PostV5GroupsByGroupRemoveMembers"
         | b"rustfs:PostV5GroupsByGroupEnable"
@@ -208,6 +209,7 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),
         ("rustfs:PostV5Groups", 1024 * 1024),
+        ("rustfs:PostV5GroupsBatchModifyMembers", 1024 * 1024),
         ("rustfs:PostV5GroupsByGroupAddMembers", 1024 * 1024),
         ("rustfs:PostV5GroupsByGroupRemoveMembers", 1024 * 1024),
         ("rustfs:PostV5GroupsByGroupEnable", 1024 * 1024),

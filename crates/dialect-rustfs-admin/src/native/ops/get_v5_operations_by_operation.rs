@@ -24,8 +24,8 @@
 //!
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
-//! The handler selects the permission for the operation kind and validates the original bucket
-//! incarnation or the named run generation.
+//! The handler checks the original bucket incarnation or run generation for resource operations.
+//! Group batches require the original caller and every recorded membership permission.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -51,6 +51,8 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "admin:Rebalance",
         "kms:Rekey",
         "admin:ExportIAM",
+        "admin:AddUserToGroup",
+        "admin:RemoveUserFromGroup",
     ],
     ResourceShape::Service,
 );
@@ -133,12 +135,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 321,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}\") ∧ Method(GET)",
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7921fbca4cd697e3e444f97db220825455bba787/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/a47b82b48dcaaebc5e31157e5362d1acc9f613c2/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -154,7 +156,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}",
     alias: None,
     query: None,
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -163,5 +165,5 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::NotRead,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &["operation-owner-and-resource-read"],
+    retained: &["operation-owner-and-resource-read", "group-batch-owner-and-actions"],
 };

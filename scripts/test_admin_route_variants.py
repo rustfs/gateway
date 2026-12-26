@@ -585,6 +585,48 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
 
 
 class GroupRegistrationTests(unittest.TestCase):
+    def test_batch_membership_requires_both_handler_actions_and_a_literal_collection_path(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        module = "post_v5_groups_batch_modify_members"
+        operation = "PostV5GroupsBatchModifyMembers"
+        path = "/rustfs/admin/v5/groups:batchModifyMembers"
+        actions = ("admin:AddUserToGroup", "admin:RemoveUserFromGroup")
+        self.assertEqual(v5.ROUTES.get(operation), ("POST", path))
+        self.assertEqual(v5.OPS.get(module), (operation, actions, "Service", False))
+        previous = v5.GROUP_UPDATE_OPS
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        for wrong in [actions[:1], actions[1:], ("admin:GetGroup",), (*actions, "admin:EnableGroup")]:
+            with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):
+                v5.enabled({**v5.OPS, module: (operation, wrong, "Service", False)}, inventory.fail)
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({**v5.CREATE_GROUP_OPS, module: v5.OPS[module]}, inventory.fail)
+        source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+        body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+        v5.check_route("POST", body, inventory.fail)
+        for old, new in [("groups:batchModifyMembers", "groups"), ("groups:", "groups%3A"),
+                         ("groups:", "groups/{group}:"), ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                         ("caller_secret: false", "caller_secret: true")]:
+            with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                v5.check_route("POST", body.replace(old, new), inventory.fail)
+
+    def test_group_batch_receipts_require_each_permission_and_preserve_earlier_operation_kinds(self):
+        v5 = inventory.metadata_listing.admin_v5
+        for module in ("get_v5_operations", "get_v5_operations_by_operation", "post_v5_operations_by_operation_cancel",
+                       "get_v5_operations_by_operation_results"):
+            op, original, shape, caller = v5.GROUP_UPDATE_OPS[module]
+            actions = (*original, "admin:AddUserToGroup", "admin:RemoveUserFromGroup")
+            if module.endswith("_results"):
+                actions += ("admin:GetGroup",)
+            with self.subTest(module=module):
+                self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
+                for i in range(len(actions)):
+                    wrong = (op, actions[:i] + actions[i + 1:], shape, caller)
+                    with self.subTest(missing=actions[i]), self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: v5.GROUP_UPDATE_OPS[module]}, inventory.fail)
+
     def test_create_group_has_its_own_service_action_and_buffered_body(self):
         metadata = inventory.metadata_listing
         v5 = metadata.admin_v5

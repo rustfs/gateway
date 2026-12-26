@@ -24,8 +24,8 @@
 //!
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
-//! The route matches the literal action suffix. The handler reauthorizes the selected operation
-//! kind and binds retries to the named run.
+//! The handler reauthorizes the operation kind and binds retries to the named run. Only the
+//! original caller with every recorded membership permission can cancel a group batch.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -46,7 +46,15 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:PostV5OperationsByOperationCancel";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement = AuthRequirement::any_of(&["admin:Rebalance", "kms:Rekey"], ResourceShape::Service);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &[
+        "admin:Rebalance",
+        "kms:Rekey",
+        "admin:AddUserToGroup",
+        "admin:RemoveUserFromGroup",
+    ],
+    ResourceShape::Service,
+);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::POST)];
 
@@ -124,14 +132,14 @@ impl AdminOperation for PostV5OperationsByOperationCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 497,
+    precedence: 498,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{operation}:cancel\") ∧ Method(POST)",
-    action: "anyOf(admin:Rebalance, kms:Rekey)",
+    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7921fbca4cd697e3e444f97db220825455bba787/rustfs/src/admin/handlers/operation_cancel_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/a47b82b48dcaaebc5e31157e5362d1acc9f613c2/rustfs/src/admin/handlers/operation_cancel_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -147,7 +155,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}:cancel",
     alias: None,
     query: None,
-    action: "anyOf(admin:Rebalance, kms:Rekey)",
+    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -156,5 +164,9 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::Buffered,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &["operation-cancel-permission-and-run", "operation-cancel-request-claim"],
+    retained: &[
+        "operation-cancel-permission-and-run",
+        "operation-cancel-request-claim",
+        "group-batch-owner-and-actions",
+    ],
 };

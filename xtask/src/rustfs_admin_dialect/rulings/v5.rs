@@ -65,6 +65,7 @@ const V5_UPLOADS: &str = "/rustfs/admin/v5/uploads";
 const V5_UPLOAD: &str = "/rustfs/admin/v5/uploads/{upload}";
 const V5_UPLOAD_CONTENT: &str = "/rustfs/admin/media/v5/uploads/{upload}";
 const V5_GROUPS: &str = "/rustfs/admin/v5/groups";
+const V5_BATCH_MODIFY_GROUP_MEMBERS: &str = "/rustfs/admin/v5/groups:batchModifyMembers";
 const V5_IAM_EXPORTS: &str = "/rustfs/admin/v5/iamExports";
 const V5_ARTIFACT: &str = "/rustfs/admin/v5/artifacts/{artifact}";
 const V5_ARTIFACT_CONTENT: &str = "/rustfs/admin/media/v5/artifacts/{artifact}";
@@ -96,6 +97,12 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_ACCOUNT_USAGE, "S3Action", &[own("rustfs:GetAccountUsageV5")]),
     ruling("POST", V5_BEGIN_MFA_CHALLENGE, "CredentialOnly", &[own("rustfs:BeginMfaChallengeV5")]),
     ruling("POST", V5_CHECK_PERMISSIONS, "CredentialOnly", &[own("rustfs:CheckAccountPermissionsV5")]),
+    ruling(
+        "POST",
+        V5_BATCH_MODIFY_GROUP_MEMBERS,
+        "MultipleActions",
+        &[any_of(&["admin:AddUserToGroup", "admin:RemoveUserFromGroup"])],
+    ),
     ruling(
         "GET",
         "/rustfs/admin/v5/storageUnits",
@@ -135,21 +142,42 @@ pub(super) const READS: &[Ruling] = &[
             "admin:Rebalance",
             "kms:Rekey",
             "admin:ExportIAM",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
         ])],
     ),
     ruling(
         "POST",
         V5_OPERATION_CANCEL,
         "ContextualAuthorization",
-        &[any_of(&["admin:Rebalance", "kms:Rekey"])],
+        &[any_of(&[
+            "admin:Rebalance",
+            "kms:Rekey",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+        ])],
     ),
     ruling(
         "GET",
         V5_OPERATION_RESULTS,
         "ContextualAuthorization",
-        &[one("s3:GetReplicationConfiguration")],
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+            "admin:GetGroup",
+        ])],
     ),
-    ruling("GET", V5_OPERATIONS, "ContextualAuthorization", &[one("s3:GetReplicationConfiguration")]),
+    ruling(
+        "GET",
+        V5_OPERATIONS,
+        "ContextualAuthorization",
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+        ])],
+    ),
     ruling("POST", V5_UPLOADS, "ContextualAuthorization", &[one("admin:ImportIAM")]),
     ruling("GET", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
     ruling("DELETE", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
@@ -285,6 +313,13 @@ pub(super) const CHECKS: &[Retained] = &[
     group_update("/rustfs/admin/v5/groups/{group}:disable"),
     Retained {
         method: "POST",
+        path: V5_BATCH_MODIFY_GROUP_MEMBERS,
+        checks: &["group-batch-member-authorization", "group-update-revision"],
+        hand_on_body: false,
+        note: "The handler authorizes each requested addition and removal and checks each group's revision on a single node without site replication.",
+    },
+    Retained {
+        method: "POST",
         path: V5_GROUPS,
         checks: &["group-create-only"],
         hand_on_body: false,
@@ -370,30 +405,43 @@ pub(super) const CHECKS: &[Retained] = &[
     Retained {
         method: "GET",
         path: V5_OPERATION,
-        checks: &["operation-owner-and-resource-read"],
+        checks: &["operation-owner-and-resource-read", "group-batch-owner-and-actions"],
         hand_on_body: false,
-        note: "The handler selects the permission for the operation kind and validates the original bucket incarnation or the named run generation.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches require the original caller and every recorded membership permission.",
     },
     Retained {
         method: "POST",
         path: V5_OPERATION_CANCEL,
-        checks: &["operation-cancel-permission-and-run", "operation-cancel-request-claim"],
+        checks: &[
+            "operation-cancel-permission-and-run",
+            "operation-cancel-request-claim",
+            "group-batch-owner-and-actions",
+        ],
         hand_on_body: false,
-        note: "The route matches the literal action suffix. The handler reauthorizes the selected operation kind and binds retries to the named run.",
+        note: "The handler reauthorizes the operation kind and binds retries to the named run. Only the original caller with every recorded membership permission can cancel a group batch.",
     },
     Retained {
         method: "GET",
         path: V5_OPERATION_RESULTS,
-        checks: &["operation-owner-and-resource-read", "operation-results-page-scope"],
+        checks: &[
+            "operation-owner-and-resource-read",
+            "operation-results-page-scope",
+            "group-batch-owner-and-actions",
+            "group-batch-result-read",
+        ],
         hand_on_body: false,
-        note: "The handler checks ownership and read access to the original bucket incarnation before returning recorded results.",
+        note: "The handler checks ownership and read access to the original bucket incarnation. Group results require the original caller, every recorded membership permission and GetGroup.",
     },
     Retained {
         method: "GET",
         path: V5_OPERATIONS,
-        checks: &["operation-owner-and-resource-read", "operation-list-page-scope"],
+        checks: &[
+            "operation-owner-and-resource-read",
+            "operation-list-page-scope",
+            "group-batch-owner-and-actions",
+        ],
         hand_on_body: false,
-        note: "The handler projects only caller-owned receipts with current read access before paginating the visible operations.",
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches require every recorded membership permission.",
     },
     Retained {
         method: "PUT",

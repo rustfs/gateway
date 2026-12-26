@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 131);
+        assert_eq!(native, 132);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",
@@ -313,6 +313,7 @@ mod tests {
             "put_media_v5_uploads_by_upload.rs",
             "post_v5_iam_exports.rs",
             "post_v5_groups.rs",
+            "post_v5_groups_batch_modify_members.rs",
             "post_v5_groups_by_group_add_members.rs",
             "post_v5_groups_by_group_remove_members.rs",
             "post_v5_groups_by_group_enable.rs",

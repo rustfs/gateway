@@ -29,7 +29,8 @@ use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
     post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
-    post_v5_groups as groups, post_v5_groups_by_group_add_members as add_members, post_v5_groups_by_group_disable as disable,
+    post_v5_groups as groups, post_v5_groups_batch_modify_members as batch_members,
+    post_v5_groups_by_group_add_members as add_members, post_v5_groups_by_group_disable as disable,
     post_v5_groups_by_group_enable as enable, post_v5_groups_by_group_remove_members as remove_members,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key as vector_query,
@@ -69,6 +70,7 @@ impl native::OperationFold for RegisterV5 {
             && !matches!(
                 O::NAME,
                 groups::NAME
+                    | batch_members::NAME
                     | add_members::NAME
                     | remove_members::NAME
                     | enable::NAME
@@ -116,6 +118,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
         .register::<groups::PostV5Groups, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<batch_members::PostV5GroupsBatchModifyMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<add_members::PostV5GroupsByGroupAddMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<remove_members::PostV5GroupsByGroupRemoveMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<enable::PostV5GroupsByGroupEnable, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
@@ -487,6 +490,7 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
         (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
         (&groups::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
+        (&batch_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&add_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&remove_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&enable::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
@@ -551,6 +555,7 @@ fn native_v5_signed_json_requests_reject_unsigned_ambiguous_and_retargeted_reque
         &inspection::RECORD,
         &permissions::RECORD,
         &groups::RECORD,
+        &batch_members::RECORD,
         &add_members::RECORD,
         &remove_members::RECORD,
         &enable::RECORD,
@@ -617,6 +622,40 @@ fn native_v5_group_creation_binds_the_group_id_and_requires_the_write_action() {
         let refused = service.exchange(changed);
         assert_eq!(refused.status, if query.contains('&') { 400 } else { 403 });
         assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_group_batches_forward_signed_deltas_for_handler_authorization() {
+    let target = "/rustfs/admin/v5/groups:batchModifyMembers";
+    let read_only = assemble_with_policy(|_, action| matches!(action, "admin:GetGroup" | "admin:ListGroups"));
+    for (direction, permission) in [("add", "admin:AddUserToGroup"), ("remove", "admin:RemoveUserFromGroup")] {
+        let service = assemble_with_policy(move |_, action| action == permission);
+        let body = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "requestId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "requests": [{"name": "groups/ops+blue", "etag": format!("\"{}\"", "a".repeat(64)), (direction): ["users/alice"]}],
+            }))
+            .expect("group batch"),
+        );
+        let signed = || signed_json(target, body.clone(), digest(&body), true);
+        let accepted = service.exchange(signed());
+        assert_eq!(accepted.status, 200);
+        assert_eq!(accepted.reached, ["rustfs:PostV5GroupsBatchModifyMembers"]);
+        assert!(accepted.handed[0].params.is_empty());
+        assert!(accepted.asked.iter().any(|asked| asked.action == permission));
+        assert_eq!(service.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
+
+        let denied = read_only.exchange(signed());
+        assert_eq!(denied.status, 403);
+        assert!(!denied.asked.is_empty() && denied.reached.is_empty());
+        for alternate in ["/rustfs/admin/v5/groups", "/rustfs/admin/v5/groups/ops+blue:addMembers"] {
+            let mut changed = signed();
+            *changed.uri_mut() = alternate.parse().expect("another valid group route");
+            let refused = service.exchange(changed);
+            assert_eq!(refused.status, 403);
+            assert!(refused.asked.is_empty() && refused.reached.is_empty());
+        }
     }
 }
 

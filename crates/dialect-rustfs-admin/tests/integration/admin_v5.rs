@@ -626,7 +626,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
             None,
             BodyKind::NotRead,
         ),
@@ -634,7 +634,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/results",
             "rustfs:GetV5OperationsByOperationResults",
-            "s3:GetReplicationConfiguration",
+            "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup)",
             None,
             BodyKind::NotRead,
         ),
@@ -673,7 +673,10 @@ fn native_v5_operation_cancellation_requires_its_literal_action_suffix() {
         .iter()
         .find(|row| row.operation == operation)
         .expect("native cancellation route");
-    assert_eq!(row.action, "anyOf(admin:Rebalance, kms:Rekey)");
+    assert_eq!(
+        row.action,
+        "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)"
+    );
     assert_eq!((row.bucket, row.request_body), (None, BodyKind::Buffered));
     assert!(!row.anonymous && !row.caller_secret);
 }

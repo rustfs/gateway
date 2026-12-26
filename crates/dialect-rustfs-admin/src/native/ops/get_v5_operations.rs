@@ -24,8 +24,8 @@
 //!
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
-//! The handler projects only caller-owned receipts with current read access before paginating the
-//! visible operations.
+//! The handler paginates caller-owned operations after checking current resource access. Group
+//! batches require every recorded membership permission.
 
 use rustfs_gateway_core::codec::{CodecError, EncodedResponse, MetaView, OperationCodec, RequestBody, RequestBodyMode};
 use rustfs_gateway_core::dialect::{ClaimedRow, OverlayRow};
@@ -42,7 +42,14 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:GetV5Operations";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement = AuthRequirement::new("s3:GetReplicationConfiguration", ResourceShape::Service);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &[
+        "s3:GetReplicationConfiguration",
+        "admin:AddUserToGroup",
+        "admin:RemoveUserFromGroup",
+    ],
+    ResourceShape::Service,
+);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::GET)];
 
@@ -122,12 +129,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 320,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations\") ∧ Method(GET)",
-    action: "s3:GetReplicationConfiguration",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7921fbca4cd697e3e444f97db220825455bba787/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/a47b82b48dcaaebc5e31157e5362d1acc9f613c2/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
@@ -142,7 +149,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations",
     alias: None,
     query: None,
-    action: "s3:GetReplicationConfiguration",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -151,5 +158,9 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::NotRead,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &["operation-owner-and-resource-read", "operation-list-page-scope"],
+    retained: &[
+        "operation-owner-and-resource-read",
+        "operation-list-page-scope",
+        "group-batch-owner-and-actions",
+    ],
 };
