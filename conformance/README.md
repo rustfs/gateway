@@ -627,7 +627,7 @@ in its list of cases configured by id that an endpoint can still judge, and ever
 **What can run against an external endpoint at all.** Two gates run before any traffic: the clock
 gate skips, at the `clock` phase, a case that pins `clock.fixed` (or a server `skew_ms`) an
 endpoint on its own wall clock cannot follow — the text report counts these on a `clock:` line —
-and the preflight gate above. Of the 930 cases, 567 (60.9%) pass these gates with
+and the preflight gate above. Of the 931 cases, 568 (61.0%) pass these gates with
 `--allow-external-writes` and 139 (14.9%) without it, with `--allow-external-fixtures` in both and
 the endpoint on its own wall clock. `writes_tests::the_readme_states_the_externally_runnable_share_of_this_corpus`
 recomputes both numbers from the corpus with the runner's own gates and fails until this sentence
