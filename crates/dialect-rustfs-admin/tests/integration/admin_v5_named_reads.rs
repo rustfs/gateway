@@ -41,6 +41,11 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
         ("/policies", "GetV5Policies", "admin:ListUserPolicies"),
         ("/policies/{policy}", "GetV5PoliciesByPolicy", "admin:GetPolicy"),
+        ("/healSummary", "GetV5HealSummary", "admin:Heal"),
+        ("/replacementRecovery", "GetV5ReplacementRecovery", "admin:Heal"),
+        ("/objectDataCache", "GetV5ObjectDataCache", "admin:ServerInfo"),
+        ("/profilingStatus", "GetV5ProfilingStatus", "admin:Profiling"),
+        ("/tlsDiagnostics", "GetV5TlsDiagnostics", "admin:Profiling"),
         ("/scanner", "GetV5Scanner", "admin:ServerInfo"),
         ("/expiryStatus", "GetV5ExpiryStatus", "admin:ServerInfo"),
         (
@@ -88,6 +93,11 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         }
     }
     for target in [
+        "/rustfs/admin/v5/healSummary/extra",
+        "/rustfs/admin/v5/replacementRecovery/extra",
+        "/rustfs/admin/v5/objectDataCache/extra",
+        "/rustfs/admin/v5/profilingStatus/extra",
+        "/rustfs/admin/v5/tlsDiagnostics/extra",
         "/rustfs/admin/v5/scanner/status",
         "/rustfs/admin/v5/expiryStatus/extra",
         "/rustfs/admin/v5/usageRecoveryIntents",

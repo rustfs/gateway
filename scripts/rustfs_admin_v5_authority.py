@@ -310,13 +310,26 @@ KMS_AND_TLS_READ_OPS = {
     "get_v5_kms_config": ("GetV5KmsConfig", ("kms:Configure",), "Service", False),
     "get_v5_tls_certificate": ("GetV5TlsCertificate", ("admin:TLSCertificateStatus",), "Service", False),
 }
-OPS = {
+SCANNER_READ_OPS = {
     **KMS_AND_TLS_READ_OPS,
     "get_v5_expiry_status": ("GetV5ExpiryStatus", ("admin:ServerInfo",), "Service", False),
     "get_v5_scanner": ("GetV5Scanner", ("admin:ServerInfo",), "Service", False),
     "get_v5_usage_recovery_intents_by_intent": ("GetV5UsageRecoveryIntentsByIntent", ("admin:ConfigUpdate",), "Service", False),
 }
+OPS = {
+    **SCANNER_READ_OPS,
+    "get_v5_heal_summary": ("GetV5HealSummary", ("admin:Heal",), "Service", False),
+    "get_v5_object_data_cache": ("GetV5ObjectDataCache", ("admin:ServerInfo",), "Service", False),
+    "get_v5_profiling_status": ("GetV5ProfilingStatus", ("admin:Profiling",), "Service", False),
+    "get_v5_replacement_recovery": ("GetV5ReplacementRecovery", ("admin:Heal",), "Service", False),
+    "get_v5_tls_diagnostics": ("GetV5TlsDiagnostics", ("admin:Profiling",), "Service", False),
+}
 ROUTES = {
+    "GetV5HealSummary": ("GET", "/rustfs/admin/v5/healSummary"),
+    "GetV5ObjectDataCache": ("GET", "/rustfs/admin/v5/objectDataCache"),
+    "GetV5ProfilingStatus": ("GET", "/rustfs/admin/v5/profilingStatus"),
+    "GetV5ReplacementRecovery": ("GET", "/rustfs/admin/v5/replacementRecovery"),
+    "GetV5TlsDiagnostics": ("GET", "/rustfs/admin/v5/tlsDiagnostics"),
     "GetV5ExpiryStatus": ("GET", "/rustfs/admin/v5/expiryStatus"),
     "GetV5Scanner": ("GET", "/rustfs/admin/v5/scanner"),
     "GetV5UsageRecoveryIntentsByIntent": ("GET", "/rustfs/admin/v5/usageRecoveryIntents/{intent}"),
@@ -451,7 +464,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -483,6 +496,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ListTier": "ListTierAction",
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
+        "admin:Profiling": "ProfilingAdminAction",
         "admin:Rebalance": "RebalanceAdminAction",
         "admin:RemoveUserFromGroup": "RemoveUserFromGroupAdminAction",
         "admin:ServerInfo": "ServerInfoAdminAction",

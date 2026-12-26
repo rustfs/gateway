@@ -454,6 +454,11 @@ fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
         ("/rustfs/admin/v5/kms/config", "kms:Configure", &[][..]),
         ("/rustfs/admin/v5/kms/backupStatus", "kms:Backup", &[][..]),
         ("/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus", &[][..]),
+        ("/rustfs/admin/v5/healSummary", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/replacementRecovery", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/objectDataCache", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/profilingStatus", "admin:Profiling", &[][..]),
+        ("/rustfs/admin/v5/tlsDiagnostics", "admin:Profiling", &[][..]),
         ("/rustfs/admin/v5/scanner", "admin:ServerInfo", &[][..]),
         ("/rustfs/admin/v5/expiryStatus", "admin:ServerInfo", &[][..]),
         ("/rustfs/admin/v5/usageRecoveryIntents/{intent}", "admin:ConfigUpdate", &["intent"][..]),
@@ -466,7 +471,7 @@ fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
             .find(|row| row.method == RouteMethod::Get && row.path == path)
             .expect("native service read");
         assert_eq!(route.auth_mode, AdminAuthMode::Sigv4Admin);
-        let risk = if action == "admin:ConfigUpdate" {
+        let risk = if matches!(action, "admin:ConfigUpdate" | "admin:Profiling") {
             super::RouteRisk::High
         } else {
             super::RouteRisk::Sensitive
@@ -487,7 +492,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&98));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&103));
     assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
     assert_eq!(census.with_minio_admin_alias, 310);

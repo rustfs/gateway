@@ -128,14 +128,14 @@ impl AdminOperation for PatchV5BucketsByBucketQuota {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 355,
+    precedence: 360,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/quota\") ∧ Method(PATCH) ⇒ BucketParam(\"bucket\")",
     action: "admin:SetBucketQuota",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/b3f77a58dfa48a44393c0f296aedd10126201b4f/rustfs/src/admin/handlers/quota.rs",
+        "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/handlers/quota.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

@@ -615,6 +615,11 @@ class ServiceReadRegistrationTests(unittest.TestCase):
             ("get_v5_kms_config", "GetV5KmsConfig", "/rustfs/admin/v5/kms/config", "kms:Configure"),
             ("get_v5_kms_backup_status", "GetV5KmsBackupStatus", "/rustfs/admin/v5/kms/backupStatus", "kms:Backup"),
             ("get_v5_tls_certificate", "GetV5TlsCertificate", "/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus"),
+            ("get_v5_heal_summary", "GetV5HealSummary", "/rustfs/admin/v5/healSummary", "admin:Heal"),
+            ("get_v5_replacement_recovery", "GetV5ReplacementRecovery", "/rustfs/admin/v5/replacementRecovery", "admin:Heal"),
+            ("get_v5_object_data_cache", "GetV5ObjectDataCache", "/rustfs/admin/v5/objectDataCache", "admin:ServerInfo"),
+            ("get_v5_profiling_status", "GetV5ProfilingStatus", "/rustfs/admin/v5/profilingStatus", "admin:Profiling"),
+            ("get_v5_tls_diagnostics", "GetV5TlsDiagnostics", "/rustfs/admin/v5/tlsDiagnostics", "admin:Profiling"),
             ("get_v5_scanner", "GetV5Scanner", "/rustfs/admin/v5/scanner", "admin:ServerInfo"),
             ("get_v5_expiry_status", "GetV5ExpiryStatus", "/rustfs/admin/v5/expiryStatus", "admin:ServerInfo"),
             ("get_v5_usage_recovery_intents_by_intent", "GetV5UsageRecoveryIntentsByIntent",
@@ -627,14 +632,15 @@ class ServiceReadRegistrationTests(unittest.TestCase):
                 self.assertEqual(v5.ROUTES.get(operation), ("GET", path))
                 self.assertEqual(v5.OPS.get(module), (operation, (action,), "Service", False))
                 previous = next(group for group in (
-                    v5.KMS_AND_TLS_READ_OPS, v5.MAINTENANCE_READ_OPS, v5.KMS_READ_OPS, v5.GROUP_BATCH_OPS,
+                    v5.SCANNER_READ_OPS, v5.KMS_AND_TLS_READ_OPS, v5.MAINTENANCE_READ_OPS, v5.KMS_READ_OPS, v5.GROUP_BATCH_OPS,
                 ) if module not in group)
                 self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
                 with self.assertRaises(inventory.InventoryError):
                     v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
                 for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure"),
                               ("kms:Backup",), ("kms:ServiceControl",), ("admin:TLSCertificatePublish",),
-                              ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",), ("admin:ConfigUpdate",)]:
+                              ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",), ("admin:ConfigUpdate",),
+                              ("admin:Profiling",)]:
                     if wrong == (action,):
                         continue
                     with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):

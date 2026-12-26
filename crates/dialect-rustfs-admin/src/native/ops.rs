@@ -31,7 +31,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b3f77a58dfa48a44393c0f296aedd10126201b4f/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -82,6 +82,7 @@ pub mod get_v5_decommissions;
 pub mod get_v5_expiry_status;
 pub mod get_v5_groups;
 pub mod get_v5_groups_by_group;
+pub mod get_v5_heal_summary;
 pub mod get_v5_health_report;
 pub mod get_v5_identity_providers;
 pub mod get_v5_identity_providers_by_provider;
@@ -92,6 +93,7 @@ pub mod get_v5_kms_rekey_status;
 pub mod get_v5_kms_status;
 pub mod get_v5_module_switches;
 pub mod get_v5_notification_targets;
+pub mod get_v5_object_data_cache;
 pub mod get_v5_operations;
 pub mod get_v5_operations_by_operation;
 pub mod get_v5_operations_by_operation_results;
@@ -100,8 +102,10 @@ pub mod get_v5_policies_by_policy;
 pub mod get_v5_pool_maintenance;
 pub mod get_v5_pools;
 pub mod get_v5_pools_by_pool;
+pub mod get_v5_profiling_status;
 pub mod get_v5_rebalance;
 pub mod get_v5_release_info;
+pub mod get_v5_replacement_recovery;
 pub mod get_v5_runtime_capabilities;
 pub mod get_v5_scanner;
 pub mod get_v5_service_accounts;
@@ -113,6 +117,7 @@ pub mod get_v5_temporary_accounts_by_temporary_account;
 pub mod get_v5_tiers;
 pub mod get_v5_tiers_by_tier_deletion_check;
 pub mod get_v5_tls_certificate;
+pub mod get_v5_tls_diagnostics;
 pub mod get_v5_uploads_by_upload;
 pub mod get_v5_usage_recovery_intents_by_intent;
 pub mod get_v5_users;
@@ -136,7 +141,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b3f77a58dfa48a44393c0f296aedd10126201b4f/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
