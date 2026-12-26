@@ -1,0 +1,129 @@
+# Copyright 2026 RustFS Team
+# SPDX-License-Identifier: Apache-2.0
+"""Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
+
+CONTEXTUAL_WRITES = {
+    "post_v5_bucket_metadata_exports", "post_v5_bucket_metadata_imports",
+    "post_v5_replication_diffs", "post_v5_legacy_replica_metadata_repair",
+}
+_CLAIMS = {
+    "post_v5_bucket_metadata_exports": (
+        "PostV5BucketMetadataExports", "POST", "bucketMetadataExports",
+        "Service", ("admin:ExportBucketMetadata",),
+    ),
+    "post_v5_bucket_metadata_imports": (
+        "PostV5BucketMetadataImports", "POST", "bucketMetadataImports",
+        "Service", ("admin:ImportBucketMetadata",),
+    ),
+    "post_v5_buckets_by_bucket_replication_targets": (
+        "PostV5BucketsByBucketReplicationTargets", "POST", "buckets/{bucket}/replicationTargets",
+        "Bucket", ("admin:SetBucketTarget",),
+    ),
+    "patch_v5_buckets_by_bucket_replication_targets_by_target": (
+        "PatchV5BucketsByBucketReplicationTargetsByTarget", "PATCH", "buckets/{bucket}/replicationTargets/{target}",
+        "Bucket", ("admin:SetBucketTarget",),
+    ),
+    "post_v5_site_resyncs": (
+        "PostV5SiteResyncs", "POST", "siteResyncs",
+        "Service", ("admin:SiteReplicationResync",),
+    ),
+    "post_v5_site_resyncs_by_resync_cancel": (
+        "PostV5SiteResyncsByResyncCancel", "POST", "siteResyncs/{resync}:cancel",
+        "Service", ("admin:SiteReplicationResync",),
+    ),
+    "patch_v5_site_replication": (
+        "PatchV5SiteReplication", "PATCH", "siteReplication",
+        "Service", ("admin:SiteReplicationAdd",),
+    ),
+    "post_v5_site_replication_edit_state": (
+        "PostV5SiteReplicationEditState", "POST", "siteReplication:editState",
+        "Service", ("admin:SiteReplicationOperation",),
+    ),
+    "post_v5_site_replication_rotate_service_account": (
+        "PostV5SiteReplicationRotateServiceAccount", "POST", "siteReplication:rotateServiceAccount",
+        "Service", ("admin:SiteReplicationOperation",),
+    ),
+    "patch_v5_replication_sites_by_site": (
+        "PatchV5ReplicationSitesBySite", "PATCH", "replicationSites/{site}",
+        "Service", ("admin:SiteReplicationAdd",),
+    ),
+    "post_v5_replication_diffs": (
+        "PostV5ReplicationDiffs", "POST", "replicationDiffs",
+        "Service", ("admin:ReplicationDiff",),
+    ),
+    "post_v5_legacy_replica_metadata_repair": (
+        "PostV5LegacyReplicaMetadataRepair", "POST", "legacyReplicaMetadata:repair",
+        "Service", ("admin:RepairReplicationMetadata",),
+    ),
+    "post_v5_buckets_by_bucket_repair_replica_metadata": (
+        "PostV5BucketsByBucketRepairReplicaMetadata", "POST", "buckets/{bucket}:repairReplicaMetadata",
+        "Bucket", ("admin:RepairReplicationMetadata", "s3:ReplicateTags", "s3:ReplicateObject"),
+    ),
+    "post_v5_buckets_by_bucket_repair_replica_tags": (
+        "PostV5BucketsByBucketRepairReplicaTags", "POST", "buckets/{bucket}:repairReplicaTags",
+        "Bucket", ("s3:ReplicateTags",),
+    ),
+    "post_v5_tiers": (
+        "PostV5Tiers", "POST", "tiers",
+        "Service", ("admin:SetTier",),
+    ),
+    "patch_v5_tiers_by_tier": (
+        "PatchV5TiersByTier", "PATCH", "tiers/{tier}",
+        "Service", ("admin:SetTier",),
+    ),
+    "delete_v5_tiers_by_tier": (
+        "DeleteV5TiersByTier", "DELETE", "tiers/{tier}",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_tiers_clear": (
+        "PostV5TiersClear", "POST", "tiers:clear",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_tiers_by_tier_retry_cleanup": (
+        "PostV5TiersByTierRetryCleanup", "POST", "tiers/{tier}:retryCleanup",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_tiers_by_tier_mutations_by_mutation_cancel": (
+        "PostV5TiersByTierMutationsByMutationCancel", "POST", "tiers/{tier}/mutations/{mutation}:cancel",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_recovery_records_by_record_export": (
+        "PostV5RecoveryRecordsByRecordExport", "POST", "recoveryRecords/{record}:export",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_transition_jobs": (
+        "PostV5TransitionJobs", "POST", "transitionJobs",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_transition_jobs_by_job_cancel": (
+        "PostV5TransitionJobsByJobCancel", "POST", "transitionJobs/{job}:cancel",
+        "Service", ("admin:SetTier",),
+    ),
+}
+CONFIG_ROUTES = {
+    name: (method, "/rustfs/admin/v5/" + path)
+    for name, method, path, _scope, _actions in _CLAIMS.values()
+}
+
+
+def config_operations(previous):
+    """Extend only the complete preceding set, keeping IAM-only hosts verifiable."""
+    ops = {
+        **previous,
+        **{module: (name, actions, scope, False)
+           for module, (name, _method, _path, scope, actions) in _CLAIMS.items()},
+    }
+
+    def extend(module, *extra):
+        name, actions, scope, caller = previous[module]
+        ops[module] = (name, (*actions, *extra), scope, caller)
+
+    extend("post_v5_uploads", "admin:ImportBucketMetadata")
+    extend("get_v5_uploads_by_upload", "admin:ImportBucketMetadata")
+    extend("delete_v5_uploads_by_upload", "admin:ImportBucketMetadata")
+    extend("put_media_v5_uploads_by_upload", "admin:ImportBucketMetadata")
+    extend("get_v5_artifacts_by_artifact", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")
+    extend("get_media_v5_artifacts_by_artifact", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")
+    extend("get_v5_operations", "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata")
+    extend("get_v5_operations_by_operation", "admin:ExportBucketMetadata", "admin:ImportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff", "admin:RepairReplicationMetadata")
+    return ops

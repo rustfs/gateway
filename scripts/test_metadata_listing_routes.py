@@ -612,15 +612,85 @@ class NativeV5PermissionTests(unittest.TestCase):
              "buckets/{bucket}:recover", "Bucket", ("admin:RecoverOrphanedBucket",)),
         ])
 
-    def test_tier_verification_cannot_drop_a_nonempty_body(self):
-        source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops/post_v5_tiers_by_tier_verify.rs"
-        body = inventory.strip_comments(source.read_text(encoding="utf-8"))
-        metadata.admin_v5.check_route("POST", body, inventory.fail)
-        for old, new in [("admin::require_empty(body)", "admin::buffered(body).map(drop)"),
-                         ("BodyKind::NotRead", "BodyKind::Buffered"), ("type Input = ();", "type Input = Bytes;")]:
-            self.assertIn(old, body)
-            with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
-                metadata.admin_v5.check_route("POST", body.replace(old, new), inventory.fail)
+    def test_tier_verification_and_deletion_cannot_drop_a_nonempty_body(self):
+        root = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        for method, module in [("POST", "post_v5_tiers_by_tier_verify"), ("DELETE", "delete_v5_tiers_by_tier")]:
+            body = inventory.strip_comments((root / f"{module}.rs").read_text(encoding="utf-8"))
+            metadata.admin_v5.check_route(method, body, inventory.fail)
+            for old, new in [("admin::require_empty(body)", "admin::buffered(body).map(drop)"),
+                             ("BodyKind::NotRead", "BodyKind::Buffered"), ("type Input = ();", "type Input = Bytes;")]:
+                self.assertIn(old, body)
+                with self.subTest(module=module, new=new), self.assertRaises(inventory.InventoryError):
+                    metadata.admin_v5.check_route(method, body.replace(old, new), inventory.fail)
+
+    def test_target_site_and_metadata_writes_bind_their_permission_and_payload(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.RECOVERY_CONTROL_OPS, [
+            ("post_v5_bucket_metadata_exports", "PostV5BucketMetadataExports", "POST",
+             "bucketMetadataExports", "Service", ("admin:ExportBucketMetadata",)),
+            ("post_v5_bucket_metadata_imports", "PostV5BucketMetadataImports", "POST",
+             "bucketMetadataImports", "Service", ("admin:ImportBucketMetadata",)),
+            ("post_v5_buckets_by_bucket_replication_targets", "PostV5BucketsByBucketReplicationTargets", "POST",
+             "buckets/{bucket}/replicationTargets", "Bucket", ("admin:SetBucketTarget",)),
+            ("patch_v5_buckets_by_bucket_replication_targets_by_target", "PatchV5BucketsByBucketReplicationTargetsByTarget", "PATCH",
+             "buckets/{bucket}/replicationTargets/{target}", "Bucket", ("admin:SetBucketTarget",)),
+            ("post_v5_site_resyncs", "PostV5SiteResyncs", "POST",
+             "siteResyncs", "Service", ("admin:SiteReplicationResync",)),
+            ("post_v5_site_resyncs_by_resync_cancel", "PostV5SiteResyncsByResyncCancel", "POST",
+             "siteResyncs/{resync}:cancel", "Service", ("admin:SiteReplicationResync",)),
+            ("patch_v5_site_replication", "PatchV5SiteReplication", "PATCH",
+             "siteReplication", "Service", ("admin:SiteReplicationAdd",)),
+            ("post_v5_site_replication_edit_state", "PostV5SiteReplicationEditState", "POST",
+             "siteReplication:editState", "Service", ("admin:SiteReplicationOperation",)),
+            ("post_v5_site_replication_rotate_service_account", "PostV5SiteReplicationRotateServiceAccount", "POST",
+             "siteReplication:rotateServiceAccount", "Service", ("admin:SiteReplicationOperation",)),
+            ("patch_v5_replication_sites_by_site", "PatchV5ReplicationSitesBySite", "PATCH",
+             "replicationSites/{site}", "Service", ("admin:SiteReplicationAdd",)),
+            ("post_v5_replication_diffs", "PostV5ReplicationDiffs", "POST",
+             "replicationDiffs", "Service", ("admin:ReplicationDiff",)),
+            ("post_v5_legacy_replica_metadata_repair", "PostV5LegacyReplicaMetadataRepair", "POST",
+             "legacyReplicaMetadata:repair", "Service", ("admin:RepairReplicationMetadata",)),
+            ("post_v5_buckets_by_bucket_repair_replica_metadata", "PostV5BucketsByBucketRepairReplicaMetadata", "POST",
+             "buckets/{bucket}:repairReplicaMetadata", "Bucket", ("admin:RepairReplicationMetadata", "s3:ReplicateTags", "s3:ReplicateObject")),
+            ("post_v5_buckets_by_bucket_repair_replica_tags", "PostV5BucketsByBucketRepairReplicaTags", "POST",
+             "buckets/{bucket}:repairReplicaTags", "Bucket", ("s3:ReplicateTags",)),
+            ("post_v5_tiers", "PostV5Tiers", "POST",
+             "tiers", "Service", ("admin:SetTier",)),
+            ("patch_v5_tiers_by_tier", "PatchV5TiersByTier", "PATCH",
+             "tiers/{tier}", "Service", ("admin:SetTier",)),
+            ("delete_v5_tiers_by_tier", "DeleteV5TiersByTier", "DELETE",
+             "tiers/{tier}", "Service", ("admin:SetTier",)),
+            ("post_v5_tiers_clear", "PostV5TiersClear", "POST",
+             "tiers:clear", "Service", ("admin:SetTier",)),
+            ("post_v5_tiers_by_tier_retry_cleanup", "PostV5TiersByTierRetryCleanup", "POST",
+             "tiers/{tier}:retryCleanup", "Service", ("admin:SetTier",)),
+            ("post_v5_tiers_by_tier_mutations_by_mutation_cancel", "PostV5TiersByTierMutationsByMutationCancel", "POST",
+             "tiers/{tier}/mutations/{mutation}:cancel", "Service", ("admin:SetTier",)),
+            ("post_v5_recovery_records_by_record_export", "PostV5RecoveryRecordsByRecordExport", "POST",
+             "recoveryRecords/{record}:export", "Service", ("admin:SetTier",)),
+            ("post_v5_transition_jobs", "PostV5TransitionJobs", "POST",
+             "transitionJobs", "Service", ("admin:SetTier",)),
+            ("post_v5_transition_jobs_by_job_cancel", "PostV5TransitionJobsByJobCancel", "POST",
+             "transitionJobs/{job}:cancel", "Service", ("admin:SetTier",)),
+        ])
+
+    def test_purpose_aware_media_and_iam_only_media_are_distinct_complete_versions(self):
+        v5 = metadata.admin_v5
+        old = v5.RECOVERY_CONTROL_OPS
+        self.assertEqual(v5.enabled(old, inventory.fail), frozenset(old))
+        for module, actions in [
+            ("post_v5_uploads", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
+            ("get_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
+            ("delete_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
+            ("put_media_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
+            ("get_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")),
+            ("get_media_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")),
+        ]:
+            name, current, scope, caller = v5.OPS[module]
+            self.assertEqual((current, scope, caller), (actions, "Service", False))
+            self.assertEqual(old[module], (name, actions[:1], scope, caller))
+            for specs, wrong in [(old, v5.OPS[module]), (v5.OPS, old[module])]:
+                with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**specs, module: wrong}, inventory.fail)
 
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
@@ -661,6 +731,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging",
             "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload", "kms:Decrypt",
             "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
+            "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
@@ -817,18 +888,9 @@ class NativeV5PermissionTests(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
                 parse(source.replace(old, new), set(self.extended))
 
-    def test_cluster_host_checks_static_service_actions_before_section_policy(self):
-        source = " ".join("""
-            let v5_service = match request.operation {
-                ops::get_v5_cluster::NAME => Some((ops::get_v5_cluster::AUTH, Some(AdminAction::ServerInfoAdminAction))),
-                ops::get_v5_cluster_snapshot::NAME => Some((ops::get_v5_cluster_snapshot::AUTH, None)),
-                ops::get_v5_data_usage::NAME => Some((ops::get_v5_data_usage::AUTH, None)),
-                ops::get_v5_health_report::NAME => Some((ops::get_v5_health_report::AUTH, Some(AdminAction::HealthInfoAdminAction))),
-                ops::get_v5_release_info::NAME => Some((ops::get_v5_release_info::AUTH, Some(AdminAction::ServerInfoAdminAction))),
-                ops::get_v5_runtime_capabilities::NAME => {
-                    Some((ops::get_v5_runtime_capabilities::AUTH, Some(AdminAction::ServerInfoAdminAction)))
-                }
-                ops::get_v5_storage::NAME => Some((ops::get_v5_storage::AUTH, Some(AdminAction::StorageInfoAdminAction))),
+    @staticmethod
+    def service_source(arms):
+        return " ".join(("let v5_service = match request.operation { " + arms + """
                 _ => None,
             };
             if let Some((auth, required)) = v5_service {
@@ -849,7 +911,58 @@ class NativeV5PermissionTests(unittest.TestCase):
                 };
             }
             tail
-        """.split())
+        """).split())
+
+    def test_single_action_exports_and_repairs_defer_authorization_to_the_actual_bucket(self):
+        parse = metadata.admin_v5.service_permissions
+        modules = {
+            "post_v5_bucket_metadata_exports", "post_v5_bucket_metadata_imports",
+            "post_v5_replication_diffs", "post_v5_legacy_replica_metadata_repair",
+        }
+        arms = "".join(f"ops::{m}::NAME => Some((ops::{m}::AUTH, None)), " for m in sorted(modules))
+        source = self.service_source(arms)
+        self.assertEqual(parse(source, modules, {}, inventory.fail), "tail")
+        for module in modules:
+            direct = source.replace(f"{module}::AUTH, None", f"{module}::AUTH, Some(AdminAction::ImportIAMAction)")
+            with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                parse(direct, modules, {}, inventory.fail)
+
+    def test_media_host_permissions_follow_the_mounted_iam_or_bucket_workflow(self):
+        parse = metadata.admin_v5.service_permissions
+        operations = {
+            "delete_v5_uploads_by_upload": "ImportIAMAction", "get_v5_uploads_by_upload": "ImportIAMAction",
+            "post_v5_uploads": "ImportIAMAction", "put_media_v5_uploads_by_upload": "ImportIAMAction",
+            "get_v5_artifacts_by_artifact": "ExportIAMAction", "get_media_v5_artifacts_by_artifact": "ExportIAMAction",
+        }
+        wire = {"ImportIAMAction": "admin:ImportIAM", "ExportIAMAction": "admin:ExportIAM"}
+        for legacy in [True, False]:
+            mounted = set(operations)
+            if not legacy:
+                mounted.add("post_v5_bucket_metadata_exports")
+            arms = []
+            for module in sorted(mounted):
+                required = f"Some(AdminAction::{operations[module]})" if legacy else "None"
+                arms.append(f"ops::{module}::NAME => Some((ops::{module}::AUTH, {required})),")
+            source = self.service_source(" ".join(arms))
+            self.assertEqual(parse(source, mounted, wire, inventory.fail), "tail")
+            for module, action in operations.items():
+                old, new = f"{module}::AUTH, Some(AdminAction::{action})", f"{module}::AUTH, None"
+                changed = source.replace(old, new) if legacy else source.replace(new, old)
+                with self.subTest(module=module, legacy=legacy), self.assertRaises(inventory.InventoryError):
+                    parse(changed, mounted, wire, inventory.fail)
+
+    def test_cluster_host_checks_static_service_actions_before_section_policy(self):
+        source = self.service_source("""
+                ops::get_v5_cluster::NAME => Some((ops::get_v5_cluster::AUTH, Some(AdminAction::ServerInfoAdminAction))),
+                ops::get_v5_cluster_snapshot::NAME => Some((ops::get_v5_cluster_snapshot::AUTH, None)),
+                ops::get_v5_data_usage::NAME => Some((ops::get_v5_data_usage::AUTH, None)),
+                ops::get_v5_health_report::NAME => Some((ops::get_v5_health_report::AUTH, Some(AdminAction::HealthInfoAdminAction))),
+                ops::get_v5_release_info::NAME => Some((ops::get_v5_release_info::AUTH, Some(AdminAction::ServerInfoAdminAction))),
+                ops::get_v5_runtime_capabilities::NAME => {
+                    Some((ops::get_v5_runtime_capabilities::AUTH, Some(AdminAction::ServerInfoAdminAction)))
+                }
+                ops::get_v5_storage::NAME => Some((ops::get_v5_storage::AUTH, Some(AdminAction::StorageInfoAdminAction))),
+        """)
         actions = {"ServerInfoAdminAction": "admin:ServerInfo", "HealthInfoAdminAction": "admin:OBDInfo",
                    "StorageInfoAdminAction": "admin:StorageInfo"}
         parse = metadata.admin_v5.service_permissions

@@ -42,7 +42,15 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:GetV5ArtifactsByArtifact";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement = AuthRequirement::new("admin:ExportIAM", ResourceShape::Service);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &[
+        "admin:ExportIAM",
+        "admin:ExportBucketMetadata",
+        "admin:SetTier",
+        "admin:ReplicationDiff",
+    ],
+    ResourceShape::Service,
+);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::GET)];
 
@@ -120,14 +128,14 @@ impl AdminOperation for GetV5ArtifactsByArtifact {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 294,
+    precedence: 295,
     selector: "PathTemplate(\"/rustfs/admin/v5/artifacts/{+artifact}\") ∧ Method(GET)",
-    action: "admin:ExportIAM",
+    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/artifact_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/handlers/artifact_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -143,7 +151,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/artifacts/{artifact}",
     alias: None,
     query: None,
-    action: "admin:ExportIAM",
+    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

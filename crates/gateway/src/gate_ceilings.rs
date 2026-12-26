@@ -34,10 +34,33 @@ use crate::wire_read::RequestBodyUnfinished;
 /// A byte ceiling and a concrete header-signed digest are both required for these JSON requests.
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
-        b"rustfs:PostV5AccountCheckPermissions" | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
+        b"rustfs:PostV5LegacyReplicaMetadataRepair"
+        | b"rustfs:PostV5BucketsByBucketRepairReplicaMetadata"
+        | b"rustfs:PostV5BucketsByBucketRepairReplicaTags"
+        | b"rustfs:PostV5TiersClear"
+        | b"rustfs:PostV5AccountCheckPermissions"
+        | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
         b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
-        b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5BucketsByBucketIntegrityJobs"
+        b"rustfs:PostV5BucketMetadataExports"
+        | b"rustfs:PostV5BucketsByBucketReplicationTargets"
+        | b"rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget"
+        | b"rustfs:PostV5Tiers"
+        | b"rustfs:PatchV5TiersByTier"
+        | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
+        b"rustfs:PostV5BucketMetadataImports"
+        | b"rustfs:PostV5SiteResyncs"
+        | b"rustfs:PostV5SiteResyncsByResyncCancel"
+        | b"rustfs:PatchV5SiteReplication"
+        | b"rustfs:PostV5SiteReplicationEditState"
+        | b"rustfs:PostV5SiteReplicationRotateServiceAccount"
+        | b"rustfs:PatchV5ReplicationSitesBySite"
+        | b"rustfs:PostV5ReplicationDiffs"
+        | b"rustfs:PostV5TiersByTierRetryCleanup"
+        | b"rustfs:PostV5TiersByTierMutationsByMutationCancel"
+        | b"rustfs:PostV5RecoveryRecordsByRecordExport"
+        | b"rustfs:PostV5TransitionJobs"
+        | b"rustfs:PostV5TransitionJobsByJobCancel"
+        | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobPause"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobResume"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobsByJobCancel"
@@ -245,6 +268,28 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsMigrateQuotaProtocol", 128 * 1024),
         ("rustfs:PostV5SiteReplicationTestNetwork", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketRecover", 16 * 1024),
+        ("rustfs:PostV5BucketMetadataExports", 128 * 1024),
+        ("rustfs:PostV5BucketMetadataImports", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketReplicationTargets", 128 * 1024),
+        ("rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget", 128 * 1024),
+        ("rustfs:PostV5SiteResyncs", 16 * 1024),
+        ("rustfs:PostV5SiteResyncsByResyncCancel", 16 * 1024),
+        ("rustfs:PatchV5SiteReplication", 16 * 1024),
+        ("rustfs:PostV5SiteReplicationEditState", 16 * 1024),
+        ("rustfs:PostV5SiteReplicationRotateServiceAccount", 16 * 1024),
+        ("rustfs:PatchV5ReplicationSitesBySite", 16 * 1024),
+        ("rustfs:PostV5ReplicationDiffs", 16 * 1024),
+        ("rustfs:PostV5LegacyReplicaMetadataRepair", 64 * 1024),
+        ("rustfs:PostV5BucketsByBucketRepairReplicaMetadata", 64 * 1024),
+        ("rustfs:PostV5BucketsByBucketRepairReplicaTags", 64 * 1024),
+        ("rustfs:PostV5Tiers", 128 * 1024),
+        ("rustfs:PatchV5TiersByTier", 128 * 1024),
+        ("rustfs:PostV5TiersClear", 64 * 1024),
+        ("rustfs:PostV5TiersByTierRetryCleanup", 16 * 1024),
+        ("rustfs:PostV5TiersByTierMutationsByMutationCancel", 16 * 1024),
+        ("rustfs:PostV5RecoveryRecordsByRecordExport", 16 * 1024),
+        ("rustfs:PostV5TransitionJobs", 16 * 1024),
+        ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketMigrationReset", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketBackfillStart", 16 * 1024),

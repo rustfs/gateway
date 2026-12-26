@@ -29,6 +29,183 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     for (method, suffix, operation, scope, action, body) in [
         (
             "POST",
+            "bucketMetadataExports",
+            "rustfs:PostV5BucketMetadataExports",
+            None,
+            "admin:ExportBucketMetadata",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "bucketMetadataImports",
+            "rustfs:PostV5BucketMetadataImports",
+            None,
+            "admin:ImportBucketMetadata",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}/replicationTargets",
+            "rustfs:PostV5BucketsByBucketReplicationTargets",
+            bucket,
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+        ),
+        (
+            "PATCH",
+            "buckets/{bucket}/replicationTargets/{target}",
+            "rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget",
+            bucket,
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteResyncs",
+            "rustfs:PostV5SiteResyncs",
+            None,
+            "admin:SiteReplicationResync",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteResyncs/{resync}:cancel",
+            "rustfs:PostV5SiteResyncsByResyncCancel",
+            None,
+            "admin:SiteReplicationResync",
+            BodyKind::Buffered,
+        ),
+        (
+            "PATCH",
+            "siteReplication",
+            "rustfs:PatchV5SiteReplication",
+            None,
+            "admin:SiteReplicationAdd",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteReplication:editState",
+            "rustfs:PostV5SiteReplicationEditState",
+            None,
+            "admin:SiteReplicationOperation",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteReplication:rotateServiceAccount",
+            "rustfs:PostV5SiteReplicationRotateServiceAccount",
+            None,
+            "admin:SiteReplicationOperation",
+            BodyKind::Buffered,
+        ),
+        (
+            "PATCH",
+            "replicationSites/{site}",
+            "rustfs:PatchV5ReplicationSitesBySite",
+            None,
+            "admin:SiteReplicationAdd",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "replicationDiffs",
+            "rustfs:PostV5ReplicationDiffs",
+            None,
+            "admin:ReplicationDiff",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "legacyReplicaMetadata:repair",
+            "rustfs:PostV5LegacyReplicaMetadataRepair",
+            None,
+            "admin:RepairReplicationMetadata",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}:repairReplicaMetadata",
+            "rustfs:PostV5BucketsByBucketRepairReplicaMetadata",
+            bucket,
+            "anyOf(admin:RepairReplicationMetadata, s3:ReplicateTags, s3:ReplicateObject)",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "buckets/{bucket}:repairReplicaTags",
+            "rustfs:PostV5BucketsByBucketRepairReplicaTags",
+            bucket,
+            "s3:ReplicateTags",
+            BodyKind::Buffered,
+        ),
+        ("POST", "tiers", "rustfs:PostV5Tiers", None, "admin:SetTier", BodyKind::Buffered),
+        (
+            "PATCH",
+            "tiers/{tier}",
+            "rustfs:PatchV5TiersByTier",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "DELETE",
+            "tiers/{tier}",
+            "rustfs:DeleteV5TiersByTier",
+            None,
+            "admin:SetTier",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "tiers:clear",
+            "rustfs:PostV5TiersClear",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "tiers/{tier}:retryCleanup",
+            "rustfs:PostV5TiersByTierRetryCleanup",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "tiers/{tier}/mutations/{mutation}:cancel",
+            "rustfs:PostV5TiersByTierMutationsByMutationCancel",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "recoveryRecords/{record}:export",
+            "rustfs:PostV5RecoveryRecordsByRecordExport",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "transitionJobs",
+            "rustfs:PostV5TransitionJobs",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "transitionJobs/{job}:cancel",
+            "rustfs:PostV5TransitionJobsByJobCancel",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
             "buckets/{bucket}/integrityJobs",
             "rustfs:PostV5BucketsByBucketIntegrityJobs",
             bucket,
@@ -184,6 +361,9 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
         let path = format!("/rustfs/admin/v5/{suffix}");
         let request = path
             .replace("{bucket}", "photos")
+            .replace("{target}", "arn%3Arustfs%3Areplication%3A%3Aid%3Abackup")
+            .replace("{resync}", "resync-id")
+            .replace("{site}", "east")
             .replace("{tier}", "ARCHIVE")
             .replace("{mutation}", "mutation-id")
             .replace("{record}", "record-id")
@@ -233,5 +413,31 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
         for check in ["site-network-operation-access", "quota-migration-operation-access"] {
             assert_eq!(row.retained.contains(&check), read);
         }
+    }
+}
+
+#[test]
+fn native_transfer_permissions_follow_the_upload_or_artifact_purpose() {
+    for (operation, actions) in [
+        ("rustfs:PostV5Uploads", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
+        ("rustfs:GetV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
+        ("rustfs:DeleteV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
+        ("rustfs:PutMediaV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
+        (
+            "rustfs:GetV5ArtifactsByArtifact",
+            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
+        ),
+        (
+            "rustfs:GetMediaV5ArtifactsByArtifact",
+            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
+        ),
+    ] {
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native media operation");
+        assert_eq!((row.action, row.ruled), (actions, Some("ContextualAuthorization")));
+        assert!(row.bucket.is_none() && row.query.is_none() && row.alias.is_none());
+        assert!(!row.anonymous && !row.caller_secret);
     }
 }

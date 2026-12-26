@@ -46,7 +46,8 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:PutMediaV5UploadsByUpload";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement = AuthRequirement::new("admin:ImportIAM", ResourceShape::Service);
+pub const AUTH: AuthRequirement =
+    AuthRequirement::any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata"], ResourceShape::Service);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::PUT)];
 
@@ -124,14 +125,14 @@ impl AdminOperation for PutMediaV5UploadsByUpload {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 570,
+    precedence: 593,
     selector: "PathTemplate(\"/rustfs/admin/media/v5/uploads/{+upload}\") ∧ Method(PUT)",
-    action: "admin:ImportIAM",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/upload_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/handlers/upload_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -147,7 +148,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/media/v5/uploads/{upload}",
     alias: None,
     query: None,
-    action: "admin:ImportIAM",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

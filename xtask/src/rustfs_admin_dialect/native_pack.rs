@@ -40,6 +40,17 @@ fn header(doc: &str, responsible: &str, not_responsible: &str, downstream: &str)
     )
 }
 
+/// Only these native tier operations require proof of an empty payload before dispatch.
+pub(super) fn empty_tier_body_doc(d: &Declared) -> Option<&'static str> {
+    match (d.method.as_str(), d.path.as_str()) {
+        ("POST", "/rustfs/admin/v5/tiers/{tier}:verify") => {
+            Some("Tier verification rejects a nonempty request before contacting the remote tier.")
+        }
+        ("DELETE", "/rustfs/admin/v5/tiers/{tier}") => Some("Tier deletion rejects a nonempty request before removing the tier."),
+        _ => None,
+    }
+}
+
 /// These handlers ignore the payload, but the native control-plane listener has always read it
 /// under its buffered size limit and checked its integrity before dispatch.
 pub(super) fn buffers_unused_control_plane_body(d: &Declared) -> bool {
@@ -277,7 +288,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 194);
+        assert_eq!(native, 217);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",

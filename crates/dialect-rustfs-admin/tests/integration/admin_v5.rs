@@ -210,6 +210,7 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         assert_eq!(resolve("GET", &target.replace("/rustfs/", "/minio/")), fallback);
         for method in ["PUT", "PATCH", "HEAD", "POST", "DELETE", "OPTIONS"] {
             let expected = match (method, path) {
+                ("POST", "/rustfs/admin/v5/tiers") => Some("rustfs:PostV5Tiers"),
                 ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota") => Some("rustfs:PatchV5BucketsByBucketQuota"),
                 ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings") => Some("rustfs:PatchV5BucketsByBucketSettings"),
                 _ => fallback,
@@ -529,7 +530,11 @@ fn native_v5_bucket_replication_reads_require_signed_bucket_routes() {
         let path = format!("/rustfs/admin/v5/buckets/photos/{suffix}");
         assert_eq!(resolve("GET", &path), Some(operation));
         for method in ["POST", "PUT", "PATCH", "DELETE"] {
-            assert_eq!(resolve(method, &path), Some("rustfs:AdminFallback"));
+            let expected = match (method, suffix) {
+                ("POST", "replicationTargets") => "rustfs:PostV5BucketsByBucketReplicationTargets",
+                _ => "rustfs:AdminFallback",
+            };
+            assert_eq!(resolve(method, &path), Some(expected), "{method} {path}");
         }
         assert_eq!(resolve("GET", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));
         let row = native::ROUTES
@@ -581,7 +586,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata)",
             None,
             BodyKind::NotRead,
         ),
@@ -680,7 +685,8 @@ fn native_v5_replication_target_deletion_requires_a_signed_bodyless_bucket_route
     let path = "/rustfs/admin/v5/buckets/photos/replicationTargets/arn%3Arustfs%3Areplication%3A%3Aremote%3Aarchive";
     let operation = "rustfs:DeleteV5BucketsByBucketReplicationTargetsByTarget";
     assert_eq!(resolve("DELETE", path), Some(operation));
-    for method in ["GET", "POST", "PUT", "PATCH"] {
+    assert_eq!(resolve("PATCH", path), Some("rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget"));
+    for method in ["GET", "POST", "PUT"] {
         assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"));
     }
     assert_eq!(resolve("DELETE", &path.replace("/rustfs/", "/minio/")), Some("rustfs:AdminFallback"));

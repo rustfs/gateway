@@ -6,6 +6,7 @@
 import re
 
 from rustfs_admin_recovery_routes import RECOVERY_OPS, RECOVERY_ROUTES
+from rustfs_admin_config_routes import CONFIG_ROUTES, CONTEXTUAL_WRITES, config_operations
 
 INITIAL_READS = {
     "get_v5_account": ("GetV5Account", ("rustfs:GetAccountV5",), "Service", True),
@@ -457,7 +458,7 @@ BUCKET_OBSERVATION_OPS = {
         "GetV5BucketsByBucketUsage", ("admin:DataUsageInfo", "s3:ListBucket"), "Bucket", False,
     ),
 }
-OPS = {
+RECOVERY_CONTROL_OPS = {
     **BUCKET_OBSERVATION_OPS,
     **RECOVERY_OPS,
     "get_v5_operations": (
@@ -466,7 +467,9 @@ OPS = {
         "Service", False,
     ),
 }
+OPS = config_operations(RECOVERY_CONTROL_OPS)
 ROUTES = {
+    **CONFIG_ROUTES,
     **RECOVERY_ROUTES,
     "GetV5BucketsByBucketDurability": ("GET", "/rustfs/admin/v5/buckets/{bucket}/durability"),
     "PatchV5BucketsByBucketDurability": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/durability"),
@@ -618,12 +621,12 @@ def check_route(method, source, fail):
             "request_body: BodyKind::Buffered,", "type Input = ByteStream;", "admin::streamed(body)",
         )):
             fail("native authority: the upload handler must receive and limit the live body")
-    elif operation[1] == "PostV5TiersByTierVerify":
+    elif operation[1] in {"PostV5TiersByTierVerify", "DeleteV5TiersByTier"}:
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::NotRead,", "type Input = ();", "admin::require_empty(body)",
         )):
-            fail("native authority: tier verification must reject every nonempty POST body")
+            fail("native authority: tier verification and deletion must reject nonempty bodies")
     elif method in ("PATCH", "POST"):
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
@@ -640,7 +643,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -680,6 +683,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ServerInfo": "ServerInfoAdminAction",
         "admin:SetBucketQuota": "SetBucketQuotaAdminAction",
         "admin:SetTier": "SetTierAction",
+        "admin:SiteReplicationAdd": "SiteReplicationAddAction",
         "admin:SiteReplicationInfo": "SiteReplicationInfoAction",
         "admin:SiteReplicationOperation": "SiteReplicationOperationAction",
         "admin:SiteReplicationRemove": "SiteReplicationRemoveAction",
@@ -688,11 +692,14 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:TLSCertificateStatus": "TLSCertificateStatusAdminAction",
     }
     prefix = re.escape("let v5_service = match request.operation { ")
-    for module, (_, actions, shape, caller) in sorted(OPS.items()):
+    # The older transfer methods authorized IAM only. Check them against their
+    # original action until the host installs the complete purpose-aware set.
+    supported = RECOVERY_CONTROL_OPS if set(mounted) <= RECOVERY_CONTROL_OPS.keys() else OPS
+    for module, (_, actions, shape, caller) in sorted(supported.items()):
         if module not in mounted or shape != "Service" or caller:
             continue
         required = "None"
-        if len(actions) == 1 and actions[0].startswith("admin:"):
+        if module not in CONTEXTUAL_WRITES and len(actions) == 1 and actions[0].startswith("admin:"):
             variant = variants[actions[0]]
             if not admin_actions or admin_actions.get(variant) != actions[0]:
                 fail(f"native authority: {module} disagrees with {variant}")

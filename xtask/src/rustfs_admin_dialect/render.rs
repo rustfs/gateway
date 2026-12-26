@@ -349,33 +349,28 @@ fn operation(declared: &Declared, native: bool) -> String {
     }
     out.push('\n');
     let handed_on = d.retained.is_some_and(|retained| retained.hand_on_body);
-    let (input, mode, decode, input_doc) = match d.request_body {
-        "Buffered" if handed_on => (
+    let (input, mode, decode, input_doc) = match (d.request_body, super::native_pack::empty_tier_body_doc(d)) {
+        ("Buffered", _) if handed_on => (
             "ByteStream",
             "Streaming",
             "admin::streamed(body)",
             "The live body, handed on unread: RustFS buffers it, but only after a check the handler keeps.",
         ),
-        "NotRead" if native && d.method == "POST" && d.path == "/rustfs/admin/v5/tiers/{tier}:verify" => (
-            "()",
-            "Full",
-            "admin::require_empty(body)",
-            "Tier verification rejects a nonempty request before contacting the remote tier.",
-        ),
-        "NotRead" if native && super::native_pack::buffers_unused_control_plane_body(d) => (
+        ("NotRead", Some(doc)) if native => ("()", "Full", "admin::require_empty(body)", doc),
+        ("NotRead", _) if native && super::native_pack::buffers_unused_control_plane_body(d) => (
             "()",
             "Full",
             "admin::buffered(body).map(drop)",
             "The native listener checks the buffered payload before this handler discards it.",
         ),
-        "NotRead" => ("()", "None", "Ok(())", "RustFS reads no request body."),
-        "Buffered" => (
+        ("NotRead", _) => ("()", "None", "Ok(())", "RustFS reads no request body."),
+        ("Buffered", _) => (
             "Bytes",
             "Full",
             "admin::buffered(body)",
             "The body as it arrived, which RustFS buffers and parses.",
         ),
-        "HandedOn" => (
+        ("HandedOn", _) => (
             "ByteStream",
             "Streaming",
             "admin::streamed(body)",

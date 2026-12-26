@@ -115,14 +115,14 @@ impl AdminOperation for GetV5SiteReplicationMetadata {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 358,
+    precedence: 359,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteReplication/metadata\") ∧ Method(GET)",
     action: "admin:SiteReplicationInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/handlers/site_replication/reads_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/handlers/site_replication/reads_v5.rs",
         record::ISSUE,
     ],
 };

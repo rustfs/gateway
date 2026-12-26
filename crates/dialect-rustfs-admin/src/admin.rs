@@ -174,7 +174,7 @@ pub fn buffered(body: RequestBody) -> Result<Bytes, CodecError> {
     body.into_buffered()
 }
 
-/// Validate a probe that accepts no request document before calling the handler.
+/// Reject a request document on a bodyless operation before calling the handler.
 ///
 /// # Errors
 ///
@@ -183,7 +183,7 @@ pub fn require_empty(body: RequestBody) -> Result<(), CodecError> {
     if buffered(body)?.is_empty() {
         Ok(())
     } else {
-        Err(CodecError::invalid_request("Tier verification accepts no request body"))
+        Err(CodecError::invalid_request("This tier operation accepts no request body"))
     }
 }
 

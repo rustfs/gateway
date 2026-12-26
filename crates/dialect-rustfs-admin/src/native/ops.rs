@@ -28,11 +28,12 @@ pub mod delete_v3_target_by_target_type_by_target_name;
 pub mod delete_v3_tier_by_tier_mutations_by_mutation_id;
 pub mod delete_v5_buckets_by_bucket;
 pub mod delete_v5_buckets_by_bucket_replication_targets_by_target;
+pub mod delete_v5_tiers_by_tier;
 pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -152,7 +153,11 @@ pub mod patch_v5_buckets_by_bucket_etag_config;
 pub mod patch_v5_buckets_by_bucket_hourly_lifecycle;
 pub mod patch_v5_buckets_by_bucket_migration;
 pub mod patch_v5_buckets_by_bucket_quota;
+pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
+pub mod patch_v5_replication_sites_by_site;
+pub mod patch_v5_site_replication;
+pub mod patch_v5_tiers_by_tier;
 pub mod post_v3_account_mfa_activate;
 pub mod post_v3_account_mfa_disable;
 pub mod post_v3_account_mfa_enroll;
@@ -169,7 +174,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/0eaa27b5724984a3139ae5a4d17b04ddca1a4bd5/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -182,6 +187,8 @@ pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
 pub mod post_v5_access_keys_search;
 pub mod post_v5_account_begin_mfa_challenge;
 pub mod post_v5_account_check_permissions;
+pub mod post_v5_bucket_metadata_exports;
+pub mod post_v5_bucket_metadata_imports;
 pub mod post_v5_bucket_setups_by_setup_resume;
 pub mod post_v5_buckets_by_bucket_backfill_cancel;
 pub mod post_v5_buckets_by_bucket_backfill_start;
@@ -204,8 +211,11 @@ pub mod post_v5_buckets_by_bucket_objects_modify_tags;
 pub mod post_v5_buckets_by_bucket_quota_check;
 pub mod post_v5_buckets_by_bucket_quota_clear;
 pub mod post_v5_buckets_by_bucket_recover;
+pub mod post_v5_buckets_by_bucket_repair_replica_metadata;
+pub mod post_v5_buckets_by_bucket_repair_replica_tags;
 pub mod post_v5_buckets_by_bucket_replication_remove_rule;
 pub mod post_v5_buckets_by_bucket_replication_save_rule;
+pub mod post_v5_buckets_by_bucket_replication_targets;
 pub mod post_v5_buckets_by_bucket_settings_clear;
 pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
@@ -216,11 +226,24 @@ pub mod post_v5_groups_by_group_disable;
 pub mod post_v5_groups_by_group_enable;
 pub mod post_v5_groups_by_group_remove_members;
 pub mod post_v5_iam_exports;
+pub mod post_v5_legacy_replica_metadata_repair;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_recovery_records_by_record_export;
+pub mod post_v5_replication_diffs;
+pub mod post_v5_site_replication_edit_state;
+pub mod post_v5_site_replication_rotate_service_account;
 pub mod post_v5_site_replication_test_network;
+pub mod post_v5_site_resyncs;
+pub mod post_v5_site_resyncs_by_resync_cancel;
+pub mod post_v5_tiers;
+pub mod post_v5_tiers_by_tier_mutations_by_mutation_cancel;
+pub mod post_v5_tiers_by_tier_retry_cleanup;
 pub mod post_v5_tiers_by_tier_verify;
+pub mod post_v5_tiers_clear;
+pub mod post_v5_transition_jobs;
+pub mod post_v5_transition_jobs_by_job_cancel;
 pub mod post_v5_uploads;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;

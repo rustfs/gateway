@@ -738,6 +738,12 @@ class GroupRegistrationTests(unittest.TestCase):
                     "kms:Decrypt", "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration",
                     "admin:SiteReplicationOperation",
                 )
+                if module.endswith("_operation"):
+                    actions += ("admin:ExportBucketMetadata",)
+                actions += ("admin:ImportBucketMetadata", "admin:SetTier")
+                if module.endswith("_operation"):
+                    actions += ("admin:ReplicationDiff",)
+                actions += ("admin:RepairReplicationMetadata",)
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

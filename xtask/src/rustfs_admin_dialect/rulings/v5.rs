@@ -81,6 +81,13 @@ const BUCKET_PROVISION_ACTIONS: &[super::Form] = &[any_of(&[
     "s3:PutBucketObjectLockConfiguration",
     "admin:SetBucketQuota",
 ])];
+const UPLOAD_ACTIONS: &[super::Form] = &[any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata"])];
+const ARTIFACT_ACTIONS: &[super::Form] = &[any_of(&[
+    "admin:ExportIAM",
+    "admin:ExportBucketMetadata",
+    "admin:SetTier",
+    "admin:ReplicationDiff",
+])];
 const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
 
 pub(super) const READS: &[Ruling] = &[
@@ -139,13 +146,13 @@ pub(super) const READS: &[Ruling] = &[
         "MultipleActions",
         &[one("s3:PutReplicationConfiguration")],
     ),
-    ruling("POST", V5_UPLOADS, "ContextualAuthorization", &[one("admin:ImportIAM")]),
-    ruling("GET", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
-    ruling("DELETE", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
-    ruling("PUT", V5_UPLOAD_CONTENT, "ContextualAuthorization", &[one("admin:ImportIAM")]),
+    ruling("POST", V5_UPLOADS, "ContextualAuthorization", UPLOAD_ACTIONS),
+    ruling("GET", V5_UPLOAD, "ContextualAuthorization", UPLOAD_ACTIONS),
+    ruling("DELETE", V5_UPLOAD, "ContextualAuthorization", UPLOAD_ACTIONS),
+    ruling("PUT", V5_UPLOAD_CONTENT, "ContextualAuthorization", UPLOAD_ACTIONS),
     ruling("POST", V5_IAM_EXPORTS, "ContextualAuthorization", &[one("admin:ExportIAM")]),
-    ruling("GET", V5_ARTIFACT, "ContextualAuthorization", &[one("admin:ExportIAM")]),
-    ruling("GET", V5_ARTIFACT_CONTENT, "ContextualAuthorization", &[one("admin:ExportIAM")]),
+    ruling("GET", V5_ARTIFACT, "ContextualAuthorization", ARTIFACT_ACTIONS),
+    ruling("GET", V5_ARTIFACT_CONTENT, "ContextualAuthorization", ARTIFACT_ACTIONS),
     ruling("GET", V5_OBJECT_ENTRIES, "S3Action", &[one("s3:ListBucket")]),
     ruling(
         "PATCH",
@@ -389,7 +396,7 @@ pub(super) const CHECKS: &[Retained] = &[
         path: V5_ARTIFACT_CONTENT,
         checks: &["artifact-owner-and-expiry", "artifact-source-permission"],
         hand_on_body: false,
-        note: "The handler rechecks that the artifact is active and its owner still has export permission before returning the archive.",
+        note: "The handler rechecks the owner, expiry and permissions for the original artifact purpose before returning its contents.",
     },
     Retained {
         method: "DELETE",

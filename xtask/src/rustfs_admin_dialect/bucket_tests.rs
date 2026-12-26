@@ -587,3 +587,22 @@ fn v5_object_actions_name_the_literal_post_only() {
         assert_eq!(super::type_name("POST", admin, path, None), None, "{path}");
     }
 }
+
+/// The literal action is outside the authorization bucket and must not broaden other paths.
+#[test]
+fn replica_repair_binds_only_the_explicit_v5_bucket_actions() {
+    for action in ["repairReplicaMetadata", "repairReplicaTags"] {
+        let path = format!("/rustfs/admin/v5/buckets/{{bucket}}:{action}");
+        let request = templated("POST", &path, &["bucket"]);
+        let template = super::template_params(&request, &path).expect("reviewed v5 bucket action");
+        assert_eq!(template.bucket.as_deref(), Some("bucket"));
+        for (method, other) in [
+            ("GET", path.clone()),
+            ("POST", path.replace("/v5/", "/v3/")),
+            ("POST", format!("{path}Extra")),
+        ] {
+            let request = templated(method, &other, &["bucket"]);
+            assert!(super::template_params(&request, &other).is_err(), "{method} {other}");
+        }
+    }
+}

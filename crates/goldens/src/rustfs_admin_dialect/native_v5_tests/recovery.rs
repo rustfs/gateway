@@ -22,23 +22,88 @@ use super::{Bytes, ContextRequest, Method, REGION, assemble_with_policy, digest,
 
 use super::{Admin, Arc, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_buckets_by_bucket_integrity_jobs as audit, post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel as cancel,
+    patch_v5_buckets_by_bucket_replication_targets_by_target as update_replication_target,
+    patch_v5_replication_sites_by_site as update_replication_site, patch_v5_site_replication as update_site_replication,
+    patch_v5_tiers_by_tier as update_tier, post_v5_bucket_metadata_exports as create_bucket_metadata_export,
+    post_v5_bucket_metadata_imports as create_bucket_metadata_import, post_v5_buckets_by_bucket_integrity_jobs as audit,
+    post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel as cancel,
     post_v5_buckets_by_bucket_integrity_jobs_by_job_pause as pause,
     post_v5_buckets_by_bucket_integrity_jobs_by_job_resume as resume, post_v5_buckets_by_bucket_quota_check as quota,
-    post_v5_buckets_by_bucket_recover as recover, post_v5_buckets_migrate_quota_protocol as migrate,
-    post_v5_site_replication_test_network as network,
+    post_v5_buckets_by_bucket_recover as recover, post_v5_buckets_by_bucket_repair_replica_metadata as repair_replica_metadata,
+    post_v5_buckets_by_bucket_repair_replica_tags as repair_replica_tags,
+    post_v5_buckets_by_bucket_replication_targets as create_replication_target,
+    post_v5_buckets_migrate_quota_protocol as migrate, post_v5_legacy_replica_metadata_repair as repair_legacy_replica_metadata,
+    post_v5_recovery_records_by_record_export as export_recovery_record, post_v5_replication_diffs as create_replication_diff,
+    post_v5_site_replication_edit_state as edit_site_replication_state,
+    post_v5_site_replication_rotate_service_account as rotate_site_service_account,
+    post_v5_site_replication_test_network as network, post_v5_site_resyncs as create_site_resync,
+    post_v5_site_resyncs_by_resync_cancel as cancel_site_resync, post_v5_tiers as create_tier,
+    post_v5_tiers_by_tier_mutations_by_mutation_cancel as cancel_tier_mutation,
+    post_v5_tiers_by_tier_retry_cleanup as retry_tier_cleanup, post_v5_tiers_clear as clear_tiers,
+    post_v5_transition_jobs as create_transition_job, post_v5_transition_jobs_by_job_cancel as cancel_transition_job,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
     matches!(
         operation,
-        audit::NAME | pause::NAME | resume::NAME | cancel::NAME | quota::NAME | migrate::NAME | network::NAME | recover::NAME
+        create_bucket_metadata_export::NAME
+            | create_bucket_metadata_import::NAME
+            | create_replication_target::NAME
+            | update_replication_target::NAME
+            | create_site_resync::NAME
+            | cancel_site_resync::NAME
+            | update_site_replication::NAME
+            | edit_site_replication_state::NAME
+            | rotate_site_service_account::NAME
+            | update_replication_site::NAME
+            | create_replication_diff::NAME
+            | repair_legacy_replica_metadata::NAME
+            | repair_replica_metadata::NAME
+            | repair_replica_tags::NAME
+            | create_tier::NAME
+            | update_tier::NAME
+            | clear_tiers::NAME
+            | retry_tier_cleanup::NAME
+            | cancel_tier_mutation::NAME
+            | export_recovery_record::NAME
+            | create_transition_job::NAME
+            | cancel_transition_job::NAME
+            | audit::NAME
+            | pause::NAME
+            | resume::NAME
+            | cancel::NAME
+            | quota::NAME
+            | migrate::NAME
+            | network::NAME
+            | recover::NAME
     )
 }
 
 pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> ServiceBuilder {
     let recorder = || Arc::new(RecordedJson(Arc::clone(admin)));
     builder
+        .register::<create_bucket_metadata_export::PostV5BucketMetadataExports, _>(recorder())
+        .register::<create_bucket_metadata_import::PostV5BucketMetadataImports, _>(recorder())
+        .register::<create_replication_target::PostV5BucketsByBucketReplicationTargets, _>(recorder())
+        .register::<update_replication_target::PatchV5BucketsByBucketReplicationTargetsByTarget, _>(recorder())
+        .register::<create_site_resync::PostV5SiteResyncs, _>(recorder())
+        .register::<cancel_site_resync::PostV5SiteResyncsByResyncCancel, _>(recorder())
+        .register::<update_site_replication::PatchV5SiteReplication, _>(recorder())
+        .register::<edit_site_replication_state::PostV5SiteReplicationEditState, _>(recorder())
+        .register::<rotate_site_service_account::PostV5SiteReplicationRotateServiceAccount, _>(recorder())
+        .register::<update_replication_site::PatchV5ReplicationSitesBySite, _>(recorder())
+        .register::<create_replication_diff::PostV5ReplicationDiffs, _>(recorder())
+        .register::<repair_legacy_replica_metadata::PostV5LegacyReplicaMetadataRepair, _>(recorder())
+        .register::<repair_replica_metadata::PostV5BucketsByBucketRepairReplicaMetadata, _>(recorder())
+        .register::<repair_replica_tags::PostV5BucketsByBucketRepairReplicaTags, _>(recorder())
+        .register::<create_tier::PostV5Tiers, _>(recorder())
+        .register::<update_tier::PatchV5TiersByTier, _>(recorder())
+        .register::<clear_tiers::PostV5TiersClear, _>(recorder())
+        .register::<retry_tier_cleanup::PostV5TiersByTierRetryCleanup, _>(recorder())
+        .register::<cancel_tier_mutation::PostV5TiersByTierMutationsByMutationCancel, _>(recorder())
+        .register::<export_recovery_record::PostV5RecoveryRecordsByRecordExport, _>(recorder())
+        .register::<create_transition_job::PostV5TransitionJobs, _>(recorder())
+        .register::<cancel_transition_job::PostV5TransitionJobsByJobCancel, _>(recorder())
         .register::<audit::PostV5BucketsByBucketIntegrityJobs, _>(recorder())
         .register::<pause::PostV5BucketsByBucketIntegrityJobsByJobPause, _>(recorder())
         .register::<resume::PostV5BucketsByBucketIntegrityJobsByJobResume, _>(recorder())
@@ -266,5 +331,305 @@ fn recovery_writes_require_the_signed_json_and_bound_each_payload() {
         let refused = allowed.exchange(signed(&oversized));
         assert_eq!(refused.status, 413);
         assert!(refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() {
+    let allowed = assemble_with_policy(|_, _| true);
+    let denied = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    for (method, suffix, query, operation, limit, action) in [
+        (
+            Method::POST,
+            "bucketMetadataExports",
+            "requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5BucketMetadataExports",
+            128 * 1024,
+            "admin:ExportBucketMetadata",
+        ),
+        (
+            Method::POST,
+            "bucketMetadataImports",
+            "requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5BucketMetadataImports",
+            16 * 1024,
+            "admin:ImportBucketMetadata",
+        ),
+        (
+            Method::POST,
+            "buckets/photos/replicationTargets",
+            "validateOnly=true&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5BucketsByBucketReplicationTargets",
+            128 * 1024,
+            "admin:SetBucketTarget",
+        ),
+        (
+            Method::PATCH,
+            "buckets/photos/replicationTargets/arn%3Arustfs%3Areplication%3A%3Aid%3Abackup",
+            "updateMask=options&validateOnly=true&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget",
+            128 * 1024,
+            "admin:SetBucketTarget",
+        ),
+        (
+            Method::POST,
+            "siteResyncs",
+            "requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5SiteResyncs",
+            16 * 1024,
+            "admin:SiteReplicationResync",
+        ),
+        (
+            Method::POST,
+            "siteResyncs/acb40f86-0490-4f56-9fb5-9d788e1d3945:cancel",
+            "",
+            "rustfs:PostV5SiteResyncsByResyncCancel",
+            16 * 1024,
+            "admin:SiteReplicationResync",
+        ),
+        (
+            Method::PATCH,
+            "siteReplication",
+            "updateMask=replicateIlmExpiry&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PatchV5SiteReplication",
+            16 * 1024,
+            "admin:SiteReplicationAdd",
+        ),
+        (
+            Method::POST,
+            "siteReplication:editState",
+            "",
+            "rustfs:PostV5SiteReplicationEditState",
+            16 * 1024,
+            "admin:SiteReplicationOperation",
+        ),
+        (
+            Method::POST,
+            "siteReplication:rotateServiceAccount",
+            "",
+            "rustfs:PostV5SiteReplicationRotateServiceAccount",
+            16 * 1024,
+            "admin:SiteReplicationOperation",
+        ),
+        (
+            Method::PATCH,
+            "replicationSites/east",
+            "updateMask=displayName&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PatchV5ReplicationSitesBySite",
+            16 * 1024,
+            "admin:SiteReplicationAdd",
+        ),
+        (
+            Method::POST,
+            "replicationDiffs",
+            "requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5ReplicationDiffs",
+            16 * 1024,
+            "admin:ReplicationDiff",
+        ),
+        (
+            Method::POST,
+            "legacyReplicaMetadata:repair",
+            "",
+            "rustfs:PostV5LegacyReplicaMetadataRepair",
+            64 * 1024,
+            "admin:RepairReplicationMetadata",
+        ),
+        (
+            Method::POST,
+            "buckets/photos:repairReplicaMetadata",
+            "",
+            "rustfs:PostV5BucketsByBucketRepairReplicaMetadata",
+            64 * 1024,
+            "admin:RepairReplicationMetadata",
+        ),
+        (
+            Method::POST,
+            "buckets/photos:repairReplicaTags",
+            "",
+            "rustfs:PostV5BucketsByBucketRepairReplicaTags",
+            64 * 1024,
+            "s3:ReplicateTags",
+        ),
+        (
+            Method::POST,
+            "tiers",
+            "tierId=ARCHIVE&validateOnly=true&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5Tiers",
+            128 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::PATCH,
+            "tiers/ARCHIVE",
+            "updateMask=source&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PatchV5TiersByTier",
+            128 * 1024,
+            "admin:SetTier",
+        ),
+        (Method::POST, "tiers:clear", "", "rustfs:PostV5TiersClear", 64 * 1024, "admin:SetTier"),
+        (
+            Method::POST,
+            "tiers/ARCHIVE:retryCleanup",
+            "",
+            "rustfs:PostV5TiersByTierRetryCleanup",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "tiers/ARCHIVE/mutations/acb40f86-0490-4f56-9fb5-9d788e1d3945:cancel",
+            "",
+            "rustfs:PostV5TiersByTierMutationsByMutationCancel",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "recoveryRecords/acb40f86-0490-4f56-9fb5-9d788e1d3945:export",
+            "",
+            "rustfs:PostV5RecoveryRecordsByRecordExport",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "transitionJobs",
+            "requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945",
+            "rustfs:PostV5TransitionJobs",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "transitionJobs/acb40f86-0490-4f56-9fb5-9d788e1d3945:cancel",
+            "",
+            "rustfs:PostV5TransitionJobsByJobCancel",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+    ] {
+        let path = format!("/rustfs/admin/v5/{suffix}");
+        let uri = if query.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}?{query}")
+        };
+        let mut raw = serde_json::to_vec(&serde_json::json!({"name":suffix})).expect("JSON");
+        raw.resize(limit, b' ');
+        let body = Bytes::from(raw);
+        let signed = |bytes: &Bytes| signed_json_method(method.clone(), &uri, bytes.clone(), digest(bytes), true);
+        let accepted = allowed.exchange(signed(&body));
+        assert_eq!(accepted.status, 200, "{path}");
+        assert_eq!(accepted.reached, [operation]);
+        assert!(
+            accepted
+                .asked
+                .iter()
+                .any(|asked| asked.operation == operation && asked.action == action)
+        );
+        assert_eq!(accepted.handed[0].raw_query, query);
+        assert_eq!(accepted.handed[0].bucket.as_deref(), suffix.starts_with("buckets/").then_some("photos"));
+        assert_eq!(allowed.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
+        let refused = denied.exchange(signed(&body));
+        assert_eq!(refused.status, 403);
+        assert!(refused.reached.is_empty());
+        let mut changed = signed(&body);
+        *changed.uri_mut() = format!("{path}?requestId=changed").parse().expect("changed query");
+        let refused = allowed.exchange(changed);
+        assert_eq!(refused.status, 403);
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
+        let mut changed = signed(&body);
+        *changed.body_mut() = Bytes::from(vec![b' '; limit]);
+        let refused = allowed.exchange(changed);
+        assert_eq!(refused.status, 400);
+        assert!(refused.reached.is_empty());
+        let oversized = Bytes::from(vec![b' '; limit + 1]);
+        let refused = allowed.exchange(signed(&oversized));
+        assert_eq!(refused.status, 413);
+        assert!(refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn deleting_a_tier_signs_its_etag_request_id_and_name() {
+    let path = "/rustfs/admin/v5/tiers/ARCHIVE";
+    let query = format!("etag=%22{}%22&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945", "a".repeat(64));
+    let signed = ContextRequest::delete("admin.example.org:9001", path, &query).signed(REGION);
+    let service = assemble_with_policy(|_, action| action == "admin:SetTier");
+    let accepted = service.exchange(wire(&signed));
+    assert_eq!(accepted.status, 200);
+    assert_eq!(accepted.reached, ["rustfs:DeleteV5TiersByTier"]);
+    assert_eq!(accepted.handed[0].raw_query, query);
+    assert!(accepted.handed[0].bucket.is_none());
+    assert!(!accepted.asked.is_empty());
+    assert!(
+        accepted
+            .asked
+            .iter()
+            .all(|ask| ask.action == "admin:SetTier" && ask.bucket.is_none())
+    );
+    for length in [false, true] {
+        let body = Bytes::from_static(b"{}");
+        let request = signed_json_method(Method::DELETE, &format!("{path}?{query}"), body.clone(), digest(&body), length);
+        let rejected = service.exchange(request);
+        assert_eq!(rejected.status, 400);
+        assert!(rejected.reached.is_empty());
+    }
+    let denied = assemble_with_policy(|_, action| action == "admin:ListTier").exchange(wire(&signed));
+    assert_eq!(denied.status, 403);
+    assert!(denied.reached.is_empty());
+    for (changed, status) in [
+        (format!("{path}?{}", query.split_once('&').expect("request id").0), 403),
+        (format!("{path}?{}", query.replace(&"a".repeat(64), &"b".repeat(64))), 403),
+        (format!("{path}?{query}&%65tag=x"), 400),
+        (format!("/rustfs/admin/v5/tiers/SECOND?{query}"), 403),
+    ] {
+        let mut request = wire(&signed);
+        *request.uri_mut() = changed.parse().expect("changed tier URI");
+        let rejected = service.exchange(request);
+        assert_eq!(rejected.status, status, "{changed}");
+        assert!(rejected.asked.is_empty() && rejected.reached.is_empty());
+    }
+}
+
+#[test]
+fn upload_and_artifact_reads_admit_their_own_purposes_only() {
+    let exports = [
+        "admin:ExportIAM",
+        "admin:ExportBucketMetadata",
+        "admin:SetTier",
+        "admin:ReplicationDiff",
+    ];
+    let imports = ["admin:ImportIAM", "admin:ImportBucketMetadata"];
+    let id = "acb40f86-0490-4f56-9fb5-9d788e1d3945";
+    for (base, operation, permitted, unrelated) in [
+        ("v5/uploads", "rustfs:GetV5UploadsByUpload", imports.as_slice(), exports[0]),
+        ("v5/artifacts", "rustfs:GetV5ArtifactsByArtifact", exports.as_slice(), imports[0]),
+        (
+            "media/v5/artifacts",
+            "rustfs:GetMediaV5ArtifactsByArtifact",
+            exports.as_slice(),
+            imports[0],
+        ),
+    ] {
+        let path = format!("/rustfs/admin/{base}/{id}");
+        let signed = ContextRequest::get("admin.example.org:9001", &path, "").signed(REGION);
+        for &purpose in permitted {
+            let service = assemble_with_policy(move |_, action| action == purpose);
+            let received = service.exchange(wire(&signed));
+            assert_eq!(received.status, 200, "{operation} {purpose}");
+            assert_eq!(received.reached, [operation]);
+            assert!(received.asked.iter().any(|ask| ask.action == purpose));
+            assert!(
+                received
+                    .asked
+                    .iter()
+                    .all(|ask| permitted.contains(&ask.action.as_str()) && ask.bucket.is_none())
+            );
+        }
+        let denied = assemble_with_policy(move |_, action| action == unrelated).exchange(wire(&signed));
+        assert_eq!(denied.status, 403);
+        assert!(denied.reached.is_empty());
     }
 }
