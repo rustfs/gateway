@@ -132,6 +132,13 @@ pub(super) fn template_params(route: &Route, at: &str) -> Result<Template, Strin
     Ok(Template { params, bucket })
 }
 
+/// Unlike an opaque legacy affix, a terminal v5 action is a required literal part of the path.
+fn terminal_action(path: &str) -> Option<&str> {
+    let segment = path.strip_prefix("/rustfs/admin/v5/")?.rsplit('/').next()?;
+    let (_, action) = segment.strip_prefix('{')?.split_once("}:")?;
+    (!action.is_empty() && action.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(action)
+}
+
 /// Every pair of declared operations whose rows overlap, as `(winner, shadowed)` indices, under
 /// ADR-0027's rule as ADR-0031 (d) completes it: at the first position where one route has a
 /// literal segment and the other a parameter, the literal wins, as in RustFS's `matchit` router;
@@ -141,9 +148,13 @@ pub(super) fn template_params(route: &Route, at: &str) -> Result<Template, Strin
 pub(super) fn shadowing(declared: &[Declared]) -> Result<Vec<(usize, usize, Shadow)>, String> {
     let mut pairs = Vec::new();
     for (a, first) in declared.iter().enumerate() {
+        let action = terminal_action(&first.path);
         for (b, second) in declared.iter().enumerate().skip(a + 1) {
             let queries_differ = matches!((first.query, second.query), (Some(x), Some(y)) if x != y);
             if first.method != second.method || queries_differ {
+                continue;
+            }
+            if action.is_some_and(|name| terminal_action(&second.path).is_some_and(|other| name != other)) {
                 continue;
             }
             let (x, y): (Vec<Segment<'_>>, Vec<Segment<'_>>) =
@@ -203,8 +214,7 @@ pub(super) fn shadowing(declared: &[Declared]) -> Result<Vec<(usize, usize, Shad
     Ok(pairs)
 }
 
-/// An affixed parameter is one opaque capture of its whole segment, so for overlap it is the
-/// parameter it names.
+/// After ruling out distinct v5 actions, compare affixed parameters as whole segments.
 fn as_param(segment: Segment<'_>) -> Segment<'_> {
     match segment {
         Segment::Affixed(name, _) => Segment::Param(name),
@@ -287,4 +297,33 @@ pub(super) fn snake(name: &str) -> String {
         stem.push(c.to_ascii_lowercase());
     }
     stem
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{planned, refusal, templated};
+
+    #[test]
+    fn only_distinct_terminal_v5_actions_separate_parameter_routes() {
+        let group = |path| {
+            let mut route = templated("POST", path, &["group"]);
+            route.minio_admin_alias = !path.starts_with("/rustfs/admin/v5/");
+            route
+        };
+        let enable = || group("/rustfs/admin/v5/groups/{group}:enable");
+        let disable = group("/rustfs/admin/v5/groups/{group}:disable");
+        let plan = planned(vec![enable(), disable], &[]);
+        assert_eq!(plan.declared.len(), 2);
+        assert!(plan.declared.iter().all(|d| d.shadows.is_empty()));
+        let mut same = templated("POST", "/rustfs/admin/v5/groups/{id}:enable", &["id"]);
+        same.minio_admin_alias = false;
+        let plain = group("/rustfs/admin/v5/groups/{group}");
+        let old = [
+            "/rustfs/admin/v3/groups/{group}:enable",
+            "/rustfs/admin/v3/groups/{group}:disable",
+        ];
+        for routes in [vec![enable(), same], vec![enable(), plain], Vec::from(old.map(group))] {
+            assert!(refusal(routes, &[]).contains("no literal segment orders them"));
+        }
+    }
 }

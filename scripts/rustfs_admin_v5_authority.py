@@ -261,9 +261,16 @@ IAM_TRANSFER_OPS = {
     "get_v5_artifacts_by_artifact": ("GetV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
     "get_media_v5_artifacts_by_artifact": ("GetMediaV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
 }
-OPS = {
+CREATE_GROUP_OPS = {
     **IAM_TRANSFER_OPS,
     "post_v5_groups": ("PostV5Groups", ("admin:AddUserToGroup",), "Service", False),
+}
+OPS = {
+    **CREATE_GROUP_OPS,
+    "post_v5_groups_by_group_add_members": ("PostV5GroupsByGroupAddMembers", ("admin:AddUserToGroup",), "Service", False),
+    "post_v5_groups_by_group_remove_members": ("PostV5GroupsByGroupRemoveMembers", ("admin:RemoveUserFromGroup",), "Service", False),
+    "post_v5_groups_by_group_enable": ("PostV5GroupsByGroupEnable", ("admin:EnableGroup",), "Service", False),
+    "post_v5_groups_by_group_disable": ("PostV5GroupsByGroupDisable", ("admin:DisableGroup",), "Service", False),
 }
 ROUTES = {
     "PostV5Uploads": ("POST", "/rustfs/admin/v5/uploads"),
@@ -324,6 +331,10 @@ ROUTES = {
     "GetV5AuditTargets": ("GET", "/rustfs/admin/v5/auditTargets"),
     "GetV5Groups": ("GET", "/rustfs/admin/v5/groups"),
     "PostV5Groups": ("POST", "/rustfs/admin/v5/groups"),
+    "PostV5GroupsByGroupAddMembers": ("POST", "/rustfs/admin/v5/groups/{group}:addMembers"),
+    "PostV5GroupsByGroupRemoveMembers": ("POST", "/rustfs/admin/v5/groups/{group}:removeMembers"),
+    "PostV5GroupsByGroupEnable": ("POST", "/rustfs/admin/v5/groups/{group}:enable"),
+    "PostV5GroupsByGroupDisable": ("POST", "/rustfs/admin/v5/groups/{group}:disable"),
     "GetV5GroupsByGroup": ("GET", "/rustfs/admin/v5/groups/{group}"),
     "GetV5IdentityProviders": ("GET", "/rustfs/admin/v5/identityProviders"),
     "GetV5IdentityProvidersByProvider": ("GET", "/rustfs/admin/v5/identityProviders/{provider}"),
@@ -352,10 +363,8 @@ def check_route(method, source, fail):
             fail("native authority: v5 read disagrees with its method or path")
     elif method != "GET" or (method, path[1]) in ROUTES.values():
         fail("native authority: unsupported v5 read")
-    if operation[1] == "PostV5OperationsByOperationCancel":
-        template = path[1]
-    else:
-        template = re.sub(r"\{([a-z_]+)\}", r"{+\1}", path[1])
+    # Only a terminal {name}:action uses a strict parameter with a literal suffix.
+    template = re.sub(r"\{([a-z_]+)\}(?!:[A-Za-z0-9]+$)", r"{+\1}", path[1])
     row = 'pub static ROWS: &[ClaimedRow] = &[ClaimedRow { template: "' + template + '", selector: SELECTOR, }];'
     if row not in normalized:
         fail("native authority: v5 requires one canonical route")
@@ -387,7 +396,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -402,6 +411,8 @@ def service_permissions(body, mounted, admin_actions, fail):
     """Check all mounted service operations, including those with handler-level authorization."""
     variants = {
         "admin:AddUserToGroup": "AddUserToGroupAdminAction",
+        "admin:DisableGroup": "DisableGroupAdminAction",
+        "admin:EnableGroup": "EnableGroupAdminAction",
         "admin:ExportIAM": "ExportIAMAction",
         "admin:GetBucketTarget": "GetBucketTargetAction",
         "admin:GetGroup": "GetGroupAdminAction",
@@ -416,6 +427,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ListUsers": "ListUsersAdminAction",
         "admin:OBDInfo": "HealthInfoAdminAction",
         "admin:Rebalance": "RebalanceAdminAction",
+        "admin:RemoveUserFromGroup": "RemoveUserFromGroupAdminAction",
         "admin:ServerInfo": "ServerInfoAdminAction",
         "admin:StorageInfo": "StorageInfoAdminAction",
     }

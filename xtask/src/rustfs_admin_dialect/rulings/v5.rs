@@ -268,7 +268,21 @@ pub(super) const READS: &[Ruling] = &[
     ),
 ];
 
+const fn group_update(path: &'static str) -> Retained {
+    Retained {
+        method: "POST",
+        path,
+        checks: &["group-update-revision"],
+        hand_on_body: false,
+        note: "The handler matches the supplied etag to this group's revision and permits updates only on a single node without site replication.",
+    }
+}
+
 pub(super) const CHECKS: &[Retained] = &[
+    group_update("/rustfs/admin/v5/groups/{group}:addMembers"),
+    group_update("/rustfs/admin/v5/groups/{group}:removeMembers"),
+    group_update("/rustfs/admin/v5/groups/{group}:enable"),
+    group_update("/rustfs/admin/v5/groups/{group}:disable"),
     Retained {
         method: "POST",
         path: V5_GROUPS,

@@ -29,7 +29,9 @@ use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
     post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
-    post_v5_groups as groups, post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
+    post_v5_groups as groups, post_v5_groups_by_group_add_members as add_members, post_v5_groups_by_group_disable as disable,
+    post_v5_groups_by_group_enable as enable, post_v5_groups_by_group_remove_members as remove_members,
+    post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key as vector_query,
 };
 use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
@@ -67,6 +69,10 @@ impl native::OperationFold for RegisterV5 {
             && !matches!(
                 O::NAME,
                 groups::NAME
+                    | add_members::NAME
+                    | remove_members::NAME
+                    | enable::NAME
+                    | disable::NAME
                     | permissions::NAME
                     | versions::NAME
                     | inspection::NAME
@@ -110,6 +116,10 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
         .register::<groups::PostV5Groups, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<add_members::PostV5GroupsByGroupAddMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<remove_members::PostV5GroupsByGroupRemoveMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<enable::PostV5GroupsByGroupEnable, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<disable::PostV5GroupsByGroupDisable, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<permissions::PostV5AccountCheckPermissions, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<versions::PostV5BucketsByBucketObjectVersionsSearch, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<inspection::PostV5BucketsByBucketObjectsInspect, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
@@ -477,6 +487,10 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
         (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
         (&groups::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
+        (&add_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
+        (&remove_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
+        (&enable::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
+        (&disable::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&kv_verify::RECORD, br#"{"key":"point"}"#.as_slice(), 16 * 1024, Some(BUCKET), "none"),
         (&vector_keys::RECORD, br#"{"keys":["point"]}"#.as_slice(), 8 * 1024 * 1024, None, "none"),
         (&vector_query::RECORD, br#"{"key":"point"}"#.as_slice(), 1024 * 1024, None, "none"),
@@ -537,6 +551,10 @@ fn native_v5_signed_json_requests_reject_unsigned_ambiguous_and_retargeted_reque
         &inspection::RECORD,
         &permissions::RECORD,
         &groups::RECORD,
+        &add_members::RECORD,
+        &remove_members::RECORD,
+        &enable::RECORD,
+        &disable::RECORD,
         &kv_verify::RECORD,
         &vector_keys::RECORD,
         &vector_query::RECORD,
@@ -599,5 +617,47 @@ fn native_v5_group_creation_binds_the_group_id_and_requires_the_write_action() {
         let refused = service.exchange(changed);
         assert_eq!(refused.status, if query.contains('&') { 400 } else { 403 });
         assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_group_actions_bind_the_signed_target_and_the_exact_permission() {
+    for (row, permission, alternate) in [
+        (&add_members::RECORD, "admin:AddUserToGroup", &remove_members::RECORD),
+        (&remove_members::RECORD, "admin:RemoveUserFromGroup", &add_members::RECORD),
+        (&enable::RECORD, "admin:EnableGroup", &disable::RECORD),
+        (&disable::RECORD, "admin:DisableGroup", &enable::RECORD),
+    ] {
+        let service = assemble_with_policy(move |_, action| action == permission);
+        let denied = assemble_with_policy(move |_, action| action != permission);
+        let body = if matches!(row.operation, add_members::NAME | remove_members::NAME) {
+            Bytes::from_static(br#"{ "etag": "revision", "members": ["users/alice"] }"#)
+        } else {
+            Bytes::from_static(br#"{ "etag": "revision" }"#)
+        };
+        for (raw, id) in [
+            ("team+1", "team+1"),
+            ("team%2B1", "team+1"),
+            ("team%252B1", "team%2B1"),
+            ("ops%3Aenable", "ops:enable"),
+        ] {
+            let target = row.path.replace("{group}", raw);
+            let signed = || signed_json(&target, body.clone(), digest(&body), true);
+            let accepted = service.exchange(signed());
+            assert_eq!(accepted.status, 200, "{target}");
+            assert_eq!(accepted.reached, [row.operation]);
+            assert_eq!(accepted.handed[0].params, [("group".to_owned(), id.to_owned())]);
+            assert_eq!(service.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
+            let forbidden = denied.exchange(signed());
+            assert_eq!(forbidden.status, 403);
+            assert!(!forbidden.asked.is_empty() && forbidden.reached.is_empty());
+            for changed in [alternate.path.replace("{group}", raw), row.path.replace("{group}", "other")] {
+                let mut retargeted = signed();
+                *retargeted.uri_mut() = changed.parse().expect("another valid action path");
+                let refused = service.exchange(retargeted);
+                assert_eq!(refused.status, 403);
+                assert!(refused.asked.is_empty() && refused.reached.is_empty());
+            }
+        }
     }
 }

@@ -592,8 +592,8 @@ class GroupRegistrationTests(unittest.TestCase):
         operation = "PostV5Groups"
         self.assertEqual(v5.ROUTES.get(operation), ("POST", "/rustfs/admin/v5/groups"))
         self.assertEqual(v5.OPS.get(module), (operation, ("admin:AddUserToGroup",), "Service", False))
-        previous = {name: spec for name, spec in v5.OPS.items() if name != module}
-        for mounted in [previous, v5.OPS]:
+        previous = v5.IAM_TRANSFER_OPS
+        for mounted in [previous, v5.CREATE_GROUP_OPS, v5.OPS]:
             self.assertEqual(v5.enabled(mounted, inventory.fail), frozenset(mounted))
         for action in ["admin:ListGroups", "admin:GetGroup", "admin:RemoveUserFromGroup"]:
             with self.subTest(action=action), self.assertRaises(inventory.InventoryError):
@@ -605,6 +605,32 @@ class GroupRegistrationTests(unittest.TestCase):
                              ("POST", body.replace("/v5/groups", "/v5/groups/{group}"))]:
             with self.subTest(method=method), self.assertRaises(inventory.InventoryError):
                 v5.check_route(method, text, inventory.fail)
+
+    def test_group_actions_keep_the_literal_suffix_and_their_own_permissions(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        for stem, suffix, permission in [
+            ("add_members", "addMembers", "AddUserToGroup"),
+            ("remove_members", "removeMembers", "RemoveUserFromGroup"),
+            ("enable", "enable", "EnableGroup"),
+            ("disable", "disable", "DisableGroup"),
+        ]:
+            module = f"post_v5_groups_by_group_{stem}"
+            op = "PostV5GroupsByGroup" + suffix[0].upper() + suffix[1:]
+            path = "/rustfs/admin/v5/groups/{group}:" + suffix
+            with self.subTest(module=module):
+                self.assertEqual(v5.ROUTES.get(op), ("POST", path))
+                self.assertEqual(v5.OPS.get(module), (op, ("admin:" + permission,), "Service", False))
+                wrong = (op, ("admin:GetGroup",), "Service", False)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route("POST", body, inventory.fail)
+                for invalid in ["{+group}:" + suffix, "{group}%3A" + suffix, "{group}:other", "{group}"]:
+                    changed = body.replace('template: "' + path, 'template: "/rustfs/admin/v5/groups/' + invalid)
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.check_route("POST", changed, inventory.fail)
 
 
 if __name__ == "__main__":
