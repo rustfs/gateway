@@ -155,14 +155,14 @@ impl AdminOperation for GetV5Operations {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 338,
+    precedence: 343,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations\") ∧ Method(GET)",
     action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ImportBucketMetadata, admin:SetTier, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

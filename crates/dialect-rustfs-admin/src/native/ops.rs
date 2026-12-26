@@ -33,7 +33,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -87,9 +87,12 @@ pub mod get_v5_cluster;
 pub mod get_v5_cluster_snapshot;
 pub mod get_v5_data_usage;
 pub mod get_v5_decommissions;
+pub mod get_v5_delete_residues;
+pub mod get_v5_delete_residues_by_residue;
 pub mod get_v5_expiry_status;
 pub mod get_v5_groups;
 pub mod get_v5_groups_by_group;
+pub mod get_v5_heal_jobs_by_job;
 pub mod get_v5_heal_summary;
 pub mod get_v5_health_report;
 pub mod get_v5_identity_providers;
@@ -101,6 +104,8 @@ pub mod get_v5_kms_config;
 pub mod get_v5_kms_rekey_status;
 pub mod get_v5_kms_status;
 pub mod get_v5_legacy_replica_metadata;
+pub mod get_v5_log_entries;
+pub mod get_v5_metric_samples;
 pub mod get_v5_module_switches;
 pub mod get_v5_notification_targets;
 pub mod get_v5_object_data_cache;
@@ -140,6 +145,7 @@ pub mod get_v5_tiers_by_tier_latest_mutation;
 pub mod get_v5_tiers_by_tier_mutations_by_mutation;
 pub mod get_v5_tls_certificate;
 pub mod get_v5_tls_diagnostics;
+pub mod get_v5_trace_entries;
 pub mod get_v5_transition_jobs_by_job;
 pub mod get_v5_transition_state;
 pub mod get_v5_transition_transactions_by_transaction;
@@ -174,7 +180,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -219,17 +225,24 @@ pub mod post_v5_buckets_by_bucket_replication_targets;
 pub mod post_v5_buckets_by_bucket_settings_clear;
 pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
+pub mod post_v5_delete_residues_by_residue_discard;
 pub mod post_v5_groups;
 pub mod post_v5_groups_batch_modify_members;
 pub mod post_v5_groups_by_group_add_members;
 pub mod post_v5_groups_by_group_disable;
 pub mod post_v5_groups_by_group_enable;
 pub mod post_v5_groups_by_group_remove_members;
+pub mod post_v5_heal_jobs;
+pub mod post_v5_heal_jobs_by_job_cancel;
 pub mod post_v5_iam_exports;
 pub mod post_v5_legacy_replica_metadata_repair;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_pools_check_config;
+pub mod post_v5_pools_enter_maintenance;
+pub mod post_v5_pools_exit_maintenance;
+pub mod post_v5_pools_preflight_reload;
 pub mod post_v5_recovery_records_by_record_abandon_remote_cleanup;
 pub mod post_v5_recovery_records_by_record_export;
 pub mod post_v5_recovery_records_by_record_retry_transition;

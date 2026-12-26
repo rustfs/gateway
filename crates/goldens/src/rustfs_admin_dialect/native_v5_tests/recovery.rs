@@ -90,12 +90,12 @@ pub(super) fn records_json(operation: &str) -> bool {
             | migrate::NAME
             | network::NAME
             | recover::NAME
-    )
+    ) || super::maintenance_actions::records_json(operation)
 }
 
 pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> ServiceBuilder {
     let recorder = || Arc::new(RecordedJson(Arc::clone(admin)));
-    builder
+    super::maintenance_actions::register_json(builder, admin)
         .register::<create_bucket_metadata_export::PostV5BucketMetadataExports, _>(recorder())
         .register::<create_bucket_metadata_import::PostV5BucketMetadataImports, _>(recorder())
         .register::<create_replication_target::PostV5BucketsByBucketReplicationTargets, _>(recorder())
@@ -585,7 +585,10 @@ fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() 
             16 * 1024,
             "admin:SetTier",
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(super::maintenance_actions::COMMANDS)
+    {
         let path = format!("/rustfs/admin/v5/{suffix}");
         let uri = if query.is_empty() {
             path.clone()

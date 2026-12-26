@@ -130,9 +130,63 @@ _WORKFLOWS = {
         "Service", ("admin:SetTier",),
     ),
 }
+_MAINTENANCE = {
+    "post_v5_pools_check_config": (
+        "PostV5PoolsCheckConfig", "POST", "pools:checkConfig",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_pools_enter_maintenance": (
+        "PostV5PoolsEnterMaintenance", "POST", "pools:enterMaintenance",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_pools_exit_maintenance": (
+        "PostV5PoolsExitMaintenance", "POST", "pools:exitMaintenance",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_pools_preflight_reload": (
+        "PostV5PoolsPreflightReload", "POST", "pools:preflightReload",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_heal_jobs": (
+        "PostV5HealJobs", "POST", "healJobs",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_heal_jobs_by_job": (
+        "GetV5HealJobsByJob", "GET", "healJobs/{job}",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_heal_jobs_by_job_cancel": (
+        "PostV5HealJobsByJobCancel", "POST", "healJobs/{job}:cancel",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_delete_residues": (
+        "GetV5DeleteResidues", "GET", "deleteResidues",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_delete_residues_by_residue": (
+        "GetV5DeleteResiduesByResidue", "GET", "deleteResidues/{residue}",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_delete_residues_by_residue_discard": (
+        "PostV5DeleteResiduesByResidueDiscard", "POST", "deleteResidues/{residue}:discard",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_log_entries": (
+        "GetV5LogEntries", "GET", "logEntries",
+        "Service", ("admin:ConsoleLog",),
+    ),
+    "get_v5_trace_entries": (
+        "GetV5TraceEntries", "GET", "traceEntries",
+        "Service", ("admin:ServerTrace",),
+    ),
+    "get_v5_metric_samples": (
+        "GetV5MetricSamples", "GET", "metricSamples",
+        "Service", ("admin:GetMetrics",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values())
 }
 
 
@@ -170,3 +224,8 @@ def workflow_operations(previous):
         name, actions, scope, caller = previous[module]
         ops[module] = (name, (*actions, "admin:SiteReplicationAdd", "admin:SiteReplicationRemove"), scope, caller)
     return ops
+
+
+def maintenance_operations(previous):
+    """Add whole-node controls and local observations without changing their permissions."""
+    return _operations(previous, _MAINTENANCE)

@@ -40,14 +40,21 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5TiersClear"
         | b"rustfs:PostV5AccountCheckPermissions"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
-        b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
+        b"rustfs:PostV5PoolsCheckConfig"
+        | b"rustfs:PostV5PoolsEnterMaintenance"
+        | b"rustfs:PostV5PoolsExitMaintenance"
+        | b"rustfs:PostV5PoolsPreflightReload"
+        | b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
         b"rustfs:PostV5BucketMetadataExports"
         | b"rustfs:PostV5BucketsByBucketReplicationTargets"
         | b"rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget"
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5SiteReplicationRepair"
+        b"rustfs:PostV5HealJobs"
+        | b"rustfs:PostV5HealJobsByJobCancel"
+        | b"rustfs:PostV5DeleteResiduesByResidueDiscard"
+        | b"rustfs:PostV5SiteReplicationRepair"
         | b"rustfs:PostV5SiteReplicationAddSites"
         | b"rustfs:PostV5SiteReplicationRemoveSites"
         | b"rustfs:PostV5TransitionTransactionsByTransactionReconcile"
@@ -283,6 +290,13 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5TransitionStateReconcile", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordRetryTransition", 16 * 1024),
+        ("rustfs:PostV5PoolsCheckConfig", 256 * 1024),
+        ("rustfs:PostV5PoolsEnterMaintenance", 256 * 1024),
+        ("rustfs:PostV5PoolsExitMaintenance", 256 * 1024),
+        ("rustfs:PostV5PoolsPreflightReload", 256 * 1024),
+        ("rustfs:PostV5HealJobs", 16 * 1024),
+        ("rustfs:PostV5HealJobsByJobCancel", 16 * 1024),
+        ("rustfs:PostV5DeleteResiduesByResidueDiscard", 16 * 1024),
         ("rustfs:PostV5BucketMetadataImports", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketReplicationTargets", 128 * 1024),
         ("rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget", 128 * 1024),

@@ -710,6 +710,36 @@ class NativeV5PermissionTests(unittest.TestCase):
              "recoveryRecords/{record}:retryTransition", "Service", ("admin:SetTier",)),
         ])
 
+    def test_maintenance_routes_are_bound_to_each_original_action(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.WORKFLOW_OPS, [
+            ("post_v5_pools_check_config", "PostV5PoolsCheckConfig", "POST",
+             "pools:checkConfig", "Service", ("admin:Decommission",)),
+            ("post_v5_pools_enter_maintenance", "PostV5PoolsEnterMaintenance", "POST",
+             "pools:enterMaintenance", "Service", ("admin:Decommission",)),
+            ("post_v5_pools_exit_maintenance", "PostV5PoolsExitMaintenance", "POST",
+             "pools:exitMaintenance", "Service", ("admin:Decommission",)),
+            ("post_v5_pools_preflight_reload", "PostV5PoolsPreflightReload", "POST",
+             "pools:preflightReload", "Service", ("admin:Decommission",)),
+            ("post_v5_heal_jobs", "PostV5HealJobs", "POST",
+             "healJobs", "Service", ("admin:Heal",)),
+            ("get_v5_heal_jobs_by_job", "GetV5HealJobsByJob", "GET",
+             "healJobs/{job}", "Service", ("admin:Heal",)),
+            ("post_v5_heal_jobs_by_job_cancel", "PostV5HealJobsByJobCancel", "POST",
+             "healJobs/{job}:cancel", "Service", ("admin:Heal",)),
+            ("get_v5_delete_residues", "GetV5DeleteResidues", "GET",
+             "deleteResidues", "Service", ("admin:Heal",)),
+            ("get_v5_delete_residues_by_residue", "GetV5DeleteResiduesByResidue", "GET",
+             "deleteResidues/{residue}", "Service", ("admin:Heal",)),
+            ("post_v5_delete_residues_by_residue_discard", "PostV5DeleteResiduesByResidueDiscard", "POST",
+             "deleteResidues/{residue}:discard", "Service", ("admin:Heal",)),
+            ("get_v5_log_entries", "GetV5LogEntries", "GET",
+             "logEntries", "Service", ("admin:ConsoleLog",)),
+            ("get_v5_trace_entries", "GetV5TraceEntries", "GET",
+             "traceEntries", "Service", ("admin:ServerTrace",)),
+            ("get_v5_metric_samples", "GetV5MetricSamples", "GET",
+             "metricSamples", "Service", ("admin:GetMetrics",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

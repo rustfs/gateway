@@ -132,14 +132,14 @@ impl AdminOperation for PutV3BucketEtagByBucket {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 607,
+    precedence: 620,
     selector: "PathTemplate(\"/rustfs/admin/v3/bucket-etag/{+bucket}\") ∧ Method(PUT) ∨ PathTemplate(\"/minio/admin/v3/bucket-etag/{+bucket}\") ∧ Method(PUT) ⇒ BucketParam(\"bucket\")",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/handlers/etag.rs",
+        "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/handlers/etag.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

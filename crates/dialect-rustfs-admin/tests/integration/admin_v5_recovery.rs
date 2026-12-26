@@ -29,6 +29,96 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     for (method, suffix, operation, scope, action, body) in [
         (
             "POST",
+            "pools:checkConfig",
+            "rustfs:PostV5PoolsCheckConfig",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "pools:enterMaintenance",
+            "rustfs:PostV5PoolsEnterMaintenance",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "pools:exitMaintenance",
+            "rustfs:PostV5PoolsExitMaintenance",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "pools:preflightReload",
+            "rustfs:PostV5PoolsPreflightReload",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        ("POST", "healJobs", "rustfs:PostV5HealJobs", None, "admin:Heal", BodyKind::Buffered),
+        (
+            "GET",
+            "healJobs/{job}",
+            "rustfs:GetV5HealJobsByJob",
+            None,
+            "admin:Heal",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "healJobs/{job}:cancel",
+            "rustfs:PostV5HealJobsByJobCancel",
+            None,
+            "admin:Heal",
+            BodyKind::Buffered,
+        ),
+        (
+            "GET",
+            "deleteResidues",
+            "rustfs:GetV5DeleteResidues",
+            None,
+            "admin:Heal",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "deleteResidues/{residue}",
+            "rustfs:GetV5DeleteResiduesByResidue",
+            None,
+            "admin:Heal",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "deleteResidues/{residue}:discard",
+            "rustfs:PostV5DeleteResiduesByResidueDiscard",
+            None,
+            "admin:Heal",
+            BodyKind::Buffered,
+        ),
+        ("GET", "logEntries", "rustfs:GetV5LogEntries", None, "admin:ConsoleLog", BodyKind::NotRead),
+        (
+            "GET",
+            "traceEntries",
+            "rustfs:GetV5TraceEntries",
+            None,
+            "admin:ServerTrace",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "metricSamples",
+            "rustfs:GetV5MetricSamples",
+            None,
+            "admin:GetMetrics",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
             "siteReplication:repair",
             "rustfs:PostV5SiteReplicationRepair",
             None,
@@ -424,6 +514,7 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
             .replace("{mutation}", "mutation-id")
             .replace("{record}", "record-id")
             .replace("{transaction}", "transaction-id")
+            .replace("{residue}", "residue-id")
             .replace("{job}", "job-id");
         assert_eq!(resolve(method, &request), Some(operation), "{method} {request}");
         assert_ne!(data_only(method, &request), Some(operation));

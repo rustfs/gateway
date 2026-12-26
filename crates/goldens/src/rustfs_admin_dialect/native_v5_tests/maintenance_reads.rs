@@ -23,6 +23,9 @@ use super::{ContextRequest, REGION, assemble_with_policy, wire};
 #[test]
 fn native_v5_maintenance_reads_require_their_own_service_action() {
     let heal = assemble_with_policy(|_, action| action == "admin:Heal");
+    let consolelog = assemble_with_policy(|_, action| action == "admin:ConsoleLog");
+    let servertrace = assemble_with_policy(|_, action| action == "admin:ServerTrace");
+    let getmetrics = assemble_with_policy(|_, action| action == "admin:GetMetrics");
     let resync = assemble_with_policy(|_, action| action == "admin:SiteReplicationResync");
     let server = assemble_with_policy(|_, action| action == "admin:ServerInfo");
     let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
@@ -30,6 +33,48 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let selection = format!("pool=pools%2F{}&set=0", "a".repeat(64));
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
+        (
+            "/rustfs/admin/v5/healJobs/b953f371-9337-485b-88e7-55ea90ba3143",
+            "pageToken=x%2Fy&pageSize=2",
+            "rustfs:GetV5HealJobsByJob",
+            &heal,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/deleteResidues",
+            "filter=bucket%3D%22assets%22&pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5DeleteResidues",
+            &heal,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/deleteResidues/residue-id",
+            "",
+            "rustfs:GetV5DeleteResiduesByResidue",
+            &heal,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/logEntries",
+            "startTime=2026-01-01T12%3A00%3A00Z&endTime=2026-01-01T12%3A01%3A00Z&filter=severity%3D%22INFO%22&pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5LogEntries",
+            &consolelog,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/traceEntries",
+            "startTime=2026-01-01T12%3A00%3A00Z&endTime=2026-01-01T12%3A01%3A00Z&filter=status%3D200&pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5TraceEntries",
+            &servertrace,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/metricSamples",
+            "startTime=2026-01-01T12%3A00%3A00Z&endTime=2026-01-01T12%3A01%3A00Z&filter=metric%3D%22http_requests_total%22&pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5MetricSamples",
+            &getmetrics,
+            &server,
+        ),
         ("/rustfs/admin/v5/healSummary", "", "rustfs:GetV5HealSummary", &heal, &server),
         (
             "/rustfs/admin/v5/replacementRecovery",
@@ -57,6 +102,7 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
         let accepted = allowed.exchange(wire(&signed));
         assert_eq!(accepted.status, 200, "{path}");
         assert_eq!(accepted.reached, [operation]);
+        assert_eq!(accepted.handed[0].raw_query, query);
         assert!(!accepted.asked.is_empty());
         assert!(accepted.asked.iter().all(|ask| ask.bucket.is_none() && ask.key.is_none()));
         let refused = denied.exchange(wire(&signed));
