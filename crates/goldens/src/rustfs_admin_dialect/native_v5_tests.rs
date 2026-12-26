@@ -18,6 +18,7 @@
 //! NOT responsible for: RustFS's listener split, application JSON or the handler's IAM decisions.
 //! Upstream: the native dialect and the shared credentials and recorder. Downstream: nothing.
 
+mod bucket_actions;
 mod maintenance_reads;
 
 use std::sync::{Arc, Mutex};
@@ -153,7 +154,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 72);
+    assert_eq!(reads.len(), 74);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {

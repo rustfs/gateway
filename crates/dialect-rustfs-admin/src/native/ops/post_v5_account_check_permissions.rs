@@ -128,14 +128,14 @@ impl AdminOperation for PostV5AccountCheckPermissions {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 493,
+    precedence: 496,
     selector: "PathTemplate(\"/rustfs/admin/v5/account:checkPermissions\") ∧ Method(POST)",
     action: "rustfs:CheckAccountPermissionsV5 about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/b5f6e8b1998ad3d4ebd108b413bbae6cf6137656/rustfs/src/admin/handlers/account_permissions.rs",
+        "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/handlers/account_permissions.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

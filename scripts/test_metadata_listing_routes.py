@@ -475,6 +475,44 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module, wrong=wrong), self.assertRaises(inventory.InventoryError):
                     v5.enabled(mutated, inventory.fail)
 
+    def test_bucket_action_routes_require_their_own_scope_actions_and_body_mode(self):
+        v5 = metadata.admin_v5
+        tagging = (
+            "s3:GetObjectTagging", "s3:PutObjectTagging", "s3:DeleteObjectTagging",
+            "s3:GetObjectVersionTagging", "s3:PutObjectVersionTagging", "s3:DeleteObjectVersionTagging",
+        )
+        archive = ("s3:ListBucket", "s3:GetObject", "s3:GetObjectVersion", "kms:Decrypt")
+        for module, op, method, suffix, scope, actions in [
+            ("delete_v5_buckets_by_bucket", "DeleteV5BucketsByBucket", "DELETE",
+             "buckets/{bucket}", "Bucket", ("s3:DeleteBucket",)),
+            ("post_v5_buckets_by_bucket_objects_modify_tags", "PostV5BucketsByBucketObjectsModifyTags", "POST",
+             "buckets/{bucket}/objects:modifyTags", "Bucket", tagging),
+            ("post_v5_object_zip_downloads", "PostV5ObjectZipDownloads", "POST",
+             "objectZipDownloads", "Service", archive),
+        ]:
+            with self.subTest(module=module):
+                path = "/rustfs/admin/v5/" + suffix
+                self.assertEqual(v5.ROUTES.get(op), (method, path))
+                self.assertEqual(v5.OPS.get(module), (op, actions, scope, False))
+                for index in range(len(actions)):
+                    wrong = (op, actions[:index] + actions[index + 1:], scope, False)
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                other = "Bucket" if scope == "Service" else "Service"
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (op, actions, other, False)}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route(method, body, inventory.fail)
+                modes = ("None", "Full") if method == "DELETE" else ("Full", "None")
+                for old, new in [(path, path + "/extra"), ("query: None", "query: Some(QUERY)"),
+                                 ("RequestBodyMode::" + modes[0], "RequestBodyMode::" + modes[1]),
+                                 ("caller_secret: false", "caller_secret: true")]:
+                    with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                        v5.check_route(method, body.replace(old, new), inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("GET", body, inventory.fail)
+
     def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
         v5 = metadata.admin_v5
         module = "get_v5_operations"

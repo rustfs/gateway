@@ -53,6 +53,8 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
             "GetV5UsageRecoveryIntentsByIntent",
             "admin:ConfigUpdate",
         ),
+        ("/siteReplication", "GetV5SiteReplication", "admin:SiteReplicationInfo"),
+        ("/siteReplication/status", "GetV5SiteReplicationStatus", "admin:SiteReplicationInfo"),
         ("/siteResyncs/{resync}", "GetV5SiteResyncsByResync", "admin:SiteReplicationResync"),
         (
             "/temporaryAccounts/{temporary_account}",
@@ -99,6 +101,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         "/rustfs/admin/v5/profilingStatus/extra",
         "/rustfs/admin/v5/tlsDiagnostics/extra",
         "/rustfs/admin/v5/scanner/status",
+        "/rustfs/admin/v5/siteReplication/status/extra",
+        "/rustfs/admin/v5/siteReplication/Status",
+        "/rustfs/admin/v5/siteReplication%2Fstatus",
         "/rustfs/admin/v5/expiryStatus/extra",
         "/rustfs/admin/v5/usageRecoveryIntents",
         "/rustfs/admin/v5/usageRecoveryIntents/",

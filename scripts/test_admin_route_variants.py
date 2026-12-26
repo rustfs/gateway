@@ -625,6 +625,10 @@ class ServiceReadRegistrationTests(unittest.TestCase):
             ("get_v5_usage_recovery_intents_by_intent", "GetV5UsageRecoveryIntentsByIntent",
              "/rustfs/admin/v5/usageRecoveryIntents/{intent}", "admin:ConfigUpdate"),
             ("get_v5_background_heal", "GetV5BackgroundHeal", "/rustfs/admin/v5/backgroundHeal", "admin:Heal"),
+            ("get_v5_site_replication", "GetV5SiteReplication",
+             "/rustfs/admin/v5/siteReplication", "admin:SiteReplicationInfo"),
+            ("get_v5_site_replication_status", "GetV5SiteReplicationStatus",
+             "/rustfs/admin/v5/siteReplication/status", "admin:SiteReplicationInfo"),
             ("get_v5_site_resyncs_by_resync", "GetV5SiteResyncsByResync",
              "/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync"),
         ]:
@@ -640,7 +644,7 @@ class ServiceReadRegistrationTests(unittest.TestCase):
                 for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure"),
                               ("kms:Backup",), ("kms:ServiceControl",), ("admin:TLSCertificatePublish",),
                               ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",), ("admin:ConfigUpdate",),
-                              ("admin:Profiling",)]:
+                              ("admin:Profiling",), ("admin:SiteReplicationInfo",)]:
                     if wrong == (action,):
                         continue
                     with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):

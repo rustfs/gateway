@@ -23,6 +23,8 @@ use rustfs_gateway_dialect_rustfs_admin::{BodyKind, native};
 
 use super::resolver;
 
+#[path = "admin_v5_bucket_actions.rs"]
+mod bucket_actions;
 #[path = "admin_v5_groups.rs"]
 mod groups;
 #[path = "admin_v5_named_reads.rs"]

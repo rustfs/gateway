@@ -35,13 +35,15 @@ use crate::wire_read::RequestBodyUnfinished;
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5AccountCheckPermissions" => Some(64 * 1024),
-        b"rustfs:PostV5BucketsProvision"
+        b"rustfs:PostV5BucketsByBucketObjectsModifyTags"
+        | b"rustfs:PostV5BucketsProvision"
         | b"rustfs:PostV5BucketSetupsBySetupResume"
         | b"rustfs:PostV5BucketsByBucketKvEntriesVerifyRead"
         | b"rustfs:PostV5BucketsByBucketObjectVersionsSearch"
         | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
-        b"rustfs:PostV5Groups"
+        b"rustfs:PostV5ObjectZipDownloads"
+        | b"rustfs:PostV5Groups"
         | b"rustfs:PostV5GroupsBatchModifyMembers"
         | b"rustfs:PostV5GroupsByGroupAddMembers"
         | b"rustfs:PostV5GroupsByGroupRemoveMembers"
@@ -209,6 +211,8 @@ async fn v5_per_operation_signed_json_limits() {
     for (operation, limit) in [
         ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
         ("rustfs:PostV5BucketsProvision", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketObjectsModifyTags", 16 * 1024),
+        ("rustfs:PostV5ObjectZipDownloads", 1024 * 1024),
         ("rustfs:PostV5BucketSetupsBySetupResume", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),

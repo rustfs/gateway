@@ -64,3 +64,39 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
         assert!(refused.reached.is_empty());
     }
 }
+
+#[test]
+fn native_v5_site_reads_bind_filters_and_reject_the_resync_permission() {
+    let info = assemble_with_policy(|_, action| action == "admin:SiteReplicationInfo");
+    let resync = assemble_with_policy(|_, action| action == "admin:SiteReplicationResync");
+    for (suffix, query, operation) in [
+        ("", "view=BASIC", "rustfs:GetV5SiteReplication"),
+        ("", "view=HEALTH", "rustfs:GetV5SiteReplication"),
+        (
+            "/status",
+            "site=peer&bucket=photos&pageSize=10&pageToken=x%2Fy",
+            "rustfs:GetV5SiteReplicationStatus",
+        ),
+        (
+            "/status",
+            "policy=readonly&user=bob%2Bdev&group=team",
+            "rustfs:GetV5SiteReplicationStatus",
+        ),
+    ] {
+        let path = format!("/rustfs/admin/v5/siteReplication{suffix}");
+        let signed = ContextRequest::get("admin.example.org:9001", &path, query).signed(REGION);
+        let accepted = info.exchange(wire(&signed));
+        assert_eq!(accepted.status, 200, "{query}");
+        assert_eq!(accepted.reached, [operation]);
+        assert_eq!(accepted.handed[0].raw_query, query);
+        assert!(accepted.handed[0].bucket.is_none());
+        let refused = resync.exchange(wire(&signed));
+        assert_eq!(refused.status, 403);
+        assert!(refused.reached.is_empty());
+        let mut changed = wire(&signed);
+        *changed.uri_mut() = format!("{path}?{query}x").parse().expect("changed filter");
+        let refused = info.exchange(changed);
+        assert_eq!(refused.status, 403);
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
+    }
+}
