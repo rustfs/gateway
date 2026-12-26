@@ -88,7 +88,7 @@ impl PresignedExpiryRule {
                 // already ended, where AWS refuses both spellings and the value. Kept so no URL
                 // RustFS honours today stops working; the intended future behaviour is the AWS
                 // rule.
-                let raw = legacy_form_value(view, X_AMZ_EXPIRES)?;
+                let raw = single_value(view, X_AMZ_EXPIRES)?;
                 let seconds = legacy_unsigned(&raw).ok_or(AuthError::AuthorizationQueryParametersError)?;
                 enforce_legacy_rustfs_expiry(clock, seconds)
             }
@@ -110,7 +110,7 @@ impl PresignedExpiryRule {
                 .decoded_value(SIGV2_EXPIRES_PARAM)
                 .map_err(|_| AuthError::AuthorizationQueryParametersError)?
                 .ok_or(AuthError::AuthorizationQueryParametersError)?,
-            Self::LegacyRustfs | Self::Rustfs => legacy_form_value(view, SIGV2_EXPIRES_PARAM)?,
+            Self::LegacyRustfs | Self::Rustfs => single_value(view, SIGV2_EXPIRES_PARAM)?,
         };
         self.sigv2_expires(&raw, now)
     }
@@ -163,7 +163,7 @@ impl PresignedExpiryRule {
 /// [`AuthError::AuthorizationQueryParametersError`] for every spelling fault and for a value
 /// outside `1..=604800`; [`AuthError::RequestExpired`] when the URL's lifetime has passed.
 pub fn enforce_presign_expiry(view: &WireView<'_>, clock: ClockChecked) -> Result<PresignExpiry, AuthError> {
-    let raw = single_expires(view)?;
+    let raw = single_value(view, X_AMZ_EXPIRES)?;
     let digits = raw.as_bytes();
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return Err(AuthError::AuthorizationQueryParametersError);
@@ -178,19 +178,8 @@ pub fn enforce_presign_expiry(view: &WireView<'_>, clock: ClockChecked) -> Resul
     enforce_expiry(clock, seconds)
 }
 
-/// The one decoded `X-Amz-Expires` value, refusing a missing or repeated one.
-fn single_expires(view: &WireView<'_>) -> Result<String, AuthError> {
-    if view.count_query_param(X_AMZ_EXPIRES) != 1 {
-        return Err(AuthError::AuthorizationQueryParametersError);
-    }
-    view.query()
-        .decoded_value(X_AMZ_EXPIRES)
-        .map_err(|_| AuthError::AuthorizationQueryParametersError)?
-        .ok_or(AuthError::AuthorizationQueryParametersError)
-}
-
 /// The one decoded value of `name`, refusing a missing or repeated one.
-fn legacy_form_value(view: &WireView<'_>, name: &str) -> Result<String, AuthError> {
+fn single_value(view: &WireView<'_>, name: &str) -> Result<String, AuthError> {
     if view.count_query_param(name) != 1 {
         return Err(AuthError::AuthorizationQueryParametersError);
     }

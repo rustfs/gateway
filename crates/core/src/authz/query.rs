@@ -19,8 +19,8 @@
 //! refuses a repeat; and the one decoder every such read shares, which refuses a literal `+`, a
 //! malformed escape, invalid UTF-8 and a control character.
 //! NOT responsible for: what a value means. That is a subject rule's job (`super::rule`) or a
-//! bound bucket's (the facade's routed facts, which put the raw value through
-//! `codec::bucket_label`).
+//! bound bucket's (the facade's routed facts, which put the undecoded value
+//! through `codec::bucket_label`, a `+` spelled `%20`).
 //! Upstream: the raw query of a routed request. Downstream: `super::rule`, the facade.
 //!
 //! # Why every key is decoded, not only the one looked for

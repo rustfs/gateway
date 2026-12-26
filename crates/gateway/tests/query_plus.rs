@@ -15,8 +15,8 @@
 //! How a `+` in a query is read, by the signature and by the operation (rustfs/gateway#2008).
 //!
 //! Responsible for: proving through the whole service that a `+` in a query value is the space
-//! Amazon S3 reads it as, that `%2B` stays a plus, that a `+` in the path stays a plus, and that
-//! the handler always receives the value the signature covers. Each case picks the bytes it sends
+//! Amazon S3 reads it as, that `%2B` stays a plus, that the gateway still reads a `+` in the
+//! path as a plus, and that the handler always receives the value the signature covers. Each case picks the bytes it sends
 //! and the bytes it signs separately, so the gateway's own canonicalization proves nothing here.
 //! NOT responsible for: the decoders on their own (`rustfs-gateway-sig` and `rustfs-gateway-core`)
 //! or paths beyond `+` (`raw_path_fallback.rs`).
@@ -217,7 +217,8 @@ async fn n_a_sigv2_signature_over_the_other_character_is_refused() {
     }
 }
 
-/// Negative — a `+` in the path is a plus: a signature over a space is refused, and the key keeps it.
+/// Negative — the query rule does not reach the path, where the gateway reads a `+` as a plus: a
+/// signature over a space is refused, and the key keeps it. Amazon S3 reads a space there too.
 #[tokio::test]
 async fn n_a_path_plus_is_never_a_space() {
     assert_refused(get("/bucket/a+b", "/bucket/a%20b")).await;

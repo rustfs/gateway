@@ -122,7 +122,7 @@ use zeroize::Zeroizing;
 
 use crate::clock::RequestNow;
 use crate::floor::WireView;
-use crate::query::{percent_decode, query_name_matches};
+use crate::query::query_name_matches;
 use crate::verdict::{AuthError, Identity};
 
 /// An operation's opt-in to admission by one query bearer parameter.
@@ -202,16 +202,10 @@ impl QueryBearerClaim {
             _ => return Err(AuthError::AccessDenied),
         }
         // The host issued the token and compares it itself, so a `+` in it stays a plus.
-        let raw = view
+        let token = view
             .query()
-            .as_str()
-            .split('&')
-            .map(|component| component.split_once('=').unwrap_or((component, "")))
-            .find_map(|(key, value)| query_name_matches(key, self.param).then_some(value))
-            .ok_or(AuthError::AccessDenied)?;
-        let token = percent_decode(raw)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .literal_plus_value(self.param)
+            .map_err(|_| AuthError::AccessDenied)?
             .map(Zeroizing::new)
             .ok_or(AuthError::AccessDenied)?;
         if token.is_empty() {
@@ -568,6 +562,7 @@ mod tests {
     #[test]
     fn one_literal_token_is_read_and_decoded_once() {
         assert_eq!(token_of("token=a%2Bb").expect("readable"), Some("a+b".to_owned()));
+        assert_eq!(token_of("token=a+b").expect("readable"), Some("a+b".to_owned()));
         assert_eq!(token_of("note=x&token=t").expect("readable"), Some("t".to_owned()));
         assert_eq!(token_of("note=x").expect("readable"), None);
     }
@@ -581,6 +576,8 @@ mod tests {
             "token",
             "token=%zz",
             "token=%ff",
+            "token=t&%zz=1",
+            "%zz=1&token=t",
         ] {
             assert_eq!(token_of(query), Err(AuthError::AccessDenied), "{query}");
         }

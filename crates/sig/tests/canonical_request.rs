@@ -203,7 +203,7 @@ fn c_sig_0211_a_query_plus_is_a_space_and_an_escaped_plus_is_a_plus() {
     assert_ne!(plus, space);
 
     let path = canonical("GET", "/a+b", "", &[("x-amz-date", DATE)], "host;x-amz-date", PayloadMode::Empty);
-    assert!(path.starts_with("GET\n/a%2Bb\n"), "a `+` in the path stays a plus: {path}");
+    assert!(path.starts_with("GET\n/a%2Bb\n"), "the query rule does not reach the path: {path}");
 }
 
 /// Positive — the string-to-sign reproduces the client's own scope line, not the server's.

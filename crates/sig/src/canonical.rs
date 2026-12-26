@@ -33,7 +33,7 @@
 //! | R2 | Two path candidates: the decoded-then-re-encoded spelling first, the raw spelling second. | A reverse proxy or a tunnel rewrites the encoding form in flight, so the bytes the client signed are not always the bytes that arrive (s3s#589). |
 //! | R3 | Header values are trimmed, and runs of whitespace collapse to one space. | Metadata containing two consecutive spaces otherwise fails verification (s3s#393). |
 //! | R4 | Repeated headers join with `,`, in arrival order. | A header sent more than once has one canonical line, not several (s3s#408). |
-//! | R5 | The query is rebuilt from the raw bytes; `+` is a plus. | See [`crate::query`] — the alternative produces one signature for two different URIs. |
+//! | R5 | The query is rebuilt from the raw bytes; `+` is a space and `%2B` is a plus. | See [`crate::query`] — Amazon S3 signs a received `+` as `%20`. |
 //! | R6 | Every parameter that arrived is in the canonical query, minus `X-Amz-Signature`. | An ignored parameter is an unsigned instruction. |
 //! | R7 | Headers come from the client's `SignedHeaders` allow-list, never from a deny-list. | See [`crate::signed_headers`]. |
 //! | R8 | The payload line is the client's own token, reproduced verbatim. | `Base64Sha256` and `ExactSha256` carry the same digest and sign different strings (s3s#631). |

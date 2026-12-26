@@ -22,8 +22,11 @@ use std::borrow::Cow;
 use crate::codec::error::CodecError;
 
 pub(super) fn decode_component(raw: &str) -> Result<Cow<'_, str>, CodecError> {
-    let Some(first) = raw.find(['%', '+']) else {
-        return Ok(Cow::Borrowed(raw));
+    // Two single-byte searches: one search for either character is many times slower on a long value.
+    let first = match (raw.find('%'), raw.find('+')) {
+        (Some(escape), Some(plus)) => escape.min(plus),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => return Ok(Cow::Borrowed(raw)),
     };
     let (prefix, tail) = raw.as_bytes().split_at(first);
     // A malformed percent sign is literal. Keep borrowing if there is nothing to decode.

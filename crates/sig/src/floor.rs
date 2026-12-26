@@ -211,14 +211,14 @@ impl<'a> WireView<'a> {
         if raw.is_empty() || raw.len() < name.len() {
             return 0;
         }
-        // Decoding can only shorten a key. A leading escape can change its first byte.
+        // Decoding can only shorten a key. A leading escape or `+` can change its first byte.
         let first = name.as_bytes().first();
         raw.split('&')
             .filter(|component| {
                 let Some(&start) = component.as_bytes().first() else {
                     return false;
                 };
-                if start != b'%' && first.is_some_and(|&expected| start != expected) {
+                if !matches!(start, b'%' | b'+') && first.is_some_and(|&expected| start != expected) {
                     return false;
                 }
                 let raw_key = component.split_once('=').map_or(*component, |(key, _)| key);

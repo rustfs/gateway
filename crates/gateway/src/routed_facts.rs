@@ -44,8 +44,8 @@
 //! it is decoded: the S3 rules admit no character that needs escaping, so an escaped spelling is
 //! refused here exactly as it is there, and the governor, both authorizer stages and the handler
 //! see one `BucketName`. A bucket named in the query (ADR-0026) is read the same way: the one
-//! occurrence of its parameter, found by the strict reader subjects use, and its raw value through
-//! `bucket_label`.
+//! occurrence of its parameter, found by the strict reader subjects use, and its undecoded value
+//! through `bucket_label`, with a `+` first spelled `%20`, the space a query `+` stands for.
 
 use rustfs_gateway_core::codec::bucket_label;
 use rustfs_gateway_core::{BucketParam, CodecError, Dispatch, PathParams, ResourceShape, Subjects, TargetKind, single_raw_value};

@@ -27,8 +27,8 @@
 //! **`+` in a query is a space.** Amazon S3 reads it so: the `CanonicalRequest` in its own refusal
 //! spells a received `+` as `%20` (rustfs/gateway#2008). Every method of [`RawQuery`] decodes it
 //! alike, and so does the core's query view, because a signature over one value must not admit an
-//! operation on another. `%2B` is a plus. So is a `+` in a path or a host's bearer token, which
-//! [`percent_decode`] serves.
+//! operation on another. `%2B` is a plus, and in a path, which [`percent_decode`] serves, so is `+`.
+//! One value keeps its `+`: a host's own bearer token, read by [`RawQuery::literal_plus_value`].
 //!
 //! **Every parameter is rebuilt, and there is no allow-list.** The canonical query is
 //! reconstructed from every parameter that arrived, minus [`QueryExclusion`]'s single documented
@@ -50,7 +50,7 @@ use crate::verdict::AuthError;
 
 /// Decodes one query name or value, borrowing the wire bytes when there is nothing to decode.
 fn decoded_bytes(raw: &str) -> Result<Cow<'_, [u8]>, AuthError> {
-    if raw.bytes().any(|byte| matches!(byte, b'%' | b'+')) {
+    if raw.contains('%') || raw.contains('+') {
         decode(raw, b' ').map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(raw.as_bytes()))
@@ -97,7 +97,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Percent-decodes strictly: a `%` must introduce exactly two hex digits, and `+` is a plus.
+/// Percent-decodes a path strictly: a `%` must introduce exactly two hex digits, and `+` is a plus.
 ///
 /// # Errors
 ///
@@ -388,33 +388,33 @@ impl<'q> RawQuery<'q> {
     /// [`AuthError::AuthorizationHeaderMalformed`] on a malformed escape, or if the parameter
     /// appears more than once.
     pub fn decoded_value(&self, name: &str) -> Result<Option<String>, AuthError> {
+        self.value(name, b' ')
+    }
+
+    /// [`Self::decoded_value`], but an unescaped `+` in the value stays a plus.
+    pub(crate) fn literal_plus_value(&self, name: &str) -> Result<Option<String>, AuthError> {
+        self.value(name, b'+')
+    }
+
+    fn value(&self, name: &str, plus: u8) -> Result<Option<String>, AuthError> {
         let mut found: Option<String> = None;
-        for component in self.raw.split('&') {
-            if component.is_empty() {
-                continue;
-            }
-            let (raw_key, raw_value) = match component.split_once('=') {
-                Some((key, value)) => (key, Some(value)),
-                None => (component, None),
-            };
+        for component in self.raw.split('&').filter(|component| !component.is_empty()) {
+            let (raw_key, raw_value) = component.split_once('=').unwrap_or((component, ""));
             if decoded_bytes(raw_key)?.as_ref() != name.as_bytes() {
                 continue;
             }
             if found.is_some() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let decoded = decoded_bytes(raw_value.unwrap_or(""))?.into_owned();
-            found = Some(String::from_utf8(decoded).map_err(|_| AuthError::AuthorizationHeaderMalformed)?);
+            let decoded = String::from_utf8(decode(raw_value, plus)?);
+            found = Some(decoded.map_err(|_| AuthError::AuthorizationHeaderMalformed)?);
         }
         Ok(found)
     }
 
     pub(crate) fn decoded_pairs(&self) -> Result<Vec<(String, Option<String>)>, AuthError> {
         let mut pairs = Vec::new();
-        for component in self.raw.split('&') {
-            if component.is_empty() {
-                continue;
-            }
+        for component in self.raw.split('&').filter(|component| !component.is_empty()) {
             let (raw_name, raw_value) = component
                 .split_once('=')
                 .map_or((component, None), |(name, value)| (name, Some(value)));

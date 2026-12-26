@@ -97,3 +97,12 @@ fn a_bare_flag_can_use_the_entire_query() {
         assert_eq!(view.count_query_param(name), count, "{name:?}");
     }
 }
+
+/// Negative — a name that starts with a space counts in every spelling, so a repeat is seen.
+#[test]
+fn n_a_leading_plus_in_a_name_is_counted_as_the_space_it_decodes_to() {
+    let headers = HeaderMap::new();
+    let view = WireView::new(&headers, RawQuery::new("+t=1&%20t=2&%2Bt=3"));
+    assert_eq!(view.count_query_param(" t"), 2);
+    assert_eq!(view.count_query_param("+t"), 1);
+}

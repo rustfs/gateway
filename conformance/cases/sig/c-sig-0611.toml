@@ -24,7 +24,7 @@ kind = "observed"
 
 [[case.evidence]]
 url = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html"
-summary = "A signer writes a space in the canonical query as %20, so a plus on the wire is signed as whichever character the server takes it for."
+summary = "A signer writes a space in the canonical query as %20."
 kind = "aws-doc"
 
 [[setup.buckets]]
