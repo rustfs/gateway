@@ -737,6 +737,8 @@ class GroupRegistrationTests(unittest.TestCase):
                     "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload",
                     "kms:Decrypt", "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration",
                 )
+            if module == "get_v5_operations_by_operation":
+                actions += ("admin:SiteReplicationOperation",)
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

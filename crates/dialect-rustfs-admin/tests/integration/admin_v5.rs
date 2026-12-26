@@ -25,6 +25,8 @@ use super::resolver;
 
 #[path = "admin_v5_bucket_actions.rs"]
 mod bucket_actions;
+#[path = "admin_v5_bucket_observations.rs"]
+mod bucket_observations;
 #[path = "admin_v5_groups.rs"]
 mod groups;
 #[path = "admin_v5_named_reads.rs"]
@@ -577,7 +579,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation)",
             None,
             BodyKind::NotRead,
         ),

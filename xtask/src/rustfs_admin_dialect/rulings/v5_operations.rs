@@ -55,6 +55,7 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "kms:Decrypt",
             "kms:GenerateDataKey",
             "admin:GetBucketOnDemandMigration",
+            "admin:SiteReplicationOperation",
         ])],
     ),
     ruling(
@@ -128,9 +129,10 @@ pub(super) const CHECKS: &[Retained] = &[
             "bucket-provision-owner-and-actions",
             "object-transfer-owner-and-actions",
             "bucket-backfill-read-access",
+            "site-repair-status-access",
         ],
         hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. A site repair reference requires the site replication operation permission.",
     },
     Retained {
         method: "POST",

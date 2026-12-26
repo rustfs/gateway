@@ -522,9 +522,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             "kms:Decrypt", "kms:GenerateDataKey",
         )
         migration = ("admin:SetBucketOnDemandMigration",)
-        previous = v5.BUCKET_ACTION_OPS
-        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
-        for module, operation, method, path, scope, actions in [
+        self.check_v5_workflow_routes(v5.BUCKET_ACTION_OPS, [
             ("post_v5_buckets_by_bucket_object_deletions", "PostV5BucketsByBucketObjectDeletions", "POST",
              "buckets/{bucket}/objectDeletions", "Bucket", delete),
             ("post_v5_object_transfers", "PostV5ObjectTransfers", "POST", "objectTransfers", "Service", transfer),
@@ -534,7 +532,46 @@ class NativeV5PermissionTests(unittest.TestCase):
              "buckets/{bucket}/migration:reset", "Bucket", migration),
             ("post_v5_buckets_by_bucket_backfill_start", "PostV5BucketsByBucketBackfillStart", "POST",
              "buckets/{bucket}/backfill:start", "Bucket", migration),
-        ]:
+        ])
+
+    def test_bucket_and_site_operations_are_an_atomic_set_of_precise_claims(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.OBJECT_WORKFLOW_OPS, [
+            ("get_v5_buckets_by_bucket_durability", "GetV5BucketsByBucketDurability", "GET",
+             "buckets/{bucket}/durability", "Bucket", ("admin:ConfigUpdate",)),
+            ("patch_v5_buckets_by_bucket_durability", "PatchV5BucketsByBucketDurability", "PATCH",
+             "buckets/{bucket}/durability", "Bucket", ("admin:ConfigUpdate",)),
+            ("post_v5_buckets_by_bucket_durability_reset", "PostV5BucketsByBucketDurabilityReset", "POST",
+             "buckets/{bucket}/durability:reset", "Bucket", ("admin:ConfigUpdate",)),
+            ("get_v5_buckets_by_bucket_etag_config", "GetV5BucketsByBucketEtagConfig", "GET",
+             "buckets/{bucket}/etagConfig", "Bucket", ("admin:ConfigUpdate",)),
+            ("patch_v5_buckets_by_bucket_etag_config", "PatchV5BucketsByBucketEtagConfig", "PATCH",
+             "buckets/{bucket}/etagConfig", "Bucket", ("admin:ConfigUpdate",)),
+            ("post_v5_buckets_by_bucket_etag_config_reset", "PostV5BucketsByBucketEtagConfigReset", "POST",
+             "buckets/{bucket}/etagConfig:reset", "Bucket", ("admin:ConfigUpdate",)),
+            ("get_v5_integrity_readiness", "GetV5IntegrityReadiness", "GET",
+             "integrityReadiness", "Service", ("admin:ServerInfo",)),
+            ("get_v5_buckets_by_bucket_integrity_inventory", "GetV5BucketsByBucketIntegrityInventory", "GET",
+             "buckets/{bucket}/integrityInventory", "Bucket", ("admin:InspectData",)),
+            ("get_v5_buckets_by_bucket_integrity_jobs_by_job", "GetV5BucketsByBucketIntegrityJobsByJob", "GET",
+             "buckets/{bucket}/integrityJobs/{job}", "Bucket", ("admin:DescribeBatchJob",)),
+            ("get_v5_site_replication_metadata", "GetV5SiteReplicationMetadata", "GET",
+             "siteReplication/metadata", "Service", ("admin:SiteReplicationInfo",)),
+            ("get_v5_site_replication_repair_status", "GetV5SiteReplicationRepairStatus", "GET",
+             "siteReplication/repairStatus", "Service", ("admin:SiteReplicationOperation",)),
+            ("get_v5_site_replication_removal_capabilities", "GetV5SiteReplicationRemovalCapabilities", "GET",
+             "siteReplication/removalCapabilities", "Service", ("admin:SiteReplicationRemove",)),
+            ("get_v5_buckets_by_bucket_hourly_lifecycle", "GetV5BucketsByBucketHourlyLifecycle", "GET",
+             "buckets/{bucket}/hourlyLifecycle", "Bucket", ("s3:GetLifecycleConfiguration",)),
+            ("patch_v5_buckets_by_bucket_hourly_lifecycle", "PatchV5BucketsByBucketHourlyLifecycle", "PATCH",
+             "buckets/{bucket}/hourlyLifecycle", "Bucket", ("s3:PutLifecycleConfiguration",)),
+            ("get_v5_buckets_by_bucket_usage", "GetV5BucketsByBucketUsage", "GET",
+             "buckets/{bucket}/usage", "Bucket", ("admin:DataUsageInfo", "s3:ListBucket")),
+        ])
+
+    def check_v5_workflow_routes(self, previous, rows):
+        v5 = metadata.admin_v5
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        for module, operation, method, path, scope, actions in rows:
             with self.subTest(module=module):
                 route = "/rustfs/admin/v5/" + path
                 self.assertEqual(v5.ROUTES.get(operation), (method, route))
@@ -551,13 +588,14 @@ class NativeV5PermissionTests(unittest.TestCase):
                 source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
                 body = inventory.strip_comments(source.read_text(encoding="utf-8"))
                 v5.check_route(method, body, inventory.fail)
+                body_mode = ("None", "Full") if method == "GET" else ("Full", "None")
                 for old, new in [(route, route + "/extra"), ("query: None", "query: Some(QUERY)"),
-                                 ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                                 (f"RequestBodyMode::{body_mode[0]}", f"RequestBodyMode::{body_mode[1]}"),
                                  ("caller_secret: false", "caller_secret: true")]:
                     with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
                         v5.check_route(method, body.replace(old, new), inventory.fail)
                 with self.assertRaises(inventory.InventoryError):
-                    v5.check_route("GET", body, inventory.fail)
+                    v5.check_route("DELETE" if method == "GET" else "GET", body, inventory.fail)
 
     def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
         v5 = metadata.admin_v5

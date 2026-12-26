@@ -35,7 +35,12 @@ use crate::wire_read::RequestBodyUnfinished;
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5AccountCheckPermissions" | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
-        b"rustfs:PatchV5BucketsByBucketMigration"
+        b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
+        b"rustfs:PatchV5BucketsByBucketDurability"
+        | b"rustfs:PatchV5BucketsByBucketEtagConfig"
+        | b"rustfs:PostV5BucketsByBucketDurabilityReset"
+        | b"rustfs:PostV5BucketsByBucketEtagConfigReset"
+        | b"rustfs:PatchV5BucketsByBucketMigration"
         | b"rustfs:PostV5BucketsByBucketMigrationReset"
         | b"rustfs:PostV5BucketsByBucketBackfillStart"
         | b"rustfs:PostV5BucketsByBucketObjectsModifyTags"
@@ -219,6 +224,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5ObjectZipDownloads", 1024 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectDeletions", 1024 * 1024),
         ("rustfs:PostV5ObjectTransfers", 64 * 1024),
+        ("rustfs:PatchV5BucketsByBucketDurability", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketDurabilityReset", 16 * 1024),
+        ("rustfs:PatchV5BucketsByBucketEtagConfig", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketEtagConfigReset", 16 * 1024),
+        ("rustfs:PatchV5BucketsByBucketHourlyLifecycle", 256 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketMigrationReset", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketBackfillStart", 16 * 1024),

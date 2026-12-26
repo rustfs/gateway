@@ -32,7 +32,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -65,6 +65,11 @@ pub mod get_v5_audit_targets;
 pub mod get_v5_background_heal;
 pub mod get_v5_bucket_summaries;
 pub mod get_v5_buckets_by_bucket_backfill;
+pub mod get_v5_buckets_by_bucket_durability;
+pub mod get_v5_buckets_by_bucket_etag_config;
+pub mod get_v5_buckets_by_bucket_hourly_lifecycle;
+pub mod get_v5_buckets_by_bucket_integrity_inventory;
+pub mod get_v5_buckets_by_bucket_integrity_jobs_by_job;
 pub mod get_v5_buckets_by_bucket_kv_overview;
 pub mod get_v5_buckets_by_bucket_lifecycle;
 pub mod get_v5_buckets_by_bucket_migration;
@@ -76,6 +81,7 @@ pub mod get_v5_buckets_by_bucket_quota_stats;
 pub mod get_v5_buckets_by_bucket_replication;
 pub mod get_v5_buckets_by_bucket_replication_targets;
 pub mod get_v5_buckets_by_bucket_settings;
+pub mod get_v5_buckets_by_bucket_usage;
 pub mod get_v5_cluster;
 pub mod get_v5_cluster_snapshot;
 pub mod get_v5_data_usage;
@@ -87,6 +93,7 @@ pub mod get_v5_heal_summary;
 pub mod get_v5_health_report;
 pub mod get_v5_identity_providers;
 pub mod get_v5_identity_providers_by_provider;
+pub mod get_v5_integrity_readiness;
 pub mod get_v5_kms;
 pub mod get_v5_kms_backup_status;
 pub mod get_v5_kms_config;
@@ -112,6 +119,9 @@ pub mod get_v5_scanner;
 pub mod get_v5_service_accounts;
 pub mod get_v5_service_accounts_by_service_account;
 pub mod get_v5_site_replication;
+pub mod get_v5_site_replication_metadata;
+pub mod get_v5_site_replication_removal_capabilities;
+pub mod get_v5_site_replication_repair_status;
 pub mod get_v5_site_replication_status;
 pub mod get_v5_site_resyncs_by_resync;
 pub mod get_v5_storage;
@@ -126,6 +136,9 @@ pub mod get_v5_usage_recovery_intents_by_intent;
 pub mod get_v5_users;
 pub mod get_v5_users_by_user;
 pub mod get_v5_users_by_user_mfa;
+pub mod patch_v5_buckets_by_bucket_durability;
+pub mod patch_v5_buckets_by_bucket_etag_config;
+pub mod patch_v5_buckets_by_bucket_hourly_lifecycle;
 pub mod patch_v5_buckets_by_bucket_migration;
 pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_settings;
@@ -145,7 +158,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -161,6 +174,8 @@ pub mod post_v5_account_check_permissions;
 pub mod post_v5_bucket_setups_by_setup_resume;
 pub mod post_v5_buckets_by_bucket_backfill_cancel;
 pub mod post_v5_buckets_by_bucket_backfill_start;
+pub mod post_v5_buckets_by_bucket_durability_reset;
+pub mod post_v5_buckets_by_bucket_etag_config_reset;
 pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
 pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
 pub mod post_v5_buckets_by_bucket_lifecycle_save_rule;

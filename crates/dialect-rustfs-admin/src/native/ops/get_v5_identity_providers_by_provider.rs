@@ -118,14 +118,14 @@ impl AdminOperation for GetV5IdentityProvidersByProvider {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 320,
+    precedence: 326,
     selector: "PathTemplate(\"/rustfs/admin/v5/identityProviders/{+provider}\") ∧ Method(GET)",
     action: "admin:ServerInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/handlers/identity_providers_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/handlers/identity_providers_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

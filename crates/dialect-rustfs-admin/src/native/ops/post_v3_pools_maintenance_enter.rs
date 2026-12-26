@@ -122,14 +122,14 @@ impl AdminOperation for PostV3PoolsMaintenanceEnter {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 452,
+    precedence: 465,
     selector: "PathTemplate(\"/rustfs/admin/v3/pools/maintenance/enter\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/pools/maintenance/enter\") ∧ Method(POST)",
     action: "admin:Decommission",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/handlers/pools.rs",
+        "https://github.com/rustfs/rustfs/blob/1e47d7266e6e593accc3c2fc13a42ed6e691760e/rustfs/src/admin/handlers/pools.rs",
         record::ISSUE,
     ],
 };

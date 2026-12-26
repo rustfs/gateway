@@ -26,7 +26,13 @@ const DELETE_BUCKET: &str = "/rustfs/admin/v5/buckets/{bucket}";
 const MODIFY_TAGS: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:modifyTags";
 const ZIP_DOWNLOADS: &str = "/rustfs/admin/v5/objectZipDownloads";
 
+const HOURLY: &str = "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle";
+const USAGE: &str = "/rustfs/admin/v5/buckets/{bucket}/usage";
+
 pub(super) const ACTIONS: &[Ruling] = &[
+    ruling("GET", HOURLY, "S3Action", &[one("s3:GetLifecycleConfiguration")]),
+    ruling("PATCH", HOURLY, "S3Action", &[one("s3:PutLifecycleConfiguration")]),
+    ruling("GET", USAGE, "MultipleActions", &[any_of(&["admin:DataUsageInfo", "s3:ListBucket"])]),
     ruling(
         "POST",
         OBJECT_DELETIONS,
@@ -84,6 +90,62 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/buckets/{bucket}/durability",
+        checks: &["bucket-durability-mask-and-revision"],
+        hand_on_body: false,
+        note: "The handler validates the update mask and checks the bucket durability revision before changing the mode.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/durability:reset",
+        checks: &["bucket-durability-reset-revision"],
+        hand_on_body: false,
+        note: "The handler checks the bucket durability revision before restoring inheritance.",
+    },
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/buckets/{bucket}/etagConfig",
+        checks: &["bucket-etag-config-mask-and-revision"],
+        hand_on_body: false,
+        note: "The handler validates the update mask and checks the bucket ETag configuration revision before changing the mode.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/etagConfig:reset",
+        checks: &["bucket-etag-config-reset-revision"],
+        hand_on_body: false,
+        note: "The handler checks the bucket ETag configuration revision before restoring inheritance.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}",
+        checks: &["integrity-job-bucket-incarnation"],
+        hand_on_body: false,
+        note: "The handler checks the requested job and current bucket incarnation, and enforces any signed deployment precondition.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/siteReplication/repairStatus",
+        checks: &["site-repair-status-access"],
+        hand_on_body: false,
+        note: "The handler excludes the internal site replicator and checks the selected peer before returning repair progress.",
+    },
+    Retained {
+        method: "PATCH",
+        path: HOURLY,
+        checks: &["hourly-lifecycle-mask-and-revision"],
+        hand_on_body: false,
+        note: "The handler checks the field mask and revision before replacing the hourly rules.",
+    },
+    Retained {
+        method: "GET",
+        path: USAGE,
+        checks: &["bucket-usage-snapshot-access"],
+        hand_on_body: false,
+        note: "The handler checks access to the requested bucket before returning the prefix snapshot.",
+    },
     Retained {
         method: "POST",
         path: OBJECT_DELETIONS,
