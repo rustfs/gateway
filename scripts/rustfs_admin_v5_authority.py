@@ -299,12 +299,21 @@ KMS_READ_OPS = {
     "get_v5_kms": ("GetV5Kms", ("kms:ServiceControl",), "Service", False),
     "get_v5_kms_status": ("GetV5KmsStatus", ("kms:ServiceControl",), "Service", False),
 }
-OPS = {
+MAINTENANCE_READ_OPS = {
     **KMS_READ_OPS,
     "get_v5_background_heal": ("GetV5BackgroundHeal", ("admin:Heal",), "Service", False),
     "get_v5_site_resyncs_by_resync": ("GetV5SiteResyncsByResync", ("admin:SiteReplicationResync",), "Service", False),
 }
+OPS = {
+    **MAINTENANCE_READ_OPS,
+    "get_v5_kms_backup_status": ("GetV5KmsBackupStatus", ("kms:Backup",), "Service", False),
+    "get_v5_kms_config": ("GetV5KmsConfig", ("kms:Configure",), "Service", False),
+    "get_v5_tls_certificate": ("GetV5TlsCertificate", ("admin:TLSCertificateStatus",), "Service", False),
+}
 ROUTES = {
+    "GetV5KmsBackupStatus": ("GET", "/rustfs/admin/v5/kms/backupStatus"),
+    "GetV5KmsConfig": ("GET", "/rustfs/admin/v5/kms/config"),
+    "GetV5TlsCertificate": ("GET", "/rustfs/admin/v5/tlsCertificate"),
     "GetV5BackgroundHeal": ("GET", "/rustfs/admin/v5/backgroundHeal"),
     "GetV5SiteResyncsByResync": ("GET", "/rustfs/admin/v5/siteResyncs/{resync}"),
     "PostV5Uploads": ("POST", "/rustfs/admin/v5/uploads"),
@@ -433,7 +442,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -469,6 +478,7 @@ def service_permissions(body, mounted, admin_actions, fail):
         "admin:ServerInfo": "ServerInfoAdminAction",
         "admin:SiteReplicationResync": "SiteReplicationResyncAction",
         "admin:StorageInfo": "StorageInfoAdminAction",
+        "admin:TLSCertificateStatus": "TLSCertificateStatusAdminAction",
     }
     prefix = re.escape("let v5_service = match request.operation { ")
     for module, (_, actions, shape, caller) in sorted(OPS.items()):

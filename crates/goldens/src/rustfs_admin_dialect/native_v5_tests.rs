@@ -146,7 +146,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 61);
+    assert_eq!(reads.len(), 64);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {
@@ -296,6 +296,40 @@ fn native_v5_heal_and_site_resync_reads_require_their_own_service_action() {
         assert!(!accepted.asked.is_empty());
         assert!(accepted.asked.iter().all(|ask| ask.bucket.is_none() && ask.key.is_none()));
         let refused = denied.exchange(wire(&signed));
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(refused.reached.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_kms_config_backup_and_certificate_reads_keep_separate_actions() {
+    let other = assemble_with_policy(|_, action| matches!(action, "kms:ServiceControl" | "admin:TLSCertificatePublish"));
+    for (path, operation, required) in [
+        ("/rustfs/admin/v5/kms/config", "rustfs:GetV5KmsConfig", "kms:Configure"),
+        ("/rustfs/admin/v5/kms/backupStatus", "rustfs:GetV5KmsBackupStatus", "kms:Backup"),
+        (
+            "/rustfs/admin/v5/tlsCertificate",
+            "rustfs:GetV5TlsCertificate",
+            "admin:TLSCertificateStatus",
+        ),
+    ] {
+        let signed = ContextRequest::get("admin.example.org:9001", path, "").signed(REGION);
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("native read");
+        if operation == "rustfs:GetV5TlsCertificate" {
+            assert_eq!(row.retained, ["native-tls-listener"]);
+        } else {
+            assert!(row.retained.is_empty());
+        }
+        let allowed = assemble_with_policy(move |_, action| action == required);
+        let accepted = allowed.exchange(wire(&signed));
+        assert_eq!(accepted.status, 200, "{path}");
+        assert_eq!(accepted.reached, [operation]);
+        assert!(!accepted.asked.is_empty());
+        assert!(accepted.asked.iter().all(|ask| ask.action == required));
+        let refused = other.exchange(wire(&signed));
         assert_eq!(refused.status, 403, "{path}");
         assert!(refused.reached.is_empty());
     }

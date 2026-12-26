@@ -612,6 +612,9 @@ class ServiceReadRegistrationTests(unittest.TestCase):
         for module, operation, path, action in [
             ("get_v5_kms", "GetV5Kms", "/rustfs/admin/v5/kms", "kms:ServiceControl"),
             ("get_v5_kms_status", "GetV5KmsStatus", "/rustfs/admin/v5/kms/status", "kms:ServiceControl"),
+            ("get_v5_kms_config", "GetV5KmsConfig", "/rustfs/admin/v5/kms/config", "kms:Configure"),
+            ("get_v5_kms_backup_status", "GetV5KmsBackupStatus", "/rustfs/admin/v5/kms/backupStatus", "kms:Backup"),
+            ("get_v5_tls_certificate", "GetV5TlsCertificate", "/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus"),
             ("get_v5_background_heal", "GetV5BackgroundHeal", "/rustfs/admin/v5/backgroundHeal", "admin:Heal"),
             ("get_v5_site_resyncs_by_resync", "GetV5SiteResyncsByResync",
              "/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync"),
@@ -619,11 +622,13 @@ class ServiceReadRegistrationTests(unittest.TestCase):
             with self.subTest(module=module):
                 self.assertEqual(v5.ROUTES.get(operation), ("GET", path))
                 self.assertEqual(v5.OPS.get(module), (operation, (action,), "Service", False))
-                previous = v5.GROUP_BATCH_OPS if action.startswith("kms:") else v5.KMS_READ_OPS
+                previous = (v5.GROUP_BATCH_OPS if action == "kms:ServiceControl" else
+                            v5.KMS_READ_OPS if action in {"admin:Heal", "admin:SiteReplicationResync"} else v5.MAINTENANCE_READ_OPS)
                 self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
                 with self.assertRaises(inventory.InventoryError):
                     v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
                 for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure"),
+                              ("kms:Backup",), ("kms:ServiceControl",), ("admin:TLSCertificatePublish",),
                               ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",)]:
                     if wrong == (action,):
                         continue
