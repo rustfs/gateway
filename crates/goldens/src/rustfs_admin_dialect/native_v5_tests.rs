@@ -75,6 +75,7 @@ impl native::OperationFold for RegisterV5 {
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
         if O::GROUP == "admin_v5"
             && !recovery::records_json(O::NAME)
+            && !bucket_actions::records_json(O::NAME)
             && !bucket_observations::records_json(O::NAME)
             && !object_workflows::records_json(O::NAME)
             && !matches!(
@@ -129,6 +130,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
     let builder = recovery::register_json(builder, &admin);
+    let builder = bucket_actions::register_json(builder, &admin);
     let builder = bucket_observations::register_json(builder, &admin);
     let builder = object_workflows::register_json(builder, &admin);
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)

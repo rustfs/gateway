@@ -29,6 +29,62 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     for (method, suffix, operation, scope, action, body) in [
         (
             "POST",
+            "siteReplication:repair",
+            "rustfs:PostV5SiteReplicationRepair",
+            None,
+            "admin:SiteReplicationOperation",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteReplication:addSites",
+            "rustfs:PostV5SiteReplicationAddSites",
+            None,
+            "admin:SiteReplicationAdd",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "siteReplication:removeSites",
+            "rustfs:PostV5SiteReplicationRemoveSites",
+            None,
+            "admin:SiteReplicationRemove",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "transitionTransactions/{transaction}:reconcile",
+            "rustfs:PostV5TransitionTransactionsByTransactionReconcile",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "transitionState:reconcile",
+            "rustfs:PostV5TransitionStateReconcile",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "recoveryRecords/{record}:abandonRemoteCleanup",
+            "rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "recoveryRecords/{record}:retryTransition",
+            "rustfs:PostV5RecoveryRecordsByRecordRetryTransition",
+            None,
+            "admin:SetTier",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
             "bucketMetadataExports",
             "rustfs:PostV5BucketMetadataExports",
             None,
@@ -407,10 +463,19 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
         &native::ops::get_v5_operations_by_operation_results::RECORD,
     ] {
         let read = matches!(row.operation, "rustfs:GetV5Operations" | "rustfs:GetV5OperationsByOperation");
-        for action in ["admin:SiteReplicationOperation", "admin:SetBucketQuota"] {
+        for action in [
+            "admin:SiteReplicationOperation",
+            "admin:SetBucketQuota",
+            "admin:SiteReplicationAdd",
+            "admin:SiteReplicationRemove",
+        ] {
             assert_eq!(row.action.contains(action), read);
         }
-        for check in ["site-network-operation-access", "quota-migration-operation-access"] {
+        for check in [
+            "site-network-operation-access",
+            "quota-migration-operation-access",
+            "site-membership-operation-access",
+        ] {
             assert_eq!(row.retained.contains(&check), read);
         }
     }

@@ -33,20 +33,34 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_buckets_by_bucket_repair_replica_tags as repair_replica_tags,
     post_v5_buckets_by_bucket_replication_targets as create_replication_target,
     post_v5_buckets_migrate_quota_protocol as migrate, post_v5_legacy_replica_metadata_repair as repair_legacy_replica_metadata,
-    post_v5_recovery_records_by_record_export as export_recovery_record, post_v5_replication_diffs as create_replication_diff,
+    post_v5_recovery_records_by_record_abandon_remote_cleanup as abandon_remote_cleanup,
+    post_v5_recovery_records_by_record_export as export_recovery_record,
+    post_v5_recovery_records_by_record_retry_transition as retry_transition_recovery,
+    post_v5_replication_diffs as create_replication_diff, post_v5_site_replication_add_sites as add_replication_sites,
     post_v5_site_replication_edit_state as edit_site_replication_state,
+    post_v5_site_replication_remove_sites as remove_replication_sites,
+    post_v5_site_replication_repair as repair_site_replication,
     post_v5_site_replication_rotate_service_account as rotate_site_service_account,
     post_v5_site_replication_test_network as network, post_v5_site_resyncs as create_site_resync,
     post_v5_site_resyncs_by_resync_cancel as cancel_site_resync, post_v5_tiers as create_tier,
     post_v5_tiers_by_tier_mutations_by_mutation_cancel as cancel_tier_mutation,
     post_v5_tiers_by_tier_retry_cleanup as retry_tier_cleanup, post_v5_tiers_clear as clear_tiers,
     post_v5_transition_jobs as create_transition_job, post_v5_transition_jobs_by_job_cancel as cancel_transition_job,
+    post_v5_transition_state_reconcile as reconcile_transition_state,
+    post_v5_transition_transactions_by_transaction_reconcile as reconcile_transition_transaction,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
     matches!(
         operation,
-        create_bucket_metadata_export::NAME
+        repair_site_replication::NAME
+            | add_replication_sites::NAME
+            | remove_replication_sites::NAME
+            | reconcile_transition_transaction::NAME
+            | reconcile_transition_state::NAME
+            | abandon_remote_cleanup::NAME
+            | retry_transition_recovery::NAME
+            | create_bucket_metadata_export::NAME
             | create_bucket_metadata_import::NAME
             | create_replication_target::NAME
             | update_replication_target::NAME
@@ -104,6 +118,13 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<export_recovery_record::PostV5RecoveryRecordsByRecordExport, _>(recorder())
         .register::<create_transition_job::PostV5TransitionJobs, _>(recorder())
         .register::<cancel_transition_job::PostV5TransitionJobsByJobCancel, _>(recorder())
+        .register::<repair_site_replication::PostV5SiteReplicationRepair, _>(recorder())
+        .register::<add_replication_sites::PostV5SiteReplicationAddSites, _>(recorder())
+        .register::<remove_replication_sites::PostV5SiteReplicationRemoveSites, _>(recorder())
+        .register::<reconcile_transition_transaction::PostV5TransitionTransactionsByTransactionReconcile, _>(recorder())
+        .register::<reconcile_transition_state::PostV5TransitionStateReconcile, _>(recorder())
+        .register::<abandon_remote_cleanup::PostV5RecoveryRecordsByRecordAbandonRemoteCleanup, _>(recorder())
+        .register::<retry_transition_recovery::PostV5RecoveryRecordsByRecordRetryTransition, _>(recorder())
         .register::<audit::PostV5BucketsByBucketIntegrityJobs, _>(recorder())
         .register::<pause::PostV5BucketsByBucketIntegrityJobsByJobPause, _>(recorder())
         .register::<resume::PostV5BucketsByBucketIntegrityJobsByJobResume, _>(recorder())
@@ -339,6 +360,62 @@ fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() 
     let allowed = assemble_with_policy(|_, _| true);
     let denied = assemble_with_policy(|_, action| action == "admin:ServerInfo");
     for (method, suffix, query, operation, limit, action) in [
+        (
+            Method::POST,
+            "siteReplication:repair",
+            "",
+            "rustfs:PostV5SiteReplicationRepair",
+            16 * 1024,
+            "admin:SiteReplicationOperation",
+        ),
+        (
+            Method::POST,
+            "siteReplication:addSites",
+            "",
+            "rustfs:PostV5SiteReplicationAddSites",
+            16 * 1024,
+            "admin:SiteReplicationAdd",
+        ),
+        (
+            Method::POST,
+            "siteReplication:removeSites",
+            "",
+            "rustfs:PostV5SiteReplicationRemoveSites",
+            16 * 1024,
+            "admin:SiteReplicationRemove",
+        ),
+        (
+            Method::POST,
+            "transitionTransactions/59b063c8-5818-4d69-8253-570cb043a355:reconcile",
+            "",
+            "rustfs:PostV5TransitionTransactionsByTransactionReconcile",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "transitionState:reconcile",
+            "",
+            "rustfs:PostV5TransitionStateReconcile",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "recoveryRecords/59b063c8-5818-4d69-8253-570cb043a355:abandonRemoteCleanup",
+            "",
+            "rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup",
+            16 * 1024,
+            "admin:SetTier",
+        ),
+        (
+            Method::POST,
+            "recoveryRecords/59b063c8-5818-4d69-8253-570cb043a355:retryTransition",
+            "",
+            "rustfs:PostV5RecoveryRecordsByRecordRetryTransition",
+            16 * 1024,
+            "admin:SetTier",
+        ),
         (
             Method::POST,
             "bucketMetadataExports",
@@ -631,5 +708,37 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         let denied = assemble_with_policy(move |_, action| action == unrelated).exchange(wire(&signed));
         assert_eq!(denied.status, 403);
         assert!(denied.reached.is_empty());
+    }
+}
+
+#[test]
+fn site_membership_permissions_are_not_interchangeable() {
+    let actions = [
+        ("addSites", "admin:SiteReplicationAdd", "rustfs:PostV5SiteReplicationAddSites"),
+        ("removeSites", "admin:SiteReplicationRemove", "rustfs:PostV5SiteReplicationRemoveSites"),
+        ("repair", "admin:SiteReplicationOperation", "rustfs:PostV5SiteReplicationRepair"),
+    ];
+    for (_, granted, _) in actions {
+        let service = assemble_with_policy(move |_, action| action == granted);
+        for (suffix, required, operation) in actions {
+            let path = format!("/rustfs/admin/v5/siteReplication:{suffix}");
+            let body = Bytes::from_static(br#"{"sites":["replicationSites/east"],"validateOnly":true}"#);
+            let request = signed_json_method(Method::POST, &path, body.clone(), digest(&body), true);
+            let received = service.exchange(request);
+            assert!(!received.asked.is_empty());
+            assert!(
+                received
+                    .asked
+                    .iter()
+                    .all(|ask| ask.action == required && ask.bucket.is_none())
+            );
+            if required == granted {
+                assert_eq!(received.status, 200);
+                assert_eq!(received.reached, [operation]);
+            } else {
+                assert_eq!(received.status, 403);
+                assert!(received.reached.is_empty());
+            }
+        }
     }
 }

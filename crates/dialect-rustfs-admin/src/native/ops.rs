@@ -33,7 +33,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -174,7 +174,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -230,9 +230,14 @@ pub mod post_v5_legacy_replica_metadata_repair;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_recovery_records_by_record_abandon_remote_cleanup;
 pub mod post_v5_recovery_records_by_record_export;
+pub mod post_v5_recovery_records_by_record_retry_transition;
 pub mod post_v5_replication_diffs;
+pub mod post_v5_site_replication_add_sites;
 pub mod post_v5_site_replication_edit_state;
+pub mod post_v5_site_replication_remove_sites;
+pub mod post_v5_site_replication_repair;
 pub mod post_v5_site_replication_rotate_service_account;
 pub mod post_v5_site_replication_test_network;
 pub mod post_v5_site_resyncs;
@@ -244,6 +249,8 @@ pub mod post_v5_tiers_by_tier_verify;
 pub mod post_v5_tiers_clear;
 pub mod post_v5_transition_jobs;
 pub mod post_v5_transition_jobs_by_job_cancel;
+pub mod post_v5_transition_state_reconcile;
+pub mod post_v5_transition_transactions_by_transaction_reconcile;
 pub mod post_v5_uploads;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;

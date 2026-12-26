@@ -692,6 +692,24 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
                     v5.enabled({**specs, module: wrong}, inventory.fail)
 
+    def test_site_and_transition_workflows_keep_their_own_actions(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.CONFIGURATION_OPS, [
+            ("post_v5_site_replication_repair", "PostV5SiteReplicationRepair", "POST",
+             "siteReplication:repair", "Service", ("admin:SiteReplicationOperation",)),
+            ("post_v5_site_replication_add_sites", "PostV5SiteReplicationAddSites", "POST",
+             "siteReplication:addSites", "Service", ("admin:SiteReplicationAdd",)),
+            ("post_v5_site_replication_remove_sites", "PostV5SiteReplicationRemoveSites", "POST",
+             "siteReplication:removeSites", "Service", ("admin:SiteReplicationRemove",)),
+            ("post_v5_transition_transactions_by_transaction_reconcile", "PostV5TransitionTransactionsByTransactionReconcile", "POST",
+             "transitionTransactions/{transaction}:reconcile", "Service", ("admin:SetTier",)),
+            ("post_v5_transition_state_reconcile", "PostV5TransitionStateReconcile", "POST",
+             "transitionState:reconcile", "Service", ("admin:SetTier",)),
+            ("post_v5_recovery_records_by_record_abandon_remote_cleanup", "PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", "POST",
+             "recoveryRecords/{record}:abandonRemoteCleanup", "Service", ("admin:SetTier",)),
+            ("post_v5_recovery_records_by_record_retry_transition", "PostV5RecoveryRecordsByRecordRetryTransition", "POST",
+             "recoveryRecords/{record}:retryTransition", "Service", ("admin:SetTier",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -732,6 +750,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload", "kms:Decrypt",
             "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
             "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata",
+            "admin:SiteReplicationAdd", "admin:SiteReplicationRemove",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))

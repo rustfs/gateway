@@ -47,7 +47,14 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5BucketMetadataImports"
+        b"rustfs:PostV5SiteReplicationRepair"
+        | b"rustfs:PostV5SiteReplicationAddSites"
+        | b"rustfs:PostV5SiteReplicationRemoveSites"
+        | b"rustfs:PostV5TransitionTransactionsByTransactionReconcile"
+        | b"rustfs:PostV5TransitionStateReconcile"
+        | b"rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup"
+        | b"rustfs:PostV5RecoveryRecordsByRecordRetryTransition"
+        | b"rustfs:PostV5BucketMetadataImports"
         | b"rustfs:PostV5SiteResyncs"
         | b"rustfs:PostV5SiteResyncsByResyncCancel"
         | b"rustfs:PatchV5SiteReplication"
@@ -269,6 +276,13 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5SiteReplicationTestNetwork", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketRecover", 16 * 1024),
         ("rustfs:PostV5BucketMetadataExports", 128 * 1024),
+        ("rustfs:PostV5SiteReplicationRepair", 16 * 1024),
+        ("rustfs:PostV5SiteReplicationAddSites", 16 * 1024),
+        ("rustfs:PostV5SiteReplicationRemoveSites", 16 * 1024),
+        ("rustfs:PostV5TransitionTransactionsByTransactionReconcile", 16 * 1024),
+        ("rustfs:PostV5TransitionStateReconcile", 16 * 1024),
+        ("rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", 16 * 1024),
+        ("rustfs:PostV5RecoveryRecordsByRecordRetryTransition", 16 * 1024),
         ("rustfs:PostV5BucketMetadataImports", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketReplicationTargets", 128 * 1024),
         ("rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget", 128 * 1024),

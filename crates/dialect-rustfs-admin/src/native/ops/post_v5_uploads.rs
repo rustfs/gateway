@@ -119,14 +119,14 @@ impl AdminOperation for PostV5Uploads {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 584,
+    precedence: 591,
     selector: "PathTemplate(\"/rustfs/admin/v5/uploads\") ∧ Method(POST)",
     action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/3886d1b236e0bb20ddbefef79e7cad21211c2b28/rustfs/src/admin/handlers/upload_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/a6248c46b9ed073c880baf61fba9b1e654d6a81f/rustfs/src/admin/handlers/upload_v5.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

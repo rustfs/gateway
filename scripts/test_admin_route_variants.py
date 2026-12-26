@@ -743,7 +743,7 @@ class GroupRegistrationTests(unittest.TestCase):
                 actions += ("admin:ImportBucketMetadata", "admin:SetTier")
                 if module.endswith("_operation"):
                     actions += ("admin:ReplicationDiff",)
-                actions += ("admin:RepairReplicationMetadata",)
+                actions += ("admin:RepairReplicationMetadata", "admin:SiteReplicationAdd", "admin:SiteReplicationRemove")
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

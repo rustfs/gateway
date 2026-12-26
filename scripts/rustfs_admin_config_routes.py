@@ -100,19 +100,53 @@ _CLAIMS = {
         "Service", ("admin:SetTier",),
     ),
 }
+_WORKFLOWS = {
+    "post_v5_site_replication_repair": (
+        "PostV5SiteReplicationRepair", "POST", "siteReplication:repair",
+        "Service", ("admin:SiteReplicationOperation",),
+    ),
+    "post_v5_site_replication_add_sites": (
+        "PostV5SiteReplicationAddSites", "POST", "siteReplication:addSites",
+        "Service", ("admin:SiteReplicationAdd",),
+    ),
+    "post_v5_site_replication_remove_sites": (
+        "PostV5SiteReplicationRemoveSites", "POST", "siteReplication:removeSites",
+        "Service", ("admin:SiteReplicationRemove",),
+    ),
+    "post_v5_transition_transactions_by_transaction_reconcile": (
+        "PostV5TransitionTransactionsByTransactionReconcile", "POST", "transitionTransactions/{transaction}:reconcile",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_transition_state_reconcile": (
+        "PostV5TransitionStateReconcile", "POST", "transitionState:reconcile",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_recovery_records_by_record_abandon_remote_cleanup": (
+        "PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", "POST", "recoveryRecords/{record}:abandonRemoteCleanup",
+        "Service", ("admin:SetTier",),
+    ),
+    "post_v5_recovery_records_by_record_retry_transition": (
+        "PostV5RecoveryRecordsByRecordRetryTransition", "POST", "recoveryRecords/{record}:retryTransition",
+        "Service", ("admin:SetTier",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in _CLAIMS.values()
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values())
 }
+
+
+def _operations(previous, claims):
+    return {
+        **previous,
+        **{module: (name, actions, scope, False)
+           for module, (name, _method, _path, scope, actions) in claims.items()},
+    }
 
 
 def config_operations(previous):
     """Extend only the complete preceding set, keeping IAM-only hosts verifiable."""
-    ops = {
-        **previous,
-        **{module: (name, actions, scope, False)
-           for module, (name, _method, _path, scope, actions) in _CLAIMS.items()},
-    }
+    ops = _operations(previous, _CLAIMS)
 
     def extend(module, *extra):
         name, actions, scope, caller = previous[module]
@@ -126,4 +160,13 @@ def config_operations(previous):
     extend("get_media_v5_artifacts_by_artifact", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")
     extend("get_v5_operations", "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata")
     extend("get_v5_operations_by_operation", "admin:ExportBucketMetadata", "admin:ImportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff", "admin:RepairReplicationMetadata")
+    return ops
+
+
+def workflow_operations(previous):
+    """Site membership receipts recheck the original add or remove permission."""
+    ops = _operations(previous, _WORKFLOWS)
+    for module in ("get_v5_operations", "get_v5_operations_by_operation"):
+        name, actions, scope, caller = previous[module]
+        ops[module] = (name, (*actions, "admin:SiteReplicationAdd", "admin:SiteReplicationRemove"), scope, caller)
     return ops
