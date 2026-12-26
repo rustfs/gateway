@@ -262,6 +262,13 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
         ("/policies", "GetV5Policies", "admin:ListUserPolicies"),
         ("/policies/{policy}", "GetV5PoliciesByPolicy", "admin:GetPolicy"),
+        ("/scanner", "GetV5Scanner", "admin:ServerInfo"),
+        ("/expiryStatus", "GetV5ExpiryStatus", "admin:ServerInfo"),
+        (
+            "/usageRecoveryIntents/{intent}",
+            "GetV5UsageRecoveryIntentsByIntent",
+            "admin:ConfigUpdate",
+        ),
         ("/siteResyncs/{resync}", "GetV5SiteResyncsByResync", "admin:SiteReplicationResync"),
         (
             "/temporaryAccounts/{temporary_account}",
@@ -302,6 +309,11 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         }
     }
     for target in [
+        "/rustfs/admin/v5/scanner/status",
+        "/rustfs/admin/v5/expiryStatus/extra",
+        "/rustfs/admin/v5/usageRecoveryIntents",
+        "/rustfs/admin/v5/usageRecoveryIntents/",
+        "/rustfs/admin/v5/usageRecoveryIntents/task/extra",
         "/rustfs/admin/v5/siteResyncs",
         "/rustfs/admin/v5/siteResyncs/",
         "/rustfs/admin/v5/siteResyncs/job/extra",

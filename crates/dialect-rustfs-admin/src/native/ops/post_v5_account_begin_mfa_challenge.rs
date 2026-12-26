@@ -128,14 +128,14 @@ impl AdminOperation for PostV5AccountBeginMfaChallenge {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 484,
+    precedence: 487,
     selector: "PathTemplate(\"/rustfs/admin/v5/account:beginMfaChallenge\") ∧ Method(POST)",
     action: "rustfs:BeginMfaChallengeV5 about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/e22ee1e15824236a2a221b50de040c677ffe6322/rustfs/src/admin/handlers/mfa.rs",
+        "https://github.com/rustfs/rustfs/blob/b3f77a58dfa48a44393c0f296aedd10126201b4f/rustfs/src/admin/handlers/mfa.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

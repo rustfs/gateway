@@ -122,14 +122,14 @@ impl AdminOperation for PostV5GroupsByGroupEnable {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 501,
+    precedence: 504,
     selector: "PathTemplate(\"/rustfs/admin/v5/groups/{group}:enable\") ∧ Method(POST)",
     action: "admin:EnableGroup",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/e22ee1e15824236a2a221b50de040c677ffe6322/rustfs/src/admin/handlers/groups_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/b3f77a58dfa48a44393c0f296aedd10126201b4f/rustfs/src/admin/handlers/groups_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

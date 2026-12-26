@@ -615,6 +615,10 @@ class ServiceReadRegistrationTests(unittest.TestCase):
             ("get_v5_kms_config", "GetV5KmsConfig", "/rustfs/admin/v5/kms/config", "kms:Configure"),
             ("get_v5_kms_backup_status", "GetV5KmsBackupStatus", "/rustfs/admin/v5/kms/backupStatus", "kms:Backup"),
             ("get_v5_tls_certificate", "GetV5TlsCertificate", "/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus"),
+            ("get_v5_scanner", "GetV5Scanner", "/rustfs/admin/v5/scanner", "admin:ServerInfo"),
+            ("get_v5_expiry_status", "GetV5ExpiryStatus", "/rustfs/admin/v5/expiryStatus", "admin:ServerInfo"),
+            ("get_v5_usage_recovery_intents_by_intent", "GetV5UsageRecoveryIntentsByIntent",
+             "/rustfs/admin/v5/usageRecoveryIntents/{intent}", "admin:ConfigUpdate"),
             ("get_v5_background_heal", "GetV5BackgroundHeal", "/rustfs/admin/v5/backgroundHeal", "admin:Heal"),
             ("get_v5_site_resyncs_by_resync", "GetV5SiteResyncsByResync",
              "/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync"),
@@ -622,14 +626,15 @@ class ServiceReadRegistrationTests(unittest.TestCase):
             with self.subTest(module=module):
                 self.assertEqual(v5.ROUTES.get(operation), ("GET", path))
                 self.assertEqual(v5.OPS.get(module), (operation, (action,), "Service", False))
-                previous = (v5.GROUP_BATCH_OPS if action == "kms:ServiceControl" else
-                            v5.KMS_READ_OPS if action in {"admin:Heal", "admin:SiteReplicationResync"} else v5.MAINTENANCE_READ_OPS)
+                previous = next(group for group in (
+                    v5.KMS_AND_TLS_READ_OPS, v5.MAINTENANCE_READ_OPS, v5.KMS_READ_OPS, v5.GROUP_BATCH_OPS,
+                ) if module not in group)
                 self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
                 with self.assertRaises(inventory.InventoryError):
                     v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
                 for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure"),
                               ("kms:Backup",), ("kms:ServiceControl",), ("admin:TLSCertificatePublish",),
-                              ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",)]:
+                              ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",), ("admin:ConfigUpdate",)]:
                     if wrong == (action,):
                         continue
                     with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):

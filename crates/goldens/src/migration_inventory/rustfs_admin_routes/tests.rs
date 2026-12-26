@@ -444,7 +444,7 @@ fn native_tables_preserve_independent_precedence_and_require_the_expected_host()
 }
 
 #[test]
-fn native_v5_service_reads_remain_sensitive_admin_routes() {
+fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
     let document = include_str!("../rustfs_admin_routes_native.json");
     let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
     let inventory = super::RustfsAdminRouteInventory::parse_native_at(document, pin).unwrap();
@@ -454,6 +454,9 @@ fn native_v5_service_reads_remain_sensitive_admin_routes() {
         ("/rustfs/admin/v5/kms/config", "kms:Configure", &[][..]),
         ("/rustfs/admin/v5/kms/backupStatus", "kms:Backup", &[][..]),
         ("/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus", &[][..]),
+        ("/rustfs/admin/v5/scanner", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/expiryStatus", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/usageRecoveryIntents/{intent}", "admin:ConfigUpdate", &["intent"][..]),
         ("/rustfs/admin/v5/backgroundHeal", "admin:Heal", &[][..]),
         ("/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync", &["resync"][..]),
     ] {
@@ -463,7 +466,12 @@ fn native_v5_service_reads_remain_sensitive_admin_routes() {
             .find(|row| row.method == RouteMethod::Get && row.path == path)
             .expect("native service read");
         assert_eq!(route.auth_mode, AdminAuthMode::Sigv4Admin);
-        assert_eq!(route.risk, Some(super::RouteRisk::Sensitive));
+        let risk = if action == "admin:ConfigUpdate" {
+            super::RouteRisk::High
+        } else {
+            super::RouteRisk::Sensitive
+        };
+        assert_eq!(route.risk, Some(risk));
         assert_eq!(route.iam_action_wire.as_deref(), Some(action));
         assert!(!route.router_admits_anonymous && !route.minio_admin_alias);
         assert_eq!(route.path_params, params);
@@ -479,7 +487,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&95));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&98));
     assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
     assert_eq!(census.with_minio_admin_alias, 310);

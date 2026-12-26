@@ -146,7 +146,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 64);
+    assert_eq!(reads.len(), 67);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {
@@ -276,10 +276,16 @@ fn native_v5_account_views_sign_the_caller_scope_without_requiring_server_info()
 }
 
 #[test]
-fn native_v5_heal_and_site_resync_reads_require_their_own_service_action() {
+fn native_v5_maintenance_reads_require_their_own_service_action() {
     let heal = assemble_with_policy(|_, action| action == "admin:Heal");
     let resync = assemble_with_policy(|_, action| action == "admin:SiteReplicationResync");
+    let server = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
+    let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
+        ("/rustfs/admin/v5/scanner", "", "rustfs:GetV5Scanner", &server, &config),
+        ("/rustfs/admin/v5/expiryStatus", "", "rustfs:GetV5ExpiryStatus", &server, &config),
+        (intent.as_str(), "", "rustfs:GetV5UsageRecoveryIntentsByIntent", &config, &server),
         ("/rustfs/admin/v5/backgroundHeal", "", "rustfs:GetV5BackgroundHeal", &heal, &resync),
         (
             "/rustfs/admin/v5/siteResyncs/job-1",
