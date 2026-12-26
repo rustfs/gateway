@@ -273,8 +273,8 @@ fn c_sig_0406_a_signature_is_never_valid_for_a_second_host_spelling() {
     }
 }
 
-/// Negative — c-sig-0407: `?prefix=a+b` and `?prefix=a%20b` are two URIs and never share a
-/// signature. `aws-sigv4` 1.5.1 produces one signature for both.
+/// Negative — c-sig-0407: `?prefix=a%2Bb` and `?prefix=a%20b` name two values and never share a
+/// signature.
 #[test]
 fn c_sig_0407_a_plus_and_a_space_never_share_a_signature() {
     let plus = sign("/bucket/key", "prefix=a%2Bb");

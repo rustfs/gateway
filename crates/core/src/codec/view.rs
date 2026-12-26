@@ -527,7 +527,7 @@ impl<'a> MetaView<'a> {
         })
     }
 
-    /// A query parameter, percent-decoded once as strict UTF-8.
+    /// A query parameter, decoded once as strict UTF-8: `%HH` is its octet and `+` is a space.
     ///
     /// `Ok(None)` covers "absent"; `Ok(Some(""))` is a present empty value. A parameter clamped by
     /// [`MetaView::with_page_size_ceiling`] reads as its ceiling when the request asked for more.

@@ -1,0 +1,65 @@
+# c-sig-0610 — a plus in a signed query is a space.
+#
+# Schema dimensions exercised: a query spelling the signer and the operation must read alike.
+
+[case]
+id = "c-sig-0610"
+schema_version = 1
+title = "ListObjectsV2 reads a plus in start-after as a space"
+rationale = """
+Some clients send a space in a query as `+` and sign it as `%20`. Amazon S3 accepts that and lists \
+from the key with the space. A server that takes the byte for a plus answers 403 to every such \
+request, and one that verifies a space but lists from a plus skips keys the caller asked for. The \
+key between the two readings appears on the page only when the operation read a space."""
+polarity = "positive"
+operation = "ListObjectsV2"
+tags = ["signature", "sigv4", "list"]
+timeout_ms = 15000
+quirks = []
+
+[[case.evidence]]
+url = "https://github.com/rustfs/gateway/issues/2008"
+summary = "Amazon S3 returned 200 with a space in StartAfter for a plus signed as %20, on 2026-12-26."
+kind = "observed"
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html"
+summary = "A signer writes a space in the canonical query as %20, so a plus on the wire is signed as whichever character the server takes it for."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "conf-sig-plus"
+
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/a"
+body = { utf8 = "a" }
+
+# Sorts after "data/sp ace" and before "data/sp+ace", so the page shows which one was read.
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/sp!between"
+body = { utf8 = "b" }
+
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/z"
+body = { utf8 = "z" }
+
+[request]
+method = "GET"
+target = "/conf-sig-plus?list-type=2&start-after=data%2Fsp+ace"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 200
+
+[expect.body]
+contains_utf8 = ["<StartAfter>data/sp ace</StartAfter>", "<Key>data/sp!between</Key>", "<Key>data/z</Key>"]
+not_contains_utf8 = ["data/sp+ace", "<Key>data/a</Key>"]
+
+[expect.body.xml]
+root = "ListBucketResult"
+xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"
+empty_elements = "paired"

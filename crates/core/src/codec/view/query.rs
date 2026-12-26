@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Responsible for: percent-decoding a query value once and checking the resulting UTF-8.
+//! Responsible for: decoding a query value once, `+` as a space, and checking the resulting UTF-8.
+//! The signature reads `+` the same way (`rustfs-gateway-sig`'s `query`); the two must not differ.
 //! NOT responsible for: query names, duplicate checks or page size limits.
 //! Upstream: the HTTP query index. Downstream: `MetaView::query`.
 
@@ -21,12 +22,12 @@ use std::borrow::Cow;
 use crate::codec::error::CodecError;
 
 pub(super) fn decode_component(raw: &str) -> Result<Cow<'_, str>, CodecError> {
-    let Some(first) = raw.find('%') else {
+    let Some(first) = raw.find(['%', '+']) else {
         return Ok(Cow::Borrowed(raw));
     };
     let (prefix, tail) = raw.as_bytes().split_at(first);
-    // A malformed percent sign is literal. Keep borrowing if there are no real escapes.
-    if !matches!(tail, [_, a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit()) {
+    // A malformed percent sign is literal. Keep borrowing if there is nothing to decode.
+    if !tail.contains(&b'+') && !matches!(tail, [_, a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit()) {
         return percent_encoding::percent_decode_str(raw)
             .decode_utf8()
             .map_err(|_| invalid_utf8());
@@ -35,7 +36,13 @@ pub(super) fn decode_component(raw: &str) -> Result<Cow<'_, str>, CodecError> {
     // Decoding can only shrink the value. Copy the unchanged prefix once, with room for the rest.
     let mut decoded = Vec::with_capacity(raw.len());
     decoded.extend_from_slice(prefix);
-    decoded.extend(percent_encoding::percent_decode(tail));
+    // An escape cannot span a `+`, so each piece between them decodes on its own.
+    for (index, piece) in tail.split(|&byte| byte == b'+').enumerate() {
+        if index > 0 {
+            decoded.push(b' ');
+        }
+        decoded.extend(percent_encoding::percent_decode(piece));
+    }
     String::from_utf8(decoded).map(Cow::Owned).map_err(|_| invalid_utf8())
 }
 

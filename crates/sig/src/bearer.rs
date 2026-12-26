@@ -122,7 +122,7 @@ use zeroize::Zeroizing;
 
 use crate::clock::RequestNow;
 use crate::floor::WireView;
-use crate::query::query_name_matches;
+use crate::query::{percent_decode, query_name_matches};
 use crate::verdict::{AuthError, Identity};
 
 /// An operation's opt-in to admission by one query bearer parameter.
@@ -201,10 +201,17 @@ impl QueryBearerClaim {
             1 => {}
             _ => return Err(AuthError::AccessDenied),
         }
-        let token = view
+        // The host issued the token and compares it itself, so a `+` in it stays a plus.
+        let raw = view
             .query()
-            .decoded_value(self.param)
-            .map_err(|_| AuthError::AccessDenied)?
+            .as_str()
+            .split('&')
+            .map(|component| component.split_once('=').unwrap_or((component, "")))
+            .find_map(|(key, value)| query_name_matches(key, self.param).then_some(value))
+            .ok_or(AuthError::AccessDenied)?;
+        let token = percent_decode(raw)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(Zeroizing::new)
             .ok_or(AuthError::AccessDenied)?;
         if token.is_empty() {

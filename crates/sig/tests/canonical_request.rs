@@ -189,17 +189,21 @@ fn c_sig_0210_the_payload_token_is_the_client_s_own_spelling() {
     assert_ne!(hex_text, b64_text);
 }
 
-/// Positive — c-sig-0211: `?prefix=a%2Bb` keeps its literal plus and does not collide with
-/// `?prefix=a%20b` — the measured `aws-sigv4` 1.5.1 defect.
+/// Positive — c-sig-0211: a `+` in a query is a space and `%2B` is a plus, as the
+/// `CanonicalRequest` in Amazon S3's own refusal spells them (rustfs/gateway#2008).
 #[test]
-fn c_sig_0211_a_literal_plus_is_encoded_and_does_not_collide_with_a_space() {
+fn c_sig_0211_a_query_plus_is_a_space_and_an_escaped_plus_is_a_plus() {
     let plus = canonical("GET", "/", "prefix=a%2Bb", &[("x-amz-date", DATE)], "host;x-amz-date", PayloadMode::Empty);
     let space = canonical("GET", "/", "prefix=a%20b", &[("x-amz-date", DATE)], "host;x-amz-date", PayloadMode::Empty);
     let bare_plus = canonical("GET", "/", "prefix=a+b", &[("x-amz-date", DATE)], "host;x-amz-date", PayloadMode::Empty);
     assert!(plus.contains("\nprefix=a%2Bb\n"));
     assert!(space.contains("\nprefix=a%20b\n"));
-    assert_eq!(plus, bare_plus, "a bare `+` and `%2B` are one byte and must canonicalise alike");
+    assert_eq!(space, bare_plus, "a bare `+` and `%20` are one space and must canonicalise alike");
+    assert_ne!(plus, bare_plus);
     assert_ne!(plus, space);
+
+    let path = canonical("GET", "/a+b", "", &[("x-amz-date", DATE)], "host;x-amz-date", PayloadMode::Empty);
+    assert!(path.starts_with("GET\n/a%2Bb\n"), "a `+` in the path stays a plus: {path}");
 }
 
 /// Positive — the string-to-sign reproduces the client's own scope line, not the server's.

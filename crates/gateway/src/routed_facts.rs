@@ -106,15 +106,7 @@ impl RoutedFacts {
                     .ok_or_else(|| CodecError::invalid_argument("the bound bucket parameter matched nothing").about(param))?;
                 Some(bucket_label(raw, names)?)
             }
-            Some((_, BucketParam::Query(param))) => {
-                // Exactly one occurrence, in any key spelling; absent or empty is refused rather
-                // than read as "no bucket", which would make the request service-level.
-                let raw = single_raw_value(raw_query, param)
-                    .map_err(|error| CodecError::invalid_argument(error.message()).about(param))?
-                    .filter(|raw| !raw.is_empty())
-                    .ok_or_else(|| CodecError::invalid_argument("the request names no bucket").about(param))?;
-                Some(bucket_label(raw, names)?)
-            }
+            Some((_, BucketParam::Query(param))) => Some(query_bucket(raw_query, param, names)?),
             None => None,
         };
         let subjects = match dispatched.spec.auth.and_then(|auth| auth.subject()) {
@@ -154,6 +146,19 @@ impl RoutedFacts {
             subjects,
         })
     }
+}
+
+/// The bucket the query parameter `param` names.
+///
+/// Exactly one occurrence, in any key spelling; absent or empty is refused rather than read as "no
+/// bucket", which would make the request service-level.
+fn query_bucket(raw_query: &str, param: &'static str, names: &NamePolicy) -> Result<BucketName, CodecError> {
+    let raw = single_raw_value(raw_query, param)
+        .map_err(|error| CodecError::invalid_argument(error.message()).about(param))?
+        .filter(|raw| !raw.is_empty())
+        .ok_or_else(|| CodecError::invalid_argument("the request names no bucket").about(param))?;
+    // The signature covers a `+` as a space, so it is refused as the escaped spelling of one.
+    bucket_label(&raw.replace('+', "%20"), names)
 }
 
 /// An operation's opt-in to the caller's secret (ADR-0024), as its spec declared it.
@@ -210,5 +215,40 @@ mod caller_key_opt_in_tests {
         assert!(!NONE.admits(true, false));
         assert!(!NONE.admits(false, false));
         assert!(NONE.admits(false, true), "the every-operation scope is the deployment's listed choice");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use rustfs_gateway_types::{NameValidator, Stricter};
+
+    #[derive(Debug)]
+    struct PermitEverything;
+
+    impl NameValidator for PermitEverything {
+        fn check_bucket(&self, _name: &str) -> Stricter {
+            Stricter::NoOpinion
+        }
+
+        fn check_key(&self, _key: &str) -> Stricter {
+            Stricter::NoOpinion
+        }
+    }
+
+    /// Negative — a signature over `foo%20bar` also covers `foo+bar`, so neither may name a bucket,
+    /// even where the deployment's own rule would take a plus.
+    #[test]
+    fn n_a_query_bucket_with_a_plus_is_refused_under_a_permissive_policy() {
+        let names = NamePolicy::default().with_validator(Arc::new(PermitEverything));
+        assert!(query_bucket("bucket=foo-bar", "bucket", &names).is_ok_and(|bucket| bucket.as_str() == "foo-bar"));
+        for raw in ["foo+bar", "+foo", "foo%20bar", "foo%2Bbar"] {
+            let refused =
+                query_bucket(&format!("bucket={raw}"), "bucket", &names).map_err(|error| error.code().as_str().to_owned());
+            assert_eq!(refused, Err("InvalidBucketName".to_owned()), "{raw}");
+        }
     }
 }

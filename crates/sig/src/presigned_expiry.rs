@@ -36,13 +36,11 @@
 //! work against RustFS today. Refusing them is a request legacy RustFS accepts answered
 //! differently, which the RustFS profile must not do.
 //!
-//! Legacy RustFS decodes its query as a form, so a literal `+` on the wire is a space there and
-//! only an escaped `%2B` is a plus; the legacy readings below read their value the same way, so a
-//! literal `+5` is refused exactly as legacy RustFS refuses it.
+//! A literal `+` on the wire is a space, as it is everywhere in a [`crate::RawQuery`], and only an
+//! escaped `%2B` is a plus, so a literal `+5` is refused exactly as legacy RustFS refuses it.
 
 use crate::clock::{ClockChecked, PresignExpiry, RequestNow, enforce_expiry, enforce_legacy_rustfs_expiry};
 use crate::floor::{WireView, X_AMZ_EXPIRES};
-use crate::query::RawQuery;
 use crate::sig_v2::SIGV2_EXPIRES_PARAM;
 use crate::verdict::AuthError;
 
@@ -191,14 +189,12 @@ fn single_expires(view: &WireView<'_>) -> Result<String, AuthError> {
         .ok_or(AuthError::AuthorizationQueryParametersError)
 }
 
-/// The one value of `name`, decoded as legacy RustFS decodes its query: as a form, so a literal
-/// `+` is a space and only `%2B` is a plus.
+/// The one decoded value of `name`, refusing a missing or repeated one.
 fn legacy_form_value(view: &WireView<'_>, name: &str) -> Result<String, AuthError> {
     if view.count_query_param(name) != 1 {
         return Err(AuthError::AuthorizationQueryParametersError);
     }
-    let spaced = view.query().as_str().replace('+', "%20");
-    RawQuery::new(&spaced)
+    view.query()
         .decoded_value(name)
         .map_err(|_| AuthError::AuthorizationQueryParametersError)?
         .ok_or(AuthError::AuthorizationQueryParametersError)
@@ -233,6 +229,7 @@ mod tests {
 
     use crate::clock::enforce_clock_skew;
     use crate::parse::AmzDate;
+    use crate::query::RawQuery;
     use crate::{MAX_PRESIGNED_EXPIRY_SECONDS, SkewWindow};
 
     /// 2026-01-02T03:04:05Z.
