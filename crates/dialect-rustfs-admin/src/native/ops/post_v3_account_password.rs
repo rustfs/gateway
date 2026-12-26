@@ -134,14 +134,14 @@ impl AdminOperation for PostV3AccountPassword {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 377,
+    precedence: 379,
     selector: "PathTemplate(\"/rustfs/admin/v3/account/password\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/account/password\") ∧ Method(POST)",
     action: "rustfs:ChangeOwnPassword about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/0191bc1785e1d69c629d4b22cdc5b85bc9d60ae6/rustfs/src/admin/handlers/account.rs",
+        "https://github.com/rustfs/rustfs/blob/80520c17c57498a19bd2d325dbdffafdd77f2ba4/rustfs/src/admin/handlers/account.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

@@ -599,6 +599,13 @@ pub(super) const CHECKS: &[Retained] = &[
     },
     Retained {
         method: "GET",
+        path: "/rustfs/admin/v5/siteResyncs/{resync}",
+        checks: &["site-resync-context-and-page-token"],
+        hand_on_body: false,
+        note: "The handler checks the current server and store before and after the lookup, and binds page tokens to the resync manifest.",
+    },
+    Retained {
+        method: "GET",
         path: "/rustfs/admin/v5/kms",
         checks: &["kms-configuration-visibility"],
         hand_on_body: false,

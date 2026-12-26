@@ -146,6 +146,7 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         ("/rustfs/admin/v5/releaseInfo", "rustfs:GetV5ReleaseInfo", "admin:ServerInfo", None, None),
         ("/rustfs/admin/v5/cluster", "rustfs:GetV5Cluster", "admin:ServerInfo", None, None),
         ("/rustfs/admin/v5/storage", "rustfs:GetV5Storage", "admin:StorageInfo", None, None),
+        ("/rustfs/admin/v5/backgroundHeal", "rustfs:GetV5BackgroundHeal", "admin:Heal", None, None),
         ("/rustfs/admin/v5/healthReport", "rustfs:GetV5HealthReport", "admin:OBDInfo", None, None),
         (
             "/rustfs/admin/v5/dataUsage",
@@ -258,6 +259,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
         ("/policies", "GetV5Policies", "admin:ListUserPolicies"),
         ("/policies/{policy}", "GetV5PoliciesByPolicy", "admin:GetPolicy"),
+        ("/siteResyncs/{resync}", "GetV5SiteResyncsByResync", "admin:SiteReplicationResync"),
         (
             "/temporaryAccounts/{temporary_account}",
             "GetV5TemporaryAccountsByTemporaryAccount",
@@ -279,6 +281,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
         assert!(!row.anonymous && !row.caller_secret);
         assert_eq!(row.request_body, BodyKind::NotRead);
+        if operation == "rustfs:GetV5SiteResyncsByResync" {
+            assert_eq!(row.retained, ["site-resync-context-and-page-token"]);
+        }
         if operation == "rustfs:GetV5UsersByUser" {
             assert_eq!(row.ruled, Some("ContextualAuthorization"));
             assert_eq!(row.retained, ["named-user-authorization"]);
@@ -294,6 +299,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         }
     }
     for target in [
+        "/rustfs/admin/v5/siteResyncs",
+        "/rustfs/admin/v5/siteResyncs/",
+        "/rustfs/admin/v5/siteResyncs/job/extra",
         "/rustfs/admin/v5/groups/engineering/extra",
         "/rustfs/admin/v5/users//mfa",
         "/rustfs/admin/v5/users/alice/MFA",

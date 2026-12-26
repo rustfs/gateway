@@ -202,6 +202,17 @@ def enum_array_sites(source, relative, text, close, split, resolve, module_file,
             yield loop.start(), verbs[variant], path, handler, (enum, variant), defining
 
 
+def is_registration_insert(relative, rows, body, call, fail):
+    """Distinguish two-argument data-map updates from malformed three-argument route inserts."""
+    if len(re.findall(r"\.insert\(", body)) != 1:
+        fail(f"{relative}: variant loop must have exactly one insert")
+    if len(call) == 2 and not re.search(r"\b(?:Method|AdminOperation|router)\b", rows + body):
+        return False
+    if len(call) != 3:
+        fail(f"{relative}: loop insert with {len(call)} arguments")
+    return True
+
+
 def constructor(expression, fail):
     """Trace an ordinary handler, a unit enum variant, or a tuple wrapping a unit variant."""
     plain = re.fullmatch(r"&(?:[a-z_]+::)*([A-Za-z_]\w*)\s*(?:\{\s*\})?", expression)

@@ -467,8 +467,8 @@ def insert_sites(source):
                 continue
             insert_open = body_open + insert.end() - 1
             call = split_args(squash(text[insert_open + 1:matching_close(text, insert_open, "(", ")")]))
-            if len(re.findall(r"\.insert\(", body)) != 1:
-                fail(f"{relative}: variant loop must have exactly one insert")
+            if not variants.is_registration_insert(relative, text[loop_match.end():close], body, call, fail):
+                continue
             wrapper = re.fullmatch(r"AdminOperation\((\w+)\)", call[2])
             if call[0] != names[0] or (wrapper.group(1) if wrapper else call[2]) != names[2]:
                 fail(f"{relative}: loop insert {call} does not bind the loop's own names {names}")

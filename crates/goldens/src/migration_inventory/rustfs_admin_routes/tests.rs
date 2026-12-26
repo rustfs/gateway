@@ -444,21 +444,27 @@ fn native_tables_preserve_independent_precedence_and_require_the_expected_host()
 }
 
 #[test]
-fn native_v5_kms_reads_remain_sensitive_admin_routes() {
+fn native_v5_service_reads_remain_sensitive_admin_routes() {
     let document = include_str!("../rustfs_admin_routes_native.json");
     let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
     let inventory = super::RustfsAdminRouteInventory::parse_native_at(document, pin).unwrap();
-    for path in ["/rustfs/admin/v5/kms", "/rustfs/admin/v5/kms/status"] {
+    for (path, action, params) in [
+        ("/rustfs/admin/v5/kms", "kms:ServiceControl", &[][..]),
+        ("/rustfs/admin/v5/kms/status", "kms:ServiceControl", &[][..]),
+        ("/rustfs/admin/v5/backgroundHeal", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync", &["resync"][..]),
+    ] {
         let route = inventory
             .routes()
             .iter()
             .find(|row| row.method == RouteMethod::Get && row.path == path)
-            .expect("native KMS read");
+            .expect("native service read");
         assert_eq!(route.auth_mode, AdminAuthMode::Sigv4Admin);
         assert_eq!(route.risk, Some(super::RouteRisk::Sensitive));
-        assert_eq!(route.iam_action_wire.as_deref(), Some("kms:ServiceControl"));
+        assert_eq!(route.iam_action_wire.as_deref(), Some(action));
         assert!(!route.router_admits_anonymous && !route.minio_admin_alias);
-        assert!(route.path_params.is_empty() && route.query_discriminators.is_empty());
+        assert_eq!(route.path_params, params);
+        assert!(route.query_discriminators.is_empty());
     }
 }
 
@@ -470,7 +476,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&90));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&92));
     assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
     assert_eq!(census.with_minio_admin_alias, 310);

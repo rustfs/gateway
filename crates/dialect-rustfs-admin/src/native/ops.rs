@@ -31,7 +31,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/0191bc1785e1d69c629d4b22cdc5b85bc9d60ae6/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/80520c17c57498a19bd2d325dbdffafdd77f2ba4/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -61,6 +61,7 @@ pub mod get_v5_account_usage;
 pub mod get_v5_api_capabilities;
 pub mod get_v5_artifacts_by_artifact;
 pub mod get_v5_audit_targets;
+pub mod get_v5_background_heal;
 pub mod get_v5_bucket_summaries;
 pub mod get_v5_buckets_by_bucket_backfill;
 pub mod get_v5_buckets_by_bucket_kv_overview;
@@ -101,6 +102,7 @@ pub mod get_v5_release_info;
 pub mod get_v5_runtime_capabilities;
 pub mod get_v5_service_accounts;
 pub mod get_v5_service_accounts_by_service_account;
+pub mod get_v5_site_resyncs_by_resync;
 pub mod get_v5_storage;
 pub mod get_v5_storage_units;
 pub mod get_v5_temporary_accounts_by_temporary_account;
@@ -128,7 +130,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/0191bc1785e1d69c629d4b22cdc5b85bc9d60ae6/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/80520c17c57498a19bd2d325dbdffafdd77f2ba4/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]

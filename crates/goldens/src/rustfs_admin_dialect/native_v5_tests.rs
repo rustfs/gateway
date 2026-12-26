@@ -146,7 +146,7 @@ fn native_v5_requires_the_original_header_signed_request() {
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
         .collect();
-    assert_eq!(reads.len(), 59);
+    assert_eq!(reads.len(), 61);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {
@@ -161,7 +161,7 @@ fn native_v5_requires_the_original_header_signed_request() {
             "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D"
         } else if path.ends_with("/objectEntries") {
             "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
-        } else if path.ends_with("/replicationTargets") {
+        } else if path.ends_with("/replicationTargets") || path.starts_with("/rustfs/admin/v5/siteResyncs/") {
             "pageSize=2&pageToken=x%2Fy"
         } else if path.ends_with("/migrationStatus") {
             "view=MANAGEMENT"
@@ -273,6 +273,32 @@ fn native_v5_account_views_sign_the_caller_scope_without_requiring_server_info()
     assert_eq!(accepted.status, 200);
     assert_eq!(accepted.reached, ["rustfs:GetV5ModuleSwitches"]);
     assert!(accepted.asked.iter().all(|ask| ask.action == "admin:ServerInfo"));
+}
+
+#[test]
+fn native_v5_heal_and_site_resync_reads_require_their_own_service_action() {
+    let heal = assemble_with_policy(|_, action| action == "admin:Heal");
+    let resync = assemble_with_policy(|_, action| action == "admin:SiteReplicationResync");
+    for (path, query, operation, allowed, denied) in [
+        ("/rustfs/admin/v5/backgroundHeal", "", "rustfs:GetV5BackgroundHeal", &heal, &resync),
+        (
+            "/rustfs/admin/v5/siteResyncs/job-1",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5SiteResyncsByResync",
+            &resync,
+            &heal,
+        ),
+    ] {
+        let signed = ContextRequest::get("admin.example.org:9001", path, query).signed(REGION);
+        let accepted = allowed.exchange(wire(&signed));
+        assert_eq!(accepted.status, 200, "{path}");
+        assert_eq!(accepted.reached, [operation]);
+        assert!(!accepted.asked.is_empty());
+        assert!(accepted.asked.iter().all(|ask| ask.bucket.is_none() && ask.key.is_none()));
+        let refused = denied.exchange(wire(&signed));
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(refused.reached.is_empty());
+    }
 }
 
 #[test]

@@ -575,6 +575,27 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
         with self.assertRaisesRegex(inventory.InventoryError, "bind"):
             inventory.insert_sites(Source(text))
 
+    def test_a_two_argument_map_insert_among_registration_loops_is_not_a_route(self):
+        data_loop = """
+        for (arn, name, id) in [("peer", "photos", "run"), ("other", "logs", "old")] {
+            live.targets_map.insert(arn.into(), Status { bucket: name.into(), resync_id: id.into() });
+        }
+        """
+        text = FIXTURE.replace("    for (method, path, handler)", data_loop + "    for (method, path, handler)")
+        self.assertEqual(inventory.insert_sites(Source(text)), inventory.insert_sites(Source()))
+
+    def test_a_malformed_route_loop_insert_is_refused_even_with_two_arguments(self):
+        call = 'router.insert(method, &format!("{ADMIN_PREFIX}{path}"), AdminOperation(handler))'
+        self.assertIn(call, FIXTURE)
+        for replacement in ["router.insert()", "router.insert(method)", "router.insert(method, path)",
+                            "table.insert(method, path)", "router.insert(method, path, handler, extra)"]:
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(inventory.InventoryError, "insert"):
+                inventory.insert_sites(Source(FIXTURE.replace(call, replacement)))
+        for replacement in ["router.insert(method, path)", "table.insert(method, AdminOperation(handler))"]:
+            text = FIXTURE.replace("Method::", "Verb::").replace(call, replacement)
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(inventory.InventoryError, "insert"):
+                inventory.insert_sites(Source(text))
+
     def test_multiple_insert_sites_in_one_loop_are_refused(self):
         text = FIXTURE.replace(
             "router.insert(method,",
@@ -584,21 +605,28 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
             inventory.insert_sites(Source(text))
 
 
-class KmsRegistrationTests(unittest.TestCase):
-    def test_kms_status_and_overview_are_exact_service_control_reads(self):
+class ServiceReadRegistrationTests(unittest.TestCase):
+    def test_service_reads_are_bound_to_their_exact_action_and_route(self):
         metadata = inventory.metadata_listing
         v5 = metadata.admin_v5
-        self.assertEqual(v5.enabled(v5.GROUP_BATCH_OPS, inventory.fail), frozenset(v5.GROUP_BATCH_OPS))
-        for module, operation, path in [
-            ("get_v5_kms", "GetV5Kms", "/rustfs/admin/v5/kms"),
-            ("get_v5_kms_status", "GetV5KmsStatus", "/rustfs/admin/v5/kms/status"),
+        for module, operation, path, action in [
+            ("get_v5_kms", "GetV5Kms", "/rustfs/admin/v5/kms", "kms:ServiceControl"),
+            ("get_v5_kms_status", "GetV5KmsStatus", "/rustfs/admin/v5/kms/status", "kms:ServiceControl"),
+            ("get_v5_background_heal", "GetV5BackgroundHeal", "/rustfs/admin/v5/backgroundHeal", "admin:Heal"),
+            ("get_v5_site_resyncs_by_resync", "GetV5SiteResyncsByResync",
+             "/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync"),
         ]:
             with self.subTest(module=module):
                 self.assertEqual(v5.ROUTES.get(operation), ("GET", path))
-                self.assertEqual(v5.OPS.get(module), (operation, ("kms:ServiceControl",), "Service", False))
+                self.assertEqual(v5.OPS.get(module), (operation, (action,), "Service", False))
+                previous = v5.GROUP_BATCH_OPS if action.startswith("kms:") else v5.KMS_READ_OPS
+                self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
                 with self.assertRaises(inventory.InventoryError):
-                    v5.enabled({**v5.GROUP_BATCH_OPS, module: v5.OPS[module]}, inventory.fail)
-                for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure")]:
+                    v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
+                for wrong in [("kms:Configure",), ("kms:Rekey",), ("kms:ServiceControl", "kms:Configure"),
+                              ("admin:Heal",), ("admin:SiteReplicationResync",), ("admin:ServerInfo",)]:
+                    if wrong == (action,):
+                        continue
                     with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):
                         v5.enabled({**v5.OPS, module: (operation, wrong, "Service", False)}, inventory.fail)
                 source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
