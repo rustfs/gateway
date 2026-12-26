@@ -20,6 +20,7 @@
 
 mod bucket_actions;
 mod maintenance_reads;
+mod object_workflows;
 
 use std::sync::{Arc, Mutex};
 
@@ -71,6 +72,7 @@ impl native::OperationFold for RegisterV5 {
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
         if O::GROUP == "admin_v5"
+            && !object_workflows::records_json(O::NAME)
             && !matches!(
                 O::NAME,
                 groups::NAME
@@ -122,6 +124,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         })
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
+    let builder = object_workflows::register_json(builder, &admin);
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
         .register::<provision::PostV5BucketsProvision, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<resume::PostV5BucketSetupsBySetupResume, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
@@ -507,6 +510,10 @@ fn native_v5_settings_signs_the_bucket_and_each_section_before_authorization() {
 }
 
 fn signed_json(target: &str, body: Bytes, payload: PayloadMode, length: bool) -> Request<Bytes> {
+    signed_json_method(Method::POST, target, body, payload, length)
+}
+
+fn signed_json_method(method: Method, target: &str, body: Bytes, payload: PayloadMode, length: bool) -> Request<Bytes> {
     const HOST: &str = "admin.example.org:9001";
     let stamp = AmzDate::parse(&amz_date(RequestNow::capture().unix_seconds())).expect("a stamp");
     let scope = SigningScope::new(stamp.day(), REGION, SigService::S3).expect("a scope");
@@ -520,16 +527,16 @@ fn signed_json(target: &str, body: Bytes, payload: PayloadMode, length: bool) ->
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut signing = SigningRequest::new(&Method::POST, path, query, &headers, &raw_host, payload, stamp);
+    let mut signing = SigningRequest::new(&method, path, query, &headers, &raw_host, payload, stamp);
     if length {
         signing = signing.with_wire_content_length(body.len() as u64);
     }
-    let signed = signer.sign_headers(&signing).expect("a signed POST");
+    let signed = signer.sign_headers(&signing).expect("a signed JSON request");
     let mut request = Request::builder()
-        .method(Method::POST)
+        .method(method)
         .uri(target)
         .body(body)
-        .expect("a POST");
+        .expect("a JSON request");
     *request.headers_mut() = signed.headers().clone();
     request
 }

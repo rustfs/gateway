@@ -730,6 +730,13 @@ class GroupRegistrationTests(unittest.TestCase):
                 actions += ("admin:GetGroup",)
             elif module in ("get_v5_operations", "get_v5_operations_by_operation"):
                 actions += PROVISION_ACTIONS
+            actions += ("s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion")
+            if module in ("get_v5_operations", "get_v5_operations_by_operation"):
+                actions += (
+                    "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging",
+                    "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload",
+                    "kms:Decrypt", "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration",
+                )
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

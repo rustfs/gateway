@@ -34,15 +34,19 @@ use crate::wire_read::RequestBodyUnfinished;
 /// A byte ceiling and a concrete header-signed digest are both required for these JSON requests.
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
-        b"rustfs:PostV5AccountCheckPermissions" => Some(64 * 1024),
-        b"rustfs:PostV5BucketsByBucketObjectsModifyTags"
+        b"rustfs:PostV5AccountCheckPermissions" | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
+        b"rustfs:PatchV5BucketsByBucketMigration"
+        | b"rustfs:PostV5BucketsByBucketMigrationReset"
+        | b"rustfs:PostV5BucketsByBucketBackfillStart"
+        | b"rustfs:PostV5BucketsByBucketObjectsModifyTags"
         | b"rustfs:PostV5BucketsProvision"
         | b"rustfs:PostV5BucketSetupsBySetupResume"
         | b"rustfs:PostV5BucketsByBucketKvEntriesVerifyRead"
         | b"rustfs:PostV5BucketsByBucketObjectVersionsSearch"
         | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
-        b"rustfs:PostV5ObjectZipDownloads"
+        b"rustfs:PostV5BucketsByBucketObjectDeletions"
+        | b"rustfs:PostV5ObjectZipDownloads"
         | b"rustfs:PostV5Groups"
         | b"rustfs:PostV5GroupsBatchModifyMembers"
         | b"rustfs:PostV5GroupsByGroupAddMembers"
@@ -213,6 +217,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsProvision", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectsModifyTags", 16 * 1024),
         ("rustfs:PostV5ObjectZipDownloads", 1024 * 1024),
+        ("rustfs:PostV5BucketsByBucketObjectDeletions", 1024 * 1024),
+        ("rustfs:PostV5ObjectTransfers", 64 * 1024),
+        ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketMigrationReset", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketBackfillStart", 16 * 1024),
         ("rustfs:PostV5BucketSetupsBySetupResume", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),

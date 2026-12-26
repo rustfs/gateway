@@ -25,7 +25,8 @@
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
 //! The handler checks ownership and read access to the original bucket incarnation. Group results
-//! require the original caller, every recorded membership permission and GetGroup.
+//! also require every recorded membership permission and GetGroup. Deletion results require the
+//! recorded object permissions.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -51,6 +52,10 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "admin:AddUserToGroup",
         "admin:RemoveUserFromGroup",
         "admin:GetGroup",
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
     ],
     ResourceShape::Service,
 );
@@ -133,12 +138,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 331,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}/results\") ∧ Method(GET)",
-    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -154,7 +159,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}/results",
     alias: None,
     query: None,
-    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -167,6 +172,7 @@ pub const RECORD: RouteRecord = RouteRecord {
         "operation-owner-and-resource-read",
         "operation-results-page-scope",
         "group-batch-owner-and-actions",
+        "object-deletion-owner-and-actions",
         "group-batch-result-read",
     ],
 };

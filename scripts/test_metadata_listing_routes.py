@@ -513,12 +513,62 @@ class NativeV5PermissionTests(unittest.TestCase):
                 with self.assertRaises(inventory.InventoryError):
                     v5.check_route("GET", body, inventory.fail)
 
+    def test_object_workflows_keep_the_route_scope_and_require_a_signed_body(self):
+        v5 = metadata.admin_v5
+        delete = ("s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion")
+        transfer = (
+            "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging", "s3:GetObjectVersionTagging",
+            "s3:PutObjectTagging", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:AbortMultipartUpload",
+            "kms:Decrypt", "kms:GenerateDataKey",
+        )
+        migration = ("admin:SetBucketOnDemandMigration",)
+        previous = v5.BUCKET_ACTION_OPS
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        for module, operation, method, path, scope, actions in [
+            ("post_v5_buckets_by_bucket_object_deletions", "PostV5BucketsByBucketObjectDeletions", "POST",
+             "buckets/{bucket}/objectDeletions", "Bucket", delete),
+            ("post_v5_object_transfers", "PostV5ObjectTransfers", "POST", "objectTransfers", "Service", transfer),
+            ("patch_v5_buckets_by_bucket_migration", "PatchV5BucketsByBucketMigration", "PATCH",
+             "buckets/{bucket}/migration", "Bucket", migration),
+            ("post_v5_buckets_by_bucket_migration_reset", "PostV5BucketsByBucketMigrationReset", "POST",
+             "buckets/{bucket}/migration:reset", "Bucket", migration),
+            ("post_v5_buckets_by_bucket_backfill_start", "PostV5BucketsByBucketBackfillStart", "POST",
+             "buckets/{bucket}/backfill:start", "Bucket", migration),
+        ]:
+            with self.subTest(module=module):
+                route = "/rustfs/admin/v5/" + path
+                self.assertEqual(v5.ROUTES.get(operation), (method, route))
+                self.assertEqual(v5.OPS.get(module), (operation, actions, scope, False))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
+                for i in range(len(actions)):
+                    wrong = (operation, actions[:i] + actions[i + 1:], scope, False)
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                other = "Bucket" if scope == "Service" else "Service"
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (operation, actions, other, False)}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route(method, body, inventory.fail)
+                for old, new in [(route, route + "/extra"), ("query: None", "query: Some(QUERY)"),
+                                 ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                                 ("caller_secret: false", "caller_secret: true")]:
+                    with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                        v5.check_route(method, body.replace(old, new), inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("GET", body, inventory.fail)
+
     def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
         v5 = metadata.admin_v5
         module = "get_v5_operations"
         actions = (
             "s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup",
             "s3:CreateBucket", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "admin:SetBucketQuota",
+            "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion",
+            "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging",
+            "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:AbortMultipartUpload", "kms:Decrypt",
+            "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
@@ -536,7 +586,10 @@ class NativeV5PermissionTests(unittest.TestCase):
         module = "get_v5_operations_by_operation_results"
         operation = "GetV5OperationsByOperationResults"
         self.assertEqual(v5.ROUTES.get(operation), ("GET", "/rustfs/admin/v5/operations/{operation}/results"))
-        actions = ("s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup", "admin:GetGroup")
+        actions = (
+            "s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup", "admin:GetGroup",
+            "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion",
+        )
         self.assertEqual(v5.OPS.get(module), (operation, actions, "Service", False))
         self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(v5.OPS))
         with self.assertRaises(inventory.InventoryError):
@@ -549,7 +602,10 @@ class NativeV5PermissionTests(unittest.TestCase):
             "POST", "/rustfs/admin/v5/operations/{operation}:cancel",
         ))
         self.assertEqual(v5.OPS[module], (
-            "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey", "admin:AddUserToGroup", "admin:RemoveUserFromGroup"), "Service", False,
+            "PostV5OperationsByOperationCancel",
+            ("admin:Rebalance", "kms:Rekey", "admin:AddUserToGroup", "admin:RemoveUserFromGroup",
+             "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion"),
+            "Service", False,
         ))
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**v5.OPS, module: ("PostV5OperationsByOperationCancel", ("admin:Rebalance",), "Service", False)}, inventory.fail)

@@ -126,14 +126,14 @@ impl AdminOperation for PutV3SetGroupStatus {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 551,
+    precedence: 556,
     selector: "PathTemplate(\"/rustfs/admin/v3/set-group-status\") ∧ Method(PUT) ∨ PathTemplate(\"/minio/admin/v3/set-group-status\") ∧ Method(PUT)",
     action: "anyOf(admin:EnableGroup, admin:DisableGroup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/handlers/group.rs",
+        "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/handlers/group.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

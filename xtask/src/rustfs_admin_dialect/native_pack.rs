@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 154);
+        assert_eq!(native, 159);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",
@@ -297,6 +297,11 @@ mod tests {
             "delete_v5_buckets_by_bucket.rs",
             "post_v5_buckets_by_bucket_objects_modify_tags.rs",
             "post_v5_object_zip_downloads.rs",
+            "post_v5_buckets_by_bucket_object_deletions.rs",
+            "post_v5_object_transfers.rs",
+            "patch_v5_buckets_by_bucket_migration.rs",
+            "post_v5_buckets_by_bucket_migration_reset.rs",
+            "post_v5_buckets_by_bucket_backfill_start.rs",
             "post_v5_buckets_provision.rs",
             "post_v5_bucket_setups_by_setup_resume.rs",
             "patch_v5_buckets_by_bucket_settings.rs",

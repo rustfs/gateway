@@ -344,7 +344,7 @@ BUCKET_PROVISION_OPS = {
         False,
     ),
 }
-OPS = {
+BUCKET_ACTION_OPS = {
     **BUCKET_PROVISION_OPS,
     "get_v5_site_replication": ("GetV5SiteReplication", ("admin:SiteReplicationInfo",), "Service", False),
     "get_v5_site_replication_status": ("GetV5SiteReplicationStatus", ("admin:SiteReplicationInfo",), "Service", False),
@@ -360,7 +360,54 @@ OPS = {
         "PostV5ObjectZipDownloads", ("s3:ListBucket", "s3:GetObject", "s3:GetObjectVersion", "kms:Decrypt"), "Service", False,
     ),
 }
+OBJECT_DELETION_ACTIONS = ("s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion")
+OBJECT_TRANSFER_ACTIONS = (
+    "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:GetObjectTagging", "s3:GetObjectVersionTagging",
+    "s3:PutObjectTagging", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:AbortMultipartUpload",
+    "kms:Decrypt", "kms:GenerateDataKey",
+)
+OBJECT_OPERATION_READS = (
+    *OBJECT_DELETION_ACTIONS,
+    *(action for action in OBJECT_TRANSFER_ACTIONS if action not in OBJECT_DELETION_ACTIONS),
+    "admin:GetBucketOnDemandMigration",
+)
+OPS = {
+    **BUCKET_ACTION_OPS,
+    "post_v5_buckets_by_bucket_object_deletions": (
+        "PostV5BucketsByBucketObjectDeletions", OBJECT_DELETION_ACTIONS, "Bucket", False,
+    ),
+    "post_v5_object_transfers": ("PostV5ObjectTransfers", OBJECT_TRANSFER_ACTIONS, "Service", False),
+    "patch_v5_buckets_by_bucket_migration": (
+        "PatchV5BucketsByBucketMigration", ("admin:SetBucketOnDemandMigration",), "Bucket", False,
+    ),
+    "post_v5_buckets_by_bucket_migration_reset": (
+        "PostV5BucketsByBucketMigrationReset", ("admin:SetBucketOnDemandMigration",), "Bucket", False,
+    ),
+    "post_v5_buckets_by_bucket_backfill_start": (
+        "PostV5BucketsByBucketBackfillStart", ("admin:SetBucketOnDemandMigration",), "Bucket", False,
+    ),
+    "get_v5_operations": (
+        "GetV5Operations", (*BUCKET_ACTION_OPS["get_v5_operations"][1], *OBJECT_OPERATION_READS), "Service", False,
+    ),
+    "get_v5_operations_by_operation": (
+        "GetV5OperationsByOperation", (*BUCKET_ACTION_OPS["get_v5_operations_by_operation"][1], *OBJECT_OPERATION_READS),
+        "Service", False,
+    ),
+    "post_v5_operations_by_operation_cancel": (
+        "PostV5OperationsByOperationCancel",
+        (*BUCKET_ACTION_OPS["post_v5_operations_by_operation_cancel"][1], *OBJECT_DELETION_ACTIONS), "Service", False,
+    ),
+    "get_v5_operations_by_operation_results": (
+        "GetV5OperationsByOperationResults",
+        (*BUCKET_ACTION_OPS["get_v5_operations_by_operation_results"][1], *OBJECT_DELETION_ACTIONS), "Service", False,
+    ),
+}
 ROUTES = {
+    "PostV5BucketsByBucketObjectDeletions": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectDeletions"),
+    "PostV5ObjectTransfers": ("POST", "/rustfs/admin/v5/objectTransfers"),
+    "PatchV5BucketsByBucketMigration": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/migration"),
+    "PostV5BucketsByBucketMigrationReset": ("POST", "/rustfs/admin/v5/buckets/{bucket}/migration:reset"),
+    "PostV5BucketsByBucketBackfillStart": ("POST", "/rustfs/admin/v5/buckets/{bucket}/backfill:start"),
     "GetV5SiteReplication": ("GET", "/rustfs/admin/v5/siteReplication"),
     "GetV5SiteReplicationStatus": ("GET", "/rustfs/admin/v5/siteReplication/status"),
     "DeleteV5BucketsByBucket": ("DELETE", "/rustfs/admin/v5/buckets/{bucket}"),
@@ -507,7 +554,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

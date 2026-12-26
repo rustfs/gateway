@@ -29,6 +29,8 @@ mod bucket_actions;
 mod groups;
 #[path = "admin_v5_named_reads.rs"]
 mod named_reads;
+#[path = "admin_v5_object_workflows.rs"]
+mod object_workflows;
 #[path = "admin_v5_provision.rs"]
 mod provision;
 
@@ -575,7 +577,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration)",
             None,
             BodyKind::NotRead,
         ),
@@ -583,7 +585,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/results",
             "rustfs:GetV5OperationsByOperationResults",
-            "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup)",
+            "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, admin:GetGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
             None,
             BodyKind::NotRead,
         ),
@@ -624,7 +626,7 @@ fn native_v5_operation_cancellation_requires_its_literal_action_suffix() {
         .expect("native cancellation route");
     assert_eq!(
         row.action,
-        "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)"
+        "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)"
     );
     assert_eq!((row.bucket, row.request_body), (None, BodyKind::Buffered));
     assert!(!row.anonymous && !row.caller_secret);

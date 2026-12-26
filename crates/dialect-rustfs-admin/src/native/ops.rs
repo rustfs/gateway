@@ -32,7 +32,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -126,6 +126,7 @@ pub mod get_v5_usage_recovery_intents_by_intent;
 pub mod get_v5_users;
 pub mod get_v5_users_by_user;
 pub mod get_v5_users_by_user_mfa;
+pub mod patch_v5_buckets_by_bucket_migration;
 pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod post_v3_account_mfa_activate;
@@ -144,7 +145,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -159,11 +160,14 @@ pub mod post_v5_account_begin_mfa_challenge;
 pub mod post_v5_account_check_permissions;
 pub mod post_v5_bucket_setups_by_setup_resume;
 pub mod post_v5_buckets_by_bucket_backfill_cancel;
+pub mod post_v5_buckets_by_bucket_backfill_start;
 pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
 pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
 pub mod post_v5_buckets_by_bucket_lifecycle_save_rule;
+pub mod post_v5_buckets_by_bucket_migration_reset;
 pub mod post_v5_buckets_by_bucket_notifications_remove_rule;
 pub mod post_v5_buckets_by_bucket_notifications_save_rule;
+pub mod post_v5_buckets_by_bucket_object_deletions;
 pub mod post_v5_buckets_by_bucket_object_versions_search;
 pub mod post_v5_buckets_by_bucket_objects_inspect;
 pub mod post_v5_buckets_by_bucket_objects_modify_tags;
@@ -179,6 +183,7 @@ pub mod post_v5_groups_by_group_disable;
 pub mod post_v5_groups_by_group_enable;
 pub mod post_v5_groups_by_group_remove_members;
 pub mod post_v5_iam_exports;
+pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
 pub mod post_v5_uploads;

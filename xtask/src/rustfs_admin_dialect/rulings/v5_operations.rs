@@ -1,0 +1,175 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! V5 operation receipt authorization.
+//!
+//! Responsible for: the actions each operation endpoint can request and the checks retained by its handler.
+//! NOT responsible for: choosing the required actions for a particular job.
+//! Upstream: the RustFS operation handlers. Downstream: native authorization rulings.
+
+use super::{Retained, Ruling, any_of, ruling};
+
+const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
+const V5_OPERATION_CANCEL: &str = "/rustfs/admin/v5/operations/{operation}:cancel";
+const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
+const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
+
+pub(super) const ACTIONS: &[Ruling] = &[
+    ruling(
+        "GET",
+        V5_OPERATION,
+        "ContextualAuthorization",
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:Rebalance",
+            "kms:Rekey",
+            "admin:ExportIAM",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+            "s3:CreateBucket",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketObjectLockConfiguration",
+            "admin:SetBucketQuota",
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+            "s3:GetObject",
+            "s3:GetObjectVersion",
+            "s3:PutObject",
+            "s3:GetObjectTagging",
+            "s3:GetObjectVersionTagging",
+            "s3:PutObjectTagging",
+            "s3:AbortMultipartUpload",
+            "kms:Decrypt",
+            "kms:GenerateDataKey",
+            "admin:GetBucketOnDemandMigration",
+        ])],
+    ),
+    ruling(
+        "POST",
+        V5_OPERATION_CANCEL,
+        "ContextualAuthorization",
+        &[any_of(&[
+            "admin:Rebalance",
+            "kms:Rekey",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+        ])],
+    ),
+    ruling(
+        "GET",
+        V5_OPERATION_RESULTS,
+        "ContextualAuthorization",
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+            "admin:GetGroup",
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+        ])],
+    ),
+    ruling(
+        "GET",
+        V5_OPERATIONS,
+        "ContextualAuthorization",
+        &[any_of(&[
+            "s3:GetReplicationConfiguration",
+            "admin:AddUserToGroup",
+            "admin:RemoveUserFromGroup",
+            "s3:CreateBucket",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketObjectLockConfiguration",
+            "admin:SetBucketQuota",
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+            "s3:GetObject",
+            "s3:GetObjectVersion",
+            "s3:PutObject",
+            "s3:GetObjectTagging",
+            "s3:GetObjectVersionTagging",
+            "s3:PutObjectTagging",
+            "s3:AbortMultipartUpload",
+            "kms:Decrypt",
+            "kms:GenerateDataKey",
+            "admin:GetBucketOnDemandMigration",
+        ])],
+    ),
+];
+
+pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_OPERATION,
+        checks: &[
+            "operation-owner-and-resource-read",
+            "group-batch-owner-and-actions",
+            "object-deletion-owner-and-actions",
+            "bucket-provision-owner-and-actions",
+            "object-transfer-owner-and-actions",
+            "bucket-backfill-read-access",
+        ],
+        hand_on_body: false,
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_OPERATION_CANCEL,
+        checks: &[
+            "operation-cancel-permission-and-run",
+            "operation-cancel-request-claim",
+            "group-batch-owner-and-actions",
+            "object-deletion-owner-and-actions",
+        ],
+        hand_on_body: false,
+        note: "The handler reauthorizes the operation kind and binds retries to the named run. Group batches and object deletions require their original owner and recorded permissions. Transfers cannot be canceled.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OPERATION_RESULTS,
+        checks: &[
+            "operation-owner-and-resource-read",
+            "operation-results-page-scope",
+            "group-batch-owner-and-actions",
+            "object-deletion-owner-and-actions",
+            "group-batch-result-read",
+        ],
+        hand_on_body: false,
+        note: "The handler checks ownership and read access to the original bucket incarnation. Group results also require every recorded membership permission and GetGroup. Deletion results require the recorded object permissions.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_OPERATIONS,
+        checks: &[
+            "operation-owner-and-resource-read",
+            "operation-list-page-scope",
+            "group-batch-owner-and-actions",
+            "object-deletion-owner-and-actions",
+            "bucket-provision-owner-and-actions",
+            "object-transfer-owner-and-actions",
+            "bucket-backfill-read-access",
+        ],
+        hand_on_body: false,
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access.",
+    },
+];

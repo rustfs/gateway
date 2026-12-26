@@ -59,10 +59,6 @@ const V5_REPLICATION_TARGETS: &str = "/rustfs/admin/v5/buckets/{bucket}/replicat
 const V5_DELETE_REPLICATION_TARGET: &str = "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}";
 const V5_REMOVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule";
 const V5_SAVE_REPLICATION_RULE: &str = "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule";
-const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
-const V5_OPERATION_CANCEL: &str = "/rustfs/admin/v5/operations/{operation}:cancel";
-const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
-const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 const V5_UPLOADS: &str = "/rustfs/admin/v5/uploads";
 const V5_UPLOAD: &str = "/rustfs/admin/v5/uploads/{upload}";
 const V5_UPLOAD_CONTENT: &str = "/rustfs/admin/media/v5/uploads/{upload}";
@@ -142,59 +138,6 @@ pub(super) const READS: &[Ruling] = &[
         V5_SAVE_REPLICATION_RULE,
         "MultipleActions",
         &[one("s3:PutReplicationConfiguration")],
-    ),
-    ruling(
-        "GET",
-        V5_OPERATION,
-        "ContextualAuthorization",
-        &[any_of(&[
-            "s3:GetReplicationConfiguration",
-            "admin:Rebalance",
-            "kms:Rekey",
-            "admin:ExportIAM",
-            "admin:AddUserToGroup",
-            "admin:RemoveUserFromGroup",
-            "s3:CreateBucket",
-            "s3:PutBucketVersioning",
-            "s3:PutBucketObjectLockConfiguration",
-            "admin:SetBucketQuota",
-        ])],
-    ),
-    ruling(
-        "POST",
-        V5_OPERATION_CANCEL,
-        "ContextualAuthorization",
-        &[any_of(&[
-            "admin:Rebalance",
-            "kms:Rekey",
-            "admin:AddUserToGroup",
-            "admin:RemoveUserFromGroup",
-        ])],
-    ),
-    ruling(
-        "GET",
-        V5_OPERATION_RESULTS,
-        "ContextualAuthorization",
-        &[any_of(&[
-            "s3:GetReplicationConfiguration",
-            "admin:AddUserToGroup",
-            "admin:RemoveUserFromGroup",
-            "admin:GetGroup",
-        ])],
-    ),
-    ruling(
-        "GET",
-        V5_OPERATIONS,
-        "ContextualAuthorization",
-        &[any_of(&[
-            "s3:GetReplicationConfiguration",
-            "admin:AddUserToGroup",
-            "admin:RemoveUserFromGroup",
-            "s3:CreateBucket",
-            "s3:PutBucketVersioning",
-            "s3:PutBucketObjectLockConfiguration",
-            "admin:SetBucketQuota",
-        ])],
     ),
     ruling("POST", V5_UPLOADS, "ContextualAuthorization", &[one("admin:ImportIAM")]),
     ruling("GET", V5_UPLOAD, "ContextualAuthorization", &[one("admin:ImportIAM")]),
@@ -433,52 +376,6 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["bucket-replication-read-write-revision", "replication-request-claim"],
         hand_on_body: false,
         note: "The handler checks replication read access, target permissions for target changes, configuration revisions, and the durable request binding.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_OPERATION,
-        checks: &[
-            "operation-owner-and-resource-read",
-            "group-batch-owner-and-actions",
-            "bucket-provision-owner-and-actions",
-        ],
-        hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches and bucket setups require the original caller and the relevant recorded permissions.",
-    },
-    Retained {
-        method: "POST",
-        path: V5_OPERATION_CANCEL,
-        checks: &[
-            "operation-cancel-permission-and-run",
-            "operation-cancel-request-claim",
-            "group-batch-owner-and-actions",
-        ],
-        hand_on_body: false,
-        note: "The handler reauthorizes the operation kind and binds retries to the named run. Only the original caller with every recorded membership permission can cancel a group batch.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_OPERATION_RESULTS,
-        checks: &[
-            "operation-owner-and-resource-read",
-            "operation-results-page-scope",
-            "group-batch-owner-and-actions",
-            "group-batch-result-read",
-        ],
-        hand_on_body: false,
-        note: "The handler checks ownership and read access to the original bucket incarnation. Group results require the original caller, every recorded membership permission and GetGroup.",
-    },
-    Retained {
-        method: "GET",
-        path: V5_OPERATIONS,
-        checks: &[
-            "operation-owner-and-resource-read",
-            "operation-list-page-scope",
-            "group-batch-owner-and-actions",
-            "bucket-provision-owner-and-actions",
-        ],
-        hand_on_body: false,
-        note: "The handler paginates caller-owned operations after checking current resource access. Group batches and bucket setups require their recorded permissions.",
     },
     Retained {
         method: "PUT",

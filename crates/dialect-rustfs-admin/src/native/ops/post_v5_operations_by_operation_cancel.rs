@@ -24,8 +24,9 @@
 //!
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
-//! The handler reauthorizes the operation kind and binds retries to the named run. Only the
-//! original caller with every recorded membership permission can cancel a group batch.
+//! The handler reauthorizes the operation kind and binds retries to the named run. Group batches
+//! and object deletions require their original owner and recorded permissions. Transfers cannot be
+//! canceled.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -52,6 +53,10 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "kms:Rekey",
         "admin:AddUserToGroup",
         "admin:RemoveUserFromGroup",
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
     ],
     ResourceShape::Service,
 );
@@ -132,14 +137,14 @@ impl AdminOperation for PostV5OperationsByOperationCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 520,
+    precedence: 525,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{operation}:cancel\") ∧ Method(POST)",
-    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a511568c3e732b299b733f4f0d57672db276bb09/rustfs/src/admin/handlers/operation_cancel_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/91efcf26eda075a5e912a68cd39a6ca5deebb246/rustfs/src/admin/handlers/operation_cancel_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -155,7 +160,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}:cancel",
     alias: None,
     query: None,
-    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(admin:Rebalance, kms:Rekey, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -168,5 +173,6 @@ pub const RECORD: RouteRecord = RouteRecord {
         "operation-cancel-permission-and-run",
         "operation-cancel-request-claim",
         "group-batch-owner-and-actions",
+        "object-deletion-owner-and-actions",
     ],
 };

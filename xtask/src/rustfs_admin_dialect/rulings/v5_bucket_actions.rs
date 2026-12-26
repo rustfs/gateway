@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Native bucket deletion, object tagging and ZIP selection authorization.
+//! Native bucket, object and migration action authorization.
 //!
 //! Responsible for: binding each route to its possible actions and retaining resource-specific checks.
 //! NOT responsible for: deciding which actions are required for a submitted selection.
@@ -20,11 +20,42 @@
 
 use super::{Retained, Ruling, any_of, one, ruling};
 
+const OBJECT_DELETIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectDeletions";
+const OBJECT_TRANSFERS: &str = "/rustfs/admin/v5/objectTransfers";
 const DELETE_BUCKET: &str = "/rustfs/admin/v5/buckets/{bucket}";
 const MODIFY_TAGS: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:modifyTags";
 const ZIP_DOWNLOADS: &str = "/rustfs/admin/v5/objectZipDownloads";
 
 pub(super) const ACTIONS: &[Ruling] = &[
+    ruling(
+        "POST",
+        OBJECT_DELETIONS,
+        "MultipleActions",
+        &[any_of(&[
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+        ])],
+    ),
+    ruling(
+        "POST",
+        OBJECT_TRANSFERS,
+        "MultipleActions",
+        &[any_of(&[
+            "s3:GetObject",
+            "s3:GetObjectVersion",
+            "s3:PutObject",
+            "s3:GetObjectTagging",
+            "s3:GetObjectVersionTagging",
+            "s3:PutObjectTagging",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+            "s3:AbortMultipartUpload",
+            "kms:Decrypt",
+            "kms:GenerateDataKey",
+        ])],
+    ),
     ruling("DELETE", DELETE_BUCKET, "S3Action", &[one("s3:DeleteBucket")]),
     ruling(
         "POST",
@@ -53,6 +84,41 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: OBJECT_DELETIONS,
+        checks: &["object-deletion-selection"],
+        hand_on_body: false,
+        note: "The handler checks listing and deletion permissions for the chosen bucket, selection and versions.",
+    },
+    Retained {
+        method: "POST",
+        path: OBJECT_TRANSFERS,
+        checks: &["object-transfer-source-and-destination"],
+        hand_on_body: false,
+        note: "The handler authorizes each required source, destination, tagging, encryption and cleanup action for the requested transfer.",
+    },
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/buckets/{bucket}/migration",
+        checks: &["bucket-migration-update-mask-and-revision"],
+        hand_on_body: false,
+        note: "The handler validates the requested migration fields and the bucket configuration revision before applying changes.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/migration:reset",
+        checks: &["bucket-migration-reset-revision"],
+        hand_on_body: false,
+        note: "The handler checks the selected bucket and migration revision before resetting the configuration.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/buckets/{bucket}/backfill:start",
+        checks: &["bucket-backfill-start-revision"],
+        hand_on_body: false,
+        note: "The handler checks the bucket migration status revision before starting backfill.",
+    },
     Retained {
         method: "DELETE",
         path: DELETE_BUCKET,
