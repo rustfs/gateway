@@ -16,9 +16,10 @@
 //!
 //! Responsible for: [`RequestNow`] (the per-request snapshot), [`RequestClock`] and
 //! [`SystemClock`] (where a snapshot comes from), [`SkewWindow`] (the accepted distance between
-//! the signed timestamp and that snapshot, capped at fifteen minutes), [`enforce_clock_skew`] and
-//! its future-only counterpart `enforce_future_clock_skew`, the [`ClockChecked`] receipt both
-//! produce, and [`enforce_expiry`] — the checked arithmetic behind a presigned URL's lifetime.
+//! the signed timestamp and that snapshot, capped at fifteen minutes), [`enforce_clock_skew`],
+//! `enforce_future_clock_skew` (presigned URLs) and `enforce_post_policy_clock_window` (POST
+//! policies), the [`ClockChecked`] receipt they produce, and [`enforce_expiry`] — the checked
+//! arithmetic behind a presigned URL's lifetime.
 //! NOT responsible for: reading `X-Amz-Expires` off the wire (that is [`crate::presigned_expiry`],
 //! because it is a query-parsing rule), deciding which operations accept a presigned request
 //! ([`crate::floor`]), or verifying any signature.
@@ -54,7 +55,10 @@
 //! [`crate::floor`] runs the expiry check on its receipt before the receipt leaves the floor.
 //!
 //! A POST policy signs its own lifetime too, as its `expiration` (rustfs/rustfs#10856). The floor
-//! keeps the future bound; [`crate::PostPolicy::parse_with`] enforces the `expiration`.
+//! keeps the future bound and caps `x-amz-date` at [`MAX_PRESIGNED_EXPIRY_SECONDS`] (seven days,
+//! matching AWS SigV4's derived signing-key lifetime) through `enforce_post_policy_clock_window`,
+//! so no unbounded [`ClockChecked`] receipt ever leaves the floor; [`crate::PostPolicy::parse_with`]
+//! enforces the policy's `expiration` and the same seven-day signing-key ceiling.
 
 use core::time::Duration;
 
@@ -246,8 +250,8 @@ impl ClockChecked {
 ///
 /// The caller passes the snapshot, so the header path, the presigned path and the POST-policy path
 /// are all judged against one present. There is no variant of this function that takes a clock.
-/// The presigned and POST-policy paths use `enforce_future_clock_skew`, which keeps the future bound
-/// and leaves the past bound to the signed lifetime (see the module documentation).
+/// The presigned path uses `enforce_future_clock_skew` paired with [`enforce_expiry`], and the
+/// POST-policy path uses `enforce_post_policy_clock_window` (see the module documentation).
 ///
 /// # Errors
 ///
@@ -261,13 +265,12 @@ pub fn enforce_clock_skew(signed_at: &AmzDate, now: RequestNow, window: SkewWind
     check_skew(signed_at, now, Some(window.past()), window.future())
 }
 
-/// H1 on the presigned and POST-policy paths — the future bound only.
+/// H1 on the presigned path — the future bound only.
 ///
 /// Crate-private because the receipt it returns has had no past bound applied: a caller outside
 /// [`crate::floor`] could otherwise obtain a [`ClockChecked`] for a URL of any age. The floor is
-/// the only caller, and it passes a presigned receipt straight to [`enforce_expiry`], which refuses
-/// any URL older than its lifetime and any lifetime longer than seven days. A form's age is bounded
-/// by its policy's `expiration`, which [`crate::PostPolicy::parse_with`] enforces.
+/// the only caller, and it passes every presigned receipt straight to [`enforce_expiry`], which
+/// refuses any URL older than its lifetime and any lifetime longer than seven days.
 ///
 /// # Errors
 ///
@@ -279,6 +282,28 @@ pub(crate) fn enforce_future_clock_skew(
     window: SkewWindow,
 ) -> Result<ClockChecked, AuthError> {
     check_skew(signed_at, now, None, window.future())
+}
+
+/// H1 on the POST-policy path — the future skew bound and the seven-day signing-key ceiling.
+///
+/// Crate-private because only [`crate::floor`] dispatches by signing location. A POST policy signs
+/// its own `expiration` (enforced by [`crate::PostPolicy::parse_with`]), so a form may outlive the
+/// fifteen-minute replay window, while its SigV4 derived signing key (`kSigning`) remains bounded
+/// to [`MAX_PRESIGNED_EXPIRY_SECONDS`] (seven days) from `x-amz-date`. Bounding age here guarantees
+/// no unbounded [`ClockChecked`] receipt leaves the floor even if the form's policy is empty or a
+/// custom verifier runs downstream.
+///
+/// # Errors
+///
+/// [`AuthError::RequestTimeTooSkewed`] when the timestamp is more than
+/// [`MAX_PRESIGNED_EXPIRY_SECONDS`] in the past, further in the future than
+/// [`SkewWindow::future`], names an impossible calendar date, or has an unrepresentable distance.
+pub(crate) fn enforce_post_policy_clock_window(
+    signed_at: &AmzDate,
+    now: RequestNow,
+    window: SkewWindow,
+) -> Result<ClockChecked, AuthError> {
+    check_skew(signed_at, now, Some(Duration::from_secs(MAX_PRESIGNED_EXPIRY_SECONDS)), window.future())
 }
 
 /// The one comparison both H1 entry points run. `past: None` means no past bound here.
@@ -580,7 +605,37 @@ mod tests {
                 enforce_future_clock_skew(&date(invalid), now, SkewWindow::DEFAULT).err(),
                 Some(AuthError::RequestTimeTooSkewed)
             );
+            assert_eq!(
+                enforce_post_policy_clock_window(&date(invalid), now, SkewWindow::DEFAULT).err(),
+                Some(AuthError::RequestTimeTooSkewed)
+            );
         }
+    }
+
+    #[test]
+    fn post_policy_window_caps_past_at_seven_days_and_keeps_future_skew() {
+        let signed = date("20150830T123600Z");
+        let at = |offset: i64| RequestNow::from_unix_seconds(1_440_938_160 + offset);
+        let seven_days = i64::try_from(MAX_PRESIGNED_EXPIRY_SECONDS).expect("seven days fits i64");
+        assert!(enforce_post_policy_clock_window(&signed, at(-900), SkewWindow::DEFAULT).is_ok());
+        assert!(enforce_post_policy_clock_window(&signed, at(901), SkewWindow::DEFAULT).is_ok());
+        assert!(enforce_post_policy_clock_window(&signed, at(seven_days), SkewWindow::DEFAULT).is_ok());
+        assert_eq!(
+            enforce_post_policy_clock_window(&signed, at(seven_days + 1), SkewWindow::DEFAULT).err(),
+            Some(AuthError::RequestTimeTooSkewed)
+        );
+        assert_eq!(
+            enforce_post_policy_clock_window(&signed, at(-901), SkewWindow::DEFAULT).err(),
+            Some(AuthError::RequestTimeTooSkewed)
+        );
+        assert_eq!(
+            enforce_post_policy_clock_window(&signed, RequestNow::from_unix_seconds(i64::MAX), SkewWindow::DEFAULT).err(),
+            Some(AuthError::RequestTimeTooSkewed)
+        );
+        assert_eq!(
+            enforce_post_policy_clock_window(&signed, RequestNow::from_unix_seconds(i64::MIN), SkewWindow::DEFAULT).err(),
+            Some(AuthError::RequestTimeTooSkewed)
+        );
     }
 
     #[test]

@@ -182,7 +182,8 @@ where
         // verifies its policy before the method check, and enforces upload conditions only after
         // that check. The refusal has no route to authorization or a file reader.
         let presence = detect_credentials(&view);
-        // This form's `expiration` is never read, so the window still bounds its age.
+        // The floor caps FormField age at seven days; this unrouted object-path form never reads
+        // its policy `expiration`, so legacy RustFS narrows the past bound to the skew window.
         let floor = &service.inner.floor;
         let admitted = floor
             .admit(view, &post_floor, now)
