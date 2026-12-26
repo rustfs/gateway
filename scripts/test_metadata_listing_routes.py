@@ -478,7 +478,10 @@ class NativeV5PermissionTests(unittest.TestCase):
     def test_operation_list_requires_the_canonical_route_and_original_resource_action(self):
         v5 = metadata.admin_v5
         module = "get_v5_operations"
-        actions = ("s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup")
+        actions = (
+            "s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup",
+            "s3:CreateBucket", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "admin:SetBucketQuota",
+        )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
         with self.assertRaises(inventory.InventoryError):

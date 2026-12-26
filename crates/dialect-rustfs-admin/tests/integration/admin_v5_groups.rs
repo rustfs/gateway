@@ -89,7 +89,7 @@ fn group_batch_receipts_keep_their_owner_and_action_checks() {
     assert_eq!(resolve("GET", "/rustfs/admin/v5/operations"), Some(list.operation));
     assert_eq!(
         list.action,
-        "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)"
+        "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)"
     );
     for row in [
         list,

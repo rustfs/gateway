@@ -29,11 +29,12 @@ use rustfs_gateway::{
 };
 use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
-    post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
-    post_v5_groups as groups, post_v5_groups_batch_modify_members as batch_members,
-    post_v5_groups_by_group_add_members as add_members, post_v5_groups_by_group_disable as disable,
-    post_v5_groups_by_group_enable as enable, post_v5_groups_by_group_remove_members as remove_members,
+    post_v5_account_check_permissions as permissions, post_v5_bucket_setups_by_setup_resume as resume,
+    post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify, post_v5_buckets_by_bucket_object_versions_search as versions,
+    post_v5_buckets_by_bucket_objects_inspect as inspection, post_v5_buckets_provision as provision, post_v5_groups as groups,
+    post_v5_groups_batch_modify_members as batch_members, post_v5_groups_by_group_add_members as add_members,
+    post_v5_groups_by_group_disable as disable, post_v5_groups_by_group_enable as enable,
+    post_v5_groups_by_group_remove_members as remove_members,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key as vector_query,
 };
@@ -72,6 +73,8 @@ impl native::OperationFold for RegisterV5 {
             && !matches!(
                 O::NAME,
                 groups::NAME
+                    | provision::NAME
+                    | resume::NAME
                     | batch_members::NAME
                     | add_members::NAME
                     | remove_members::NAME
@@ -119,6 +122,8 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
+        .register::<provision::PostV5BucketsProvision, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
+        .register::<resume::PostV5BucketSetupsBySetupResume, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<groups::PostV5Groups, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<batch_members::PostV5GroupsBatchModifyMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<add_members::PostV5GroupsByGroupAddMembers, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
@@ -541,10 +546,15 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
         .map(|id| serde_json::json!({"id": format!("check-{id}"), "action": "admin:ServerInfo"}))
         .collect();
     let batch = serde_json::to_vec(&serde_json::json!({"checks": checks})).expect("permission checks");
+    let create =
+        br#"{"bucket":"archive","versioning":true,"objectLock":false,"requestId":"cf27bd0a-8b9e-4739-8b10-f8ddbc7a44e3"}"#;
+    let retry = br#"{"etag":"\"revision\"","requestId":"a729180a-eb27-41bc-b770-f4dd9d9bca4c"}"#;
     for (row, raw, limit, bucket, subjects) in [
         (&versions::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
+        (&provision::RECORD, create.as_slice(), 16 * 1024, None, "none"),
+        (&resume::RECORD, retry.as_slice(), 16 * 1024, None, "none"),
         (&groups::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&batch_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&add_members::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
@@ -555,7 +565,8 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
         (&vector_keys::RECORD, br#"{"keys":["point"]}"#.as_slice(), 8 * 1024 * 1024, None, "none"),
         (&vector_query::RECORD, br#"{"key":"point"}"#.as_slice(), 1024 * 1024, None, "none"),
     ] {
-        let path = concrete(row.path);
+        let setup = "bf653c05-9479-4d20-b169-ccbafe720758";
+        let path = concrete(&row.path.replace("{setup}", setup));
         let mut raw = raw.to_vec();
         assert!(raw.len() < limit);
         raw.resize(limit, b' ');
@@ -570,6 +581,17 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
             assert_eq!(handed.bucket.as_deref(), bucket);
             assert_eq!(handed.principal.as_deref(), Some(ACCESS_KEY));
             assert_eq!(handed.subjects, subjects);
+            if row.operation == resume::NAME {
+                assert_eq!(handed.params, [("setup".to_owned(), setup.to_owned())]);
+                let mut changed = signed_json(&path, body.clone(), digest(&body), length);
+                *changed.uri_mut() = path
+                    .replace(setup, "90deaa1a-1964-4cf1-a4b1-4c60038d7f49")
+                    .parse()
+                    .expect("another setup");
+                let rejected = service.exchange(changed);
+                assert_eq!(rejected.status, 403);
+                assert!(rejected.asked.is_empty() && rejected.reached.is_empty());
+            }
             assert!(!handed.holds_secret);
             assert!(accepted.asked.iter().all(|ask| ask.operation == row.operation
                 && ask.bucket == handed.bucket
@@ -610,6 +632,8 @@ fn native_v5_signed_json_requests_reject_unsigned_ambiguous_and_retargeted_reque
         &versions::RECORD,
         &inspection::RECORD,
         &permissions::RECORD,
+        &provision::RECORD,
+        &resume::RECORD,
         &groups::RECORD,
         &batch_members::RECORD,
         &add_members::RECORD,

@@ -27,6 +27,8 @@ use super::resolver;
 mod groups;
 #[path = "admin_v5_named_reads.rs"]
 mod named_reads;
+#[path = "admin_v5_provision.rs"]
+mod provision;
 
 #[test]
 fn native_v5_reads_only_match_their_rustfs_get_paths() {
@@ -571,7 +573,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
             None,
             BodyKind::NotRead,
         ),

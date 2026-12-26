@@ -657,6 +657,39 @@ class ServiceReadRegistrationTests(unittest.TestCase):
                     v5.check_route("PUT", body, inventory.fail)
 
 
+PROVISION_ACTIONS = ("s3:CreateBucket", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "admin:SetBucketQuota")
+
+
+class BucketProvisionRegistrationTests(unittest.TestCase):
+    def test_bucket_provisioning_uses_full_signed_bodies_and_contextual_actions(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        for module, operation, suffix in [
+            ("post_v5_buckets_provision", "PostV5BucketsProvision", "buckets:provision"),
+            ("post_v5_bucket_setups_by_setup_resume", "PostV5BucketSetupsBySetupResume", "bucketSetups/{setup}:resume"),
+        ]:
+            with self.subTest(module=module):
+                self.assertEqual(v5.ROUTES.get(operation), ("POST", "/rustfs/admin/v5/" + suffix))
+                self.assertEqual(v5.OPS.get(module), (operation, PROVISION_ACTIONS, "Service", False))
+                previous = v5.DIAGNOSTIC_READ_OPS
+                self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
+                for i in range(len(PROVISION_ACTIONS)):
+                    wrong = (operation, PROVISION_ACTIONS[:i] + PROVISION_ACTIONS[i + 1:], "Service", False)
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route("POST", body, inventory.fail)
+                for old, new in [(suffix, suffix.replace(":", "%3A")), ("RequestBodyMode::Full", "RequestBodyMode::None"),
+                                 ("caller_secret: false", "caller_secret: true"), ("query: None", "query: Some(QUERY)")]:
+                    with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                        v5.check_route("POST", body.replace(old, new), inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("GET", body, inventory.fail)
+
+
 class GroupRegistrationTests(unittest.TestCase):
     def test_batch_membership_requires_both_handler_actions_and_a_literal_collection_path(self):
         metadata = inventory.metadata_listing
@@ -691,6 +724,8 @@ class GroupRegistrationTests(unittest.TestCase):
             actions = (*original, "admin:AddUserToGroup", "admin:RemoveUserFromGroup")
             if module.endswith("_results"):
                 actions += ("admin:GetGroup",)
+            elif module in ("get_v5_operations", "get_v5_operations_by_operation"):
+                actions += PROVISION_ACTIONS
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

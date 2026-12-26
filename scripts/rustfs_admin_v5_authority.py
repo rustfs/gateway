@@ -316,7 +316,7 @@ SCANNER_READ_OPS = {
     "get_v5_scanner": ("GetV5Scanner", ("admin:ServerInfo",), "Service", False),
     "get_v5_usage_recovery_intents_by_intent": ("GetV5UsageRecoveryIntentsByIntent", ("admin:ConfigUpdate",), "Service", False),
 }
-OPS = {
+DIAGNOSTIC_READ_OPS = {
     **SCANNER_READ_OPS,
     "get_v5_heal_summary": ("GetV5HealSummary", ("admin:Heal",), "Service", False),
     "get_v5_object_data_cache": ("GetV5ObjectDataCache", ("admin:ServerInfo",), "Service", False),
@@ -324,7 +324,29 @@ OPS = {
     "get_v5_replacement_recovery": ("GetV5ReplacementRecovery", ("admin:Heal",), "Service", False),
     "get_v5_tls_diagnostics": ("GetV5TlsDiagnostics", ("admin:Profiling",), "Service", False),
 }
+BUCKET_PROVISION_ACTIONS = (
+    "s3:CreateBucket", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "admin:SetBucketQuota",
+)
+OPS = {
+    **DIAGNOSTIC_READ_OPS,
+    "post_v5_buckets_provision": ("PostV5BucketsProvision", BUCKET_PROVISION_ACTIONS, "Service", False),
+    "post_v5_bucket_setups_by_setup_resume": (
+        "PostV5BucketSetupsBySetupResume", BUCKET_PROVISION_ACTIONS, "Service", False,
+    ),
+    "get_v5_operations": (
+        "GetV5Operations", ("s3:GetReplicationConfiguration", *GROUP_BATCH_ACTIONS, *BUCKET_PROVISION_ACTIONS), "Service", False,
+    ),
+    "get_v5_operations_by_operation": (
+        "GetV5OperationsByOperation",
+        ("s3:GetReplicationConfiguration", "admin:Rebalance", "kms:Rekey", "admin:ExportIAM",
+         *GROUP_BATCH_ACTIONS, *BUCKET_PROVISION_ACTIONS),
+        "Service",
+        False,
+    ),
+}
 ROUTES = {
+    "PostV5BucketsProvision": ("POST", "/rustfs/admin/v5/buckets:provision"),
+    "PostV5BucketSetupsBySetupResume": ("POST", "/rustfs/admin/v5/bucketSetups/{setup}:resume"),
     "GetV5HealSummary": ("GET", "/rustfs/admin/v5/healSummary"),
     "GetV5ObjectDataCache": ("GET", "/rustfs/admin/v5/objectDataCache"),
     "GetV5ProfilingStatus": ("GET", "/rustfs/admin/v5/profilingStatus"),
@@ -464,7 +486,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

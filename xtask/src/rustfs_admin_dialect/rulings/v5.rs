@@ -23,6 +23,8 @@ use super::{NATIVE_TLS, Retained, Ruling, TLS_NOTE, any_of, one, own, ruling};
 const V5_ACCOUNT_USAGE: &str = "/rustfs/admin/v5/account/usage";
 const V5_BEGIN_MFA_CHALLENGE: &str = "/rustfs/admin/v5/account:beginMfaChallenge";
 const V5_CHECK_PERMISSIONS: &str = "/rustfs/admin/v5/account:checkPermissions";
+const V5_PROVISION_BUCKET: &str = "/rustfs/admin/v5/buckets:provision";
+const V5_RESUME_BUCKET_PROVISIONING: &str = "/rustfs/admin/v5/bucketSetups/{setup}:resume";
 const V5_QUOTA: &str = "/rustfs/admin/v5/buckets/{bucket}/quota";
 const V5_QUOTA_CLEAR: &str = "/rustfs/admin/v5/buckets/{bucket}/quota:clear";
 const V5_QUOTA_STATS: &str = "/rustfs/admin/v5/buckets/{bucket}/quotaStats";
@@ -77,6 +79,12 @@ const V5_POOL: &str = "/rustfs/admin/v5/pools/{pool}";
 const V5_MAINTENANCE: &str = "/rustfs/admin/v5/poolMaintenance";
 const V5_DECOMMISSIONS: &str = "/rustfs/admin/v5/decommissions";
 
+const BUCKET_PROVISION_ACTIONS: &[super::Form] = &[any_of(&[
+    "s3:CreateBucket",
+    "s3:PutBucketVersioning",
+    "s3:PutBucketObjectLockConfiguration",
+    "admin:SetBucketQuota",
+])];
 const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
 
 pub(super) const READS: &[Ruling] = &[
@@ -97,6 +105,8 @@ pub(super) const READS: &[Ruling] = &[
     ruling("GET", V5_ACCOUNT_USAGE, "S3Action", &[own("rustfs:GetAccountUsageV5")]),
     ruling("POST", V5_BEGIN_MFA_CHALLENGE, "CredentialOnly", &[own("rustfs:BeginMfaChallengeV5")]),
     ruling("POST", V5_CHECK_PERMISSIONS, "CredentialOnly", &[own("rustfs:CheckAccountPermissionsV5")]),
+    ruling("POST", V5_PROVISION_BUCKET, "MultipleActions", BUCKET_PROVISION_ACTIONS),
+    ruling("POST", V5_RESUME_BUCKET_PROVISIONING, "MultipleActions", BUCKET_PROVISION_ACTIONS),
     ruling(
         "POST",
         V5_BATCH_MODIFY_GROUP_MEMBERS,
@@ -144,6 +154,10 @@ pub(super) const READS: &[Ruling] = &[
             "admin:ExportIAM",
             "admin:AddUserToGroup",
             "admin:RemoveUserFromGroup",
+            "s3:CreateBucket",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketObjectLockConfiguration",
+            "admin:SetBucketQuota",
         ])],
     ),
     ruling(
@@ -176,6 +190,10 @@ pub(super) const READS: &[Ruling] = &[
             "s3:GetReplicationConfiguration",
             "admin:AddUserToGroup",
             "admin:RemoveUserFromGroup",
+            "s3:CreateBucket",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketObjectLockConfiguration",
+            "admin:SetBucketQuota",
         ])],
     ),
     ruling("POST", V5_UPLOADS, "ContextualAuthorization", &[one("admin:ImportIAM")]),
@@ -313,6 +331,20 @@ pub(super) const CHECKS: &[Retained] = &[
     group_update("/rustfs/admin/v5/groups/{group}:disable"),
     Retained {
         method: "POST",
+        path: V5_PROVISION_BUCKET,
+        checks: &["bucket-provision-authorization"],
+        hand_on_body: false,
+        note: "The handler authorizes bucket creation and each selected setup step against the requested bucket.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_RESUME_BUCKET_PROVISIONING,
+        checks: &["bucket-provision-owner", "bucket-provision-authorization"],
+        hand_on_body: false,
+        note: "The handler requires the original caller and rechecks every outstanding setup permission on the recorded bucket.",
+    },
+    Retained {
+        method: "POST",
         path: V5_BATCH_MODIFY_GROUP_MEMBERS,
         checks: &["group-batch-member-authorization", "group-update-revision"],
         hand_on_body: false,
@@ -405,9 +437,13 @@ pub(super) const CHECKS: &[Retained] = &[
     Retained {
         method: "GET",
         path: V5_OPERATION,
-        checks: &["operation-owner-and-resource-read", "group-batch-owner-and-actions"],
+        checks: &[
+            "operation-owner-and-resource-read",
+            "group-batch-owner-and-actions",
+            "bucket-provision-owner-and-actions",
+        ],
         hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches require the original caller and every recorded membership permission.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches and bucket setups require the original caller and the relevant recorded permissions.",
     },
     Retained {
         method: "POST",
@@ -439,9 +475,10 @@ pub(super) const CHECKS: &[Retained] = &[
             "operation-owner-and-resource-read",
             "operation-list-page-scope",
             "group-batch-owner-and-actions",
+            "bucket-provision-owner-and-actions",
         ],
         hand_on_body: false,
-        note: "The handler paginates caller-owned operations after checking current resource access. Group batches require every recorded membership permission.",
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches and bucket setups require their recorded permissions.",
     },
     Retained {
         method: "PUT",

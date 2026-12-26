@@ -124,6 +124,8 @@ fn v5_signed_json_requires_a_single_header_digest() {
     for op in [
         "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
         "rustfs:PostV5BucketsByBucketObjectsInspect",
+        "rustfs:PostV5BucketsProvision",
+        "rustfs:PostV5BucketSetupsBySetupResume",
         "rustfs:PostV5AccountCheckPermissions",
         "rustfs:PostV5Groups",
         "rustfs:PostV5GroupsBatchModifyMembers",

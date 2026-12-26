@@ -31,7 +31,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/b5f6e8b1998ad3d4ebd108b413bbae6cf6137656/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -141,7 +141,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/b5f6e8b1998ad3d4ebd108b413bbae6cf6137656/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -154,6 +154,7 @@ pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
 pub mod post_v5_access_keys_search;
 pub mod post_v5_account_begin_mfa_challenge;
 pub mod post_v5_account_check_permissions;
+pub mod post_v5_bucket_setups_by_setup_resume;
 pub mod post_v5_buckets_by_bucket_backfill_cancel;
 pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
 pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
@@ -166,6 +167,7 @@ pub mod post_v5_buckets_by_bucket_quota_clear;
 pub mod post_v5_buckets_by_bucket_replication_remove_rule;
 pub mod post_v5_buckets_by_bucket_replication_save_rule;
 pub mod post_v5_buckets_by_bucket_settings_clear;
+pub mod post_v5_buckets_provision;
 pub mod post_v5_groups;
 pub mod post_v5_groups_batch_modify_members;
 pub mod post_v5_groups_by_group_add_members;

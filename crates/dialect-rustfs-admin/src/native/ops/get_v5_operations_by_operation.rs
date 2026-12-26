@@ -25,7 +25,8 @@
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
 //! The handler checks the original bucket incarnation or run generation for resource operations.
-//! Group batches require the original caller and every recorded membership permission.
+//! Group batches and bucket setups require the original caller and the relevant recorded
+//! permissions.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -53,6 +54,10 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "admin:ExportIAM",
         "admin:AddUserToGroup",
         "admin:RemoveUserFromGroup",
+        "s3:CreateBucket",
+        "s3:PutBucketVersioning",
+        "s3:PutBucketObjectLockConfiguration",
+        "admin:SetBucketQuota",
     ],
     ResourceShape::Service,
 );
@@ -135,12 +140,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 329,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}\") ∧ Method(GET)",
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/b5f6e8b1998ad3d4ebd108b413bbae6cf6137656/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -156,7 +161,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}",
     alias: None,
     query: None,
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -165,5 +170,9 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::NotRead,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &["operation-owner-and-resource-read", "group-batch-owner-and-actions"],
+    retained: &[
+        "operation-owner-and-resource-read",
+        "group-batch-owner-and-actions",
+        "bucket-provision-owner-and-actions",
+    ],
 };

@@ -25,7 +25,7 @@
 //! The inventory records custom authentication (`ContextualAuthorization`); its route action follows ADR-0025's rules.
 //!
 //! The handler paginates caller-owned operations after checking current resource access. Group
-//! batches require every recorded membership permission.
+//! batches and bucket setups require their recorded permissions.
 
 use rustfs_gateway_core::codec::{CodecError, EncodedResponse, MetaView, OperationCodec, RequestBody, RequestBodyMode};
 use rustfs_gateway_core::dialect::{ClaimedRow, OverlayRow};
@@ -47,6 +47,10 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "s3:GetReplicationConfiguration",
         "admin:AddUserToGroup",
         "admin:RemoveUserFromGroup",
+        "s3:CreateBucket",
+        "s3:PutBucketVersioning",
+        "s3:PutBucketObjectLockConfiguration",
+        "admin:SetBucketQuota",
     ],
     ResourceShape::Service,
 );
@@ -129,12 +133,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 328,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations\") ∧ Method(GET)",
-    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/31740db05258dc3374aed6975cda28ec3bcd3841/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/b5f6e8b1998ad3d4ebd108b413bbae6cf6137656/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
@@ -149,7 +153,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations",
     alias: None,
     query: None,
-    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -162,5 +166,6 @@ pub const RECORD: RouteRecord = RouteRecord {
         "operation-owner-and-resource-read",
         "operation-list-page-scope",
         "group-batch-owner-and-actions",
+        "bucket-provision-owner-and-actions",
     ],
 };
