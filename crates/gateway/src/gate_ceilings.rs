@@ -52,7 +52,12 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5NodesByNodeRestart"
+        b"rustfs:PostV5Decommissions"
+        | b"rustfs:PostV5DecommissionsByDecommissionCancel"
+        | b"rustfs:PostV5DecommissionsByDecommissionClear"
+        | b"rustfs:PostV5ClusterStartRebalance"
+        | b"rustfs:PostV5DiagnosticReports"
+        | b"rustfs:PostV5NodesByNodeRestart"
         | b"rustfs:PostV5NodesByNodeStop"
         | b"rustfs:PostV5ScannerResetCycle"
         | b"rustfs:PostV5ScannerResetUsage"
@@ -295,6 +300,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5TransitionStateReconcile", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordRetryTransition", 16 * 1024),
+        ("rustfs:PostV5Decommissions", 16 * 1024),
+        ("rustfs:PostV5DecommissionsByDecommissionCancel", 16 * 1024),
+        ("rustfs:PostV5DecommissionsByDecommissionClear", 16 * 1024),
+        ("rustfs:PostV5ClusterStartRebalance", 16 * 1024),
+        ("rustfs:PostV5DiagnosticReports", 16 * 1024),
         ("rustfs:PostV5PoolsReload", 512 * 1024),
         ("rustfs:PostV5NodesByNodeRestart", 16 * 1024),
         ("rustfs:PostV5NodesByNodeStop", 16 * 1024),

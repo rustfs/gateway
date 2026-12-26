@@ -65,6 +65,7 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:SiteReplicationRemove",
             "admin:Decommission",
             "admin:ConfigUpdate",
+            "admin:OBDInfo",
         ])],
     ),
     ruling(
@@ -131,11 +132,48 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:SiteReplicationRemove",
             "admin:Decommission",
             "admin:ConfigUpdate",
+            "admin:Rebalance",
+            "admin:OBDInfo",
         ])],
     ),
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/decommissions",
+        checks: &["decommission-sources"],
+        hand_on_body: false,
+        note: "Admit the full set of source pools against the expected local topology revision.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/decommissions/{decommission}:cancel",
+        checks: &["decommission-cancel"],
+        hand_on_body: false,
+        note: "Match the source and its live generation under the movement lock before requesting cancellation.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/decommissions/{decommission}:clear",
+        checks: &["decommission-clear"],
+        hand_on_body: false,
+        note: "Only clear a terminal record for the selected source revision.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/cluster:startRebalance",
+        checks: &["rebalance-generation"],
+        hand_on_body: false,
+        note: "Bind the request to its run generation and check movement and maintenance fences.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/diagnosticReports",
+        checks: &["diagnostic-report"],
+        hand_on_body: false,
+        note: "Limit sampling to the requested redacted sections and bind the report to its caller and expiry.",
+    },
     Retained {
         method: "GET",
         path: V5_OPERATION,
@@ -155,10 +193,12 @@ pub(super) const CHECKS: &[Retained] = &[
             "site-membership-operation-access",
             "pool-reload-operation-access",
             "scanner-reset-operation-access",
+            "rebalance-operation-access",
+            "diagnostic-report-operation-access",
             "site-repair-status-access",
         ],
         hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. A site repair reference requires the site replication operation permission. Artifact lookups recheck the relevant export permission. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. A site repair reference requires the site replication operation permission. Artifact lookups recheck the relevant export permission. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller. Rebalance runs require Rebalance permission. Diagnostic reports require the owner and current OBDInfo permission.",
     },
     Retained {
         method: "POST",
@@ -204,8 +244,10 @@ pub(super) const CHECKS: &[Retained] = &[
             "site-membership-operation-access",
             "pool-reload-operation-access",
             "scanner-reset-operation-access",
+            "rebalance-operation-access",
+            "diagnostic-report-operation-access",
         ],
         hand_on_body: false,
-        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller.",
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller. Rebalance runs require Rebalance permission. Diagnostic reports require the owner and current OBDInfo permission.",
     },
 ];

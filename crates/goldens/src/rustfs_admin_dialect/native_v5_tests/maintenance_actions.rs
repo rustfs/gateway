@@ -20,12 +20,16 @@
 
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_heal_jobs as create_heal_job,
-    post_v5_heal_jobs_by_job_cancel as cancel_heal_job, post_v5_nodes_by_node_restart as restart_node,
-    post_v5_nodes_by_node_stop as stop_node, post_v5_pools_check_config as check_pool_config,
-    post_v5_pools_enter_maintenance as enter_pool_maintenance, post_v5_pools_exit_maintenance as exit_pool_maintenance,
-    post_v5_pools_preflight_reload as preflight_pool_reload, post_v5_pools_reload as reload_pools,
-    post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
+    post_v5_cluster_start_rebalance as start_rebalance, post_v5_decommissions as create_decommission,
+    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    post_v5_decommissions_by_decommission_clear as clear_decommission,
+    post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
+    post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
+    post_v5_nodes_by_node_restart as restart_node, post_v5_nodes_by_node_stop as stop_node,
+    post_v5_pools_check_config as check_pool_config, post_v5_pools_enter_maintenance as enter_pool_maintenance,
+    post_v5_pools_exit_maintenance as exit_pool_maintenance, post_v5_pools_preflight_reload as preflight_pool_reload,
+    post_v5_pools_reload as reload_pools, post_v5_scanner_reset_cycle as reset_scanner_cycle,
+    post_v5_scanner_reset_usage as reset_scanner_usage,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -38,6 +42,11 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_decommission::NAME
+            | cancel_decommission::NAME
+            | clear_decommission::NAME
+            | start_rebalance::NAME
+            | create_diagnostic_report::NAME
             | reload_pools::NAME
             | restart_node::NAME
             | stop_node::NAME
@@ -54,6 +63,11 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<stop_node::PostV5NodesByNodeStop, _>(recorder())
         .register::<reset_scanner_cycle::PostV5ScannerResetCycle, _>(recorder())
         .register::<reset_scanner_usage::PostV5ScannerResetUsage, _>(recorder())
+        .register::<create_decommission::PostV5Decommissions, _>(recorder())
+        .register::<cancel_decommission::PostV5DecommissionsByDecommissionCancel, _>(recorder())
+        .register::<clear_decommission::PostV5DecommissionsByDecommissionClear, _>(recorder())
+        .register::<start_rebalance::PostV5ClusterStartRebalance, _>(recorder())
+        .register::<create_diagnostic_report::PostV5DiagnosticReports, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -65,7 +79,47 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 12] = [
+pub(super) const COMMANDS: [Command; 17] = [
+    (
+        Method::POST,
+        "decommissions",
+        "requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5Decommissions",
+        16 * 1024,
+        "admin:Decommission",
+    ),
+    (
+        Method::POST,
+        "decommissions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:cancel",
+        "",
+        "rustfs:PostV5DecommissionsByDecommissionCancel",
+        16 * 1024,
+        "admin:Decommission",
+    ),
+    (
+        Method::POST,
+        "decommissions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:clear",
+        "",
+        "rustfs:PostV5DecommissionsByDecommissionClear",
+        16 * 1024,
+        "admin:Decommission",
+    ),
+    (
+        Method::POST,
+        "cluster:startRebalance",
+        "",
+        "rustfs:PostV5ClusterStartRebalance",
+        16 * 1024,
+        "admin:Rebalance",
+    ),
+    (
+        Method::POST,
+        "diagnosticReports",
+        "requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5DiagnosticReports",
+        16 * 1024,
+        "admin:OBDInfo",
+    ),
     (
         Method::POST,
         "pools:reload",

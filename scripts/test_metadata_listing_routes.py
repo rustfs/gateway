@@ -682,8 +682,8 @@ class NativeV5PermissionTests(unittest.TestCase):
             ("get_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
             ("delete_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
             ("put_media_v5_uploads_by_upload", ("admin:ImportIAM", "admin:ImportBucketMetadata")),
-            ("get_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")),
-            ("get_media_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff")),
+            ("get_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff", "admin:OBDInfo")),
+            ("get_media_v5_artifacts_by_artifact", ("admin:ExportIAM", "admin:ExportBucketMetadata", "admin:SetTier", "admin:ReplicationDiff", "admin:OBDInfo")),
         ]:
             name, current, scope, caller = v5.OPS[module]
             self.assertEqual((current, scope, caller), (actions, "Service", False))
@@ -754,8 +754,29 @@ class NativeV5PermissionTests(unittest.TestCase):
              "scanner:resetUsage", "Service", ("admin:ConfigUpdate",)),
         ])
         for module in ("get_v5_operations", "get_v5_operations_by_operation"):
-            self.assertEqual(metadata.admin_v5.OPS[module][1],
+            self.assertEqual(metadata.admin_v5.CONTROL_OPS[module][1],
                              (*metadata.admin_v5.MAINTENANCE_OPS[module][1], "admin:Decommission", "admin:ConfigUpdate"))
+
+    def test_lifecycle_routes_keep_each_service_action(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.CONTROL_OPS, [
+            ("post_v5_decommissions", "PostV5Decommissions", "POST",
+             "decommissions", "Service", ("admin:Decommission",)),
+            ("post_v5_decommissions_by_decommission_cancel", "PostV5DecommissionsByDecommissionCancel", "POST",
+             "decommissions/{decommission}:cancel", "Service", ("admin:Decommission",)),
+            ("post_v5_decommissions_by_decommission_clear", "PostV5DecommissionsByDecommissionClear", "POST",
+             "decommissions/{decommission}:clear", "Service", ("admin:Decommission",)),
+            ("post_v5_cluster_start_rebalance", "PostV5ClusterStartRebalance", "POST",
+             "cluster:startRebalance", "Service", ("admin:Rebalance",)),
+            ("post_v5_diagnostic_reports", "PostV5DiagnosticReports", "POST",
+             "diagnosticReports", "Service", ("admin:OBDInfo",)),
+        ])
+        v5 = metadata.admin_v5
+        for module in ("get_v5_operations", "get_v5_operations_by_operation",
+                       "get_v5_artifacts_by_artifact", "get_media_v5_artifacts_by_artifact"):
+            additions = ("admin:Rebalance", "admin:OBDInfo") if module == "get_v5_operations" else ("admin:OBDInfo",)
+            self.assertEqual(v5.OPS[module][1], (*v5.CONTROL_OPS[module][1], *additions))
+        for module in ("post_v5_operations_by_operation_cancel", "get_v5_operations_by_operation_results"):
+            self.assertEqual(v5.OPS[module], v5.CONTROL_OPS[module])
 
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
@@ -798,11 +819,11 @@ class NativeV5PermissionTests(unittest.TestCase):
             "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
             "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata",
             "admin:SiteReplicationAdd", "admin:SiteReplicationRemove",
-            "admin:Decommission", "admin:ConfigUpdate",
+            "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
-        for missing in ("admin:SiteReplicationRemove", "admin:Decommission", "admin:ConfigUpdate"):
+        for missing in ("admin:SiteReplicationRemove", "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo"):
             incomplete = tuple(action for action in actions if action != missing)
             with self.subTest(missing=missing), self.assertRaises(inventory.InventoryError):
                 v5.enabled({**expected, module: ("GetV5Operations", incomplete, "Service", False)}, inventory.fail)

@@ -29,6 +29,46 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     for (method, suffix, operation, scope, action, body) in [
         (
             "POST",
+            "decommissions",
+            "rustfs:PostV5Decommissions",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "decommissions/{decommission}:cancel",
+            "rustfs:PostV5DecommissionsByDecommissionCancel",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "decommissions/{decommission}:clear",
+            "rustfs:PostV5DecommissionsByDecommissionClear",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "cluster:startRebalance",
+            "rustfs:PostV5ClusterStartRebalance",
+            None,
+            "admin:Rebalance",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "diagnosticReports",
+            "rustfs:PostV5DiagnosticReports",
+            None,
+            "admin:OBDInfo",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
             "pools:reload",
             "rustfs:PostV5PoolsReload",
             None,
@@ -555,6 +595,7 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
             .replace("{record}", "record-id")
             .replace("{transaction}", "transaction-id")
             .replace("{residue}", "residue-id")
+            .replace("{decommission}", "decommission-id")
             .replace("{node}", "node-id")
             .replace("{job}", "job-id");
         assert_eq!(resolve(method, &request), Some(operation), "{method} {request}");
@@ -601,6 +642,7 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "admin:SiteReplicationAdd",
             "admin:ConfigUpdate",
             "admin:Decommission",
+            "admin:OBDInfo",
             "admin:SiteReplicationRemove",
         ] {
             assert_eq!(row.action.contains(action), read);
@@ -611,6 +653,8 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "site-membership-operation-access",
             "pool-reload-operation-access",
             "scanner-reset-operation-access",
+            "rebalance-operation-access",
+            "diagnostic-report-operation-access",
         ] {
             assert_eq!(row.retained.contains(&check), read);
         }
@@ -626,11 +670,11 @@ fn native_transfer_permissions_follow_the_upload_or_artifact_purpose() {
         ("rustfs:PutMediaV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
         (
             "rustfs:GetV5ArtifactsByArtifact",
-            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
+            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
         ),
         (
             "rustfs:GetMediaV5ArtifactsByArtifact",
-            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff)",
+            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
         ),
     ] {
         let row = native::ROUTES

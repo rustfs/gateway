@@ -680,6 +680,7 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         "admin:ExportBucketMetadata",
         "admin:SetTier",
         "admin:ReplicationDiff",
+        "admin:OBDInfo",
     ];
     let imports = ["admin:ImportIAM", "admin:ImportBucketMetadata"];
     let id = "acb40f86-0490-4f56-9fb5-9d788e1d3945";

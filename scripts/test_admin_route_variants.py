@@ -752,6 +752,9 @@ class GroupRegistrationTests(unittest.TestCase):
                     actions += ("admin:ReplicationDiff",)
                 actions += ("admin:RepairReplicationMetadata", "admin:SiteReplicationAdd", "admin:SiteReplicationRemove")
                 actions += ("admin:Decommission", "admin:ConfigUpdate")
+                if module == "get_v5_operations":
+                    actions += ("admin:Rebalance",)
+                actions += ("admin:OBDInfo",)
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

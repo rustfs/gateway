@@ -32,6 +32,8 @@
 //! changes require their original permissions. A site repair reference requires the site
 //! replication operation permission. Artifact lookups recheck the relevant export permission. Pool
 //! reloads require Decommission and scanner resets require ConfigUpdate for the original caller.
+//! Rebalance runs require Rebalance permission. Diagnostic reports require the owner and current
+//! OBDInfo permission.
 //!
 //! Its path parameter (`operation`) names no bucket (ADR-0027): a handler reads each decoded value from
 //! `RequestContextView::path_params()`.
@@ -87,6 +89,7 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "admin:SiteReplicationRemove",
         "admin:Decommission",
         "admin:ConfigUpdate",
+        "admin:OBDInfo",
     ],
     ResourceShape::Service,
 );
@@ -169,12 +172,12 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
     precedence: 344,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{+operation}\") ∧ Method(GET)",
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate, admin:OBDInfo)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
+        "https://github.com/rustfs/rustfs/blob/ffcc93559e62def665bb56aef9f3a9e40364e74a/rustfs/src/admin/handlers/bucket_replication_v5/operation.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -190,7 +193,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/operations/{operation}",
     alias: None,
     query: None,
-    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate)",
+    action: "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate, admin:OBDInfo)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,
@@ -215,6 +218,8 @@ pub const RECORD: RouteRecord = RouteRecord {
         "site-membership-operation-access",
         "pool-reload-operation-access",
         "scanner-reset-operation-access",
+        "rebalance-operation-access",
+        "diagnostic-report-operation-access",
         "site-repair-status-access",
     ],
 };

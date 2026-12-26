@@ -33,7 +33,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/ffcc93559e62def665bb56aef9f3a9e40364e74a/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -180,7 +180,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/ffcc93559e62def665bb56aef9f3a9e40364e74a/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -225,7 +225,12 @@ pub mod post_v5_buckets_by_bucket_replication_targets;
 pub mod post_v5_buckets_by_bucket_settings_clear;
 pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
+pub mod post_v5_cluster_start_rebalance;
+pub mod post_v5_decommissions;
+pub mod post_v5_decommissions_by_decommission_cancel;
+pub mod post_v5_decommissions_by_decommission_clear;
 pub mod post_v5_delete_residues_by_residue_discard;
+pub mod post_v5_diagnostic_reports;
 pub mod post_v5_groups;
 pub mod post_v5_groups_batch_modify_members;
 pub mod post_v5_groups_by_group_add_members;

@@ -87,6 +87,7 @@ const ARTIFACT_ACTIONS: &[super::Form] = &[any_of(&[
     "admin:ExportBucketMetadata",
     "admin:SetTier",
     "admin:ReplicationDiff",
+    "admin:OBDInfo",
 ])];
 const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
 

@@ -206,9 +206,31 @@ _CONTROLS = {
         "Service", ("admin:ConfigUpdate",),
     ),
 }
+_LIFECYCLE = {
+    "post_v5_decommissions": (
+        "PostV5Decommissions", "POST", "decommissions",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_decommissions_by_decommission_cancel": (
+        "PostV5DecommissionsByDecommissionCancel", "POST", "decommissions/{decommission}:cancel",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_decommissions_by_decommission_clear": (
+        "PostV5DecommissionsByDecommissionClear", "POST", "decommissions/{decommission}:clear",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_cluster_start_rebalance": (
+        "PostV5ClusterStartRebalance", "POST", "cluster:startRebalance",
+        "Service", ("admin:Rebalance",),
+    ),
+    "post_v5_diagnostic_reports": (
+        "PostV5DiagnosticReports", "POST", "diagnosticReports",
+        "Service", ("admin:OBDInfo",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values())
 }
 
 
@@ -259,4 +281,15 @@ def control_operations(previous):
     for module in ("get_v5_operations", "get_v5_operations_by_operation"):
         name, actions, scope, caller = previous[module]
         ops[module] = (name, (*actions, "admin:Decommission", "admin:ConfigUpdate"), scope, caller)
+    return ops
+
+
+def lifecycle_operations(previous):
+    """Preserve the authority for an operation or report when reading it later."""
+    ops = _operations(previous, _LIFECYCLE)
+    for module in ("get_v5_operations", "get_v5_operations_by_operation",
+                   "get_v5_artifacts_by_artifact", "get_media_v5_artifacts_by_artifact"):
+        name, actions, scope, caller = previous[module]
+        additions = ("admin:Rebalance", "admin:OBDInfo") if module == "get_v5_operations" else ("admin:OBDInfo",)
+        ops[module] = (name, (*actions, *additions), scope, caller)
     return ops
