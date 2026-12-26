@@ -277,6 +277,41 @@ const fn group_update(path: &'static str) -> Retained {
 pub(super) const CHECKS: &[Retained] = &[
     Retained {
         method: "POST",
+        path: "/rustfs/admin/v5/pools:reload",
+        checks: &["pool-reload-commit"],
+        hand_on_body: false,
+        note: "Recheck the sealed plan, owner, window and storage geometry before committing the layout.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/nodes/{node}:restart",
+        checks: &["node-restart"],
+        hand_on_body: false,
+        note: "Match the serving node and process generation before requesting a restart.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/nodes/{node}:stop",
+        checks: &["node-stop"],
+        hand_on_body: false,
+        note: "Match the serving node and process generation before requesting a stop.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/scanner:resetCycle",
+        checks: &["scanner-cycle-reset"],
+        hand_on_body: false,
+        note: "Compare the scanner revision under its leader lock before opening a new cycle.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/scanner:resetUsage",
+        checks: &["scanner-usage-reset"],
+        hand_on_body: false,
+        note: "Keep validation read-only and persist a caller-bound recovery intent on commit.",
+    },
+    Retained {
+        method: "POST",
         path: "/rustfs/admin/v5/pools:checkConfig",
         checks: &["pool-config-validation"],
         hand_on_body: false,

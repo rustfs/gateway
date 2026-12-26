@@ -121,14 +121,14 @@ impl AdminOperation for PostV5RecoveryRecordsByRecordRetryTransition {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 585,
+    precedence: 588,
     selector: "PathTemplate(\"/rustfs/admin/v5/recoveryRecords/{record}:retryTransition\") ∧ Method(POST)",
     action: "admin:SetTier",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/handlers/ilm_transition/reconcile_v5/retry.rs",
+        "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/handlers/ilm_transition/reconcile_v5/retry.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

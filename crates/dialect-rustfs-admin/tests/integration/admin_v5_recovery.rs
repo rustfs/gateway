@@ -29,6 +29,46 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     for (method, suffix, operation, scope, action, body) in [
         (
             "POST",
+            "pools:reload",
+            "rustfs:PostV5PoolsReload",
+            None,
+            "admin:Decommission",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "nodes/{node}:restart",
+            "rustfs:PostV5NodesByNodeRestart",
+            None,
+            "admin:ServiceRestart",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "nodes/{node}:stop",
+            "rustfs:PostV5NodesByNodeStop",
+            None,
+            "admin:ServiceStop",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "scanner:resetCycle",
+            "rustfs:PostV5ScannerResetCycle",
+            None,
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "scanner:resetUsage",
+            "rustfs:PostV5ScannerResetUsage",
+            None,
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
             "pools:checkConfig",
             "rustfs:PostV5PoolsCheckConfig",
             None,
@@ -515,6 +555,7 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
             .replace("{record}", "record-id")
             .replace("{transaction}", "transaction-id")
             .replace("{residue}", "residue-id")
+            .replace("{node}", "node-id")
             .replace("{job}", "job-id");
         assert_eq!(resolve(method, &request), Some(operation), "{method} {request}");
         assert_ne!(data_only(method, &request), Some(operation));
@@ -558,6 +599,8 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "admin:SiteReplicationOperation",
             "admin:SetBucketQuota",
             "admin:SiteReplicationAdd",
+            "admin:ConfigUpdate",
+            "admin:Decommission",
             "admin:SiteReplicationRemove",
         ] {
             assert_eq!(row.action.contains(action), read);
@@ -566,6 +609,8 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "site-network-operation-access",
             "quota-migration-operation-access",
             "site-membership-operation-access",
+            "pool-reload-operation-access",
+            "scanner-reset-operation-access",
         ] {
             assert_eq!(row.retained.contains(&check), read);
         }

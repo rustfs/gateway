@@ -740,6 +740,23 @@ class NativeV5PermissionTests(unittest.TestCase):
              "metricSamples", "Service", ("admin:GetMetrics",)),
         ])
 
+    def test_control_routes_keep_each_service_action(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.MAINTENANCE_OPS, [
+            ("post_v5_pools_reload", "PostV5PoolsReload", "POST",
+             "pools:reload", "Service", ("admin:Decommission",)),
+            ("post_v5_nodes_by_node_restart", "PostV5NodesByNodeRestart", "POST",
+             "nodes/{node}:restart", "Service", ("admin:ServiceRestart",)),
+            ("post_v5_nodes_by_node_stop", "PostV5NodesByNodeStop", "POST",
+             "nodes/{node}:stop", "Service", ("admin:ServiceStop",)),
+            ("post_v5_scanner_reset_cycle", "PostV5ScannerResetCycle", "POST",
+             "scanner:resetCycle", "Service", ("admin:ConfigUpdate",)),
+            ("post_v5_scanner_reset_usage", "PostV5ScannerResetUsage", "POST",
+             "scanner:resetUsage", "Service", ("admin:ConfigUpdate",)),
+        ])
+        for module in ("get_v5_operations", "get_v5_operations_by_operation"):
+            self.assertEqual(metadata.admin_v5.OPS[module][1],
+                             (*metadata.admin_v5.MAINTENANCE_OPS[module][1], "admin:Decommission", "admin:ConfigUpdate"))
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -781,11 +798,14 @@ class NativeV5PermissionTests(unittest.TestCase):
             "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
             "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata",
             "admin:SiteReplicationAdd", "admin:SiteReplicationRemove",
+            "admin:Decommission", "admin:ConfigUpdate",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
-        with self.assertRaises(inventory.InventoryError):
-            v5.enabled({**expected, module: ("GetV5Operations", actions[:-1], "Service", False)}, inventory.fail)
+        for missing in ("admin:SiteReplicationRemove", "admin:Decommission", "admin:ConfigUpdate"):
+            incomplete = tuple(action for action in actions if action != missing)
+            with self.subTest(missing=missing), self.assertRaises(inventory.InventoryError):
+                v5.enabled({**expected, module: ("GetV5Operations", incomplete, "Service", False)}, inventory.fail)
         with self.assertRaises(inventory.InventoryError):
             v5.enabled({**expected, module: ("GetV5Operations", ("admin:ServerInfo",), "Service", False)}, inventory.fail)
 

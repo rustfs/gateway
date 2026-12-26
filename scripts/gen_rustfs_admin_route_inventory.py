@@ -50,6 +50,7 @@ SECRET_REQUEST = ("read_compatible_admin_body", "read_optional_compatible_admin_
 SECRET_RESPONSE = ("encode_compatible_admin_payload", "encode_config_payload")
 BUFFERED_READS = (
     "read_limited_json_body(",
+    "read_limited_json_body::<",
     "store_all_limited",
     *SECRET_REQUEST,
     "read_body(",

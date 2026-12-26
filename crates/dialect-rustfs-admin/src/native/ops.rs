@@ -33,7 +33,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -180,7 +180,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -236,6 +236,8 @@ pub mod post_v5_heal_jobs;
 pub mod post_v5_heal_jobs_by_job_cancel;
 pub mod post_v5_iam_exports;
 pub mod post_v5_legacy_replica_metadata_repair;
+pub mod post_v5_nodes_by_node_restart;
+pub mod post_v5_nodes_by_node_stop;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
@@ -243,10 +245,13 @@ pub mod post_v5_pools_check_config;
 pub mod post_v5_pools_enter_maintenance;
 pub mod post_v5_pools_exit_maintenance;
 pub mod post_v5_pools_preflight_reload;
+pub mod post_v5_pools_reload;
 pub mod post_v5_recovery_records_by_record_abandon_remote_cleanup;
 pub mod post_v5_recovery_records_by_record_export;
 pub mod post_v5_recovery_records_by_record_retry_transition;
 pub mod post_v5_replication_diffs;
+pub mod post_v5_scanner_reset_cycle;
+pub mod post_v5_scanner_reset_usage;
 pub mod post_v5_site_replication_add_sites;
 pub mod post_v5_site_replication_edit_state;
 pub mod post_v5_site_replication_remove_sites;

@@ -118,14 +118,14 @@ impl AdminOperation for PostV5SiteReplicationRotateServiceAccount {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 591,
+    precedence: 596,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteReplication:rotateServiceAccount\") ∧ Method(POST)",
     action: "admin:SiteReplicationOperation",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/e71da1f558068ba13baf5bce3722c6d888a582ab/rustfs/src/admin/handlers/site_replication/rotation_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/b98981d4200cf9b43ed6607b9987cbe096c89142/rustfs/src/admin/handlers/site_replication/rotation_v5.rs",
         record::ISSUE,
     ],
 };

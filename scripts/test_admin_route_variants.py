@@ -187,6 +187,13 @@ class VariantTests(unittest.TestCase):
             with self.subTest(original=original), self.assertRaises(inventory.InventoryError):
                 authority(source.replace(original, replacement, 1))
 
+    def test_limited_json_with_an_explicit_request_type_is_buffered(self):
+        for call in ("read_limited_json_body", "read_limited_json_body::<Request>"):
+            self.assertEqual(inventory.body_facts(f"{call}(&mut req, MAX_BODY).await?", set()),
+                             ("none", "buffered", "buffered"))
+        self.assertEqual(inventory.body_facts("use admin_v5::read_limited_json_body;", set()),
+                         ("none", "not-read", "buffered"))
+
     def test_optional_compatible_body_is_buffered_like_the_required_body(self):
         for helper in ("read_optional_compatible_admin_body", "read_compatible_admin_body"):
             self.assertEqual(inventory.body_facts(f"{helper}(req.take_body())", set()),
@@ -744,6 +751,7 @@ class GroupRegistrationTests(unittest.TestCase):
                 if module.endswith("_operation"):
                     actions += ("admin:ReplicationDiff",)
                 actions += ("admin:RepairReplicationMetadata", "admin:SiteReplicationAdd", "admin:SiteReplicationRemove")
+                actions += ("admin:Decommission", "admin:ConfigUpdate")
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

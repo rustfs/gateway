@@ -184,9 +184,31 @@ _MAINTENANCE = {
         "Service", ("admin:GetMetrics",),
     ),
 }
+_CONTROLS = {
+    "post_v5_pools_reload": (
+        "PostV5PoolsReload", "POST", "pools:reload",
+        "Service", ("admin:Decommission",),
+    ),
+    "post_v5_nodes_by_node_restart": (
+        "PostV5NodesByNodeRestart", "POST", "nodes/{node}:restart",
+        "Service", ("admin:ServiceRestart",),
+    ),
+    "post_v5_nodes_by_node_stop": (
+        "PostV5NodesByNodeStop", "POST", "nodes/{node}:stop",
+        "Service", ("admin:ServiceStop",),
+    ),
+    "post_v5_scanner_reset_cycle": (
+        "PostV5ScannerResetCycle", "POST", "scanner:resetCycle",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_scanner_reset_usage": (
+        "PostV5ScannerResetUsage", "POST", "scanner:resetUsage",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values())
 }
 
 
@@ -229,3 +251,12 @@ def workflow_operations(previous):
 def maintenance_operations(previous):
     """Add whole-node controls and local observations without changing their permissions."""
     return _operations(previous, _MAINTENANCE)
+
+
+def control_operations(previous):
+    """Keep pool and scanner receipts subject to their original action."""
+    ops = _operations(previous, _CONTROLS)
+    for module in ("get_v5_operations", "get_v5_operations_by_operation"):
+        name, actions, scope, caller = previous[module]
+        ops[module] = (name, (*actions, "admin:Decommission", "admin:ConfigUpdate"), scope, caller)
+    return ops

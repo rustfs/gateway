@@ -40,6 +40,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5TiersClear"
         | b"rustfs:PostV5AccountCheckPermissions"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
+        b"rustfs:PostV5PoolsReload" => Some(512 * 1024),
         b"rustfs:PostV5PoolsCheckConfig"
         | b"rustfs:PostV5PoolsEnterMaintenance"
         | b"rustfs:PostV5PoolsExitMaintenance"
@@ -51,7 +52,11 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5HealJobs"
+        b"rustfs:PostV5NodesByNodeRestart"
+        | b"rustfs:PostV5NodesByNodeStop"
+        | b"rustfs:PostV5ScannerResetCycle"
+        | b"rustfs:PostV5ScannerResetUsage"
+        | b"rustfs:PostV5HealJobs"
         | b"rustfs:PostV5HealJobsByJobCancel"
         | b"rustfs:PostV5DeleteResiduesByResidueDiscard"
         | b"rustfs:PostV5SiteReplicationRepair"
@@ -290,6 +295,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5TransitionStateReconcile", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup", 16 * 1024),
         ("rustfs:PostV5RecoveryRecordsByRecordRetryTransition", 16 * 1024),
+        ("rustfs:PostV5PoolsReload", 512 * 1024),
+        ("rustfs:PostV5NodesByNodeRestart", 16 * 1024),
+        ("rustfs:PostV5NodesByNodeStop", 16 * 1024),
+        ("rustfs:PostV5ScannerResetCycle", 16 * 1024),
+        ("rustfs:PostV5ScannerResetUsage", 16 * 1024),
         ("rustfs:PostV5PoolsCheckConfig", 256 * 1024),
         ("rustfs:PostV5PoolsEnterMaintenance", 256 * 1024),
         ("rustfs:PostV5PoolsExitMaintenance", 256 * 1024),

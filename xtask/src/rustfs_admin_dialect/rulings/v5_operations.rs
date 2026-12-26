@@ -63,6 +63,8 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:RepairReplicationMetadata",
             "admin:SiteReplicationAdd",
             "admin:SiteReplicationRemove",
+            "admin:Decommission",
+            "admin:ConfigUpdate",
         ])],
     ),
     ruling(
@@ -127,6 +129,8 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:RepairReplicationMetadata",
             "admin:SiteReplicationAdd",
             "admin:SiteReplicationRemove",
+            "admin:Decommission",
+            "admin:ConfigUpdate",
         ])],
     ),
 ];
@@ -149,10 +153,12 @@ pub(super) const CHECKS: &[Retained] = &[
             "tier-operation-access",
             "replication-repair-operation-access",
             "site-membership-operation-access",
+            "pool-reload-operation-access",
+            "scanner-reset-operation-access",
             "site-repair-status-access",
         ],
         hand_on_body: false,
-        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. A site repair reference requires the site replication operation permission. Artifact lookups recheck the relevant export permission.",
+        note: "The handler checks the original bucket incarnation or run generation for resource operations. Group batches, bucket setups, deletions and transfers require the owner and recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. A site repair reference requires the site replication operation permission. Artifact lookups recheck the relevant export permission. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller.",
     },
     Retained {
         method: "POST",
@@ -196,8 +202,10 @@ pub(super) const CHECKS: &[Retained] = &[
             "tier-operation-access",
             "replication-repair-operation-access",
             "site-membership-operation-access",
+            "pool-reload-operation-access",
+            "scanner-reset-operation-access",
         ],
         hand_on_body: false,
-        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions.",
+        note: "The handler paginates caller-owned operations after checking current resource access. Group batches, bucket setups, deletions and transfers require their recorded permissions. Backfill requires migration read access. The handler rechecks the caller and original site or quota permissions for network tests and quota migrations. Metadata imports and tier tasks require the corresponding original permissions. Legacy repairs and site membership changes require their original permissions. Pool reloads require Decommission and scanner resets require ConfigUpdate for the original caller.",
     },
 ];
