@@ -125,6 +125,7 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
         "rustfs:PostV5BucketsByBucketObjectsInspect",
         "rustfs:PostV5AccountCheckPermissions",
+        "rustfs:PostV5Groups",
     ] {
         assert_eq!(
             check(op, &[HEX], SigLocation::Header),

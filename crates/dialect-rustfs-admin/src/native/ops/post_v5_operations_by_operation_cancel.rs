@@ -124,14 +124,14 @@ impl AdminOperation for PostV5OperationsByOperationCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 492,
+    precedence: 493,
     selector: "PathTemplate(\"/rustfs/admin/v5/operations/{operation}:cancel\") ∧ Method(POST)",
     action: "anyOf(admin:Rebalance, kms:Rekey)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/admin/handlers/operation_cancel_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/d7fe12d71d4e4278289f23d38311c71089b01a85/rustfs/src/admin/handlers/operation_cancel_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

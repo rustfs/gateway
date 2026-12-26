@@ -31,7 +31,7 @@ use rustfs_gateway_types::ErrorCode;
 use crate::render::{S3Error, from_transport_limit};
 use crate::wire_read::RequestBodyUnfinished;
 
-/// A byte ceiling and a concrete header-signed digest are both required for these JSON reads.
+/// A byte ceiling and a concrete header-signed digest are both required for these JSON requests.
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5AccountCheckPermissions" => Some(64 * 1024),
@@ -39,7 +39,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5BucketsByBucketObjectVersionsSearch"
         | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
-        b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey" => Some(1024 * 1024),
+        b"rustfs:PostV5Groups" | b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey" => Some(1024 * 1024),
         _ => None,
     }
 }
@@ -202,6 +202,7 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
         ("rustfs:PostV5BucketsByBucketObjectVersionsSearch", 16 * 1024),
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),
+        ("rustfs:PostV5Groups", 1024 * 1024),
         ("rustfs:PostV5BucketsByBucketKvEntriesVerifyRead", 16 * 1024),
         ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", 8 * 1024 * 1024),
         ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", 1024 * 1024),

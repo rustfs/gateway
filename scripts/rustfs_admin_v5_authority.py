@@ -245,7 +245,7 @@ CANCEL_OPS = {
         "PostV5OperationsByOperationCancel", ("admin:Rebalance", "kms:Rekey"), "Service", False,
     ),
 }
-OPS = {
+IAM_TRANSFER_OPS = {
     **CANCEL_OPS,
     "get_v5_operations_by_operation": (
         "GetV5OperationsByOperation",
@@ -260,6 +260,10 @@ OPS = {
     "post_v5_iam_exports": ("PostV5IamExports", ("admin:ExportIAM",), "Service", False),
     "get_v5_artifacts_by_artifact": ("GetV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
     "get_media_v5_artifacts_by_artifact": ("GetMediaV5ArtifactsByArtifact", ("admin:ExportIAM",), "Service", False),
+}
+OPS = {
+    **IAM_TRANSFER_OPS,
+    "post_v5_groups": ("PostV5Groups", ("admin:AddUserToGroup",), "Service", False),
 }
 ROUTES = {
     "PostV5Uploads": ("POST", "/rustfs/admin/v5/uploads"),
@@ -319,6 +323,7 @@ ROUTES = {
     "PostV5BucketsByBucketObjectsInspect": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:inspect"),
     "GetV5AuditTargets": ("GET", "/rustfs/admin/v5/auditTargets"),
     "GetV5Groups": ("GET", "/rustfs/admin/v5/groups"),
+    "PostV5Groups": ("POST", "/rustfs/admin/v5/groups"),
     "GetV5GroupsByGroup": ("GET", "/rustfs/admin/v5/groups/{group}"),
     "GetV5IdentityProviders": ("GET", "/rustfs/admin/v5/identityProviders"),
     "GetV5IdentityProvidersByProvider": ("GET", "/rustfs/admin/v5/identityProviders/{provider}"),
@@ -382,7 +387,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
@@ -394,8 +399,9 @@ def auth_read_branch(mounted):
 
 
 def service_permissions(body, mounted, admin_actions, fail):
-    """Check all mounted service reads, including those with handler-level authorization."""
+    """Check all mounted service operations, including those with handler-level authorization."""
     variants = {
+        "admin:AddUserToGroup": "AddUserToGroupAdminAction",
         "admin:ExportIAM": "ExportIAMAction",
         "admin:GetBucketTarget": "GetBucketTargetAction",
         "admin:GetGroup": "GetGroupAdminAction",

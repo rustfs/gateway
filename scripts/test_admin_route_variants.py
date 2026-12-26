@@ -4,6 +4,7 @@
 """Refuse ambiguous registrations and measure only the selected handler variant."""
 
 import unittest
+from pathlib import Path
 
 import gen_rustfs_admin_route_inventory as inventory
 
@@ -581,6 +582,29 @@ async fn read_plain_admin_body(mut input: Body) -> Result<Vec<u8>> {
         )
         with self.assertRaisesRegex(inventory.InventoryError, "insert"):
             inventory.insert_sites(Source(text))
+
+
+class GroupRegistrationTests(unittest.TestCase):
+    def test_create_group_has_its_own_service_action_and_buffered_body(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        module = "post_v5_groups"
+        operation = "PostV5Groups"
+        self.assertEqual(v5.ROUTES.get(operation), ("POST", "/rustfs/admin/v5/groups"))
+        self.assertEqual(v5.OPS.get(module), (operation, ("admin:AddUserToGroup",), "Service", False))
+        previous = {name: spec for name, spec in v5.OPS.items() if name != module}
+        for mounted in [previous, v5.OPS]:
+            self.assertEqual(v5.enabled(mounted, inventory.fail), frozenset(mounted))
+        for action in ["admin:ListGroups", "admin:GetGroup", "admin:RemoveUserFromGroup"]:
+            with self.subTest(action=action), self.assertRaises(inventory.InventoryError):
+                v5.enabled({**previous, module: (operation, (action,), "Service", False)}, inventory.fail)
+        source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+        body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+        v5.check_route("POST", body, inventory.fail)
+        for method, text in [("GET", body), ("POST", body.replace("RequestBodyMode::Full", "RequestBodyMode::None")),
+                             ("POST", body.replace("/v5/groups", "/v5/groups/{group}"))]:
+            with self.subTest(method=method), self.assertRaises(inventory.InventoryError):
+                v5.check_route(method, text, inventory.fail)
 
 
 if __name__ == "__main__":

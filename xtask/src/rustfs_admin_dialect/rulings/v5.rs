@@ -64,6 +64,7 @@ const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 const V5_UPLOADS: &str = "/rustfs/admin/v5/uploads";
 const V5_UPLOAD: &str = "/rustfs/admin/v5/uploads/{upload}";
 const V5_UPLOAD_CONTENT: &str = "/rustfs/admin/media/v5/uploads/{upload}";
+const V5_GROUPS: &str = "/rustfs/admin/v5/groups";
 const V5_IAM_EXPORTS: &str = "/rustfs/admin/v5/iamExports";
 const V5_ARTIFACT: &str = "/rustfs/admin/v5/artifacts/{artifact}";
 const V5_ARTIFACT_CONTENT: &str = "/rustfs/admin/media/v5/artifacts/{artifact}";
@@ -268,6 +269,13 @@ pub(super) const READS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: V5_GROUPS,
+        checks: &["group-create-only"],
+        hand_on_body: false,
+        note: "The handler excludes the root user, checks for a single node without site replication and refuses to merge members into an existing group.",
+    },
     Retained {
         method: "POST",
         path: V5_VECTOR_CHECK,

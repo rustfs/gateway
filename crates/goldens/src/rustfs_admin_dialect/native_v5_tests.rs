@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SigV4 admission and request preservation for native v5 reads.
+//! SigV4 admission and request preservation for native v5 operations.
 //!
 //! Responsible for: sending signed requests through the facade to recording handlers.
 //! NOT responsible for: RustFS's listener split, application JSON or the handler's IAM decisions.
@@ -29,7 +29,7 @@ use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_account_check_permissions as permissions, post_v5_buckets_by_bucket_kv_entries_verify_read as kv_verify,
     post_v5_buckets_by_bucket_object_versions_search as versions, post_v5_buckets_by_bucket_objects_inspect as inspection,
-    post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
+    post_v5_groups as groups, post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys as vector_keys,
     post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key as vector_query,
 };
 use rustfs_gateway_dialect_rustfs_admin::{AdminOperation, native};
@@ -66,7 +66,13 @@ impl native::OperationFold for RegisterV5 {
         if O::GROUP == "admin_v5"
             && !matches!(
                 O::NAME,
-                permissions::NAME | versions::NAME | inspection::NAME | kv_verify::NAME | vector_keys::NAME | vector_query::NAME
+                groups::NAME
+                    | permissions::NAME
+                    | versions::NAME
+                    | inspection::NAME
+                    | kv_verify::NAME
+                    | vector_keys::NAME
+                    | vector_query::NAME
             )
         {
             builder.register::<O, _>(Arc::clone(&self.0))
@@ -103,6 +109,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
     let service = native::fold_every_operation(&mut RegisterV5(Arc::clone(&admin)), builder)
+        .register::<groups::PostV5Groups, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<permissions::PostV5AccountCheckPermissions, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<versions::PostV5BucketsByBucketObjectVersionsSearch, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
         .register::<inspection::PostV5BucketsByBucketObjectsInspect, _>(Arc::new(RecordedJson(Arc::clone(&admin))))
@@ -424,7 +431,7 @@ fn native_v5_settings_signs_the_bucket_and_each_section_before_authorization() {
     }
 }
 
-fn signed_json(path: &str, body: Bytes, payload: PayloadMode, length: bool) -> Request<Bytes> {
+fn signed_json(target: &str, body: Bytes, payload: PayloadMode, length: bool) -> Request<Bytes> {
     const HOST: &str = "admin.example.org:9001";
     let stamp = AmzDate::parse(&amz_date(RequestNow::capture().unix_seconds())).expect("a stamp");
     let scope = SigningScope::new(stamp.day(), REGION, SigService::S3).expect("a scope");
@@ -437,12 +444,17 @@ fn signed_json(path: &str, body: Bytes, payload: PayloadMode, length: bool) -> R
     if length {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     }
-    let mut signing = SigningRequest::new(&Method::POST, path, "", &headers, &raw_host, payload, stamp);
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut signing = SigningRequest::new(&Method::POST, path, query, &headers, &raw_host, payload, stamp);
     if length {
         signing = signing.with_wire_content_length(body.len() as u64);
     }
     let signed = signer.sign_headers(&signing).expect("a signed POST");
-    let mut request = Request::builder().method(Method::POST).uri(path).body(body).expect("a POST");
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(target)
+        .body(body)
+        .expect("a POST");
     *request.headers_mut() = signed.headers().clone();
     request
 }
@@ -452,7 +464,7 @@ fn digest(bytes: &Bytes) -> PayloadMode {
 }
 
 #[test]
-fn native_v5_signed_json_reads_verify_the_original_bounded_bytes_before_handoff() {
+fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_handoff() {
     let service = assemble(true);
     let denied = assemble(false);
     let object = " { \"object\" : \"\u{96ea}/+%2F\\u0020x\" }".as_bytes();
@@ -464,6 +476,7 @@ fn native_v5_signed_json_reads_verify_the_original_bounded_bytes_before_handoff(
         (&versions::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
+        (&groups::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),
         (&kv_verify::RECORD, br#"{"key":"point"}"#.as_slice(), 16 * 1024, Some(BUCKET), "none"),
         (&vector_keys::RECORD, br#"{"keys":["point"]}"#.as_slice(), 8 * 1024 * 1024, None, "none"),
         (&vector_query::RECORD, br#"{"key":"point"}"#.as_slice(), 1024 * 1024, None, "none"),
@@ -515,7 +528,7 @@ fn native_v5_signed_json_reads_verify_the_original_bounded_bytes_before_handoff(
 }
 
 #[test]
-fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests() {
+fn native_v5_signed_json_requests_reject_unsigned_ambiguous_and_retargeted_requests() {
     const HASH: &str = "x-amz-content-sha256";
     let service = assemble(true);
     let body = Bytes::from_static(br#"{"object":"a/b"}"#);
@@ -523,6 +536,7 @@ fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests
         &versions::RECORD,
         &inspection::RECORD,
         &permissions::RECORD,
+        &groups::RECORD,
         &kv_verify::RECORD,
         &vector_keys::RECORD,
         &vector_query::RECORD,
@@ -560,5 +574,30 @@ fn native_v5_signed_json_reads_reject_unsigned_ambiguous_and_retargeted_requests
             assert!(rejected.asked.is_empty() && rejected.reached.is_empty());
         }
         assert!(service.admin.stored_bodies.lock().expect("JSON").is_empty());
+    }
+}
+
+#[test]
+fn native_v5_group_creation_binds_the_group_id_and_requires_the_write_action() {
+    let service = assemble_with_policy(|_, action| action == "admin:AddUserToGroup");
+    let body = Bytes::from_static(b" { } ");
+    let target = "/rustfs/admin/v5/groups?groupId=ops%2Bblue";
+    let signed = || signed_json(target, body.clone(), digest(&body), true);
+    let accepted = service.exchange(signed());
+    assert_eq!(accepted.status, 200);
+    assert_eq!(accepted.reached, ["rustfs:PostV5Groups"]);
+    assert_eq!(accepted.handed[0].raw_query, "groupId=ops%2Bblue");
+    assert_eq!(service.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
+
+    let read_only = assemble_with_policy(|_, action| matches!(action, "admin:ListGroups" | "admin:GetGroup"));
+    let denied = read_only.exchange(signed());
+    assert_eq!(denied.status, 403);
+    assert!(!denied.asked.is_empty() && denied.reached.is_empty());
+    for query in ["groupId=other", "groupId=ops%2Bblue&groupId=other"] {
+        let mut changed = signed();
+        *changed.uri_mut() = format!("/rustfs/admin/v5/groups?{query}").parse().expect("a URI");
+        let refused = service.exchange(changed);
+        assert_eq!(refused.status, if query.contains('&') { 400 } else { 403 });
+        assert!(refused.asked.is_empty() && refused.reached.is_empty());
     }
 }

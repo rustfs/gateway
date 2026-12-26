@@ -170,7 +170,8 @@ fn core_root_imports(about: Option<About>) -> &'static str {
     }
 }
 
-pub(super) fn evidence(d: &Declared) -> String {
+/// Handler URL and route-specific ADRs. Both overlays append the common issue.
+pub(super) fn citations(d: &Declared) -> String {
     let mut cited = vec![format!("{:?}", d.handler_url)];
     if d.ruled.is_some() {
         cited.push("record::ADR_0025".to_owned());
@@ -193,8 +194,7 @@ pub(super) fn evidence(d: &Declared) -> String {
     if d.rule.anonymous || d.path.starts_with("/profile/") {
         cited.push("record::ADR_0032".to_owned());
     }
-    cited.push("record::ISSUE".to_owned());
-    format!("&[{}]", cited.join(", "))
+    cited.join(", ")
 }
 
 /// The one route whose floor carries the zip-download `token` bearer claim (ADR-0042,
@@ -538,7 +538,7 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {{
     resource: {resource},
     success_status: 200,
     anonymous: {anonymous},
-    evidence: {evidence},
+    evidence: &[{citations}, record::ISSUE],
 }};
 
 /// The inventory row this operation was generated from.
@@ -581,7 +581,7 @@ pub const RECORD: RouteRecord = RouteRecord {{
         } else {
             "\n    fn shadows() -> &'static [ShadowingDecl] {\n        SHADOWS\n    }\n"
         },
-        evidence = evidence(d),
+        citations = citations(d),
         order = d.order,
         method = d.method,
         path = d.path,

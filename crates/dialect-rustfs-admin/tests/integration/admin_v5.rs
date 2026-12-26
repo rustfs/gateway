@@ -280,7 +280,11 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &target.replace("/rustfs/", "/minio/")), fallback);
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE"] {
-            assert_eq!(resolve(method, &target), fallback, "{method} {target}");
+            let expected = match (method, target.as_str()) {
+                ("POST", "/rustfs/admin/v5/groups") => Some("rustfs:PostV5Groups"),
+                _ => fallback,
+            };
+            assert_eq!(resolve(method, &target), expected, "{method} {target}");
         }
     }
     for target in [
@@ -291,6 +295,25 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     ] {
         assert_eq!(resolve("GET", target), fallback, "{target}");
     }
+}
+
+#[test]
+fn native_v5_group_creation_is_a_signed_collection_write() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let operation = "rustfs:PostV5Groups";
+    assert_eq!(resolve("POST", "/rustfs/admin/v5/groups?groupId=engineering"), Some(operation));
+    for path in ["/minio/admin/v5/groups", "/rustfs/admin/v5/groups/"] {
+        assert_eq!(resolve("POST", path), Some("rustfs:AdminFallback"));
+    }
+    let row = &native::ops::post_v5_groups::RECORD;
+    assert_eq!(row.rustfs_handler, "CreateGroupV5Handler");
+    assert_eq!((row.method, row.path, row.group), ("POST", "/rustfs/admin/v5/groups", "admin_v5"));
+    assert_eq!(row.action, "admin:AddUserToGroup");
+    assert_eq!(row.retained, ["group-create-only"]);
+    assert_eq!((row.request_body, row.response_body), (BodyKind::Buffered, BodyKind::Buffered));
+    assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
+    assert!(!row.anonymous && !row.caller_secret);
 }
 
 #[test]

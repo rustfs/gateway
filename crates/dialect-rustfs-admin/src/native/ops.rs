@@ -31,7 +31,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/d7fe12d71d4e4278289f23d38311c71089b01a85/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -126,7 +126,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/f5bd449bbd5c7359e83b3539d9ac0e14f849dff7/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/d7fe12d71d4e4278289f23d38311c71089b01a85/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -151,6 +151,7 @@ pub mod post_v5_buckets_by_bucket_quota_clear;
 pub mod post_v5_buckets_by_bucket_replication_remove_rule;
 pub mod post_v5_buckets_by_bucket_replication_save_rule;
 pub mod post_v5_buckets_by_bucket_settings_clear;
+pub mod post_v5_groups;
 pub mod post_v5_iam_exports;
 pub mod post_v5_operations_by_operation_cancel;
 pub mod post_v5_uploads;
