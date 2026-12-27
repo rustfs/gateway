@@ -12808,23 +12808,58 @@ expect_fail check_generated_dto_packaged.sh \
     mut_escaping_generated_include \
     'include!("../../../../generated/error_status.rs") resolves to generated/error_status.rs, outside the crate directory crates/types'
 
-# The same escape with the literal on the line after the parenthesis. rustc reads both spellings
-# alike; a scanner that matched one line at a time read only the first.
-mut_escaping_generated_include_on_the_following_line() {
-    python3 - <<'PYEOF'
+# Rewrites the one generated include of `rustfs-gateway-http` as "$1", where `\n` is a line break.
+rewrite_subresource_include() {
+    python3 - "$1" <<'PYEOF'
+import sys
 from pathlib import Path
 path = Path("crates/http/src/query_view.rs")
 text = path.read_text()
 old = 'include!("../generated/subresource_bits.rs");'
 if text.count(old) != 1:
     raise SystemExit("the subresource table must be included exactly once")
-path.write_text(text.replace(old, 'include!(\n        "../../../generated/subresource_bits.rs"\n    );'))
+path.write_text(text.replace(old, sys.argv[1].replace("\\n", "\n")))
 PYEOF
+}
+
+# The same escape with the literal on the line after the parenthesis. rustc reads both spellings
+# alike; a scanner that matched one line at a time read only the first.
+mut_escaping_generated_include_on_the_following_line() {
+    rewrite_subresource_include 'include!(\n        "../../../generated/subresource_bits.rs"\n    );'
 }
 expect_fail check_generated_dto_packaged.sh \
     'an escaping include! whose literal starts on the line after the parenthesis' \
     mut_escaping_generated_include_on_the_following_line \
     'include!("../../../generated/subresource_bits.rs") resolves to generated/subresource_bits.rs, outside the crate directory crates/http'
+
+# The same escape after a line break and in another delimiter. A scanner that selected its
+# sources by the text `include!(` never opened this one.
+mut_escaping_generated_include_in_brackets() {
+    rewrite_subresource_include 'include!\n    ["../../../generated/subresource_bits.rs"];'
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an escaping include! with a line break before a bracket delimiter' \
+    mut_escaping_generated_include_in_brackets \
+    'include!("../../../generated/subresource_bits.rs") resolves to generated/subresource_bits.rs, outside the crate directory crates/http'
+
+# An argument the scanner cannot resolve fails the guard. Passed unread, a path built from
+# `CARGO_MANIFEST_DIR` would leave the crate without a single `..` in a literal the scanner reads.
+mut_generated_include_through_nested_macros() {
+    rewrite_subresource_include 'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/subresource_bits.rs"));'
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include! whose path is built by nested macros' \
+    mut_generated_include_through_nested_macros \
+    'crates/http/src/query_view.rs: include! on line'
+
+# rustc takes an absolute path as it stands; joined to the source directory it looked crate-local.
+mut_generated_include_by_absolute_path() {
+    rewrite_subresource_include 'include!("/tmp/subresource_bits.rs");'
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include! naming an absolute path' \
+    mut_generated_include_by_absolute_path \
+    'crates/http/src/query_view.rs: include!("/tmp/subresource_bits.rs") is an absolute path'
 
 mut_include_mount_copy_instead_of_symlink() {
     rm -f crates/http/generated

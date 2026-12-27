@@ -39,9 +39,21 @@ set -euo pipefail
 #   `couldn't find file .../generated/error_status.rs`. Check 1 read `#[path]`
 #   alone, so nothing went red. Those crates now reach the files the way
 #   `rustfs-gateway-core` always has, through a symlink of their own, and
-#   check 3 guards every such link. `include_str!` and `include_bytes!` are
-#   not read: each one that leaves its crate today is test data, and a test
-#   target is not compiled for a dependent.
+#   check 3 guards every such link.
+#
+#   `include!` is read from the text, with no parser, so the scanner takes
+#   every spelling rustc accepts: any spacing or line break between `include`,
+#   `!` and the delimiter, and any of the three delimiters. The argument has
+#   to be one plain string literal directly after the delimiter. An argument
+#   the scanner cannot resolve — a comment before the literal, a raw string,
+#   an escape, a nested macro such as `concat!` — FAILS: letting it pass
+#   unread would be a check that cannot fail. An absolute path fails too, in
+#   `include!` and in `#[path]`. Like a `#[path]`, an `include!` in a comment
+#   is read where it stands. Names are not resolved and macros are not
+#   expanded: an `include!` behind a renamed import, or produced by another
+#   crate's macro, is not seen. `include_str!` and `include_bytes!` are not
+#   read: each one that leaves its crate today is test data, and a test target
+#   is not compiled for a dependent.
 #
 #   A plain directory in place of the symlink is a FAILURE, not an improvement:
 #   it is a duplicate of generated output that `cargo xtask spec verify` does
@@ -175,6 +187,13 @@ while IFS= read -r source; do
 
     while IFS=$'\t' read -r target base; do
         [[ -n "$target" ]] || continue
+        # rustc takes an absolute path as it stands; joined below, it would look crate-local.
+        if [[ "$target" == /* ]]; then
+            printf '%s: #[path = "%s"] is an absolute path, outside the crate directory %s\n' \
+                "$source" "$target" "$crate_dir" >&2
+            status=1
+            continue
+        fi
         resolved="$(normalize "${source_dir}/${base:+$base/}${target}")"
         if [[ "$resolved" != "$crate_dir"/* ]]; then
             printf '%s: #[path = "%s"] resolves to %s, outside the crate directory %s\n' \
@@ -184,32 +203,60 @@ while IFS= read -r source; do
     done < <(path_targets "$source")
 done < <(path_candidates)
 
-include_candidates() {
-    # As for `#[path`: the literal prefix selects the sources, and grep is never run without
-    # operands.
+# Every `include!` invocation in the sources, one per line as
+# `kind<TAB>line<TAB>source<TAB>target`. `literal` carries the path of an argument that is one
+# plain string literal; rustc resolves it from the directory of the file that holds the
+# invocation, whichever module it stands in, so no base is reported. `unreadable` is an
+# invocation whose argument cannot be resolved here, and has no target.
+#
+# A source is matched as one text, not line by line: `include`, `!`, the delimiter and the
+# literal may each stand on a line of their own. grep keeps every source in which `include` is
+# followed, after optional blanks, by `!` or by the end of its line, which is how every spelling
+# the awk expression matches begins. One awk reads the names grep prints, so grep is never run
+# without operands and awk never waits on a terminal.
+include_findings() {
     if [[ "${#sources[@]}" -gt 0 ]]; then
-        grep -lF -- 'include!(' "${sources[@]}" || true
-    fi
-}
-
-# Every `include!("...")` in a source, one target per line. rustc resolves the argument from the
-# directory of the file that holds the invocation, whichever module it stands in, so no base is
-# reported. The source is matched as one text, not line by line, because the literal may start on
-# a later line than the parenthesis. An argument that is not a string literal cannot be resolved
-# here and is not reported.
-include_targets() {
-    awk '
-        { text = text $0 "\n" }
-        END {
-            while (match(text, /include![[:space:]]*\([[:space:]]*"[^"\n]*"/)) {
-                target = substr(text, RSTART, RLENGTH)
-                sub(/^include![[:space:]]*\([[:space:]]*"/, "", target)
-                sub(/"$/, "", target)
-                print target
-                text = substr(text, RSTART + RLENGTH)
+        { grep -lE -- 'include[[:space:]]*(!|$)' "${sources[@]}" || true; } | awk '
+            # Drops the first `count` characters of the text and keeps the line number current.
+            function take(count,    head) {
+                head = substr(text, 1, count)
+                line += gsub(/\n/, "", head)
+                text = substr(text, count + 1)
             }
-        }
-    ' "$1"
+            {
+                source = $0
+                text = ""
+                while ((getline row < source) > 0) text = text row "\n"
+                close(source)
+                line = 1
+                while (match(text, /include[[:space:]]*![[:space:]]*/)) {
+                    start = RSTART
+                    size = RLENGTH
+                    before = (start > 1) ? substr(text, start - 1, 1) : ""
+                    take(start - 1)
+                    at = line
+                    take(size)
+                    # A longer name, such as `my_include!`, is another macro.
+                    if (before ~ /[A-Za-z0-9_]/) continue
+                    lead = substr(text, 1, 1)
+                    if (lead == "(" || lead == "[" || lead == "{") {
+                        take(1)
+                        if (match(text, /^[[:space:]]+/)) take(RLENGTH)
+                        if (match(text, /^"[^"\\\n]*"/)) {
+                            print "literal\t" at "\t" source "\t" substr(text, 2, RLENGTH - 2)
+                            take(RLENGTH)
+                        } else {
+                            print "unreadable\t" at "\t" source
+                        }
+                    } else if (substr(text, 1, 2) == "//" || substr(text, 1, 2) == "/*") {
+                        # rustc allows a comment between `include!` and its delimiter.
+                        print "unreadable\t" at "\t" source
+                    }
+                    # Anything else is the name in prose, or a comparison such as `include != other`.
+                }
+            }
+        '
+    fi
 }
 
 # Check 3, called from the include loop below: the crate-local directory an include goes through
@@ -241,26 +288,36 @@ check_generated_mount() {
     fi
 }
 
-while IFS= read -r source; do
-    [[ -n "$source" ]] || continue
+while IFS=$'\t' read -r kind line source target; do
+    [[ -n "$kind" ]] || continue
     crate_dir="${source%%/src/*}"
     source_dir="${source%/*}"
 
-    while IFS= read -r target; do
-        [[ -n "$target" ]] || continue
-        resolved="$(normalize "${source_dir}/${target}")"
-        if [[ "$resolved" != "$crate_dir"/* ]]; then
-            printf '%s: include!("%s") resolves to %s, outside the crate directory %s\n' \
-                "$source" "$target" "$resolved" "$crate_dir" >&2
-            status=1
-            continue
-        fi
-        inside="${resolved#"$crate_dir"/}"
-        case "${inside%%/*}" in
-            generated | generated-*) check_generated_mount "$crate_dir/${inside%%/*}" ;;
-        esac
-    done < <(include_targets "$source")
-done < <(include_candidates)
+    if [[ "$kind" == unreadable ]]; then
+        printf '%s: include! on line %s cannot be resolved by this guard; write its argument as one plain string literal\n' \
+            "$source" "$line" >&2
+        status=1
+        continue
+    fi
+    # rustc takes an absolute path as it stands; joined below, it would look crate-local.
+    if [[ "$target" == /* ]]; then
+        printf '%s: include!("%s") is an absolute path, outside the crate directory %s\n' \
+            "$source" "$target" "$crate_dir" >&2
+        status=1
+        continue
+    fi
+    resolved="$(normalize "${source_dir}/${target}")"
+    if [[ "$resolved" != "$crate_dir"/* ]]; then
+        printf '%s: include!("%s") resolves to %s, outside the crate directory %s\n' \
+            "$source" "$target" "$resolved" "$crate_dir" >&2
+        status=1
+        continue
+    fi
+    inside="${resolved#"$crate_dir"/}"
+    case "${inside%%/*}" in
+        generated | generated-*) check_generated_mount "$crate_dir/${inside%%/*}" ;;
+    esac
+done < <(include_findings)
 
 # -----------------------------------------------------------------------------
 # 2. The mount point is a symlink onto the generated dto tree.
@@ -310,6 +367,11 @@ as `rustfs-gateway-core` does:
 is the dto link) and includes the file through that link from the directory
 of the source that names it (`include!("../generated/<name>.rs")` in `src/`),
 never as `../../../generated/<name>.rs`.
+
+An `include!` this guard cannot resolve has an argument that is not one plain
+string literal directly after the delimiter: a comment stands before it, or it
+is a raw string, holds an escape, or is built by a macro such as `concat!`.
+Write the relative path as one plain literal.
 EOF
 fi
 

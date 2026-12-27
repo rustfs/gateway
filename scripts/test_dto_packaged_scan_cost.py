@@ -57,13 +57,44 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     source.write_text('// #[path = "../../../outside.rs"]\n')
     check("outside the crate directory")
     # `include!` crosses the same boundary; it resolves from the file's directory, not a module's.
-    source.write_text('mod inline {\n    include!("../../../outside.rs");\n}\n')
-    check('crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs')
-    # The literal may start on a later line than the parenthesis.
-    source.write_text('include!(\n    "../../../outside.rs"\n);\n')
-    check('crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs')
-    source.write_text('include!("../generated-root/table.rs");\n')
-    check("crates/types/generated-root: missing")
+    outside = 'crates/types/src/lib.rs: include!("../../../outside.rs") resolves to outside.rs'
+    unreadable = "crates/types/src/lib.rs: include! on line 2 cannot be resolved by this guard"
+    absolute = 'crates/types/src/lib.rs: include!("/tmp/outside.rs") is an absolute path'
+    for spelling, diagnostic in (
+        ('include!("../../../outside.rs");', outside),
+        # Every spelling rustc accepts for the same literal is the same escape.
+        ('include!(\n    "../../../outside.rs"\n);', outside),
+        ('include! ("../../../outside.rs");', outside),
+        ('include!\n("../../../outside.rs");', outside),
+        ('include\n!("../../../outside.rs");', outside),
+        ('include!["../../../outside.rs"];', outside),
+        ('include!{"../../../outside.rs"}', outside),
+        # An argument the scanner cannot resolve fails; it never passes unread.
+        ('include!(\n    // why\n    "../../../outside.rs"\n);', unreadable),
+        ('include! // why\n("../../../outside.rs");', unreadable),
+        ('include!(r"../../../outside.rs");', unreadable),
+        ('include!(r#"../../../outside.rs"#);', unreadable),
+        ('include!("../../..\\u{2f}outside.rs");', unreadable),
+        ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../outside.rs"));', unreadable),
+        # rustc takes an absolute path as it stands.
+        ('include!("/tmp/outside.rs");', absolute),
+    ):
+        source.write_text("mod inline {\n" + spelling + "\n}\n")
+        check(diagnostic)
+    source.write_text('#[path = "/tmp/outside.rs"]\nmod dto;\n')
+    check('crates/types/src/lib.rs: #[path = "/tmp/outside.rs"] is an absolute path')
+    # Not invocations: the name in prose, a longer macro name, a comparison, and the sibling
+    # macro this guard does not read.
+    source.write_text(valid + '// `include!` reads a file; include! is a macro.\n'
+                      'my_include!("../../../outside.rs");\n'
+                      'fn differs(include: bool, other: bool) -> bool { include != other }\n'
+                      'const TEXT: &str = include_str!("../../../outside.txt");\n')
+    check()
+    # A crate-local include reaches the mount check through any spelling.
+    for spelling in ('include!("../generated-root/table.rs");',
+                     'include! [\n    "../generated-root/table.rs"\n];'):
+        source.write_text(spelling + "\n")
+        check("crates/types/generated-root: missing")
     source.write_text(valid)
     nested = repo / "crates/types/src/nested space/probe.rs"
     nested.parent.mkdir()
