@@ -878,6 +878,28 @@ class NativeV5PermissionTests(unittest.TestCase):
              "profiles/{profile}:stop", "Service", ("admin:Profiling",)),
         ])
 
+    def test_user_and_target_writes_keep_distinct_authorities(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.BINDING_PLUGIN_AND_PROFILE_OPS, [
+            ("post_v5_audit_targets", "PostV5AuditTargets", "POST",
+             "auditTargets", "Service", ("admin:SetBucketTarget",)),
+            ("patch_v5_audit_targets_by_target", "PatchV5AuditTargetsByTarget", "PATCH",
+             "auditTargets/{target}", "Service", ("admin:SetBucketTarget",)),
+            ("delete_v5_audit_targets_by_target", "DeleteV5AuditTargetsByTarget", "DELETE",
+             "auditTargets/{target}", "Service", ("admin:SetBucketTarget",)),
+            ("post_v5_notification_targets", "PostV5NotificationTargets", "POST",
+             "notificationTargets", "Service", ("admin:SetBucketTarget",)),
+            ("patch_v5_notification_targets_by_target", "PatchV5NotificationTargetsByTarget", "PATCH",
+             "notificationTargets/{target}", "Service", ("admin:SetBucketTarget",)),
+            ("delete_v5_notification_targets_by_target", "DeleteV5NotificationTargetsByTarget", "DELETE",
+             "notificationTargets/{target}", "Service", ("admin:SetBucketTarget",)),
+            ("post_v5_users_by_user_enable", "PostV5UsersByUserEnable", "POST",
+             "users/{user}:enable", "Service", ("admin:EnableUser",)),
+            ("post_v5_users_by_user_disable", "PostV5UsersByUserDisable", "POST",
+             "users/{user}:disable", "Service", ("admin:DisableUser",)),
+            ("delete_v5_users_by_user", "DeleteV5UsersByUser", "DELETE",
+             "users/{user}", "Service", ("admin:DeleteUser",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

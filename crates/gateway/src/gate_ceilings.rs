@@ -101,6 +101,8 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5RecoveryRecordsByRecordExport"
         | b"rustfs:PostV5Profiles"
         | b"rustfs:PostV5ProfilesByProfileStop"
+        | b"rustfs:PostV5UsersByUserEnable"
+        | b"rustfs:PostV5UsersByUserDisable"
         | b"rustfs:PostV5TransitionJobs"
         | b"rustfs:PostV5TransitionJobsByJobCancel"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
@@ -129,6 +131,10 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Groups"
         | b"rustfs:PostV5PluginInstances"
         | b"rustfs:PatchV5PluginInstancesByInstance"
+        | b"rustfs:PostV5AuditTargets"
+        | b"rustfs:PatchV5AuditTargetsByTarget"
+        | b"rustfs:PostV5NotificationTargets"
+        | b"rustfs:PatchV5NotificationTargetsByTarget"
         | b"rustfs:PostV5Policies"
         | b"rustfs:PatchV5PoliciesByPolicy"
         | b"rustfs:PostV5GroupsBatchModifyMembers"
@@ -383,6 +389,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5RecoveryRecordsByRecordExport", 16 * 1024),
         ("rustfs:PostV5Profiles", 16 * 1024),
         ("rustfs:PostV5ProfilesByProfileStop", 16 * 1024),
+        ("rustfs:PostV5UsersByUserEnable", 16 * 1024),
+        ("rustfs:PostV5UsersByUserDisable", 16 * 1024),
         ("rustfs:PostV5TransitionJobs", 16 * 1024),
         ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
@@ -393,6 +401,10 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5AccountCheckPermissions", 64 * 1024),
         ("rustfs:PostV5PluginInstances", 1024 * 1024),
         ("rustfs:PatchV5PluginInstancesByInstance", 1024 * 1024),
+        ("rustfs:PostV5AuditTargets", 1024 * 1024),
+        ("rustfs:PatchV5AuditTargetsByTarget", 1024 * 1024),
+        ("rustfs:PostV5NotificationTargets", 1024 * 1024),
+        ("rustfs:PatchV5NotificationTargetsByTarget", 1024 * 1024),
         ("rustfs:PostV5Policies", 1024 * 1024),
         ("rustfs:PatchV5PoliciesByPolicy", 1024 * 1024),
         ("rustfs:PostV5Groups", 1024 * 1024),

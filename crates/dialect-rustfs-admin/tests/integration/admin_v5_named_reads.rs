@@ -95,6 +95,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("POST", "/rustfs/admin/v5/auditTargets") => Some("rustfs:PostV5AuditTargets"),
+                ("POST", "/rustfs/admin/v5/notificationTargets") => Some("rustfs:PostV5NotificationTargets"),
+                ("DELETE", "/rustfs/admin/v5/users/{user}") => Some("rustfs:DeleteV5UsersByUser"),
                 ("POST", "/rustfs/admin/v5/pluginInstances") => Some("rustfs:PostV5PluginInstances"),
                 ("PATCH", "/rustfs/admin/v5/pluginInstances/{instance}") => Some("rustfs:PatchV5PluginInstancesByInstance"),
                 ("DELETE", "/rustfs/admin/v5/pluginInstances/{instance}") => Some("rustfs:DeleteV5PluginInstancesByInstance"),
@@ -212,6 +215,78 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         ),
         (
             "POST",
+            "auditTargets",
+            "rustfs:PostV5AuditTargets",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "audit-target-create",
+        ),
+        (
+            "PATCH",
+            "auditTargets/{target}",
+            "rustfs:PatchV5AuditTargetsByTarget",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "audit-target-update",
+        ),
+        (
+            "DELETE",
+            "auditTargets/{target}",
+            "rustfs:DeleteV5AuditTargetsByTarget",
+            "admin:SetBucketTarget",
+            BodyKind::NotRead,
+            "audit-target-delete",
+        ),
+        (
+            "POST",
+            "notificationTargets",
+            "rustfs:PostV5NotificationTargets",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "notification-target-create",
+        ),
+        (
+            "PATCH",
+            "notificationTargets/{target}",
+            "rustfs:PatchV5NotificationTargetsByTarget",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "notification-target-update",
+        ),
+        (
+            "DELETE",
+            "notificationTargets/{target}",
+            "rustfs:DeleteV5NotificationTargetsByTarget",
+            "admin:SetBucketTarget",
+            BodyKind::NotRead,
+            "notification-target-delete",
+        ),
+        (
+            "POST",
+            "users/{user}:enable",
+            "rustfs:PostV5UsersByUserEnable",
+            "admin:EnableUser",
+            BodyKind::Buffered,
+            "user-enable-revision",
+        ),
+        (
+            "POST",
+            "users/{user}:disable",
+            "rustfs:PostV5UsersByUserDisable",
+            "admin:DisableUser",
+            BodyKind::Buffered,
+            "user-disable-revision",
+        ),
+        (
+            "DELETE",
+            "users/{user}",
+            "rustfs:DeleteV5UsersByUser",
+            "admin:DeleteUser",
+            BodyKind::NotRead,
+            "user-delete-revision",
+        ),
+        (
+            "POST",
             "policies",
             "rustfs:PostV5Policies",
             "admin:CreatePolicy",
@@ -239,6 +314,8 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         let target = path
             .replace("{policy}", "backup")
             .replace("{instance}", "relay")
+            .replace("{user}", "alice")
+            .replace("{target}", "webhook:primary")
             .replace("{profile}", "f4951fd4-0a4b-43e7-860b-e70b744a9812");
         let row = native::ROUTES
             .iter()

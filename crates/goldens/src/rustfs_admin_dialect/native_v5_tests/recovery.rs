@@ -637,49 +637,7 @@ fn check_signed_writes(commands: impl IntoIterator<Item = super::maintenance_act
     }
 }
 
-#[test]
-fn deleting_a_tier_signs_its_etag_request_id_and_name() {
-    signed_delete(
-        "/rustfs/admin/v5/tiers/ARCHIVE",
-        "/rustfs/admin/v5/tiers/SECOND",
-        "rustfs:DeleteV5TiersByTier",
-        "admin:SetTier",
-        "admin:ListTier",
-    );
-}
-
-#[test]
-fn deleting_a_group_signs_its_etag_request_id_and_name() {
-    signed_delete(
-        "/rustfs/admin/v5/groups/engineering",
-        "/rustfs/admin/v5/groups/second",
-        "rustfs:DeleteV5GroupsByGroup",
-        "admin:RemoveUserFromGroup",
-        "admin:AddUserToGroup",
-    );
-}
-
-#[test]
-fn deleting_a_policy_signs_its_etag_request_id_and_name() {
-    signed_delete(
-        "/rustfs/admin/v5/policies/backup",
-        "/rustfs/admin/v5/policies/second",
-        "rustfs:DeleteV5PoliciesByPolicy",
-        "admin:DeletePolicy",
-        "admin:CreatePolicy",
-    );
-}
-
-#[test]
-fn deleting_a_plugin_instance_binds_the_target_and_its_revision() {
-    signed_delete(
-        "/rustfs/admin/v5/pluginInstances/relay",
-        "/rustfs/admin/v5/pluginInstances/second",
-        "rustfs:DeleteV5PluginInstancesByInstance",
-        "admin:SetBucketTarget",
-        "admin:GetBucketTarget",
-    );
-}
+mod deletes;
 
 fn signed_delete(path: &str, successor: &str, operation: &str, permission: &'static str, other: &'static str) {
     let query = format!("etag=%22{}%22&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945", "a".repeat(64));

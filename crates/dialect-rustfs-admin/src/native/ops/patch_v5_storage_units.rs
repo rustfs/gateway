@@ -118,14 +118,14 @@ impl AdminOperation for PatchV5StorageUnits {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 419,
+    precedence: 424,
     selector: "PathTemplate(\"/rustfs/admin/v5/storageUnits\") ∧ Method(PATCH)",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/handlers/storage_units/update_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/handlers/storage_units/update_v5.rs",
         record::ISSUE,
     ],
 };

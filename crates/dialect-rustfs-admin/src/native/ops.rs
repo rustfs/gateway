@@ -26,17 +26,20 @@ use crate::record;
 pub mod delete_v3_bucket_etag_by_bucket;
 pub mod delete_v3_target_by_target_type_by_target_name;
 pub mod delete_v3_tier_by_tier_mutations_by_mutation_id;
+pub mod delete_v5_audit_targets_by_target;
 pub mod delete_v5_buckets_by_bucket;
 pub mod delete_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod delete_v5_groups_by_group;
+pub mod delete_v5_notification_targets_by_target;
 pub mod delete_v5_plugin_instances_by_instance;
 pub mod delete_v5_policies_by_policy;
 pub mod delete_v5_tiers_by_tier;
 pub mod delete_v5_uploads_by_upload;
+pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -169,6 +172,7 @@ pub mod get_v5_usage_recovery_intents_by_intent;
 pub mod get_v5_users;
 pub mod get_v5_users_by_user;
 pub mod get_v5_users_by_user_mfa;
+pub mod patch_v5_audit_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_durability;
 pub mod patch_v5_buckets_by_bucket_etag_config;
 pub mod patch_v5_buckets_by_bucket_hourly_lifecycle;
@@ -178,6 +182,7 @@ pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod patch_v5_kms_config;
 pub mod patch_v5_module_switches;
+pub mod patch_v5_notification_targets_by_target;
 pub mod patch_v5_plugin_instances_by_instance;
 pub mod patch_v5_policies_by_policy;
 pub mod patch_v5_replication_sites_by_site;
@@ -200,7 +205,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -213,6 +218,7 @@ pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
 pub mod post_v5_access_keys_search;
 pub mod post_v5_account_begin_mfa_challenge;
 pub mod post_v5_account_check_permissions;
+pub mod post_v5_audit_targets;
 pub mod post_v5_bucket_metadata_exports;
 pub mod post_v5_bucket_metadata_imports;
 pub mod post_v5_bucket_setups_by_setup_resume;
@@ -273,6 +279,7 @@ pub mod post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh;
 pub mod post_v5_nodes_by_node_restart;
 pub mod post_v5_nodes_by_node_stop;
 pub mod post_v5_nodes_by_node_unfreeze;
+pub mod post_v5_notification_targets;
 pub mod post_v5_object_data_cache_flush;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
@@ -315,6 +322,8 @@ pub mod post_v5_transition_jobs_by_job_cancel;
 pub mod post_v5_transition_state_reconcile;
 pub mod post_v5_transition_transactions_by_transaction_reconcile;
 pub mod post_v5_uploads;
+pub mod post_v5_users_by_user_disable;
+pub mod post_v5_users_by_user_enable;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;

@@ -8,6 +8,9 @@ CONTROL_VARIANTS = {
     "admin:ConfigUpdate": "ConfigUpdateAdminAction",
     "admin:CreatePolicy": "CreatePolicyAdminAction",
     "admin:DeletePolicy": "DeletePolicyAdminAction",
+    "admin:DeleteUser": "DeleteUserAdminAction",
+    "admin:DisableUser": "DisableUserAdminAction",
+    "admin:EnableUser": "EnableUserAdminAction",
     "admin:ForceUnlock": "ForceUnlockAdminAction",
     "admin:ServiceFreeze": "ServiceFreezeAdminAction",
     "admin:ServiceRestart": "ServiceRestartAdminAction",
@@ -411,9 +414,47 @@ _BINDINGS_PLUGINS_AND_PROFILES = {
         "Service", ("admin:Profiling",),
     ),
 }
+_USER_AND_TARGET_MUTATIONS = {
+    "post_v5_audit_targets": (
+        "PostV5AuditTargets", "POST", "auditTargets",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "patch_v5_audit_targets_by_target": (
+        "PatchV5AuditTargetsByTarget", "PATCH", "auditTargets/{target}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "delete_v5_audit_targets_by_target": (
+        "DeleteV5AuditTargetsByTarget", "DELETE", "auditTargets/{target}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "post_v5_notification_targets": (
+        "PostV5NotificationTargets", "POST", "notificationTargets",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "patch_v5_notification_targets_by_target": (
+        "PatchV5NotificationTargetsByTarget", "PATCH", "notificationTargets/{target}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "delete_v5_notification_targets_by_target": (
+        "DeleteV5NotificationTargetsByTarget", "DELETE", "notificationTargets/{target}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "post_v5_users_by_user_enable": (
+        "PostV5UsersByUserEnable", "POST", "users/{user}:enable",
+        "Service", ("admin:EnableUser",),
+    ),
+    "post_v5_users_by_user_disable": (
+        "PostV5UsersByUserDisable", "POST", "users/{user}:disable",
+        "Service", ("admin:DisableUser",),
+    ),
+    "delete_v5_users_by_user": (
+        "DeleteV5UsersByUser", "DELETE", "users/{user}",
+        "Service", ("admin:DeleteUser",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values())
 }
 
 
@@ -501,3 +542,8 @@ def policy_and_catalog_operations(previous):
 def binding_plugin_and_profile_operations(previous):
     """Add direct policy assignments and plugin mutations alongside local profile sampling."""
     return _operations(previous, _BINDINGS_PLUGINS_AND_PROFILES)
+
+
+def user_and_target_operations(previous):
+    """Add local user state changes and audit and notification target mutations."""
+    return _operations(previous, _USER_AND_TARGET_MUTATIONS)
