@@ -62,8 +62,13 @@ pub static SHADOWS: &[ShadowingDecl] = &[ShadowingDecl {
 }];
 
 /// `POST /rustfs/admin/v5/users/{user}:resetSecret`.
-#[derive(Debug)]
 pub struct PostV5UsersByUserResetSecret;
+
+impl std::fmt::Debug for PostV5UsersByUserResetSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(stringify!(PostV5UsersByUserResetSecret))
+    }
+}
 
 static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);
 

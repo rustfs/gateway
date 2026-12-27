@@ -108,6 +108,16 @@ pub(super) fn service_route() -> Route {
     route("POST", "/rustfs/admin/v3/service", "system", "custom", None)
 }
 
+#[test]
+fn native_secret_operations_only_format_the_marker_name() {
+    let files = generate(&repo_root()).expect("the recorded inventory generates");
+    let reset = &files[std::path::Path::new("crates/dialect-rustfs-admin/src/native/ops/post_v5_users_by_user_reset_secret.rs")];
+    assert!(!reset.contains("#[derive(Debug)]"));
+    assert!(reset.contains("f.write_str(stringify!(PostV5UsersByUserResetSecret))"));
+    let info = &files[std::path::Path::new("crates/dialect-rustfs-admin/src/native/ops/get_v5_users.rs")];
+    assert!(info.contains("#[derive(Debug)]"));
+}
+
 /// Extra files in the legacy and native output directories are drift.
 #[test]
 fn n_an_extra_file_in_a_generated_directory_is_drift() {
