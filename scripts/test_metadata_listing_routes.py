@@ -834,6 +834,30 @@ class NativeV5PermissionTests(unittest.TestCase):
              "moduleSwitches", "Service", ("admin:ConfigUpdate",)),
         ])
 
+    def test_policy_writes_catalogs_and_key_reads_keep_distinct_authorities(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.SETTINGS_AND_GROUP_OPS, [
+            ("post_v5_policies", "PostV5Policies", "POST",
+             "policies", "Service", ("admin:CreatePolicy",)),
+            ("patch_v5_policies_by_policy", "PatchV5PoliciesByPolicy", "PATCH",
+             "policies/{policy}", "Service", ("admin:CreatePolicy",)),
+            ("delete_v5_policies_by_policy", "DeleteV5PoliciesByPolicy", "DELETE",
+             "policies/{policy}", "Service", ("admin:DeletePolicy",)),
+            ("get_v5_extensions", "GetV5Extensions", "GET",
+             "extensions", "Service", ("admin:ServerInfo",)),
+            ("get_v5_extension_instances", "GetV5ExtensionInstances", "GET",
+             "extensionInstances", "Service", ("admin:GetBucketTarget",)),
+            ("get_v5_plugins", "GetV5Plugins", "GET",
+             "plugins", "Service", ("admin:ServerInfo",)),
+            ("get_v5_plugin_instances", "GetV5PluginInstances", "GET",
+             "pluginInstances", "Service", ("admin:GetBucketTarget",)),
+            ("get_v5_plugin_instances_by_instance", "GetV5PluginInstancesByInstance", "GET",
+             "pluginInstances/{instance}", "Service", ("admin:GetBucketTarget",)),
+            ("get_v5_kms_keys", "GetV5KmsKeys", "GET",
+             "kmsKeys", "Service", ("kms:ListKeys",)),
+            ("get_v5_kms_keys_by_key", "GetV5KmsKeysByKey", "GET",
+             "kmsKeys/{key}", "Service", ("kms:DescribeKey",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

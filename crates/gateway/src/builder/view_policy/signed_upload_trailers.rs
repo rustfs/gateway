@@ -209,6 +209,8 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5ObjectZipDownloads",
         "rustfs:PostV5BucketSetupsBySetupResume",
         "rustfs:PostV5AccountCheckPermissions",
+        "rustfs:PostV5Policies",
+        "rustfs:PatchV5PoliciesByPolicy",
         "rustfs:PostV5Groups",
         "rustfs:PostV5GroupsBatchModifyMembers",
         "rustfs:PostV5GroupsByGroupAddMembers",

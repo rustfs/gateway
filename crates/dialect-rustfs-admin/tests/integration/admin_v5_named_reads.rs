@@ -28,6 +28,13 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/extensions", "GetV5Extensions", "admin:ServerInfo"),
+        ("/extensionInstances", "GetV5ExtensionInstances", "admin:GetBucketTarget"),
+        ("/plugins", "GetV5Plugins", "admin:ServerInfo"),
+        ("/pluginInstances", "GetV5PluginInstances", "admin:GetBucketTarget"),
+        ("/pluginInstances/{instance}", "GetV5PluginInstancesByInstance", "admin:GetBucketTarget"),
+        ("/kmsKeys", "GetV5KmsKeys", "kms:ListKeys"),
+        ("/kmsKeys/{key}", "GetV5KmsKeysByKey", "kms:DescribeKey"),
         ("/accessKeys", "GetV5AccessKeys", "admin:ListServiceAccounts"),
         ("/accessKeys/{key}", "GetV5AccessKeysByKey", "admin:ListServiceAccounts"),
         ("/auditTargets", "GetV5AuditTargets", "admin:GetBucketTarget"),
@@ -86,8 +93,14 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         }
         assert_eq!(resolve("GET", &target.replace("/rustfs/", "/minio/")), fallback);
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
-        for method in ["POST", "PUT", "HEAD", "DELETE"] {
+        for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("POST", "/rustfs/admin/v5/policies") => Some("rustfs:PostV5Policies"),
+                ("PATCH", "/rustfs/admin/v5/policies/{policy}") => Some("rustfs:PatchV5PoliciesByPolicy"),
+                ("PATCH", "/rustfs/admin/v5/kms/config") => Some("rustfs:PatchV5KmsConfig"),
+                ("PATCH", "/rustfs/admin/v5/siteReplication") => Some("rustfs:PatchV5SiteReplication"),
+                ("DELETE", "/rustfs/admin/v5/policies/{policy}") => Some("rustfs:DeleteV5PoliciesByPolicy"),
+                ("POST", "/rustfs/admin/v5/kmsKeys") => Some("rustfs:PostV5KmsKeys"),
                 ("POST", "/rustfs/admin/v5/groups") => Some("rustfs:PostV5Groups"),
                 ("DELETE", "/rustfs/admin/v5/groups/{group}") => Some("rustfs:DeleteV5GroupsByGroup"),
                 _ => fallback,
@@ -96,6 +109,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         }
     }
     for target in [
+        "/rustfs/admin/v5/pluginInstances/webhook/extra",
+        "/rustfs/admin/v5/kmsKeys/key/extra",
+        "/rustfs/admin/v5/extensionInstances/named",
         "/rustfs/admin/v5/healSummary/extra",
         "/rustfs/admin/v5/replacementRecovery/extra",
         "/rustfs/admin/v5/objectDataCache/extra",
@@ -118,5 +134,61 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         "/rustfs/admin/v5/identityproviders/example",
     ] {
         assert_eq!(resolve("GET", target), fallback, "{target}");
+    }
+}
+
+#[test]
+fn policy_mutations_bind_the_exact_target_and_original_body_mode() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let data = resolver(None);
+    for (method, path, operation, action, body, check) in [
+        (
+            "POST",
+            "policies",
+            "rustfs:PostV5Policies",
+            "admin:CreatePolicy",
+            BodyKind::Buffered,
+            "policy-create-generation",
+        ),
+        (
+            "PATCH",
+            "policies/{policy}",
+            "rustfs:PatchV5PoliciesByPolicy",
+            "admin:CreatePolicy",
+            BodyKind::Buffered,
+            "policy-document-revision",
+        ),
+        (
+            "DELETE",
+            "policies/{policy}",
+            "rustfs:DeleteV5PoliciesByPolicy",
+            "admin:DeletePolicy",
+            BodyKind::NotRead,
+            "unbound-policy-revision",
+        ),
+    ] {
+        let path = format!("/rustfs/admin/v5/{path}");
+        let target = path.replace("{policy}", "backup");
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("policy operation");
+        assert_eq!(resolve(method, &target), Some(operation));
+        assert_ne!(data(method, &target), Some(operation));
+        assert_eq!(
+            (row.method, row.path, row.action, row.request_body),
+            (method, path.as_str(), action, body)
+        );
+        assert_eq!(row.retained, [check]);
+        assert!(!row.anonymous && !row.caller_secret);
+        assert!(row.alias.is_none() && row.query.is_none() && row.subject.is_none() && row.bucket.is_none());
+        for other in [
+            target.replace("/rustfs/", "/minio/"),
+            target.replace("/v5/", "/v3/"),
+            format!("{target}/extra"),
+        ] {
+            assert_ne!(resolve(method, &other), Some(operation));
+        }
     }
 }

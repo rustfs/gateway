@@ -30,6 +30,9 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let server = assemble_with_policy(|_, action| action == "admin:ServerInfo");
     let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
     let profiling = assemble_with_policy(|_, action| action == "admin:Profiling");
+    let targets = assemble_with_policy(|_, action| action == "admin:GetBucketTarget");
+    let list_keys = assemble_with_policy(|_, action| action == "kms:ListKeys");
+    let describe_key = assemble_with_policy(|_, action| action == "kms:DescribeKey");
     let selection = format!("pool=pools%2F{}&set=0", "a".repeat(64));
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
@@ -89,6 +92,55 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
         ("/rustfs/admin/v5/scanner", "", "rustfs:GetV5Scanner", &server, &config),
         ("/rustfs/admin/v5/expiryStatus", "", "rustfs:GetV5ExpiryStatus", &server, &config),
         (intent.as_str(), "", "rustfs:GetV5UsageRecoveryIntentsByIntent", &config, &server),
+        (
+            "/rustfs/admin/v5/extensions",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5Extensions",
+            &server,
+            &targets,
+        ),
+        (
+            "/rustfs/admin/v5/extensionInstances",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5ExtensionInstances",
+            &targets,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/plugins",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5Plugins",
+            &server,
+            &targets,
+        ),
+        (
+            "/rustfs/admin/v5/pluginInstances",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5PluginInstances",
+            &targets,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/pluginInstances/webhook-1",
+            "",
+            "rustfs:GetV5PluginInstancesByInstance",
+            &targets,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/kmsKeys",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5KmsKeys",
+            &list_keys,
+            &describe_key,
+        ),
+        (
+            "/rustfs/admin/v5/kmsKeys/daily",
+            "includeImpact=true",
+            "rustfs:GetV5KmsKeysByKey",
+            &describe_key,
+            &list_keys,
+        ),
         ("/rustfs/admin/v5/backgroundHeal", "", "rustfs:GetV5BackgroundHeal", &heal, &resync),
         (
             "/rustfs/admin/v5/siteResyncs/job-1",

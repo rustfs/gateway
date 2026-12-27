@@ -21,8 +21,9 @@
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_kms_config as update_kms_config, patch_v5_module_switches as update_module_switches,
-    patch_v5_storage_units as update_storage_units, post_v5_cluster_start_rebalance as start_rebalance,
-    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    patch_v5_policies_by_policy as update_policy, patch_v5_storage_units as update_storage_units,
+    post_v5_cluster_start_rebalance as start_rebalance, post_v5_decommissions as create_decommission,
+    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
@@ -35,11 +36,11 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh as refresh_node_heal_responsibility,
     post_v5_nodes_by_node_restart as restart_node, post_v5_nodes_by_node_stop as stop_node,
     post_v5_nodes_by_node_unfreeze as unfreeze_node, post_v5_object_data_cache_flush as flush_object_data_cache,
-    post_v5_policy_bindings_search as search_policy_bindings, post_v5_pools_check_config as check_pool_config,
-    post_v5_pools_enter_maintenance as enter_pool_maintenance, post_v5_pools_exit_maintenance as exit_pool_maintenance,
-    post_v5_pools_preflight_reload as preflight_pool_reload, post_v5_pools_reload as reload_pools,
-    post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
-    post_v5_speed_tests as create_speed_test,
+    post_v5_policies as create_policy, post_v5_policy_bindings_search as search_policy_bindings,
+    post_v5_pools_check_config as check_pool_config, post_v5_pools_enter_maintenance as enter_pool_maintenance,
+    post_v5_pools_exit_maintenance as exit_pool_maintenance, post_v5_pools_preflight_reload as preflight_pool_reload,
+    post_v5_pools_reload as reload_pools, post_v5_scanner_reset_cycle as reset_scanner_cycle,
+    post_v5_scanner_reset_usage as reset_scanner_usage, post_v5_speed_tests as create_speed_test,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -52,6 +53,8 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_policy::NAME
+            | update_policy::NAME
             | update_storage_units::NAME
             | update_module_switches::NAME
             | create_speed_test::NAME
@@ -110,6 +113,8 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<search_policy_bindings::PostV5PolicyBindingsSearch, _>(recorder())
         .register::<update_storage_units::PatchV5StorageUnits, _>(recorder())
         .register::<update_module_switches::PatchV5ModuleSwitches, _>(recorder())
+        .register::<create_policy::PostV5Policies, _>(recorder())
+        .register::<update_policy::PatchV5PoliciesByPolicy, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -119,9 +124,25 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<discard_delete_residue::PostV5DeleteResiduesByResidueDiscard, _>(recorder())
 }
 
-type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
+pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 33] = [
+pub(super) const COMMANDS: [Command; 35] = [
+    (
+        Method::POST,
+        "policies",
+        "policyId=backup&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5Policies",
+        1024 * 1024,
+        "admin:CreatePolicy",
+    ),
+    (
+        Method::PATCH,
+        "policies/backup",
+        "updateMask=document&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5PoliciesByPolicy",
+        1024 * 1024,
+        "admin:CreatePolicy",
+    ),
     (
         Method::PATCH,
         "storageUnits",

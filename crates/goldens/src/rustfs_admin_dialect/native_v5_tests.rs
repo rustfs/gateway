@@ -160,13 +160,23 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
+    check_signed_reads(false, 66);
+}
+
+#[test]
+fn native_v5_parameterized_reads_require_the_original_header_signed_request() {
+    check_signed_reads(true, 47);
+}
+
+fn check_signed_reads(parameterized: bool, expected: usize) {
     let service = assemble(true);
     let denied = assemble(false);
     let reads: Vec<_> = native::ROUTES
         .iter()
         .filter(|row| row.group == "admin_v5" && row.method == "GET")
+        .filter(|row| row.path.contains('{') == parameterized)
         .collect();
-    assert_eq!(reads.len(), 106);
+    assert_eq!(reads.len(), expected);
     for row in reads {
         let path = concrete(row.path);
         let query = if path.ends_with("/account") || path.ends_with("/tiers") {

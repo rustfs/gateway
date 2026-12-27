@@ -141,14 +141,14 @@ impl AdminOperation for GetV5BucketsByBucketSettings {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 316,
+    precedence: 317,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/settings\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(s3:GetBucketPolicy, s3:GetBucketEncryption, s3:GetBucketCors, s3:GetBucketTagging, s3:GetBucketObjectLockConfiguration, s3:GetBucketVersioning, s3:GetBucketQuota, admin:SetBucketQuota)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/339eceddbe79aedd0b6eafd35c9e4fbf6affc160/rustfs/src/admin/handlers/bucket_settings_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/ef7ffbe36c1726dcd88a1084ede65ddbc6ec5860/rustfs/src/admin/handlers/bucket_settings_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

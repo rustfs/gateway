@@ -3,6 +3,9 @@
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
 CONTROL_VARIANTS = {
+    "admin:ConfigUpdate": "ConfigUpdateAdminAction",
+    "admin:CreatePolicy": "CreatePolicyAdminAction",
+    "admin:DeletePolicy": "DeletePolicyAdminAction",
     "admin:ForceUnlock": "ForceUnlockAdminAction",
     "admin:ServiceFreeze": "ServiceFreezeAdminAction",
     "admin:ServiceRestart": "ServiceRestartAdminAction",
@@ -330,9 +333,51 @@ _SETTINGS_AND_GROUP_DELETION = {
         "Service", ("admin:ConfigUpdate",),
     ),
 }
+_POLICIES_AND_CATALOGS = {
+    "post_v5_policies": (
+        "PostV5Policies", "POST", "policies",
+        "Service", ("admin:CreatePolicy",),
+    ),
+    "patch_v5_policies_by_policy": (
+        "PatchV5PoliciesByPolicy", "PATCH", "policies/{policy}",
+        "Service", ("admin:CreatePolicy",),
+    ),
+    "delete_v5_policies_by_policy": (
+        "DeleteV5PoliciesByPolicy", "DELETE", "policies/{policy}",
+        "Service", ("admin:DeletePolicy",),
+    ),
+    "get_v5_extensions": (
+        "GetV5Extensions", "GET", "extensions",
+        "Service", ("admin:ServerInfo",),
+    ),
+    "get_v5_extension_instances": (
+        "GetV5ExtensionInstances", "GET", "extensionInstances",
+        "Service", ("admin:GetBucketTarget",),
+    ),
+    "get_v5_plugins": (
+        "GetV5Plugins", "GET", "plugins",
+        "Service", ("admin:ServerInfo",),
+    ),
+    "get_v5_plugin_instances": (
+        "GetV5PluginInstances", "GET", "pluginInstances",
+        "Service", ("admin:GetBucketTarget",),
+    ),
+    "get_v5_plugin_instances_by_instance": (
+        "GetV5PluginInstancesByInstance", "GET", "pluginInstances/{instance}",
+        "Service", ("admin:GetBucketTarget",),
+    ),
+    "get_v5_kms_keys": (
+        "GetV5KmsKeys", "GET", "kmsKeys",
+        "Service", ("kms:ListKeys",),
+    ),
+    "get_v5_kms_keys_by_key": (
+        "GetV5KmsKeysByKey", "GET", "kmsKeys/{key}",
+        "Service", ("kms:DescribeKey",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values())
 }
 
 
@@ -410,3 +455,8 @@ def directory_and_speed_operations(previous):
 def settings_and_group_operations(previous):
     """Add conditional settings and group changes without extending earlier host cohorts."""
     return _operations(previous, _SETTINGS_AND_GROUP_DELETION)
+
+
+def policy_and_catalog_operations(previous):
+    """Keep policy changes, plugin catalogs and key lookups separate from older deployments."""
+    return _operations(previous, _POLICIES_AND_CATALOGS)

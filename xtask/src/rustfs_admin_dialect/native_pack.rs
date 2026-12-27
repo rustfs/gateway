@@ -49,6 +49,9 @@ pub(super) fn empty_body_doc(d: &Declared) -> Option<&'static str> {
         ("DELETE", "/rustfs/admin/v5/groups/{group}") => {
             Some("Group deletion rejects a nonempty request before removing the group.")
         }
+        ("DELETE", "/rustfs/admin/v5/policies/{policy}") => {
+            Some("Policy deletion rejects a nonempty request before checking bindings.")
+        }
         ("DELETE", "/rustfs/admin/v5/tiers/{tier}") => Some("Tier deletion rejects a nonempty request before removing the tier."),
         _ => None,
     }
@@ -291,7 +294,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 269);
+        assert_eq!(native, 279);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",

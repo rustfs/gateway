@@ -128,14 +128,14 @@ impl AdminOperation for PostV5BucketsByBucketDurabilityReset {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 547,
+    precedence: 556,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/durability:reset\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/339eceddbe79aedd0b6eafd35c9e4fbf6affc160/rustfs/src/admin/handlers/bucket_modes_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/ef7ffbe36c1726dcd88a1084ede65ddbc6ec5860/rustfs/src/admin/handlers/bucket_modes_v5.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

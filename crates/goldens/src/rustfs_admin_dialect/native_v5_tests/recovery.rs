@@ -357,9 +357,7 @@ fn recovery_writes_require_the_signed_json_and_bound_each_payload() {
 
 #[test]
 fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() {
-    let allowed = assemble_with_policy(|_, _| true);
-    let denied = assemble_with_policy(|_, action| action == "admin:ServerInfo");
-    for (method, suffix, query, operation, limit, action) in [
+    check_signed_writes([
         (
             Method::POST,
             "siteReplication:repair",
@@ -585,10 +583,18 @@ fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() 
             16 * 1024,
             "admin:SetTier",
         ),
-    ]
-    .into_iter()
-    .chain(super::maintenance_actions::COMMANDS)
-    {
+    ]);
+}
+
+#[test]
+fn signed_maintenance_writes_bind_their_target_and_limit_the_original_bytes() {
+    check_signed_writes(super::maintenance_actions::COMMANDS);
+}
+
+fn check_signed_writes(commands: impl IntoIterator<Item = super::maintenance_actions::Command>) {
+    let allowed = assemble_with_policy(|_, _| true);
+    let denied = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    for (method, suffix, query, operation, limit, action) in commands {
         let path = format!("/rustfs/admin/v5/{suffix}");
         let uri = if query.is_empty() {
             path.clone()
@@ -650,6 +656,17 @@ fn deleting_a_group_signs_its_etag_request_id_and_name() {
         "rustfs:DeleteV5GroupsByGroup",
         "admin:RemoveUserFromGroup",
         "admin:AddUserToGroup",
+    );
+}
+
+#[test]
+fn deleting_a_policy_signs_its_etag_request_id_and_name() {
+    signed_delete(
+        "/rustfs/admin/v5/policies/backup",
+        "/rustfs/admin/v5/policies/second",
+        "rustfs:DeleteV5PoliciesByPolicy",
+        "admin:DeletePolicy",
+        "admin:CreatePolicy",
     );
 }
 
