@@ -55,6 +55,9 @@ mod metadata_listing;
 #[path = "integration/native_group_status.rs"]
 mod native_group_status;
 
+#[path = "integration/scanner_controls.rs"]
+mod scanner_controls;
+
 #[path = "integration/sts_form.rs"]
 mod sts_form;
 
