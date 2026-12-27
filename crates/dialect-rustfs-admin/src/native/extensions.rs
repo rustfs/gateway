@@ -26,7 +26,7 @@ use crate::admin::ExtensionOperation;
 use rustfs_gateway_core::dialect::{DialectBuilder, DialectRoute};
 
 /// The host revision from which these registrations were collected.
-pub const RUSTFS_SOURCE_COMMIT: &str = "6998de5ea1dc37dfa427eff0c9b5bcd55573d421";
+pub const RUSTFS_SOURCE_COMMIT: &str = "330980633b2d0bda49d1a1c40d8642b01f31829c";
 
 /// A step over an operation and its route in one particular host table.
 pub trait ExtensionRouteFold {
@@ -54,7 +54,7 @@ pub mod s3 {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 78,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/list_object_versions_with_metadata.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/list_object_versions_with_metadata.rs",
             ],
             ..ops::list_object_versions_with_metadata::OVERLAY_ROW
         };
@@ -119,7 +119,7 @@ pub mod s3 {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 79,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/list_objects_v2_with_metadata.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/list_objects_v2_with_metadata.rs",
             ],
             ..ops::list_objects_v2_with_metadata::OVERLAY_ROW
         };
@@ -204,7 +204,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 80,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/reset_bucket_replication.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/reset_bucket_replication.rs",
             ],
             ..ops::reset_bucket_replication::OVERLAY_ROW
         };
@@ -257,7 +257,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 81,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/get_replication_reset_status.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/get_replication_reset_status.rs",
             ],
             ..ops::get_replication_reset_status::OVERLAY_ROW
         };
@@ -328,7 +328,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 82,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/get_replication_metrics_v2.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/get_replication_metrics_v2.rs",
             ],
             ..ops::get_replication_metrics_v2::OVERLAY_ROW
         };
@@ -394,7 +394,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 83,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/get_replication_metrics.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/get_replication_metrics.rs",
             ],
             ..ops::get_replication_metrics::OVERLAY_ROW
         };
@@ -460,7 +460,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 84,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/check_replication.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/check_replication.rs",
             ],
             ..ops::check_replication::OVERLAY_ROW
         };
@@ -524,7 +524,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 85,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/invoke_object_lambda.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/invoke_object_lambda.rs",
             ],
             ..ops::invoke_object_lambda::OVERLAY_ROW
         };
@@ -563,7 +563,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 86,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/listen_notification.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/listen_notification.rs",
             ],
             ..ops::listen_notification::OVERLAY_ROW
         };
@@ -590,7 +590,7 @@ pub mod control_plane {
         pub(super) const ROW: OverlayRow = OverlayRow {
             precedence: 87,
             evidence: &[
-                "https://github.com/rustfs/gateway/blob/550a87176bc0acafea5cf7c36262a5bff9cb62ec/crates/dialect-rustfs-admin/src/ops/listen_bucket_notification.rs",
+                "https://github.com/rustfs/gateway/blob/9a0ee3045cfc326bf1dd7fe97e6407a83a3c348d/crates/dialect-rustfs-admin/src/ops/listen_bucket_notification.rs",
             ],
             ..ops::listen_bucket_notification::OVERLAY_ROW
         };

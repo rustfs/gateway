@@ -30,6 +30,7 @@ pub mod delete_v5_audit_targets_by_target;
 pub mod delete_v5_buckets_by_bucket;
 pub mod delete_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod delete_v5_groups_by_group;
+pub mod delete_v5_identity_providers_by_provider;
 pub mod delete_v5_notification_targets_by_target;
 pub mod delete_v5_plugin_instances_by_instance;
 pub mod delete_v5_policies_by_policy;
@@ -40,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/6998de5ea1dc37dfa427eff0c9b5bcd55573d421/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -135,6 +136,7 @@ pub mod get_v5_object_data_cache;
 pub mod get_v5_operations;
 pub mod get_v5_operations_by_operation;
 pub mod get_v5_operations_by_operation_results;
+pub mod get_v5_plugin_delegations_by_delegation;
 pub mod get_v5_plugin_instances;
 pub mod get_v5_plugin_instances_by_instance;
 pub mod get_v5_plugins;
@@ -189,6 +191,7 @@ pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod patch_v5_config_sections_by_section;
+pub mod patch_v5_identity_providers_by_provider;
 pub mod patch_v5_kms_config;
 pub mod patch_v5_kms_keys_by_key;
 pub mod patch_v5_module_switches;
@@ -216,7 +219,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/6998de5ea1dc37dfa427eff0c9b5bcd55573d421/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -288,6 +291,10 @@ pub mod post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk;
 pub mod post_v5_heal_responsibilities_by_responsibility_recheck;
 pub mod post_v5_heal_responsibilities_by_responsibility_refresh;
 pub mod post_v5_iam_exports;
+pub mod post_v5_identity_providers;
+pub mod post_v5_identity_providers_by_provider_revoke_tokens;
+pub mod post_v5_identity_providers_validate;
+pub mod post_v5_kms_backups;
 pub mod post_v5_kms_clear_cache;
 pub mod post_v5_kms_keys;
 pub mod post_v5_kms_keys_by_key_add_tags;
@@ -301,6 +308,9 @@ pub mod post_v5_kms_keys_by_key_rotate;
 pub mod post_v5_kms_keys_by_key_schedule_deletion;
 pub mod post_v5_kms_rekey;
 pub mod post_v5_kms_reload;
+pub mod post_v5_kms_restores;
+pub mod post_v5_kms_restores_by_restore_abort;
+pub mod post_v5_kms_restores_validate;
 pub mod post_v5_kms_start;
 pub mod post_v5_kms_stop;
 pub mod post_v5_legacy_replica_metadata_repair;
@@ -317,9 +327,13 @@ pub mod post_v5_object_data_cache_flush;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_plugin_delegations;
+pub mod post_v5_plugin_delegations_by_delegation_issue_attempt;
+pub mod post_v5_plugin_delegations_by_delegation_revoke;
 pub mod post_v5_plugin_instances;
 pub mod post_v5_policies;
 pub mod post_v5_policy_bindings_attach;
+pub mod post_v5_policy_bindings_batch_replace;
 pub mod post_v5_policy_bindings_detach;
 pub mod post_v5_policy_bindings_replace;
 pub mod post_v5_policy_bindings_search;
@@ -337,6 +351,7 @@ pub mod post_v5_replication_diffs;
 pub mod post_v5_scanner_reset_cycle;
 pub mod post_v5_scanner_reset_usage;
 pub mod post_v5_service_accounts;
+pub mod post_v5_service_accounts_batch_delete;
 pub mod post_v5_service_accounts_by_service_account_rotate_secret;
 pub mod post_v5_service_accounts_issue;
 pub mod post_v5_site_replication_add_sites;
@@ -359,6 +374,7 @@ pub mod post_v5_transition_state_reconcile;
 pub mod post_v5_transition_transactions_by_transaction_reconcile;
 pub mod post_v5_uploads;
 pub mod post_v5_users;
+pub mod post_v5_users_batch_delete;
 pub mod post_v5_users_by_user_disable;
 pub mod post_v5_users_by_user_enable;
 pub mod post_v5_users_by_user_reset_mfa;

@@ -755,6 +755,10 @@ class GroupRegistrationTests(unittest.TestCase):
                 if module == "get_v5_operations":
                     actions += ("admin:Rebalance",)
                 actions += ("admin:OBDInfo",)
+            self.assertEqual(v5.SERVICE_ACCOUNT_AND_KMS_OPS[module], (op, actions, shape, caller))
+            actions += ("admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount")
+            if module == "get_v5_operations_by_operation":
+                actions += ("kms:Backup", "kms:Restore")
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

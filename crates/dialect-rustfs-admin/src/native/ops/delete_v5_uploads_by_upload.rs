@@ -43,7 +43,7 @@ pub const NAME: &str = "rustfs:DeleteV5UploadsByUpload";
 
 /// What authorises it, on no bucket.
 pub const AUTH: AuthRequirement =
-    AuthRequirement::any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata"], ResourceShape::Service);
+    AuthRequirement::any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"], ResourceShape::Service);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::DELETE)];
 
@@ -121,14 +121,14 @@ impl AdminOperation for DeleteV5UploadsByUpload {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 139,
+    precedence: 140,
     selector: "PathTemplate(\"/rustfs/admin/v5/uploads/{+upload}\") ∧ Method(DELETE)",
-    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/6998de5ea1dc37dfa427eff0c9b5bcd55573d421/rustfs/src/admin/handlers/upload_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/handlers/upload_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -144,7 +144,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/uploads/{upload}",
     alias: None,
     query: None,
-    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

@@ -52,6 +52,7 @@ pub const AUTH: AuthRequirement = AuthRequirement::any_of(
         "admin:SetTier",
         "admin:ReplicationDiff",
         "admin:OBDInfo",
+        "kms:Backup",
     ],
     ResourceShape::Service,
 );
@@ -132,14 +133,14 @@ impl AdminOperation for GetMediaV5ArtifactsByArtifact {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 165,
+    precedence: 166,
     selector: "PathTemplate(\"/rustfs/admin/media/v5/artifacts/{+artifact}\") ∧ Method(GET)",
-    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
+    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/6998de5ea1dc37dfa427eff0c9b5bcd55573d421/rustfs/src/admin/handlers/artifact_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/handlers/artifact_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -155,7 +156,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/media/v5/artifacts/{artifact}",
     alias: None,
     query: None,
-    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
+    action: "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

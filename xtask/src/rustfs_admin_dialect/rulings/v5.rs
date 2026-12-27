@@ -81,13 +81,14 @@ const BUCKET_PROVISION_ACTIONS: &[super::Form] = &[any_of(&[
     "s3:PutBucketObjectLockConfiguration",
     "admin:SetBucketQuota",
 ])];
-const UPLOAD_ACTIONS: &[super::Form] = &[any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata"])];
+const UPLOAD_ACTIONS: &[super::Form] = &[any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"])];
 const ARTIFACT_ACTIONS: &[super::Form] = &[any_of(&[
     "admin:ExportIAM",
     "admin:ExportBucketMetadata",
     "admin:SetTier",
     "admin:ReplicationDiff",
     "admin:OBDInfo",
+    "kms:Backup",
 ])];
 const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
 

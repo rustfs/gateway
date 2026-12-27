@@ -33,12 +33,20 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
     let profiling = assemble_with_policy(|_, action| action == "admin:Profiling");
     let targets = assemble_with_policy(|_, action| action == "admin:GetBucketTarget");
+    let delegation = assemble_with_policy(|_, action| action == "admin:GetPluginDelegation");
     let inspect = assemble_with_policy(|_, action| action == "admin:InspectData");
     let list_keys = assemble_with_policy(|_, action| action == "kms:ListKeys");
     let describe_key = assemble_with_policy(|_, action| action == "kms:DescribeKey");
     let selection = format!("pool=pools%2F{}&set=0", "a".repeat(64));
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
+        (
+            "/rustfs/admin/v5/pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "",
+            "rustfs:GetV5PluginDelegationsByDelegation",
+            &delegation,
+            &server,
+        ),
         (
             "/rustfs/admin/v5/gatewayKeyInventory",
             "",

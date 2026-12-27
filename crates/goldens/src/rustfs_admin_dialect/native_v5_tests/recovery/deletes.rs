@@ -107,3 +107,14 @@ fn deleting_a_service_account_binds_the_child_and_revision() {
         "admin:ListServiceAccounts",
     );
 }
+
+#[test]
+fn deleting_an_identity_provider_binds_the_provider_and_its_revision() {
+    signed_delete(
+        "/rustfs/admin/v5/identityProviders/oidc:primary",
+        "/rustfs/admin/v5/identityProviders/oidc:secondary",
+        "rustfs:DeleteV5IdentityProvidersByProvider",
+        "admin:ConfigUpdate",
+        "admin:ServerInfo",
+    );
+}

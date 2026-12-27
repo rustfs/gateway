@@ -55,6 +55,9 @@ pub(super) fn empty_body_doc(d: &Declared) -> Option<&'static str> {
         ("DELETE", "/rustfs/admin/v5/pluginInstances/{instance}") => {
             Some("Plugin deletion checks the instance revision and accepts no body.")
         }
+        ("DELETE", "/rustfs/admin/v5/identityProviders/{provider}") => {
+            Some("Identity provider deletion checks the provider revision and accepts no body.")
+        }
         ("DELETE", "/rustfs/admin/v5/auditTargets/{target}") => {
             Some("DeleteAuditTarget checks the revision and accepts no body.")
         }
@@ -307,7 +310,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 335);
+        assert_eq!(native, 351);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",

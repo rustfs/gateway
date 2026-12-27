@@ -72,6 +72,11 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:Decommission",
             "admin:ConfigUpdate",
             "admin:OBDInfo",
+            "admin:AttachUserOrGroupPolicy",
+            "admin:DeleteUser",
+            "admin:RemoveServiceAccount",
+            "kms:Backup",
+            "kms:Restore",
         ])],
     ),
     ruling(
@@ -87,6 +92,9 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "s3:ListBucketVersions",
             "s3:DeleteObject",
             "s3:DeleteObjectVersion",
+            "admin:AttachUserOrGroupPolicy",
+            "admin:DeleteUser",
+            "admin:RemoveServiceAccount",
         ])],
     ),
     ruling(
@@ -102,6 +110,9 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "s3:ListBucketVersions",
             "s3:DeleteObject",
             "s3:DeleteObjectVersion",
+            "admin:AttachUserOrGroupPolicy",
+            "admin:DeleteUser",
+            "admin:RemoveServiceAccount",
         ])],
     ),
     ruling(
@@ -140,6 +151,9 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:ConfigUpdate",
             "admin:Rebalance",
             "admin:OBDInfo",
+            "admin:AttachUserOrGroupPolicy",
+            "admin:DeleteUser",
+            "admin:RemoveServiceAccount",
         ])],
     ),
 ];

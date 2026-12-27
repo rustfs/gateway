@@ -32,6 +32,7 @@
 mod v5;
 mod v5_account_and_key_writes;
 mod v5_bucket_actions;
+mod v5_identity_and_recovery;
 mod v5_operations;
 
 /// An action rule a ruling decides.
@@ -500,6 +501,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
     rulings.extend_from_slice(v5::READS);
     rulings.extend_from_slice(v5_bucket_actions::ACTIONS);
     rulings.extend_from_slice(v5_account_and_key_writes::ACTIONS);
+    rulings.extend_from_slice(v5_identity_and_recovery::ACTIONS);
     rulings.extend_from_slice(v5_operations::ACTIONS);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
@@ -518,6 +520,7 @@ pub(super) fn native_retained() -> Vec<Retained> {
         v5::CHECKS,
         v5_bucket_actions::CHECKS,
         v5_account_and_key_writes::CHECKS,
+        v5_identity_and_recovery::CHECKS,
         v5_operations::CHECKS,
         RESOURCE_CHECKS,
     ]

@@ -588,12 +588,13 @@ fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() 
 
 #[test]
 fn signed_maintenance_writes_bind_their_target_and_limit_the_original_bytes() {
-    check_signed_writes(super::maintenance_actions::COMMANDS);
+    check_signed_writes(super::maintenance_commands::COMMANDS);
 }
 
-fn check_signed_writes(commands: impl IntoIterator<Item = super::maintenance_actions::Command>) {
+fn check_signed_writes(commands: impl IntoIterator<Item = super::maintenance_commands::Command>) {
     let allowed = assemble_with_policy(|_, _| true);
     let denied = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    let users_only = assemble_with_policy(|_, action| action == "admin:ListUsers");
     for (method, suffix, query, operation, limit, action) in commands {
         let path = format!("/rustfs/admin/v5/{suffix}");
         let uri = if query.is_empty() {
@@ -617,8 +618,9 @@ fn check_signed_writes(commands: impl IntoIterator<Item = super::maintenance_act
         assert_eq!(accepted.handed[0].raw_query, query);
         assert_eq!(accepted.handed[0].bucket.as_deref(), suffix.starts_with("buckets/").then_some("photos"));
         assert_eq!(allowed.admin.stored_bodies.lock().expect("JSON").pop(), Some(body.clone()));
-        let refused = denied.exchange(signed(&body));
-        assert_eq!(refused.status, 403);
+        let unrelated = if action == "admin:ServerInfo" { &users_only } else { &denied };
+        let refused = unrelated.exchange(signed(&body));
+        assert_eq!(refused.status, 403, "{path}");
         assert!(refused.reached.is_empty());
         let mut changed = signed(&body);
         *changed.uri_mut() = format!("{path}?requestId=changed").parse().expect("changed query");
@@ -687,8 +689,9 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         "admin:SetTier",
         "admin:ReplicationDiff",
         "admin:OBDInfo",
+        "kms:Backup",
     ];
-    let imports = ["admin:ImportIAM", "admin:ImportBucketMetadata"];
+    let imports = ["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"];
     let id = "acb40f86-0490-4f56-9fb5-9d788e1d3945";
     for (base, operation, permitted, unrelated) in [
         ("v5/uploads", "rustfs:GetV5UploadsByUpload", imports.as_slice(), exports[0]),

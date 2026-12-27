@@ -21,6 +21,7 @@
 mod bucket_actions;
 mod bucket_observations;
 mod maintenance_actions;
+mod maintenance_commands;
 mod maintenance_reads;
 mod object_workflows;
 mod recovery;
@@ -168,7 +169,7 @@ fn native_v5_requires_the_original_header_signed_request() {
 
 #[test]
 fn native_v5_parameterized_reads_require_the_original_header_signed_request() {
-    check_signed_reads(true, 51);
+    check_signed_reads(true, 52);
 }
 
 fn check_signed_reads(parameterized: bool, expected: usize) {

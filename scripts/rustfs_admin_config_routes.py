@@ -3,6 +3,11 @@
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
 CONTROL_VARIANTS = {
+    "admin:RemoveServiceAccount": "RemoveServiceAccountAdminAction",
+    "admin:CreatePluginDelegation": "CreatePluginDelegationAction",
+    "admin:GetPluginDelegation": "GetPluginDelegationAction",
+    "admin:IssuePluginAttempt": "IssuePluginAttemptAction",
+    "admin:RevokePluginDelegation": "RevokePluginDelegationAction",
     "admin:CreateServiceAccount": "CreateServiceAccountAdminAction",
     "admin:InspectData": "InspectDataAction",
     "admin:AttachUserOrGroupPolicy": "AttachPolicyAdminAction",
@@ -26,6 +31,7 @@ CONTROL_VARIANTS = {
 }
 
 CONTEXTUAL_WRITES = {
+    "post_v5_service_accounts_batch_delete",
     "patch_v5_service_accounts_by_service_account",
     "post_v5_service_accounts_by_service_account_rotate_secret",
     "delete_v5_service_accounts_by_service_account",
@@ -630,9 +636,75 @@ _SERVICE_ACCOUNT_AND_KMS = {
         "Service", ("kms:Rekey",),
     ),
 }
+_IDENTITY_AND_RECOVERY = {
+    "post_v5_identity_providers": (
+        "PostV5IdentityProviders", "POST", "identityProviders",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "patch_v5_identity_providers_by_provider": (
+        "PatchV5IdentityProvidersByProvider", "PATCH", "identityProviders/{provider}",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "delete_v5_identity_providers_by_provider": (
+        "DeleteV5IdentityProvidersByProvider", "DELETE", "identityProviders/{provider}",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_identity_providers_validate": (
+        "PostV5IdentityProvidersValidate", "POST", "identityProviders:validate",
+        "Service", ("admin:ServerInfo",),
+    ),
+    "post_v5_identity_providers_by_provider_revoke_tokens": (
+        "PostV5IdentityProvidersByProviderRevokeTokens", "POST", "identityProviders/{provider}:revokeTokens",
+        "Service", ("admin:RemoveServiceAccount",),
+    ),
+    "post_v5_kms_backups": (
+        "PostV5KmsBackups", "POST", "kmsBackups",
+        "Service", ("kms:Backup",),
+    ),
+    "post_v5_kms_restores_validate": (
+        "PostV5KmsRestoresValidate", "POST", "kmsRestores:validate",
+        "Service", ("kms:Restore",),
+    ),
+    "post_v5_kms_restores": (
+        "PostV5KmsRestores", "POST", "kmsRestores",
+        "Service", ("kms:Restore",),
+    ),
+    "post_v5_kms_restores_by_restore_abort": (
+        "PostV5KmsRestoresByRestoreAbort", "POST", "kmsRestores/{restore}:abort",
+        "Service", ("kms:Restore",),
+    ),
+    "post_v5_plugin_delegations": (
+        "PostV5PluginDelegations", "POST", "pluginDelegations",
+        "Service", ("admin:CreatePluginDelegation",),
+    ),
+    "get_v5_plugin_delegations_by_delegation": (
+        "GetV5PluginDelegationsByDelegation", "GET", "pluginDelegations/{delegation}",
+        "Service", ("admin:GetPluginDelegation",),
+    ),
+    "post_v5_plugin_delegations_by_delegation_issue_attempt": (
+        "PostV5PluginDelegationsByDelegationIssueAttempt", "POST", "pluginDelegations/{delegation}:issueAttempt",
+        "Service", ("admin:IssuePluginAttempt",),
+    ),
+    "post_v5_plugin_delegations_by_delegation_revoke": (
+        "PostV5PluginDelegationsByDelegationRevoke", "POST", "pluginDelegations/{delegation}:revoke",
+        "Service", ("admin:RevokePluginDelegation",),
+    ),
+    "post_v5_policy_bindings_batch_replace": (
+        "PostV5PolicyBindingsBatchReplace", "POST", "policyBindings:batchReplace",
+        "Service", ("admin:AttachUserOrGroupPolicy",),
+    ),
+    "post_v5_users_batch_delete": (
+        "PostV5UsersBatchDelete", "POST", "users:batchDelete",
+        "Service", ("admin:DeleteUser",),
+    ),
+    "post_v5_service_accounts_batch_delete": (
+        "PostV5ServiceAccountsBatchDelete", "POST", "serviceAccounts:batchDelete",
+        "Service", ("admin:RemoveServiceAccount",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values(), *_SERVICE_ACCOUNT_AND_KMS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values(), *_SERVICE_ACCOUNT_AND_KMS.values(), *_IDENTITY_AND_RECOVERY.values())
 }
 
 
@@ -751,3 +823,24 @@ def account_and_key_operations(previous):
 def service_account_and_kms_operations(previous):
     """Add conditional credentials, KMS control and the object-name inventory as a complete group."""
     return _operations(previous, _SERVICE_ACCOUNT_AND_KMS)
+
+
+def identity_and_recovery_operations(previous):
+    """Keep historical action sets intact until all new consumers are installed."""
+    ops = _operations(previous, _IDENTITY_AND_RECOVERY)
+    batch = ("admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount")
+    for module, extra in (
+        ("get_v5_operations_by_operation", (*batch, "kms:Backup", "kms:Restore")),
+        ("get_v5_operations", batch),
+        ("get_v5_operations_by_operation_results", batch),
+        ("post_v5_operations_by_operation_cancel", batch),
+        ("get_v5_artifacts_by_artifact", ("kms:Backup",)),
+        ("get_media_v5_artifacts_by_artifact", ("kms:Backup",)),
+        ("post_v5_uploads", ("kms:Restore",)),
+        ("get_v5_uploads_by_upload", ("kms:Restore",)),
+        ("delete_v5_uploads_by_upload", ("kms:Restore",)),
+        ("put_media_v5_uploads_by_upload", ("kms:Restore",)),
+    ):
+        name, actions, scope, caller = previous[module]
+        ops[module] = (name, (*actions, *extra), scope, caller)
+    return ops

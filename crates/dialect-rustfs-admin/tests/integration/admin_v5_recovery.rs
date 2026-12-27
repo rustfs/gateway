@@ -772,19 +772,16 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
 
 #[test]
 fn native_transfer_permissions_follow_the_upload_or_artifact_purpose() {
+    const UPLOAD: &str = "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)";
+    const ARTIFACT: &str =
+        "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup)";
     for (operation, actions) in [
-        ("rustfs:PostV5Uploads", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
-        ("rustfs:GetV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
-        ("rustfs:DeleteV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
-        ("rustfs:PutMediaV5UploadsByUpload", "anyOf(admin:ImportIAM, admin:ImportBucketMetadata)"),
-        (
-            "rustfs:GetV5ArtifactsByArtifact",
-            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
-        ),
-        (
-            "rustfs:GetMediaV5ArtifactsByArtifact",
-            "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo)",
-        ),
+        ("rustfs:PostV5Uploads", UPLOAD),
+        ("rustfs:GetV5UploadsByUpload", UPLOAD),
+        ("rustfs:DeleteV5UploadsByUpload", UPLOAD),
+        ("rustfs:PutMediaV5UploadsByUpload", UPLOAD),
+        ("rustfs:GetV5ArtifactsByArtifact", ARTIFACT),
+        ("rustfs:GetMediaV5ArtifactsByArtifact", ARTIFACT),
     ] {
         let row = native::ROUTES
             .iter()
