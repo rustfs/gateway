@@ -101,6 +101,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("PATCH", "/rustfs/admin/v5/kmsKeys/{key}") => Some("rustfs:PatchV5KmsKeysByKey"),
                 ("POST", "/rustfs/admin/v5/batchJobs") => Some("rustfs:PostV5BatchJobs"),
                 ("POST", "/rustfs/admin/v5/users") => Some("rustfs:PostV5Users"),
                 ("PATCH", "/rustfs/admin/v5/configSections/{section}") => Some("rustfs:PatchV5ConfigSectionsBySection"),
@@ -258,6 +259,78 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
             "admin:CancelBatchJob",
             BodyKind::Buffered,
             "batch-job-cancellation",
+        ),
+        (
+            "POST",
+            "users/{user}:resetMfa",
+            "rustfs:PostV5UsersByUserResetMfa",
+            "admin:EnableUser",
+            BodyKind::Buffered,
+            "user-mfa-reset",
+        ),
+        (
+            "PATCH",
+            "kmsKeys/{key}",
+            "rustfs:PatchV5KmsKeysByKey",
+            "kms:UpdateKeyDescription",
+            BodyKind::Buffered,
+            "kms-key-description",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:addTags",
+            "rustfs:PostV5KmsKeysByKeyAddTags",
+            "kms:TagResource",
+            BodyKind::Buffered,
+            "kms-key-add-tags",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:removeTags",
+            "rustfs:PostV5KmsKeysByKeyRemoveTags",
+            "kms:UntagResource",
+            BodyKind::Buffered,
+            "kms-key-remove-tags",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:enable",
+            "rustfs:PostV5KmsKeysByKeyEnable",
+            "kms:EnableKey",
+            BodyKind::Buffered,
+            "kms-key-enable",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:disable",
+            "rustfs:PostV5KmsKeysByKeyDisable",
+            "kms:DisableKey",
+            BodyKind::Buffered,
+            "kms-key-disable",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:scheduleDeletion",
+            "rustfs:PostV5KmsKeysByKeyScheduleDeletion",
+            "kms:DeleteKey",
+            BodyKind::Buffered,
+            "kms-key-schedule-deletion",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:cancelDeletion",
+            "rustfs:PostV5KmsKeysByKeyCancelDeletion",
+            "kms:DeleteKey",
+            BodyKind::Buffered,
+            "kms-key-cancel-deletion",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:rotate",
+            "rustfs:PostV5KmsKeysByKeyRotate",
+            "kms:RotateKey",
+            BodyKind::Buffered,
+            "kms-key-rotation",
         ),
         (
             "POST",
@@ -424,6 +497,7 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         let target = path
             .replace("{policy}", "backup")
             .replace("{instance}", "relay")
+            .replace("{key}", "key-34")
             .replace("{job}", "f4951fd4-0a4b-43e7-860b-e70b744a9812")
             .replace("{section}", "identity_openid:primary")
             .replace("{schema}", "scanner")
@@ -449,6 +523,68 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
             format!("{target}/extra"),
         ] {
             assert_ne!(resolve(method, &other), Some(operation));
+        }
+    }
+}
+
+#[test]
+fn account_mutations_require_the_caller_and_keep_their_own_checks() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    for (path, operation, action, check) in [
+        (
+            "/rustfs/admin/v5/account:changePassword",
+            "rustfs:PostV5AccountChangePassword",
+            "rustfs:ChangeAccountPasswordV5 about caller",
+            "account-password",
+        ),
+        (
+            "/rustfs/admin/v5/account/mfa:enroll",
+            "rustfs:PostV5AccountMfaEnroll",
+            "rustfs:EnrollAccountMfaV5 about caller",
+            "account-mfa-enrollment",
+        ),
+        (
+            "/rustfs/admin/v5/account/mfa:activate",
+            "rustfs:PostV5AccountMfaActivate",
+            "rustfs:ActivateAccountMfaV5 about caller",
+            "account-mfa-activation",
+        ),
+        (
+            "/rustfs/admin/v5/account/mfa:disable",
+            "rustfs:PostV5AccountMfaDisable",
+            "rustfs:DisableAccountMfaV5 about caller",
+            "account-mfa-disable",
+        ),
+        (
+            "/rustfs/admin/v5/account/mfa:regenerateRecoveryCodes",
+            "rustfs:PostV5AccountMfaRegenerateRecoveryCodes",
+            "rustfs:RegenerateMfaRecoveryCodesV5 about caller",
+            "account-mfa-recovery-codes",
+        ),
+    ] {
+        assert_eq!(resolve("POST", path), Some(operation));
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.operation == operation)
+            .expect("self-service route");
+        assert_eq!((row.method, row.path, row.action), ("POST", path, action));
+        assert_eq!(row.ruled, Some("ContextualAuthorization"));
+        assert_eq!(row.retained, [check]);
+        assert_eq!(row.subject, Some(rustfs_gateway_core::SubjectRule::Caller));
+        assert_eq!(row.request_body, BodyKind::Buffered);
+        assert!(!row.anonymous && !row.caller_secret);
+        assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none());
+        for method in ["GET", "DELETE", "PATCH", "PUT", "HEAD"] {
+            assert_ne!(resolve(method, path), Some(operation));
+        }
+        for other in [
+            path.replace("/rustfs/", "/minio/"),
+            path.replace("/v5/", "/v3/"),
+            path.replace(':', "%3A"),
+            format!("{path}/"),
+        ] {
+            assert_ne!(resolve("POST", &other), Some(operation));
         }
     }
 }

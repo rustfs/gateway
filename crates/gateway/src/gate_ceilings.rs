@@ -107,6 +107,20 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5UsersByUserResetSecret"
         | b"rustfs:PostV5BatchJobs"
         | b"rustfs:PostV5BatchJobsByJobCancel"
+        | b"rustfs:PostV5AccountChangePassword"
+        | b"rustfs:PostV5AccountMfaEnroll"
+        | b"rustfs:PostV5AccountMfaActivate"
+        | b"rustfs:PostV5AccountMfaDisable"
+        | b"rustfs:PostV5AccountMfaRegenerateRecoveryCodes"
+        | b"rustfs:PostV5UsersByUserResetMfa"
+        | b"rustfs:PatchV5KmsKeysByKey"
+        | b"rustfs:PostV5KmsKeysByKeyAddTags"
+        | b"rustfs:PostV5KmsKeysByKeyRemoveTags"
+        | b"rustfs:PostV5KmsKeysByKeyEnable"
+        | b"rustfs:PostV5KmsKeysByKeyDisable"
+        | b"rustfs:PostV5KmsKeysByKeyScheduleDeletion"
+        | b"rustfs:PostV5KmsKeysByKeyCancelDeletion"
+        | b"rustfs:PostV5KmsKeysByKeyRotate"
         | b"rustfs:PostV5TransitionJobs"
         | b"rustfs:PostV5TransitionJobsByJobCancel"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
@@ -401,6 +415,20 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5UsersByUserResetSecret", 16 * 1024),
         ("rustfs:PostV5BatchJobs", 16 * 1024),
         ("rustfs:PostV5BatchJobsByJobCancel", 16 * 1024),
+        ("rustfs:PostV5AccountChangePassword", 16 * 1024),
+        ("rustfs:PostV5AccountMfaEnroll", 16 * 1024),
+        ("rustfs:PostV5AccountMfaActivate", 16 * 1024),
+        ("rustfs:PostV5AccountMfaDisable", 16 * 1024),
+        ("rustfs:PostV5AccountMfaRegenerateRecoveryCodes", 16 * 1024),
+        ("rustfs:PostV5UsersByUserResetMfa", 16 * 1024),
+        ("rustfs:PatchV5KmsKeysByKey", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyAddTags", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyRemoveTags", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyEnable", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyDisable", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyScheduleDeletion", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyCancelDeletion", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyRotate", 16 * 1024),
         ("rustfs:PostV5TransitionJobs", 16 * 1024),
         ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),

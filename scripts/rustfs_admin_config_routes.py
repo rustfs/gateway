@@ -511,16 +511,76 @@ _BATCH_JOBS = {
         "Service", ("admin:CancelBatchJob",),
     ),
 }
+_SELF_SERVICE = {
+    "post_v5_account_change_password": (
+        "PostV5AccountChangePassword", "POST", "account:changePassword",
+        "Service", ("rustfs:ChangeAccountPasswordV5",),
+    ),
+    "post_v5_account_mfa_enroll": (
+        "PostV5AccountMfaEnroll", "POST", "account/mfa:enroll",
+        "Service", ("rustfs:EnrollAccountMfaV5",),
+    ),
+    "post_v5_account_mfa_activate": (
+        "PostV5AccountMfaActivate", "POST", "account/mfa:activate",
+        "Service", ("rustfs:ActivateAccountMfaV5",),
+    ),
+    "post_v5_account_mfa_disable": (
+        "PostV5AccountMfaDisable", "POST", "account/mfa:disable",
+        "Service", ("rustfs:DisableAccountMfaV5",),
+    ),
+    "post_v5_account_mfa_regenerate_recovery_codes": (
+        "PostV5AccountMfaRegenerateRecoveryCodes", "POST", "account/mfa:regenerateRecoveryCodes",
+        "Service", ("rustfs:RegenerateMfaRecoveryCodesV5",),
+    ),
+}
+_KEY_AND_MFA_ADMIN = {
+    "post_v5_users_by_user_reset_mfa": (
+        "PostV5UsersByUserResetMfa", "POST", "users/{user}:resetMfa",
+        "Service", ("admin:EnableUser",),
+    ),
+    "patch_v5_kms_keys_by_key": (
+        "PatchV5KmsKeysByKey", "PATCH", "kmsKeys/{key}",
+        "Service", ("kms:UpdateKeyDescription",),
+    ),
+    "post_v5_kms_keys_by_key_add_tags": (
+        "PostV5KmsKeysByKeyAddTags", "POST", "kmsKeys/{key}:addTags",
+        "Service", ("kms:TagResource",),
+    ),
+    "post_v5_kms_keys_by_key_remove_tags": (
+        "PostV5KmsKeysByKeyRemoveTags", "POST", "kmsKeys/{key}:removeTags",
+        "Service", ("kms:UntagResource",),
+    ),
+    "post_v5_kms_keys_by_key_enable": (
+        "PostV5KmsKeysByKeyEnable", "POST", "kmsKeys/{key}:enable",
+        "Service", ("kms:EnableKey",),
+    ),
+    "post_v5_kms_keys_by_key_disable": (
+        "PostV5KmsKeysByKeyDisable", "POST", "kmsKeys/{key}:disable",
+        "Service", ("kms:DisableKey",),
+    ),
+    "post_v5_kms_keys_by_key_schedule_deletion": (
+        "PostV5KmsKeysByKeyScheduleDeletion", "POST", "kmsKeys/{key}:scheduleDeletion",
+        "Service", ("kms:DeleteKey",),
+    ),
+    "post_v5_kms_keys_by_key_cancel_deletion": (
+        "PostV5KmsKeysByKeyCancelDeletion", "POST", "kmsKeys/{key}:cancelDeletion",
+        "Service", ("kms:DeleteKey",),
+    ),
+    "post_v5_kms_keys_by_key_rotate": (
+        "PostV5KmsKeysByKeyRotate", "POST", "kmsKeys/{key}:rotate",
+        "Service", ("kms:RotateKey",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values())
 }
 
 
-def _operations(previous, claims):
+def _operations(previous, claims, *, caller=False):
     return {
         **previous,
-        **{module: (name, actions, scope, False)
+        **{module: (name, actions, scope, caller)
            for module, (name, _method, _path, scope, actions) in claims.items()},
     }
 
@@ -621,3 +681,9 @@ def user_credential_operations(previous):
 def batch_job_operations(previous):
     """Require the original action for each caller-owned batch operation."""
     return _operations(previous, _BATCH_JOBS)
+
+
+def account_and_key_operations(previous):
+    """Scope self-service writes to the caller and keep explicit permissions for administrative writes."""
+    own = _operations(previous, _SELF_SERVICE, caller=True)
+    return _operations(own, _KEY_AND_MFA_ADMIN)

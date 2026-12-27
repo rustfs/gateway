@@ -129,14 +129,14 @@ impl AdminOperation for PostV5BucketsByBucketBackfillCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 571,
+    precedence: 577,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/backfill:cancel\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:SetBucketOnDemandMigration",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/8f6c812c92e25fab580ee1faca872368ad8789b1/rustfs/src/admin/handlers/on_demand_migration.rs",
+        "https://github.com/rustfs/rustfs/blob/268b43f89f2e3b837ee16baf04c1ad2679ce4cb9/rustfs/src/admin/handlers/on_demand_migration.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

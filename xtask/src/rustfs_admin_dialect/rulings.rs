@@ -30,6 +30,7 @@
 //! `super::plan`.
 
 mod v5;
+mod v5_account_and_key_writes;
 mod v5_bucket_actions;
 mod v5_operations;
 
@@ -498,6 +499,7 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
     rulings.push(GROUP_STATUS_RULE);
     rulings.extend_from_slice(v5::READS);
     rulings.extend_from_slice(v5_bucket_actions::ACTIONS);
+    rulings.extend_from_slice(v5_account_and_key_writes::ACTIONS);
     rulings.extend_from_slice(v5_operations::ACTIONS);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
@@ -515,6 +517,7 @@ pub(super) fn native_retained() -> Vec<Retained> {
         NATIVE_REPLICA_REPAIR_CHECKS,
         v5::CHECKS,
         v5_bucket_actions::CHECKS,
+        v5_account_and_key_writes::CHECKS,
         v5_operations::CHECKS,
         RESOURCE_CHECKS,
     ]

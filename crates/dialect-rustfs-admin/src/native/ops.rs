@@ -39,7 +39,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/8f6c812c92e25fab580ee1faca872368ad8789b1/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/268b43f89f2e3b837ee16baf04c1ad2679ce4cb9/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -188,6 +188,7 @@ pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod patch_v5_config_sections_by_section;
 pub mod patch_v5_kms_config;
+pub mod patch_v5_kms_keys_by_key;
 pub mod patch_v5_module_switches;
 pub mod patch_v5_notification_targets_by_target;
 pub mod patch_v5_plugin_instances_by_instance;
@@ -212,7 +213,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/8f6c812c92e25fab580ee1faca872368ad8789b1/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/268b43f89f2e3b837ee16baf04c1ad2679ce4cb9/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -224,7 +225,12 @@ pub mod post_v4_heal_delete_residue_discard;
 pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
 pub mod post_v5_access_keys_search;
 pub mod post_v5_account_begin_mfa_challenge;
+pub mod post_v5_account_change_password;
 pub mod post_v5_account_check_permissions;
+pub mod post_v5_account_mfa_activate;
+pub mod post_v5_account_mfa_disable;
+pub mod post_v5_account_mfa_enroll;
+pub mod post_v5_account_mfa_regenerate_recovery_codes;
 pub mod post_v5_audit_targets;
 pub mod post_v5_batch_jobs;
 pub mod post_v5_batch_jobs_by_job_cancel;
@@ -280,6 +286,13 @@ pub mod post_v5_heal_responsibilities_by_responsibility_recheck;
 pub mod post_v5_heal_responsibilities_by_responsibility_refresh;
 pub mod post_v5_iam_exports;
 pub mod post_v5_kms_keys;
+pub mod post_v5_kms_keys_by_key_add_tags;
+pub mod post_v5_kms_keys_by_key_cancel_deletion;
+pub mod post_v5_kms_keys_by_key_disable;
+pub mod post_v5_kms_keys_by_key_enable;
+pub mod post_v5_kms_keys_by_key_remove_tags;
+pub mod post_v5_kms_keys_by_key_rotate;
+pub mod post_v5_kms_keys_by_key_schedule_deletion;
 pub mod post_v5_legacy_replica_metadata_repair;
 pub mod post_v5_locks_by_lock_force_unlock;
 pub mod post_v5_nodes_by_node_freeze;
@@ -335,6 +348,7 @@ pub mod post_v5_uploads;
 pub mod post_v5_users;
 pub mod post_v5_users_by_user_disable;
 pub mod post_v5_users_by_user_enable;
+pub mod post_v5_users_by_user_reset_mfa;
 pub mod post_v5_users_by_user_reset_secret;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;

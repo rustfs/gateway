@@ -24,6 +24,7 @@ mod maintenance_actions;
 mod maintenance_reads;
 mod object_workflows;
 mod recovery;
+mod self_service;
 
 use std::sync::{Arc, Mutex};
 
@@ -75,6 +76,7 @@ impl native::OperationFold for RegisterV5 {
 
     fn step<O: AdminOperation>(&mut self, builder: ServiceBuilder, _: ClaimedRoute) -> ServiceBuilder {
         if O::GROUP == "admin_v5"
+            && !self_service::records_json(O::NAME)
             && !recovery::records_json(O::NAME)
             && !bucket_actions::records_json(O::NAME)
             && !bucket_observations::records_json(O::NAME)
@@ -130,6 +132,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
         })
         .governor(AdmitAll)
         .dialect(&native::dialect().expect("native dialect"));
+    let builder = self_service::register_json(builder, &admin);
     let builder = recovery::register_json(builder, &admin);
     let builder = bucket_actions::register_json(builder, &admin);
     let builder = bucket_observations::register_json(builder, &admin);
@@ -560,6 +563,11 @@ fn native_v5_signed_json_requests_verify_the_original_bounded_bytes_before_hando
         (&versions::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&inspection::RECORD, object, 16 * 1024, Some(BUCKET), "none"),
         (&permissions::RECORD, batch.as_slice(), 64 * 1024, None, "caller"),
+        (&self_service::password::RECORD, b"{}".as_slice(), 16 * 1024, None, "caller"),
+        (&self_service::enroll::RECORD, b"{}".as_slice(), 16 * 1024, None, "caller"),
+        (&self_service::activate::RECORD, b"{}".as_slice(), 16 * 1024, None, "caller"),
+        (&self_service::disable::RECORD, b"{}".as_slice(), 16 * 1024, None, "caller"),
+        (&self_service::recovery_codes::RECORD, b"{}".as_slice(), 16 * 1024, None, "caller"),
         (&provision::RECORD, create.as_slice(), 16 * 1024, None, "none"),
         (&resume::RECORD, retry.as_slice(), 16 * 1024, None, "none"),
         (&groups::RECORD, b"{}".as_slice(), 1024 * 1024, None, "none"),

@@ -122,14 +122,14 @@ impl AdminOperation for PostV5BatchJobsByJobCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 567,
+    precedence: 573,
     selector: "PathTemplate(\"/rustfs/admin/v5/batchJobs/{job}:cancel\") ∧ Method(POST)",
     action: "admin:CancelBatchJob",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/8f6c812c92e25fab580ee1faca872368ad8789b1/rustfs/src/admin/handlers/batch_jobs_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/268b43f89f2e3b837ee16baf04c1ad2679ce4cb9/rustfs/src/admin/handlers/batch_jobs_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

@@ -936,23 +936,61 @@ class NativeV5PermissionTests(unittest.TestCase):
              "batchJobs/{job}:cancel", "Service", ("admin:CancelBatchJob",)),
         ])
 
-    def check_v5_workflow_routes(self, previous, rows):
+    def test_key_and_mfa_administration_bind_the_original_action_and_subject(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.BATCH_JOB_OPS, [
+            ("post_v5_users_by_user_reset_mfa", "PostV5UsersByUserResetMfa", "POST",
+             "users/{user}:resetMfa", "Service", ("admin:EnableUser",)),
+            ("patch_v5_kms_keys_by_key", "PatchV5KmsKeysByKey", "PATCH",
+             "kmsKeys/{key}", "Service", ("kms:UpdateKeyDescription",)),
+            ("post_v5_kms_keys_by_key_add_tags", "PostV5KmsKeysByKeyAddTags", "POST",
+             "kmsKeys/{key}:addTags", "Service", ("kms:TagResource",)),
+            ("post_v5_kms_keys_by_key_remove_tags", "PostV5KmsKeysByKeyRemoveTags", "POST",
+             "kmsKeys/{key}:removeTags", "Service", ("kms:UntagResource",)),
+            ("post_v5_kms_keys_by_key_enable", "PostV5KmsKeysByKeyEnable", "POST",
+             "kmsKeys/{key}:enable", "Service", ("kms:EnableKey",)),
+            ("post_v5_kms_keys_by_key_disable", "PostV5KmsKeysByKeyDisable", "POST",
+             "kmsKeys/{key}:disable", "Service", ("kms:DisableKey",)),
+            ("post_v5_kms_keys_by_key_schedule_deletion", "PostV5KmsKeysByKeyScheduleDeletion", "POST",
+             "kmsKeys/{key}:scheduleDeletion", "Service", ("kms:DeleteKey",)),
+            ("post_v5_kms_keys_by_key_cancel_deletion", "PostV5KmsKeysByKeyCancelDeletion", "POST",
+             "kmsKeys/{key}:cancelDeletion", "Service", ("kms:DeleteKey",)),
+            ("post_v5_kms_keys_by_key_rotate", "PostV5KmsKeysByKeyRotate", "POST",
+             "kmsKeys/{key}:rotate", "Service", ("kms:RotateKey",)),
+        ])
+
+    def test_self_service_mutations_bind_the_original_action_and_subject(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.BATCH_JOB_OPS, [
+            ("post_v5_account_change_password", "PostV5AccountChangePassword", "POST",
+             "account:changePassword", "Service", ("rustfs:ChangeAccountPasswordV5",)),
+            ("post_v5_account_mfa_enroll", "PostV5AccountMfaEnroll", "POST",
+             "account/mfa:enroll", "Service", ("rustfs:EnrollAccountMfaV5",)),
+            ("post_v5_account_mfa_activate", "PostV5AccountMfaActivate", "POST",
+             "account/mfa:activate", "Service", ("rustfs:ActivateAccountMfaV5",)),
+            ("post_v5_account_mfa_disable", "PostV5AccountMfaDisable", "POST",
+             "account/mfa:disable", "Service", ("rustfs:DisableAccountMfaV5",)),
+            ("post_v5_account_mfa_regenerate_recovery_codes", "PostV5AccountMfaRegenerateRecoveryCodes", "POST",
+             "account/mfa:regenerateRecoveryCodes", "Service", ("rustfs:RegenerateMfaRecoveryCodesV5",)),
+        ], caller=True)
+
+    def check_v5_workflow_routes(self, previous, rows, *, caller=False):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
         for module, operation, method, path, scope, actions in rows:
             with self.subTest(module=module):
                 route = "/rustfs/admin/v5/" + path
                 self.assertEqual(v5.ROUTES.get(operation), (method, route))
-                self.assertEqual(v5.OPS.get(module), (operation, actions, scope, False))
+                self.assertEqual(v5.OPS.get(module), (operation, actions, scope, caller))
                 with self.assertRaises(inventory.InventoryError):
                     v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (operation, actions, scope, not caller)}, inventory.fail)
                 for i in range(len(actions)):
-                    wrong = (operation, actions[:i] + actions[i + 1:], scope, False)
+                    wrong = (operation, actions[:i] + actions[i + 1:], scope, caller)
                     with self.assertRaises(inventory.InventoryError):
                         v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
                 other = "Bucket" if scope == "Service" else "Service"
                 with self.assertRaises(inventory.InventoryError):
-                    v5.enabled({**v5.OPS, module: (operation, actions, other, False)}, inventory.fail)
+                    v5.enabled({**v5.OPS, module: (operation, actions, other, caller)}, inventory.fail)
                 source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
                 body = inventory.strip_comments(source.read_text(encoding="utf-8"))
                 v5.check_route(method, body, inventory.fail)
@@ -1067,6 +1105,17 @@ class NativeV5PermissionTests(unittest.TestCase):
     def parse_caller_and_bucket_permissions(self, source, mounted):
         source = metadata.admin_v5.caller_permissions_prefix(source, mounted, (), inventory.fail)
         return metadata.admin_v5.permissions_prefix(source, mounted, {}, inventory.fail)
+
+    def test_caller_blocks_only_allow_the_matching_operation_action(self):
+        module = "post_v5_account_mfa_regenerate_recovery_codes"
+        mounted = {*self.specs, module}
+        action = f"Some(ops::{module}::AUTH.action)"
+        source = self.caller.replace("_ => None,", f"ops::{module}::NAME => {{ {action} }} _ => None,") + " tail"
+        parse = metadata.admin_v5.caller_permissions_prefix
+        self.assertEqual(parse(source, mounted, (), inventory.fail), "tail")
+        for wrong in ("None", "Some(ops::get_v5_account::AUTH.action)", "return Ok(Permission::Caller);"):
+            with self.subTest(wrong=wrong), self.assertRaises(inventory.InventoryError):
+                parse(source.replace(action, wrong), mounted, (), inventory.fail)
 
     def test_v5_only_allows_caller_or_a_bound_bucket(self):
         source = self.caller + " " + " ".join("""
