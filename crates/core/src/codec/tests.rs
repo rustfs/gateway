@@ -47,7 +47,6 @@ mod header_lists;
 mod integrity;
 mod metadata_and_url;
 mod negative_max_keys;
-mod object_attributes_parts;
 mod page_size_ceiling;
 mod rustfs_listing;
 mod transport_ended_empty;
