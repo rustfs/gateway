@@ -28,6 +28,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/gatewayKeyInventory", "GetV5GatewayKeyInventory", "admin:InspectData"),
         ("/batchJobs", "GetV5BatchJobs", "admin:ListBatchJobs"),
         ("/batchJobs/{job}", "GetV5BatchJobsByJob", "admin:DescribeBatchJob"),
         ("/batchJobs/{job}/status", "GetV5BatchJobsByJobStatus", "admin:DescribeBatchJob"),
@@ -334,6 +335,95 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         ),
         (
             "POST",
+            "serviceAccounts",
+            "rustfs:PostV5ServiceAccounts",
+            "admin:CreateServiceAccount",
+            BodyKind::Buffered,
+            "service-account-create",
+        ),
+        (
+            "POST",
+            "serviceAccounts:issue",
+            "rustfs:PostV5ServiceAccountsIssue",
+            "admin:CreateServiceAccount",
+            BodyKind::Buffered,
+            "service-account-issue",
+        ),
+        (
+            "PATCH",
+            "serviceAccounts/{service_account}",
+            "rustfs:PatchV5ServiceAccountsByServiceAccount",
+            "admin:UpdateServiceAccount",
+            BodyKind::Buffered,
+            "service-account-update",
+        ),
+        (
+            "POST",
+            "serviceAccounts/{service_account}:rotateSecret",
+            "rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret",
+            "admin:UpdateServiceAccount",
+            BodyKind::Buffered,
+            "service-account-rotation",
+        ),
+        (
+            "DELETE",
+            "serviceAccounts/{service_account}",
+            "rustfs:DeleteV5ServiceAccountsByServiceAccount",
+            "admin:RemoveServiceAccount",
+            BodyKind::NotRead,
+            "service-account-delete",
+        ),
+        (
+            "POST",
+            "kms:start",
+            "rustfs:PostV5KmsStart",
+            "kms:ServiceControl",
+            BodyKind::Buffered,
+            "kms-service-start",
+        ),
+        (
+            "POST",
+            "kms:stop",
+            "rustfs:PostV5KmsStop",
+            "kms:ServiceControl",
+            BodyKind::Buffered,
+            "kms-service-stop",
+        ),
+        (
+            "POST",
+            "kms:reload",
+            "rustfs:PostV5KmsReload",
+            "kms:ServiceControl",
+            BodyKind::Buffered,
+            "kms-service-reload",
+        ),
+        (
+            "POST",
+            "kms:clearCache",
+            "rustfs:PostV5KmsClearCache",
+            "kms:ClearCache",
+            BodyKind::Buffered,
+            "kms-cache-clear",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:destroy",
+            "rustfs:PostV5KmsKeysByKeyDestroy",
+            "kms:DeleteKey",
+            BodyKind::Buffered,
+            "kms-key-destroy",
+        ),
+        (
+            "POST",
+            "kmsKeys/{key}:generateDataKey",
+            "rustfs:PostV5KmsKeysByKeyGenerateDataKey",
+            "kms:GenerateDataKey",
+            BodyKind::Buffered,
+            "kms-data-key",
+        ),
+        ("POST", "kms:rekey", "rustfs:PostV5KmsRekey", "kms:Rekey", BodyKind::Buffered, "kms-rekey"),
+        (
+            "POST",
             "policyBindings:attach",
             "rustfs:PostV5PolicyBindingsAttach",
             "admin:AttachUserOrGroupPolicy",
@@ -497,6 +587,7 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         let target = path
             .replace("{policy}", "backup")
             .replace("{instance}", "relay")
+            .replace("{service_account}", "child-42")
             .replace("{key}", "key-34")
             .replace("{job}", "f4951fd4-0a4b-43e7-860b-e70b744a9812")
             .replace("{section}", "identity_openid:primary")

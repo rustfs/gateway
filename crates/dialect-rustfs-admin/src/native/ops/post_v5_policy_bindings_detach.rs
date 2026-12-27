@@ -118,14 +118,14 @@ impl AdminOperation for PostV5PolicyBindingsDetach {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 650,
+    precedence: 660,
     selector: "PathTemplate(\"/rustfs/admin/v5/policyBindings:detach\") ∧ Method(POST)",
     action: "admin:AttachUserOrGroupPolicy",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/268b43f89f2e3b837ee16baf04c1ad2679ce4cb9/rustfs/src/admin/handlers/policies/bindings_v5/edit.rs",
+        "https://github.com/rustfs/rustfs/blob/6998de5ea1dc37dfa427eff0c9b5bcd55573d421/rustfs/src/admin/handlers/policies/bindings_v5/edit.rs",
         record::ISSUE,
     ],
 };

@@ -44,6 +44,9 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5PolicyBindingsReplace"
         | b"rustfs:PostV5PolicyBindingsSearch"
         | b"rustfs:PostV5AccountCheckPermissions"
+        | b"rustfs:PostV5ServiceAccounts"
+        | b"rustfs:PostV5ServiceAccountsIssue"
+        | b"rustfs:PatchV5ServiceAccountsByServiceAccount"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
         b"rustfs:PostV5PoolsReload" => Some(512 * 1024),
         b"rustfs:PostV5PoolsCheckConfig"
@@ -121,6 +124,14 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5KmsKeysByKeyScheduleDeletion"
         | b"rustfs:PostV5KmsKeysByKeyCancelDeletion"
         | b"rustfs:PostV5KmsKeysByKeyRotate"
+        | b"rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret"
+        | b"rustfs:PostV5KmsStart"
+        | b"rustfs:PostV5KmsStop"
+        | b"rustfs:PostV5KmsReload"
+        | b"rustfs:PostV5KmsClearCache"
+        | b"rustfs:PostV5KmsKeysByKeyDestroy"
+        | b"rustfs:PostV5KmsKeysByKeyGenerateDataKey"
+        | b"rustfs:PostV5KmsRekey"
         | b"rustfs:PostV5TransitionJobs"
         | b"rustfs:PostV5TransitionJobsByJobCancel"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
@@ -327,6 +338,9 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsByBucketObjectsModifyTags", 16 * 1024),
         ("rustfs:PostV5ObjectZipDownloads", 1024 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectDeletions", 1024 * 1024),
+        ("rustfs:PostV5ServiceAccounts", 64 * 1024),
+        ("rustfs:PostV5ServiceAccountsIssue", 64 * 1024),
+        ("rustfs:PatchV5ServiceAccountsByServiceAccount", 64 * 1024),
         ("rustfs:PostV5ObjectTransfers", 64 * 1024),
         ("rustfs:PatchV5BucketsByBucketDurability", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketDurabilityReset", 16 * 1024),
@@ -429,6 +443,14 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5KmsKeysByKeyScheduleDeletion", 16 * 1024),
         ("rustfs:PostV5KmsKeysByKeyCancelDeletion", 16 * 1024),
         ("rustfs:PostV5KmsKeysByKeyRotate", 16 * 1024),
+        ("rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret", 16 * 1024),
+        ("rustfs:PostV5KmsStart", 16 * 1024),
+        ("rustfs:PostV5KmsStop", 16 * 1024),
+        ("rustfs:PostV5KmsReload", 16 * 1024),
+        ("rustfs:PostV5KmsClearCache", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyDestroy", 16 * 1024),
+        ("rustfs:PostV5KmsKeysByKeyGenerateDataKey", 16 * 1024),
+        ("rustfs:PostV5KmsRekey", 16 * 1024),
         ("rustfs:PostV5TransitionJobs", 16 * 1024),
         ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),

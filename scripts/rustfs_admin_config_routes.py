@@ -3,6 +3,8 @@
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
 CONTROL_VARIANTS = {
+    "admin:CreateServiceAccount": "CreateServiceAccountAdminAction",
+    "admin:InspectData": "InspectDataAction",
     "admin:AttachUserOrGroupPolicy": "AttachPolicyAdminAction",
     "admin:SetBucketTarget": "SetBucketTargetAction",
     "admin:ConfigUpdate": "ConfigUpdateAdminAction",
@@ -24,6 +26,9 @@ CONTROL_VARIANTS = {
 }
 
 CONTEXTUAL_WRITES = {
+    "patch_v5_service_accounts_by_service_account",
+    "post_v5_service_accounts_by_service_account_rotate_secret",
+    "delete_v5_service_accounts_by_service_account",
     "post_v5_bucket_metadata_exports", "post_v5_bucket_metadata_imports",
     "post_v5_replication_diffs", "post_v5_legacy_replica_metadata_repair",
 }
@@ -571,9 +576,63 @@ _KEY_AND_MFA_ADMIN = {
         "Service", ("kms:RotateKey",),
     ),
 }
+_SERVICE_ACCOUNT_AND_KMS = {
+    "get_v5_gateway_key_inventory": (
+        "GetV5GatewayKeyInventory", "GET", "gatewayKeyInventory",
+        "Service", ("admin:InspectData",),
+    ),
+    "post_v5_service_accounts": (
+        "PostV5ServiceAccounts", "POST", "serviceAccounts",
+        "Service", ("admin:CreateServiceAccount",),
+    ),
+    "post_v5_service_accounts_issue": (
+        "PostV5ServiceAccountsIssue", "POST", "serviceAccounts:issue",
+        "Service", ("admin:CreateServiceAccount",),
+    ),
+    "patch_v5_service_accounts_by_service_account": (
+        "PatchV5ServiceAccountsByServiceAccount", "PATCH", "serviceAccounts/{service_account}",
+        "Service", ("admin:UpdateServiceAccount",),
+    ),
+    "post_v5_service_accounts_by_service_account_rotate_secret": (
+        "PostV5ServiceAccountsByServiceAccountRotateSecret", "POST", "serviceAccounts/{service_account}:rotateSecret",
+        "Service", ("admin:UpdateServiceAccount",),
+    ),
+    "delete_v5_service_accounts_by_service_account": (
+        "DeleteV5ServiceAccountsByServiceAccount", "DELETE", "serviceAccounts/{service_account}",
+        "Service", ("admin:RemoveServiceAccount",),
+    ),
+    "post_v5_kms_start": (
+        "PostV5KmsStart", "POST", "kms:start",
+        "Service", ("kms:ServiceControl",),
+    ),
+    "post_v5_kms_stop": (
+        "PostV5KmsStop", "POST", "kms:stop",
+        "Service", ("kms:ServiceControl",),
+    ),
+    "post_v5_kms_reload": (
+        "PostV5KmsReload", "POST", "kms:reload",
+        "Service", ("kms:ServiceControl",),
+    ),
+    "post_v5_kms_clear_cache": (
+        "PostV5KmsClearCache", "POST", "kms:clearCache",
+        "Service", ("kms:ClearCache",),
+    ),
+    "post_v5_kms_keys_by_key_destroy": (
+        "PostV5KmsKeysByKeyDestroy", "POST", "kmsKeys/{key}:destroy",
+        "Service", ("kms:DeleteKey",),
+    ),
+    "post_v5_kms_keys_by_key_generate_data_key": (
+        "PostV5KmsKeysByKeyGenerateDataKey", "POST", "kmsKeys/{key}:generateDataKey",
+        "Service", ("kms:GenerateDataKey",),
+    ),
+    "post_v5_kms_rekey": (
+        "PostV5KmsRekey", "POST", "kms:rekey",
+        "Service", ("kms:Rekey",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values(), *_SERVICE_ACCOUNT_AND_KMS.values())
 }
 
 
@@ -687,3 +746,8 @@ def account_and_key_operations(previous):
     """Scope self-service writes to the caller and keep explicit permissions for administrative writes."""
     own = _operations(previous, _SELF_SERVICE, caller=True)
     return _operations(own, _KEY_AND_MFA_ADMIN)
+
+
+def service_account_and_kms_operations(previous):
+    """Add conditional credentials, KMS control and the object-name inventory as a complete group."""
+    return _operations(previous, _SERVICE_ACCOUNT_AND_KMS)

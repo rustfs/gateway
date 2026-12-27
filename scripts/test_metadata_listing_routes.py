@@ -972,6 +972,36 @@ class NativeV5PermissionTests(unittest.TestCase):
              "account/mfa:regenerateRecoveryCodes", "Service", ("rustfs:RegenerateMfaRecoveryCodesV5",)),
         ], caller=True)
 
+    def test_service_account_and_kms_operations_bind_each_action_and_body_mode(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.ACCOUNT_AND_KEY_OPS, [
+            ("get_v5_gateway_key_inventory", "GetV5GatewayKeyInventory", "GET",
+             "gatewayKeyInventory", "Service", ("admin:InspectData",)),
+            ("post_v5_service_accounts", "PostV5ServiceAccounts", "POST",
+             "serviceAccounts", "Service", ("admin:CreateServiceAccount",)),
+            ("post_v5_service_accounts_issue", "PostV5ServiceAccountsIssue", "POST",
+             "serviceAccounts:issue", "Service", ("admin:CreateServiceAccount",)),
+            ("patch_v5_service_accounts_by_service_account", "PatchV5ServiceAccountsByServiceAccount", "PATCH",
+             "serviceAccounts/{service_account}", "Service", ("admin:UpdateServiceAccount",)),
+            ("post_v5_service_accounts_by_service_account_rotate_secret", "PostV5ServiceAccountsByServiceAccountRotateSecret", "POST",
+             "serviceAccounts/{service_account}:rotateSecret", "Service", ("admin:UpdateServiceAccount",)),
+            ("delete_v5_service_accounts_by_service_account", "DeleteV5ServiceAccountsByServiceAccount", "DELETE",
+             "serviceAccounts/{service_account}", "Service", ("admin:RemoveServiceAccount",)),
+            ("post_v5_kms_start", "PostV5KmsStart", "POST",
+             "kms:start", "Service", ("kms:ServiceControl",)),
+            ("post_v5_kms_stop", "PostV5KmsStop", "POST",
+             "kms:stop", "Service", ("kms:ServiceControl",)),
+            ("post_v5_kms_reload", "PostV5KmsReload", "POST",
+             "kms:reload", "Service", ("kms:ServiceControl",)),
+            ("post_v5_kms_clear_cache", "PostV5KmsClearCache", "POST",
+             "kms:clearCache", "Service", ("kms:ClearCache",)),
+            ("post_v5_kms_keys_by_key_destroy", "PostV5KmsKeysByKeyDestroy", "POST",
+             "kmsKeys/{key}:destroy", "Service", ("kms:DeleteKey",)),
+            ("post_v5_kms_keys_by_key_generate_data_key", "PostV5KmsKeysByKeyGenerateDataKey", "POST",
+             "kmsKeys/{key}:generateDataKey", "Service", ("kms:GenerateDataKey",)),
+            ("post_v5_kms_rekey", "PostV5KmsRekey", "POST",
+             "kms:rekey", "Service", ("kms:Rekey",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows, *, caller=False):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

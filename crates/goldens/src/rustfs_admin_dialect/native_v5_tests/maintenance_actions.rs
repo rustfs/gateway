@@ -24,21 +24,25 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_kms_config as update_kms_config, patch_v5_kms_keys_by_key as update_kms_key,
     patch_v5_module_switches as update_module_switches, patch_v5_notification_targets_by_target as update_notification_target,
     patch_v5_plugin_instances_by_instance as update_plugin_instance, patch_v5_policies_by_policy as update_policy,
-    patch_v5_storage_units as update_storage_units, post_v5_audit_targets as create_audit_target,
-    post_v5_batch_jobs as create_batch_job, post_v5_batch_jobs_by_job_cancel as cancel_batch_job,
-    post_v5_cluster_start_rebalance as start_rebalance, post_v5_config_sections_by_section_reset as reset_config_section,
-    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    patch_v5_service_accounts_by_service_account as update_service_account, patch_v5_storage_units as update_storage_units,
+    post_v5_audit_targets as create_audit_target, post_v5_batch_jobs as create_batch_job,
+    post_v5_batch_jobs_by_job_cancel as cancel_batch_job, post_v5_cluster_start_rebalance as start_rebalance,
+    post_v5_config_sections_by_section_reset as reset_config_section, post_v5_decommissions as create_decommission,
+    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
     post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk as accept_heal_unverified_risk,
     post_v5_heal_responsibilities_by_responsibility_recheck as recheck_heal_responsibility,
-    post_v5_heal_responsibilities_by_responsibility_refresh as refresh_heal_responsibility, post_v5_kms_keys as create_kms_key,
+    post_v5_heal_responsibilities_by_responsibility_refresh as refresh_heal_responsibility,
+    post_v5_kms_clear_cache as clear_kms_cache, post_v5_kms_keys as create_kms_key,
     post_v5_kms_keys_by_key_add_tags as add_kms_key_tags, post_v5_kms_keys_by_key_cancel_deletion as cancel_kms_key_deletion,
-    post_v5_kms_keys_by_key_disable as disable_kms_key, post_v5_kms_keys_by_key_enable as enable_kms_key,
+    post_v5_kms_keys_by_key_destroy as destroy_kms_key, post_v5_kms_keys_by_key_disable as disable_kms_key,
+    post_v5_kms_keys_by_key_enable as enable_kms_key, post_v5_kms_keys_by_key_generate_data_key as generate_data_key,
     post_v5_kms_keys_by_key_remove_tags as remove_kms_key_tags, post_v5_kms_keys_by_key_rotate as rotate_kms_key,
-    post_v5_kms_keys_by_key_schedule_deletion as schedule_kms_key_deletion, post_v5_locks_by_lock_force_unlock as force_unlock,
-    post_v5_nodes_by_node_freeze as freeze_node,
+    post_v5_kms_keys_by_key_schedule_deletion as schedule_kms_key_deletion, post_v5_kms_rekey as rekey_kms,
+    post_v5_kms_reload as reload_kms, post_v5_kms_start as start_kms, post_v5_kms_stop as stop_kms,
+    post_v5_locks_by_lock_force_unlock as force_unlock, post_v5_nodes_by_node_freeze as freeze_node,
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_accept_unverified_risk as accept_node_heal_unverified_risk,
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_recheck as recheck_node_heal_responsibility,
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh as refresh_node_heal_responsibility,
@@ -52,9 +56,11 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_pools_preflight_reload as preflight_pool_reload, post_v5_pools_reload as reload_pools,
     post_v5_profiles as create_profile, post_v5_profiles_by_profile_stop as stop_profile,
     post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
-    post_v5_speed_tests as create_speed_test, post_v5_users as create_user, post_v5_users_by_user_disable as disable_user,
-    post_v5_users_by_user_enable as enable_user, post_v5_users_by_user_reset_mfa as reset_user_mfa,
-    post_v5_users_by_user_reset_secret as reset_user_secret,
+    post_v5_service_accounts as create_service_account,
+    post_v5_service_accounts_by_service_account_rotate_secret as rotate_service_account_secret,
+    post_v5_service_accounts_issue as issue_service_account, post_v5_speed_tests as create_speed_test,
+    post_v5_users as create_user, post_v5_users_by_user_disable as disable_user, post_v5_users_by_user_enable as enable_user,
+    post_v5_users_by_user_reset_mfa as reset_user_mfa, post_v5_users_by_user_reset_secret as reset_user_secret,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -67,6 +73,17 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_service_account::NAME
+            | issue_service_account::NAME
+            | update_service_account::NAME
+            | rotate_service_account_secret::NAME
+            | start_kms::NAME
+            | stop_kms::NAME
+            | reload_kms::NAME
+            | clear_kms_cache::NAME
+            | destroy_kms_key::NAME
+            | generate_data_key::NAME
+            | rekey_kms::NAME
             | reset_user_mfa::NAME
             | update_kms_key::NAME
             | add_kms_key_tags::NAME
@@ -185,6 +202,17 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<schedule_kms_key_deletion::PostV5KmsKeysByKeyScheduleDeletion, _>(recorder())
         .register::<cancel_kms_key_deletion::PostV5KmsKeysByKeyCancelDeletion, _>(recorder())
         .register::<rotate_kms_key::PostV5KmsKeysByKeyRotate, _>(recorder())
+        .register::<create_service_account::PostV5ServiceAccounts, _>(recorder())
+        .register::<issue_service_account::PostV5ServiceAccountsIssue, _>(recorder())
+        .register::<update_service_account::PatchV5ServiceAccountsByServiceAccount, _>(recorder())
+        .register::<rotate_service_account_secret::PostV5ServiceAccountsByServiceAccountRotateSecret, _>(recorder())
+        .register::<start_kms::PostV5KmsStart, _>(recorder())
+        .register::<stop_kms::PostV5KmsStop, _>(recorder())
+        .register::<reload_kms::PostV5KmsReload, _>(recorder())
+        .register::<clear_kms_cache::PostV5KmsClearCache, _>(recorder())
+        .register::<destroy_kms_key::PostV5KmsKeysByKeyDestroy, _>(recorder())
+        .register::<generate_data_key::PostV5KmsKeysByKeyGenerateDataKey, _>(recorder())
+        .register::<rekey_kms::PostV5KmsRekey, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -196,7 +224,67 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 63] = [
+pub(super) const COMMANDS: [Command; 74] = [
+    (
+        Method::POST,
+        "serviceAccounts",
+        "",
+        "rustfs:PostV5ServiceAccounts",
+        64 * 1024,
+        "admin:CreateServiceAccount",
+    ),
+    (
+        Method::POST,
+        "serviceAccounts:issue",
+        "",
+        "rustfs:PostV5ServiceAccountsIssue",
+        64 * 1024,
+        "admin:CreateServiceAccount",
+    ),
+    (
+        Method::PATCH,
+        "serviceAccounts/child-42",
+        "updateMask=description&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5ServiceAccountsByServiceAccount",
+        64 * 1024,
+        "admin:UpdateServiceAccount",
+    ),
+    (
+        Method::POST,
+        "serviceAccounts/child-42:rotateSecret",
+        "",
+        "rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret",
+        16 * 1024,
+        "admin:UpdateServiceAccount",
+    ),
+    (Method::POST, "kms:start", "", "rustfs:PostV5KmsStart", 16 * 1024, "kms:ServiceControl"),
+    (Method::POST, "kms:stop", "", "rustfs:PostV5KmsStop", 16 * 1024, "kms:ServiceControl"),
+    (Method::POST, "kms:reload", "", "rustfs:PostV5KmsReload", 16 * 1024, "kms:ServiceControl"),
+    (
+        Method::POST,
+        "kms:clearCache",
+        "",
+        "rustfs:PostV5KmsClearCache",
+        16 * 1024,
+        "kms:ClearCache",
+    ),
+    (
+        Method::POST,
+        "kmsKeys/key-34:destroy",
+        "",
+        "rustfs:PostV5KmsKeysByKeyDestroy",
+        16 * 1024,
+        "kms:DeleteKey",
+    ),
+    (
+        Method::POST,
+        "kmsKeys/key-34:generateDataKey",
+        "",
+        "rustfs:PostV5KmsKeysByKeyGenerateDataKey",
+        16 * 1024,
+        "kms:GenerateDataKey",
+    ),
+    (Method::POST, "kms:rekey", "", "rustfs:PostV5KmsRekey", 16 * 1024, "kms:Rekey"),
     (
         Method::POST,
         "users/alice:resetMfa",

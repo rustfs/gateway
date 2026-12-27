@@ -96,3 +96,14 @@ fn delete_user_binds_the_target_and_its_revision() {
         "admin:GetUser",
     );
 }
+
+#[test]
+fn deleting_a_service_account_binds_the_child_and_revision() {
+    signed_delete(
+        "/rustfs/admin/v5/serviceAccounts/child-42",
+        "/rustfs/admin/v5/serviceAccounts/second",
+        "rustfs:DeleteV5ServiceAccountsByServiceAccount",
+        "admin:RemoveServiceAccount",
+        "admin:ListServiceAccounts",
+    );
+}

@@ -12,15 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Admin v5 self-service, user MFA reset and KMS key mutations.
+//! Admin v5 account actions, KMS controls and gateway key inspection.
 //!
-//! Responsible for: caller-only rulings and checks retained by these handlers.
+//! Responsible for: contextual rulings and checks retained by these handlers.
 //! NOT responsible for: repeating inventory actions or enforcing key state transitions.
 //! Upstream: the RustFS account and key handlers. Downstream: native authorization rulings.
 
-use super::{Retained, Ruling, own, ruling};
+use super::{Retained, Ruling, one, own, ruling};
 
 pub(super) const ACTIONS: &[Ruling] = &[
+    ruling(
+        "PATCH",
+        "/rustfs/admin/v5/serviceAccounts/{service_account}",
+        "ContextualAuthorization",
+        &[one("admin:UpdateServiceAccount")],
+    ),
+    ruling(
+        "POST",
+        "/rustfs/admin/v5/serviceAccounts/{service_account}:rotateSecret",
+        "ContextualAuthorization",
+        &[one("admin:UpdateServiceAccount")],
+    ),
+    ruling(
+        "DELETE",
+        "/rustfs/admin/v5/serviceAccounts/{service_account}",
+        "ContextualAuthorization",
+        &[one("admin:RemoveServiceAccount")],
+    ),
     ruling(
         "POST",
         "/rustfs/admin/v5/account:changePassword",
@@ -54,6 +72,97 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/gatewayKeyInventory",
+        checks: &["gateway-key-inventory"],
+        hand_on_body: false,
+        note: "Scan object names only and exclude vector storage buckets.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/serviceAccounts",
+        checks: &["service-account-create"],
+        hand_on_body: false,
+        note: "Bind the target identity, any delegated creation permission and the supplied key pair.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/serviceAccounts:issue",
+        checks: &["service-account-issue"],
+        hand_on_body: false,
+        note: "Verify the parent and delegated creation permission before generating a key pair once.",
+    },
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/serviceAccounts/{service_account}",
+        checks: &["service-account-update"],
+        hand_on_body: false,
+        note: "Check ownership or administrator permission, explicit denies, the update mask and the current revision.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/serviceAccounts/{service_account}:rotateSecret",
+        checks: &["service-account-rotation"],
+        hand_on_body: false,
+        note: "Recheck ownership or administrator permission and the revision before replacing a secret once.",
+    },
+    Retained {
+        method: "DELETE",
+        path: "/rustfs/admin/v5/serviceAccounts/{service_account}",
+        checks: &["service-account-delete"],
+        hand_on_body: false,
+        note: "Check the current service account revision and owner or administrator permission before removal.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kms:start",
+        checks: &["kms-service-start"],
+        hand_on_body: false,
+        note: "Check the observed service revision and load the configured provider.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kms:stop",
+        checks: &["kms-service-stop"],
+        hand_on_body: false,
+        note: "Check the service revision before withdrawing the active provider.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kms:reload",
+        checks: &["kms-service-reload"],
+        hand_on_body: false,
+        note: "Validate a replacement before publishing it against the observed service revision.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kms:clearCache",
+        checks: &["kms-cache-clear"],
+        hand_on_body: false,
+        note: "Limit eviction to the selected service and key scope.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kmsKeys/{key}:destroy",
+        checks: &["kms-key-destroy"],
+        hand_on_body: false,
+        note: "Check the deletion state, force-delete policy and key revision.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kmsKeys/{key}:generateDataKey",
+        checks: &["kms-data-key"],
+        hand_on_body: false,
+        note: "Check the target key and data key specification without caching the plaintext response.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/kms:rekey",
+        checks: &["kms-rekey"],
+        hand_on_body: false,
+        note: "Bind the sweep to the selected buckets and the original request ID.",
+    },
     Retained {
         method: "POST",
         path: "/rustfs/admin/v5/account:changePassword",

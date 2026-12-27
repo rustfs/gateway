@@ -62,6 +62,9 @@ pub(super) fn empty_body_doc(d: &Declared) -> Option<&'static str> {
             Some("DeleteNotificationTarget checks the revision and accepts no body.")
         }
         ("DELETE", "/rustfs/admin/v5/users/{user}") => Some("DeleteUser checks the revision and accepts no body."),
+        ("DELETE", "/rustfs/admin/v5/serviceAccounts/{service_account}") => {
+            Some("DeleteServiceAccount checks the revision and accepts no body.")
+        }
         ("DELETE", "/rustfs/admin/v5/tiers/{tier}") => Some("Tier deletion rejects a nonempty request before removing the tier."),
         _ => None,
     }
@@ -304,7 +307,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 322);
+        assert_eq!(native, 335);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",
