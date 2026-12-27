@@ -26,7 +26,81 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     let resolve = resolver(Some(&dialect));
     let data_only = resolver(None);
     let bucket = Some(BucketParam::Path("bucket"));
+    let heal_read = |path, name| ("GET", path, name, None, "admin:Heal", BodyKind::NotRead);
+    let heal_action = |path, name| ("POST", path, name, None, "admin:Heal", BodyKind::Buffered);
     for (method, suffix, operation, scope, action, body) in [
+        heal_read("healResponsibilities", "rustfs:GetV5HealResponsibilities"),
+        heal_read("nodes/{node}/healResponsibilities", "rustfs:GetV5NodesByNodeHealResponsibilities"),
+        heal_read(
+            "nodes/{node}/healResponsibilities/{responsibility}",
+            "rustfs:GetV5NodesByNodeHealResponsibilitiesByResponsibility",
+        ),
+        ("GET", "locks", "rustfs:GetV5Locks", None, "admin:TopLocksInfo", BodyKind::NotRead),
+        (
+            "POST",
+            "locks/{lock}:forceUnlock",
+            "rustfs:PostV5LocksByLockForceUnlock",
+            None,
+            "admin:ForceUnlock",
+            BodyKind::Buffered,
+        ),
+        heal_action(
+            "healResponsibilities/{responsibility}:refresh",
+            "rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh",
+        ),
+        heal_action(
+            "healResponsibilities/{responsibility}:recheck",
+            "rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck",
+        ),
+        heal_action(
+            "healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+            "rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        ),
+        heal_action(
+            "nodes/{node}/healResponsibilities/{responsibility}:refresh",
+            "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh",
+        ),
+        heal_action(
+            "nodes/{node}/healResponsibilities/{responsibility}:recheck",
+            "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck",
+        ),
+        heal_action(
+            "nodes/{node}/healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+            "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        ),
+        ("POST", "kmsKeys", "rustfs:PostV5KmsKeys", None, "kms:Configure", BodyKind::Buffered),
+        (
+            "PATCH",
+            "kms/config",
+            "rustfs:PatchV5KmsConfig",
+            None,
+            "kms:Configure",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "nodes/{node}:freeze",
+            "rustfs:PostV5NodesByNodeFreeze",
+            None,
+            "admin:ServiceFreeze",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "nodes/{node}:unfreeze",
+            "rustfs:PostV5NodesByNodeUnfreeze",
+            None,
+            "admin:ServiceFreeze",
+            BodyKind::Buffered,
+        ),
+        (
+            "POST",
+            "objectDataCache:flush",
+            "rustfs:PostV5ObjectDataCacheFlush",
+            None,
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+        ),
         (
             "POST",
             "decommissions",
@@ -594,6 +668,8 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
             .replace("{mutation}", "mutation-id")
             .replace("{record}", "record-id")
             .replace("{transaction}", "transaction-id")
+            .replace("{responsibility}", "responsibility-id")
+            .replace("{lock}", "lock-id")
             .replace("{residue}", "residue-id")
             .replace("{decommission}", "decommission-id")
             .replace("{node}", "node-id")

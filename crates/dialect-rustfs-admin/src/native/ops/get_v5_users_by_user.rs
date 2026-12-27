@@ -123,14 +123,14 @@ impl AdminOperation for GetV5UsersByUser {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 386,
+    precedence: 390,
     selector: "PathTemplate(\"/rustfs/admin/v5/users/{+user}\") ∧ Method(GET)",
     action: "admin:GetUser",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/ffcc93559e62def665bb56aef9f3a9e40364e74a/rustfs/src/admin/handlers/users_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/9c836d7b867b7bf54810d0a9b5400f581cccaaec/rustfs/src/admin/handlers/users_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

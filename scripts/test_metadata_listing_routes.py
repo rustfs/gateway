@@ -778,6 +778,42 @@ class NativeV5PermissionTests(unittest.TestCase):
         for module in ("post_v5_operations_by_operation_cancel", "get_v5_operations_by_operation_results"):
             self.assertEqual(v5.OPS[module], v5.CONTROL_OPS[module])
 
+    def test_recovery_actions_retain_their_declared_authority(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.LIFECYCLE_CONTROL_OPS, [
+            ("get_v5_heal_responsibilities", "GetV5HealResponsibilities", "GET",
+             "healResponsibilities", "Service", ("admin:Heal",)),
+            ("get_v5_nodes_by_node_heal_responsibilities", "GetV5NodesByNodeHealResponsibilities", "GET",
+             "nodes/{node}/healResponsibilities", "Service", ("admin:Heal",)),
+            ("get_v5_nodes_by_node_heal_responsibilities_by_responsibility", "GetV5NodesByNodeHealResponsibilitiesByResponsibility", "GET",
+             "nodes/{node}/healResponsibilities/{responsibility}", "Service", ("admin:Heal",)),
+            ("get_v5_locks", "GetV5Locks", "GET",
+             "locks", "Service", ("admin:TopLocksInfo",)),
+            ("post_v5_locks_by_lock_force_unlock", "PostV5LocksByLockForceUnlock", "POST",
+             "locks/{lock}:forceUnlock", "Service", ("admin:ForceUnlock",)),
+            ("post_v5_heal_responsibilities_by_responsibility_refresh", "PostV5HealResponsibilitiesByResponsibilityRefresh", "POST",
+             "healResponsibilities/{responsibility}:refresh", "Service", ("admin:Heal",)),
+            ("post_v5_heal_responsibilities_by_responsibility_recheck", "PostV5HealResponsibilitiesByResponsibilityRecheck", "POST",
+             "healResponsibilities/{responsibility}:recheck", "Service", ("admin:Heal",)),
+            ("post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk", "PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk", "POST",
+             "healResponsibilities/{responsibility}:acceptUnverifiedRisk", "Service", ("admin:Heal",)),
+            ("post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh", "PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh", "POST",
+             "nodes/{node}/healResponsibilities/{responsibility}:refresh", "Service", ("admin:Heal",)),
+            ("post_v5_nodes_by_node_heal_responsibilities_by_responsibility_recheck", "PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck", "POST",
+             "nodes/{node}/healResponsibilities/{responsibility}:recheck", "Service", ("admin:Heal",)),
+            ("post_v5_nodes_by_node_heal_responsibilities_by_responsibility_accept_unverified_risk", "PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk", "POST",
+             "nodes/{node}/healResponsibilities/{responsibility}:acceptUnverifiedRisk", "Service", ("admin:Heal",)),
+            ("post_v5_kms_keys", "PostV5KmsKeys", "POST",
+             "kmsKeys", "Service", ("kms:Configure",)),
+            ("patch_v5_kms_config", "PatchV5KmsConfig", "PATCH",
+             "kms/config", "Service", ("kms:Configure",)),
+            ("post_v5_nodes_by_node_freeze", "PostV5NodesByNodeFreeze", "POST",
+             "nodes/{node}:freeze", "Service", ("admin:ServiceFreeze",)),
+            ("post_v5_nodes_by_node_unfreeze", "PostV5NodesByNodeUnfreeze", "POST",
+             "nodes/{node}:unfreeze", "Service", ("admin:ServiceFreeze",)),
+            ("post_v5_object_data_cache_flush", "PostV5ObjectDataCacheFlush", "POST",
+             "objectDataCache:flush", "Service", ("admin:ConfigUpdate",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -1002,6 +1038,29 @@ class NativeV5PermissionTests(unittest.TestCase):
             }
             tail
         """).split())
+
+    def test_control_routes_preserve_exact_host_actions_and_handler_kms_checks(self):
+        parse = metadata.admin_v5.service_permissions
+        actions = {
+            "TopLocksAdminAction": "admin:TopLocksInfo",
+            "ForceUnlockAdminAction": "admin:ForceUnlock",
+            "ServiceFreezeAdminAction": "admin:ServiceFreeze",
+        }
+        for module, variant in [
+            ("get_v5_locks", "TopLocksAdminAction"),
+            ("post_v5_locks_by_lock_force_unlock", "ForceUnlockAdminAction"),
+            ("post_v5_nodes_by_node_freeze", "ServiceFreezeAdminAction"),
+            ("post_v5_nodes_by_node_unfreeze", "ServiceFreezeAdminAction"),
+            ("post_v5_kms_keys", None),
+            ("patch_v5_kms_config", None),
+        ]:
+            with self.subTest(module=module):
+                required = f"Some(AdminAction::{variant})" if variant else "None"
+                wrong = "None" if variant else "Some(AdminAction::ConfigUpdateAdminAction)"
+                arm = f"ops::{module}::NAME => Some((ops::{module}::AUTH, {required})),"
+                self.assertEqual(parse(self.service_source(arm), {module}, actions, inventory.fail), "tail")
+                with self.assertRaises(inventory.InventoryError):
+                    parse(self.service_source(arm.replace(required, wrong)), {module}, actions, inventory.fail)
 
     def test_single_action_exports_and_repairs_defer_authorization_to_the_actual_bucket(self):
         parse = metadata.admin_v5.service_permissions

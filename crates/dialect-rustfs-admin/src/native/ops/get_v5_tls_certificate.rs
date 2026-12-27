@@ -120,14 +120,14 @@ impl AdminOperation for GetV5TlsCertificate {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 377,
+    precedence: 381,
     selector: "PathTemplate(\"/rustfs/admin/v5/tlsCertificate\") ∧ Method(GET)",
     action: "admin:TLSCertificateStatus",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/ffcc93559e62def665bb56aef9f3a9e40364e74a/rustfs/src/admin/handlers/tls_certificate.rs",
+        "https://github.com/rustfs/rustfs/blob/9c836d7b867b7bf54810d0a9b5400f581cccaaec/rustfs/src/admin/handlers/tls_certificate.rs",
         record::ISSUE,
     ],
 };

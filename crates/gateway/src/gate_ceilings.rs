@@ -52,7 +52,19 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5Decommissions"
+        b"rustfs:PostV5LocksByLockForceUnlock" => Some(4 * 1024),
+        b"rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh"
+        | b"rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck"
+        | b"rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk"
+        | b"rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh"
+        | b"rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck"
+        | b"rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk"
+        | b"rustfs:PostV5KmsKeys"
+        | b"rustfs:PatchV5KmsConfig"
+        | b"rustfs:PostV5NodesByNodeFreeze"
+        | b"rustfs:PostV5NodesByNodeUnfreeze"
+        | b"rustfs:PostV5ObjectDataCacheFlush"
+        | b"rustfs:PostV5Decommissions"
         | b"rustfs:PostV5DecommissionsByDecommissionCancel"
         | b"rustfs:PostV5DecommissionsByDecommissionClear"
         | b"rustfs:PostV5ClusterStartRebalance"
@@ -305,6 +317,21 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5DecommissionsByDecommissionClear", 16 * 1024),
         ("rustfs:PostV5ClusterStartRebalance", 16 * 1024),
         ("rustfs:PostV5DiagnosticReports", 16 * 1024),
+        ("rustfs:PostV5LocksByLockForceUnlock", 4 * 1024),
+        ("rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh", 16 * 1024),
+        ("rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck", 16 * 1024),
+        ("rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk", 16 * 1024),
+        ("rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh", 16 * 1024),
+        ("rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck", 16 * 1024),
+        (
+            "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+            16 * 1024,
+        ),
+        ("rustfs:PostV5KmsKeys", 16 * 1024),
+        ("rustfs:PatchV5KmsConfig", 16 * 1024),
+        ("rustfs:PostV5NodesByNodeFreeze", 16 * 1024),
+        ("rustfs:PostV5NodesByNodeUnfreeze", 16 * 1024),
+        ("rustfs:PostV5ObjectDataCacheFlush", 16 * 1024),
         ("rustfs:PostV5PoolsReload", 512 * 1024),
         ("rustfs:PostV5NodesByNodeRestart", 16 * 1024),
         ("rustfs:PostV5NodesByNodeStop", 16 * 1024),

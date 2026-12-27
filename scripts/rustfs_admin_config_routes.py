@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
+CONTROL_VARIANTS = {
+    "admin:ForceUnlock": "ForceUnlockAdminAction",
+    "admin:ServiceFreeze": "ServiceFreezeAdminAction",
+    "admin:ServiceRestart": "ServiceRestartAdminAction",
+    "admin:ServiceStop": "ServiceStopAdminAction",
+    "admin:TopLocksInfo": "TopLocksAdminAction",
+}
+
 CONTEXTUAL_WRITES = {
     "post_v5_bucket_metadata_exports", "post_v5_bucket_metadata_imports",
     "post_v5_replication_diffs", "post_v5_legacy_replica_metadata_repair",
@@ -228,9 +236,75 @@ _LIFECYCLE = {
         "Service", ("admin:OBDInfo",),
     ),
 }
+_RECOVERY_ACTIONS = {
+    "get_v5_heal_responsibilities": (
+        "GetV5HealResponsibilities", "GET", "healResponsibilities",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_nodes_by_node_heal_responsibilities": (
+        "GetV5NodesByNodeHealResponsibilities", "GET", "nodes/{node}/healResponsibilities",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_nodes_by_node_heal_responsibilities_by_responsibility": (
+        "GetV5NodesByNodeHealResponsibilitiesByResponsibility", "GET", "nodes/{node}/healResponsibilities/{responsibility}",
+        "Service", ("admin:Heal",),
+    ),
+    "get_v5_locks": (
+        "GetV5Locks", "GET", "locks",
+        "Service", ("admin:TopLocksInfo",),
+    ),
+    "post_v5_locks_by_lock_force_unlock": (
+        "PostV5LocksByLockForceUnlock", "POST", "locks/{lock}:forceUnlock",
+        "Service", ("admin:ForceUnlock",),
+    ),
+    "post_v5_heal_responsibilities_by_responsibility_refresh": (
+        "PostV5HealResponsibilitiesByResponsibilityRefresh", "POST", "healResponsibilities/{responsibility}:refresh",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_heal_responsibilities_by_responsibility_recheck": (
+        "PostV5HealResponsibilitiesByResponsibilityRecheck", "POST", "healResponsibilities/{responsibility}:recheck",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk": (
+        "PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk", "POST", "healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh": (
+        "PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh", "POST", "nodes/{node}/healResponsibilities/{responsibility}:refresh",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_nodes_by_node_heal_responsibilities_by_responsibility_recheck": (
+        "PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck", "POST", "nodes/{node}/healResponsibilities/{responsibility}:recheck",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_nodes_by_node_heal_responsibilities_by_responsibility_accept_unverified_risk": (
+        "PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk", "POST", "nodes/{node}/healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+        "Service", ("admin:Heal",),
+    ),
+    "post_v5_kms_keys": (
+        "PostV5KmsKeys", "POST", "kmsKeys",
+        "Service", ("kms:Configure",),
+    ),
+    "patch_v5_kms_config": (
+        "PatchV5KmsConfig", "PATCH", "kms/config",
+        "Service", ("kms:Configure",),
+    ),
+    "post_v5_nodes_by_node_freeze": (
+        "PostV5NodesByNodeFreeze", "POST", "nodes/{node}:freeze",
+        "Service", ("admin:ServiceFreeze",),
+    ),
+    "post_v5_nodes_by_node_unfreeze": (
+        "PostV5NodesByNodeUnfreeze", "POST", "nodes/{node}:unfreeze",
+        "Service", ("admin:ServiceFreeze",),
+    ),
+    "post_v5_object_data_cache_flush": (
+        "PostV5ObjectDataCacheFlush", "POST", "objectDataCache:flush",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values())
 }
 
 
@@ -293,3 +367,8 @@ def lifecycle_operations(previous):
         additions = ("admin:Rebalance", "admin:OBDInfo") if module == "get_v5_operations" else ("admin:OBDInfo",)
         ops[module] = (name, (*actions, *additions), scope, caller)
     return ops
+
+
+def recovery_action_operations(previous):
+    """Retain the exact action for each maintenance and key operation."""
+    return _operations(previous, _RECOVERY_ACTIONS)

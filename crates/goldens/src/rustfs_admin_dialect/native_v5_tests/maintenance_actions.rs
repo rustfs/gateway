@@ -20,12 +20,20 @@
 
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    post_v5_cluster_start_rebalance as start_rebalance, post_v5_decommissions as create_decommission,
-    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    patch_v5_kms_config as update_kms_config, post_v5_cluster_start_rebalance as start_rebalance,
+    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
+    post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk as accept_heal_unverified_risk,
+    post_v5_heal_responsibilities_by_responsibility_recheck as recheck_heal_responsibility,
+    post_v5_heal_responsibilities_by_responsibility_refresh as refresh_heal_responsibility, post_v5_kms_keys as create_kms_key,
+    post_v5_locks_by_lock_force_unlock as force_unlock, post_v5_nodes_by_node_freeze as freeze_node,
+    post_v5_nodes_by_node_heal_responsibilities_by_responsibility_accept_unverified_risk as accept_node_heal_unverified_risk,
+    post_v5_nodes_by_node_heal_responsibilities_by_responsibility_recheck as recheck_node_heal_responsibility,
+    post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh as refresh_node_heal_responsibility,
     post_v5_nodes_by_node_restart as restart_node, post_v5_nodes_by_node_stop as stop_node,
+    post_v5_nodes_by_node_unfreeze as unfreeze_node, post_v5_object_data_cache_flush as flush_object_data_cache,
     post_v5_pools_check_config as check_pool_config, post_v5_pools_enter_maintenance as enter_pool_maintenance,
     post_v5_pools_exit_maintenance as exit_pool_maintenance, post_v5_pools_preflight_reload as preflight_pool_reload,
     post_v5_pools_reload as reload_pools, post_v5_scanner_reset_cycle as reset_scanner_cycle,
@@ -42,6 +50,18 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | force_unlock::NAME
+            | refresh_heal_responsibility::NAME
+            | recheck_heal_responsibility::NAME
+            | accept_heal_unverified_risk::NAME
+            | refresh_node_heal_responsibility::NAME
+            | recheck_node_heal_responsibility::NAME
+            | accept_node_heal_unverified_risk::NAME
+            | create_kms_key::NAME
+            | update_kms_config::NAME
+            | freeze_node::NAME
+            | unfreeze_node::NAME
+            | flush_object_data_cache::NAME
             | create_decommission::NAME
             | cancel_decommission::NAME
             | clear_decommission::NAME
@@ -68,6 +88,18 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<clear_decommission::PostV5DecommissionsByDecommissionClear, _>(recorder())
         .register::<start_rebalance::PostV5ClusterStartRebalance, _>(recorder())
         .register::<create_diagnostic_report::PostV5DiagnosticReports, _>(recorder())
+        .register::<force_unlock::PostV5LocksByLockForceUnlock, _>(recorder())
+        .register::<refresh_heal_responsibility::PostV5HealResponsibilitiesByResponsibilityRefresh, _>(recorder())
+        .register::<recheck_heal_responsibility::PostV5HealResponsibilitiesByResponsibilityRecheck, _>(recorder())
+        .register::<accept_heal_unverified_risk::PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk, _>(recorder())
+        .register::<refresh_node_heal_responsibility::PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh, _>(recorder())
+        .register::<recheck_node_heal_responsibility::PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck, _>(recorder())
+        .register::<accept_node_heal_unverified_risk::PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk, _>(recorder())
+        .register::<create_kms_key::PostV5KmsKeys, _>(recorder())
+        .register::<update_kms_config::PatchV5KmsConfig, _>(recorder())
+        .register::<freeze_node::PostV5NodesByNodeFreeze, _>(recorder())
+        .register::<unfreeze_node::PostV5NodesByNodeUnfreeze, _>(recorder())
+        .register::<flush_object_data_cache::PostV5ObjectDataCacheFlush, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -79,7 +111,103 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 17] = [
+pub(super) const COMMANDS: [Command; 29] = [
+    (
+        Method::POST,
+        "locks/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:forceUnlock",
+        "",
+        "rustfs:PostV5LocksByLockForceUnlock",
+        4 * 1024,
+        "admin:ForceUnlock",
+    ),
+    (
+        Method::POST,
+        "healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:refresh",
+        "",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:recheck",
+        "",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:acceptUnverifiedRisk",
+        "",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "nodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:refresh",
+        "",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "nodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:recheck",
+        "",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "nodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/healResponsibilities/b953f371-9337-485b-88e7-55ea90ba3143:acceptUnverifiedRisk",
+        "",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        16 * 1024,
+        "admin:Heal",
+    ),
+    (
+        Method::POST,
+        "kmsKeys",
+        "requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5KmsKeys",
+        16 * 1024,
+        "kms:Configure",
+    ),
+    (
+        Method::PATCH,
+        "kms/config",
+        "updateMask=defaultKey&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5KmsConfig",
+        16 * 1024,
+        "kms:Configure",
+    ),
+    (
+        Method::POST,
+        "nodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:freeze",
+        "",
+        "rustfs:PostV5NodesByNodeFreeze",
+        16 * 1024,
+        "admin:ServiceFreeze",
+    ),
+    (
+        Method::POST,
+        "nodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:unfreeze",
+        "",
+        "rustfs:PostV5NodesByNodeUnfreeze",
+        16 * 1024,
+        "admin:ServiceFreeze",
+    ),
+    (
+        Method::POST,
+        "objectDataCache:flush",
+        "",
+        "rustfs:PostV5ObjectDataCacheFlush",
+        16 * 1024,
+        "admin:ConfigUpdate",
+    ),
     (
         Method::POST,
         "decommissions",
