@@ -69,9 +69,15 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         ('include\n!("../../../outside.rs");', outside),
         ('include!["../../../outside.rs"];', outside),
         ('include!{"../../../outside.rs"}', outside),
+        # Comments may stand between `include`, `!` and the delimiter; a block comment nests.
+        ('include! // why\n("../../../outside.rs");', outside),
+        ('include // why\n!("../../../outside.rs");', outside),
+        ('include /* why */ !("../../../outside.rs");', outside),
+        ('include /* a /* nested */ b */ ! /* c */ ("../../../outside.rs");', outside),
+        # The name in a string takes nothing after it out of the scan.
+        ('const NOTE: &str = "include // "; include!("../../../outside.rs");', outside),
         # An argument the scanner cannot resolve fails; it never passes unread.
         ('include!(\n    // why\n    "../../../outside.rs"\n);', unreadable),
-        ('include! // why\n("../../../outside.rs");', unreadable),
         ('include!(r"../../../outside.rs");', unreadable),
         ('include!(r#"../../../outside.rs"#);', unreadable),
         ('include!("../../..\\u{2f}outside.rs");', unreadable),
@@ -83,9 +89,22 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         check(diagnostic)
     source.write_text('#[path = "/tmp/outside.rs"]\nmod dto;\n')
     check('crates/types/src/lib.rs: #[path = "/tmp/outside.rs"] is an absolute path')
-    # Not invocations: the name in prose, a longer macro name, a comparison, and the sibling
-    # macro this guard does not read.
+    # An inline module mounted at an absolute directory takes everything in it out of the crate,
+    # with or without a `#[path]` inside.
+    source.write_text('#[path = "/tmp/outside"]\nmod inline {\n    mod inner;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path')
+    source.write_text('#[path = "/tmp/outside"]\nmod inline {\n    #[path = "inner.rs"]\n    mod inner;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "inner.rs"] stands in a module mounted at the absolute path /tmp/outside')
+    # A `..` stepping back out of the mount lands beside its target in a checkout.
+    left = "steps back out of the symlink crates/types/generated"
+    source.write_text('include!("../generated/../table.rs");\n')
+    check('crates/types/src/lib.rs: include!("../generated/../table.rs") ' + left)
+    source.write_text('#[path = "../generated/../table.rs"]\nmod dto;\n')
+    check('crates/types/src/lib.rs: #[path = "../generated/../table.rs"] ' + left)
+    # Not invocations: the name in prose, including at the end of a wrapped comment, a longer
+    # macro name, a comparison, and the sibling macro this guard does not read.
     source.write_text(valid + '// `include!` reads a file; include! is a macro.\n'
+                      '/// The table arrives through include!\n/// and is never written by hand.\n'
                       'my_include!("../../../outside.rs");\n'
                       'fn differs(include: bool, other: bool) -> bool { include != other }\n'
                       'const TEXT: &str = include_str!("../../../outside.txt");\n')

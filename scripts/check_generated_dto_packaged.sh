@@ -42,18 +42,25 @@ set -euo pipefail
 #   check 3 guards every such link.
 #
 #   `include!` is read from the text, with no parser, so the scanner takes
-#   every spelling rustc accepts: any spacing or line break between `include`,
-#   `!` and the delimiter, and any of the three delimiters. The argument has
-#   to be one plain string literal directly after the delimiter. An argument
-#   the scanner cannot resolve — a comment before the literal, a raw string,
-#   an escape, a nested macro such as `concat!` — FAILS: letting it pass
-#   unread would be a check that cannot fail. An absolute path fails too, in
-#   `include!` and in `#[path]`. Like a `#[path]`, an `include!` in a comment
-#   is read where it stands. Names are not resolved and macros are not
-#   expanded: an `include!` behind a renamed import, or produced by another
-#   crate's macro, is not seen. `include_str!` and `include_bytes!` are not
-#   read: each one that leaves its crate today is test data, and a test target
-#   is not compiled for a dependent.
+#   every spelling rustc accepts: blanks, line breaks and comments between
+#   `include`, `!` and the delimiter, and any of the three delimiters. The
+#   argument has to be one plain string literal directly after the delimiter.
+#   An argument the scanner cannot resolve — a comment before the literal, a
+#   raw string, an escape, a nested macro such as `concat!` — FAILS: letting
+#   it pass unread would be a check that cannot fail. Like a `#[path]`, an
+#   `include!` written out in a comment or a string is read where it stands.
+#   Names are not resolved and macros are not expanded: an `include!` behind
+#   a renamed import, or produced by another crate's macro, is not seen.
+#   `include_str!` and `include_bytes!` are not read: each one that leaves
+#   its crate today is test data, and a test target is not compiled for a
+#   dependent.
+#
+#   Two kinds of path fail whatever they resolve to, in `include!` and in
+#   `#[path]`. An absolute path, the directory of an inline module included,
+#   is outside every package. A `..` that steps back out of a symlink is read
+#   two ways: a vendored copy holds a real directory there and stays in the
+#   crate, while a checkout follows the link first and continues beside its
+#   target.
 #
 #   A plain directory in place of the symlink is a FAILURE, not an improvement:
 #   it is a duplicate of generated output that `cargo xtask spec verify` does
@@ -114,6 +121,36 @@ normalize() {
     printf '%s' "$out"
 }
 
+# The one path `normalize` and the filesystem read differently: a `..` that steps back out of a
+# symlink. `normalize` cancels it against the link's name, which is what holds in a vendored copy,
+# where the link is a real directory. In a checkout the kernel follows the link first, so the
+# path continues beside the link's target. Sets `left_symlink` to the first symlink a `..` in "$1"
+# steps out of, or to nothing. It sets a variable and prints nothing, so no caller forks for it.
+left_symlink=""
+find_symlink_left_by_dotdot() {
+    local path="$1" out="" part
+    local IFS='/'
+    left_symlink=""
+    for part in $path; do
+        case "$part" in
+            '' | '.') continue ;;
+            '..')
+                if [[ -z "$out" || "${out##*/}" == '..' ]]; then
+                    out="${out:+$out/}.."
+                elif [[ -L "$out" ]]; then
+                    left_symlink="$out"
+                    return
+                elif [[ "${out%/*}" == "$out" ]]; then
+                    out=""
+                else
+                    out="${out%/*}"
+                fi
+                ;;
+            *) out="${out:+$out/}$part" ;;
+        esac
+    done
+}
+
 # -----------------------------------------------------------------------------
 # 1. No `#[path]` and no `include!` escapes its own crate directory.
 # -----------------------------------------------------------------------------
@@ -142,7 +179,8 @@ path_targets() {
     stem="${stem%.rs}"
     case "$stem" in mod | lib | main) stem="" ;; esac
     awk -v stem="$stem" '
-        function join(a, b) { return a == "" ? b : a "/" b }
+        # An absolute path names its directory by itself, whatever encloses it.
+        function join(a, b) { return (a == "" || substr(b, 1, 1) == "/") ? b : a "/" b }
         function emit(target) { print target "\t" (top > 0 ? dir[top] : "") }
         BEGIN { top = 0; depth = 0; pending = "" }
         {
@@ -162,6 +200,9 @@ path_targets() {
                 if (inline) {
                     outer_for_path = (top > 0 ? dir[top] : "")
                     outer_for_name = (top > 0 ? dir[top] : stem)
+                    # An absolute directory is reported at once: a plain `mod` inside it has no
+                    # `#[path]` of its own to be read.
+                    if (substr(pending, 1, 1) == "/") emit(pending)
                     top++
                     opened[top] = depth
                     dir[top] = (pending != "" ? join(outer_for_path, pending) : join(outer_for_name, decl))
@@ -194,6 +235,19 @@ while IFS= read -r source; do
             status=1
             continue
         fi
+        if [[ "$base" == /* ]]; then
+            printf '%s: #[path = "%s"] stands in a module mounted at the absolute path %s, outside the crate directory %s\n' \
+                "$source" "$target" "$base" "$crate_dir" >&2
+            status=1
+            continue
+        fi
+        find_symlink_left_by_dotdot "${source_dir}/${base:+$base/}${target}"
+        if [[ -n "$left_symlink" ]]; then
+            printf '%s: #[path = "%s"] steps back out of the symlink %s with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently\n' \
+                "$source" "$target" "$left_symlink" >&2
+            status=1
+            continue
+        fi
         resolved="$(normalize "${source_dir}/${base:+$base/}${target}")"
         if [[ "$resolved" != "$crate_dir"/* ]]; then
             printf '%s: #[path = "%s"] resolves to %s, outside the crate directory %s\n' \
@@ -210,18 +264,47 @@ done < <(path_candidates)
 # invocation whose argument cannot be resolved here, and has no target.
 #
 # A source is matched as one text, not line by line: `include`, `!`, the delimiter and the
-# literal may each stand on a line of their own. grep keeps every source in which `include` is
-# followed, after optional blanks, by `!` or by the end of its line, which is how every spelling
-# the awk expression matches begins. One awk reads the names grep prints, so grep is never run
-# without operands and awk never waits on a terminal.
+# literal may each stand on a line of their own, with blanks and comments between the first
+# three. grep keeps every source in which `include` is followed, after optional blanks, by `!`,
+# by a `/` that may open a comment, or by the end of its line, which is how every such
+# invocation begins. One awk reads the names grep prints, so grep is never run without operands
+# and awk never waits on a terminal.
 include_findings() {
     if [[ "${#sources[@]}" -gt 0 ]]; then
-        { grep -lE -- 'include[[:space:]]*(!|$)' "${sources[@]}" || true; } | awk '
+        { grep -lE -- 'include[[:space:]]*(!|/|$)' "${sources[@]}" || true; } | awk '
             # Drops the first `count` characters of the text and keeps the line number current.
             function take(count,    head) {
                 head = substr(text, 1, count)
                 line += gsub(/\n/, "", head)
                 text = substr(text, count + 1)
+            }
+            # Drops the blanks and comments the text starts with. A block comment nests.
+            function skip_blanks_and_comments(    depth, opener, closer) {
+                while (1) {
+                    if (match(text, /^[[:space:]]+/)) take(RLENGTH)
+                    if (substr(text, 1, 2) == "//") {
+                        closer = index(text, "\n")
+                        take(closer > 0 ? closer : length(text))
+                    } else if (substr(text, 1, 2) == "/*") {
+                        take(2)
+                        depth = 1
+                        while (depth > 0 && text != "") {
+                            opener = index(text, "/*")
+                            closer = index(text, "*/")
+                            if (closer == 0) {
+                                take(length(text))
+                            } else if (opener > 0 && opener < closer) {
+                                take(opener + 1)
+                                depth++
+                            } else {
+                                take(closer + 1)
+                                depth--
+                            }
+                        }
+                    } else {
+                        return
+                    }
+                }
             }
             {
                 source = $0
@@ -229,30 +312,38 @@ include_findings() {
                 while ((getline row < source) > 0) text = text row "\n"
                 close(source)
                 line = 1
-                while (match(text, /include[[:space:]]*![[:space:]]*/)) {
-                    start = RSTART
-                    size = RLENGTH
+                while ((start = index(text, "include")) > 0) {
                     before = (start > 1) ? substr(text, start - 1, 1) : ""
                     take(start - 1)
                     at = line
-                    take(size)
-                    # A longer name, such as `my_include!`, is another macro.
-                    if (before ~ /[A-Za-z0-9_]/) continue
-                    lead = substr(text, 1, 1)
-                    if (lead == "(" || lead == "[" || lead == "{") {
+                    take(7)
+                    # A longer name, such as `my_include!` or `include_str!`, is not this macro.
+                    if (before ~ /[A-Za-z0-9_]/ || substr(text, 1, 1) ~ /[A-Za-z0-9_]/) continue
+                    # What follows is dropped only for an invocation. The name in prose, in a
+                    # string or in a comparison such as `include != other` must not take the text
+                    # after it out of the scan.
+                    rest = text
+                    rest_line = line
+                    skip_blanks_and_comments()
+                    lead = ""
+                    if (substr(text, 1, 1) == "!") {
                         take(1)
-                        if (match(text, /^[[:space:]]+/)) take(RLENGTH)
-                        if (match(text, /^"[^"\\\n]*"/)) {
-                            print "literal\t" at "\t" source "\t" substr(text, 2, RLENGTH - 2)
-                            take(RLENGTH)
-                        } else {
-                            print "unreadable\t" at "\t" source
-                        }
-                    } else if (substr(text, 1, 2) == "//" || substr(text, 1, 2) == "/*") {
-                        # rustc allows a comment between `include!` and its delimiter.
+                        skip_blanks_and_comments()
+                        lead = substr(text, 1, 1)
+                    }
+                    if (lead != "(" && lead != "[" && lead != "{") {
+                        text = rest
+                        line = rest_line
+                        continue
+                    }
+                    take(1)
+                    if (match(text, /^[[:space:]]+/)) take(RLENGTH)
+                    if (match(text, /^"[^"\\\n]*"/)) {
+                        print "literal\t" at "\t" source "\t" substr(text, 2, RLENGTH - 2)
+                        take(RLENGTH)
+                    } else {
                         print "unreadable\t" at "\t" source
                     }
-                    # Anything else is the name in prose, or a comparison such as `include != other`.
                 }
             }
         '
@@ -303,6 +394,13 @@ while IFS=$'\t' read -r kind line source target; do
     if [[ "$target" == /* ]]; then
         printf '%s: include!("%s") is an absolute path, outside the crate directory %s\n' \
             "$source" "$target" "$crate_dir" >&2
+        status=1
+        continue
+    fi
+    find_symlink_left_by_dotdot "${source_dir}/${target}"
+    if [[ -n "$left_symlink" ]]; then
+        printf '%s: include!("%s") steps back out of the symlink %s with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently\n' \
+            "$source" "$target" "$left_symlink" >&2
         status=1
         continue
     fi

@@ -12861,6 +12861,71 @@ expect_fail check_generated_dto_packaged.sh \
     mut_generated_include_by_absolute_path \
     'crates/http/src/query_view.rs: include!("/tmp/subresource_bits.rs") is an absolute path'
 
+# rustc allows a comment between `include` and `!`. A scanner that wanted the two side by side
+# passed this escape, and the same scanner failed the wrapped comment below, which names the
+# macro at the end of a line and is no invocation.
+mut_escaping_generated_include_behind_a_comment() {
+    rewrite_subresource_include 'include /* why */ !("../../../generated/subresource_bits.rs");'
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an escaping include! with a comment between the name and the bang' \
+    mut_escaping_generated_include_behind_a_comment \
+    'include!("../../../generated/subresource_bits.rs") resolves to generated/subresource_bits.rs, outside the crate directory crates/http'
+
+mut_wrapped_comment_naming_include() {
+    printf '\n/// The table arrives through include!\n/// and is never written by hand.\npub fn documented() {}\n' \
+        >>crates/http/src/query_view.rs
+}
+expect_guard_pass check_generated_dto_packaged.sh \
+    'a wrapped comment that ends a line with include!' \
+    mut_wrapped_comment_naming_include
+
+# An inline module mounted at an absolute directory: the `#[path]` inside it is relative, and
+# joined to the source directory the pair looked crate-local.
+mut_inline_module_at_an_absolute_path() {
+    printf '\n#[path = "/tmp/outside"]\nmod inline {\n    #[path = "secret.rs"]\n    mod inner;\n}\n' \
+        >>crates/http/src/query_view.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an inline module mounted at an absolute path' \
+    mut_inline_module_at_an_absolute_path \
+    'crates/http/src/query_view.rs: #[path = "/tmp/outside"] is an absolute path'
+
+# A `..` that steps back out of the dto symlink. On paper the path stays in the crate; in a
+# checkout the kernel follows the link first, so it reaches the top-level `generated/`, and the
+# build compiles here and fails from a vendor directory.
+mut_generated_include_through_the_dto_symlink() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/scalar/error_code.rs")
+text = path.read_text()
+old = 'include!("../../generated-root/error_status.rs");'
+if text.count(old) != 1:
+    raise SystemExit("the generated status table must be included exactly once")
+path.write_text(text.replace(old, 'include!("../../generated/../error_status.rs");'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include! stepping back out of the dto symlink with ..' \
+    mut_generated_include_through_the_dto_symlink \
+    'include!("../../generated/../error_status.rs") steps back out of the symlink crates/types/generated'
+
+mut_generated_path_through_the_dto_symlink() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/lib.rs")
+text = path.read_text()
+old = '#[path = "../generated/flat.rs"]'
+if text.count(old) != 1:
+    raise SystemExit("the flat dto must be mounted exactly once")
+path.write_text(text.replace(old, '#[path = "../generated/../error_codes.rs"]'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a #[path] stepping back out of the dto symlink with ..' \
+    mut_generated_path_through_the_dto_symlink \
+    '#[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated'
+
 mut_include_mount_copy_instead_of_symlink() {
     rm -f crates/http/generated
     mkdir crates/http/generated
