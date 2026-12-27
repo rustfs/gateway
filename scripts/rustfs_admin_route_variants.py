@@ -308,6 +308,19 @@ def storage_update_body(text, block, matching_close, fail):
     fail("storage unit update: missing apply method")
 
 
+def request_readers(text, block, relative, close, fail):
+    """Resolve a directly invoked, same-file request type without importing its other methods."""
+    for name in sorted(set(re.findall(r"(?<![.:\w])([A-Z]\w*)::read\(\s*&mut\s+req\s*\)", block))):
+        bodies = []
+        for owner in re.finditer(rf"^impl\s+{name}\s*\{{", text, re.M):
+            methods = text[owner.end():close(text, owner.end() - 1, "{", "}")]
+            for reader in re.finditer(r"\basync fn read\(req:\s*&mut AdminRequest\)[^{]*\{", methods):
+                bodies.append(methods[reader.end():close(methods, reader.end() - 1, "{", "}")])
+        if len(bodies) != 1:
+            fail(f"{relative}: expected one {name}::read for AdminRequest")
+        yield bodies[0]
+
+
 def handler_body(source, type_name, variant, admin, matching_close, split_args, fail, seals=(), defining_file=None):
     for relative, text in source.files.items():
         if not relative.startswith(admin.as_posix() + "/"):
@@ -342,7 +355,7 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
         # Methods are excluded on purpose: every handler has a `call`, and pulling in the other
         # handlers' `call` bodies would give each handler its neighbours' facts.
         called = set(re.findall(r"\b([a-z_][a-z0-9_]*)\(", block))
-        helpers = []
+        helpers = list(request_readers(text, block, relative, matching_close, fail))
         for free in re.finditer(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-z_][a-z0-9_]*)\b", text, re.M):
             if free.group(1) not in called:
                 continue

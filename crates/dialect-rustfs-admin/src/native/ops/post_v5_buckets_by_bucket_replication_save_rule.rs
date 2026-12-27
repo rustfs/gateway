@@ -74,7 +74,7 @@ pub static SHADOWS: &[ShadowingDecl] = &[ShadowingDecl {
 #[derive(Debug)]
 pub struct PostV5BucketsByBucketReplicationSaveRule;
 
-static SPEC: OperationSpec = admin::spec(NAME, AUTH, false);
+static SPEC: OperationSpec = admin::spec_with_status(NAME, AUTH, false, OVERLAY_ROW.success_status);
 
 /// Privileged and header-signed only: never anonymous, never presigned.
 static FLOOR: OperationFloor = admin::floor(NAME);
@@ -135,10 +135,10 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/replication:saveRule\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "s3:PutReplicationConfiguration",
     resource: ResourceShape::Bucket,
-    success_status: 200,
+    success_status: 202,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/handlers/bucket_replication_v5/save.rs",
+        "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/handlers/bucket_replication_v5/save.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

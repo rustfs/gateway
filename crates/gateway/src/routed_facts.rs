@@ -49,6 +49,7 @@
 
 use rustfs_gateway_core::codec::bucket_label;
 use rustfs_gateway_core::{BucketParam, CodecError, Dispatch, PathParams, ResourceShape, Subjects, TargetKind, single_raw_value};
+use rustfs_gateway_http::WireRequest;
 use rustfs_gateway_types::{BucketName, NamePolicy};
 
 use crate::dispatch::target_of;
@@ -57,6 +58,8 @@ use crate::dispatch::target_of;
 pub(crate) struct RoutedFacts {
     /// No bucket and no key reach any later stage.
     pub(crate) service_level: bool,
+    /// The replication target list selected all buckets and requires service authorization.
+    pub(crate) all_buckets: bool,
     /// A claimed row or a form claim answered: its path is not S3 addressing, so no bucket CORS
     /// applies, and the profile's claimed-route body ceiling does.
     pub(crate) claimed: bool,
@@ -82,7 +85,9 @@ impl RoutedFacts {
     /// parameter whose value no handler may be handed, or a `400 InvalidBucketName` for a bound
     /// bucket that breaks the S3 naming rules. Every message is a constant and never carries the
     /// value.
-    pub(crate) fn of(dispatched: &Dispatch<'_>, raw_path: &str, raw_query: &str, names: &NamePolicy) -> Result<Self, CodecError> {
+    pub(crate) fn of<B>(dispatched: &Dispatch<'_>, wire: &WireRequest<B>, names: &NamePolicy) -> Result<Self, CodecError> {
+        let raw_path = wire.raw_path().as_str();
+        let raw_query = wire.query().as_str();
         let path_params = match dispatched.claimed {
             Some(claimed) => claimed.template().extract(raw_path).map_err(|error| {
                 let refusal = CodecError::invalid_argument(error.message());
@@ -93,6 +98,7 @@ impl RoutedFacts {
             })?,
             None => PathParams::none(),
         };
+        let mut all_buckets = false;
         let bound_bucket = match dispatched
             .claimed
             .and_then(|claimed| Some((claimed, claimed.bucket_param()?)))
@@ -104,7 +110,14 @@ impl RoutedFacts {
                     .template()
                     .raw_value(raw_path, param)
                     .ok_or_else(|| CodecError::invalid_argument("the bound bucket parameter matched nothing").about(param))?;
-                Some(bucket_label(raw, names)?)
+                // This one read uses a literal selector, never a bucket name. Preserve its
+                // signed path and parameter while both authorization stages address the service.
+                all_buckets = raw == "-"
+                    && param == "bucket"
+                    && wire.method() == http::Method::GET
+                    && dispatched.spec.name == "rustfs:GetV5BucketsByBucketReplicationTargets"
+                    && raw_path == "/rustfs/admin/v5/buckets/-/replicationTargets";
+                if all_buckets { None } else { Some(bucket_label(raw, names)?) }
             }
             Some((_, BucketParam::Query(param))) => Some(query_bucket(raw_query, param, names)?),
             None => None,
@@ -135,6 +148,7 @@ impl RoutedFacts {
         };
         Ok(Self {
             service_level,
+            all_buckets,
             claimed,
             target,
             bound_bucket,

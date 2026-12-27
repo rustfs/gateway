@@ -111,7 +111,7 @@ fn object_workflow_signatures_bind_the_original_query_and_body_to_the_operation(
         let body = Bytes::from(raw);
         let signed = |bytes: &Bytes| signed_json_method(method.clone(), &uri, bytes.clone(), digest(bytes), true);
         let accepted = service.exchange(signed(&body));
-        assert_eq!(accepted.status, 200, "{path}");
+        assert_eq!(accepted.status, if operation == start::NAME { 202 } else { 200 }, "{path}");
         assert_eq!(accepted.reached, [operation]);
         assert_eq!(accepted.handed[0].raw_query, query);
         assert_eq!(accepted.handed[0].bucket.as_deref(), bucket);
@@ -136,4 +136,18 @@ fn object_workflow_signatures_bind_the_original_query_and_body_to_the_operation(
         assert_eq!(refused.status, 413, "{path}");
         assert!(refused.reached.is_empty());
     }
+}
+
+#[test]
+fn replication_rule_save_defaults_to_accepted_after_authorization() {
+    let path = "/rustfs/admin/v5/buckets/photos/replication:saveRule";
+    let body = Bytes::from_static(br#"{"rule":{"id":"backup"}}"#);
+    let signed = || signed_json_method(Method::POST, path, body.clone(), digest(&body), true);
+    let allowed = assemble_with_policy(|_, action| action == "s3:PutReplicationConfiguration").exchange(signed());
+    assert_eq!(allowed.status, 202);
+    assert_eq!(allowed.reached, ["rustfs:PostV5BucketsByBucketReplicationSaveRule"]);
+    assert_eq!(allowed.handed[0].bucket.as_deref(), Some("photos"));
+    let denied = assemble_with_policy(|_, action| action == "s3:GetReplicationConfiguration").exchange(signed());
+    assert_eq!(denied.status, 403);
+    assert!(denied.reached.is_empty());
 }

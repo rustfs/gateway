@@ -413,6 +413,24 @@ impl Operation for Handler {
                 text = FIXTURE.replace('Kind::Read => json_response("read"),', f"Kind::Read => json_response({spelling}),")
                 self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
 
+    def test_only_the_invoked_request_type_lends_its_body_reader(self):
+        text = read_with("Create::read(&mut req).await") + """
+impl Create {
+    async fn read(req: &mut AdminRequest) -> S3Result<Self> {
+        read_json_body_with_validated_query(req, BODY_LIMIT).await
+    }
+    fn other(&self) { Body::from_stream(rx); }
+}
+impl Cancel {
+    async fn read(req: &mut AdminRequest) -> S3Result<Self> { Ok(Self) }
+}
+"""
+        self.assertEqual(facts("Read", text), ("none", "buffered", "buffered"))
+        self.assertEqual(facts("Probe", text), ("none", "not-read", "buffered"))
+        self.assertEqual(facts("Read", text.replace("Create::read", "Cancel::read")), ("none", "not-read", "buffered"))
+        with self.assertRaisesRegex(inventory.InventoryError, "Create::read"):
+            facts("Read", text.replace("impl Create", "impl Other"))
+
     def test_notification_response_follows_its_admission_wrapper(self):
         text = read_with("build_response(req).await") + """
 async fn build_response(req: Request) -> S3Result<AdminResponse> {

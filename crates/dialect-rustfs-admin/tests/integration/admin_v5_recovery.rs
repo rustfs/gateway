@@ -752,6 +752,7 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "admin:ConfigUpdate",
             "admin:Decommission",
             "admin:OBDInfo",
+            "admin:Profiling",
             "admin:SiteReplicationRemove",
         ] {
             assert_eq!(row.action.contains(action), read);
@@ -764,6 +765,7 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
             "scanner-reset-operation-access",
             "rebalance-operation-access",
             "diagnostic-report-operation-access",
+            "profile-operation-access",
         ] {
             assert_eq!(row.retained.contains(&check), read);
         }
@@ -774,7 +776,7 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
 fn native_transfer_permissions_follow_the_upload_or_artifact_purpose() {
     const UPLOAD: &str =
         "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore, admin:TLSCertificatePublish, admin:InspectData)";
-    const ARTIFACT: &str = "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup, admin:InspectData)";
+    const ARTIFACT: &str = "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, admin:Profiling, kms:Backup, admin:InspectData)";
     for (operation, actions) in [
         ("rustfs:PostV5Uploads", UPLOAD),
         ("rustfs:GetV5UploadsByUpload", UPLOAD),

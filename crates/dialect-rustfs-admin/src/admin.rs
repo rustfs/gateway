@@ -201,12 +201,21 @@ pub fn streamed(body: RequestBody) -> Result<ByteStream, CodecError> {
     }
 }
 
-/// The specification every admin operation has: success `200`, no required parameter, the
+/// The default admin operation specification: success `200`, no required parameter, the
 /// `Standard` handler deadline, `auth`, and the caller's secret only when `caller_secret` is set
 /// (ADR-0024), which a claimed row's generator sets when RustFS seals a body with it.
 #[must_use]
 pub const fn spec(name: &'static str, auth: AuthRequirement, caller_secret: bool) -> OperationSpec {
-    let builder = OperationSpec::builder(name, 200, None)
+    spec_with_status(name, auth, caller_secret, 200)
+}
+
+pub(crate) const fn spec_with_status(
+    name: &'static str,
+    auth: AuthRequirement,
+    caller_secret: bool,
+    status: u16,
+) -> OperationSpec {
+    let builder = OperationSpec::builder(name, status, None)
         .handler_deadline_class(HandlerDeadlineClass::Standard)
         .required_params(&[])
         .auth(auth);

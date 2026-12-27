@@ -590,7 +590,7 @@ fn native_v5_replication_rule_save_and_receipt_have_distinct_signed_routes() {
             "GET",
             "/rustfs/admin/v5/operations/save-replication-rule-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "rustfs:GetV5OperationsByOperation",
-            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate, admin:OBDInfo, admin:AttachUserOrGroupPolicy, admin:DeleteUser, admin:RemoveServiceAccount, kms:Backup, kms:Restore, admin:ImportIAM, admin:TLSCertificatePublish, admin:InspectData)",
+            "anyOf(s3:GetReplicationConfiguration, admin:Rebalance, kms:Rekey, admin:ExportIAM, admin:AddUserToGroup, admin:RemoveUserFromGroup, s3:CreateBucket, s3:PutBucketVersioning, s3:PutBucketObjectLockConfiguration, admin:SetBucketQuota, s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion, s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey, admin:GetBucketOnDemandMigration, admin:SiteReplicationOperation, admin:ExportBucketMetadata, admin:ImportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:RepairReplicationMetadata, admin:SiteReplicationAdd, admin:SiteReplicationRemove, admin:Decommission, admin:ConfigUpdate, admin:OBDInfo, admin:Profiling, admin:AttachUserOrGroupPolicy, admin:DeleteUser, admin:RemoveServiceAccount, kms:Backup, kms:Restore, admin:ImportIAM, admin:TLSCertificatePublish, admin:InspectData)",
             None,
             BodyKind::NotRead,
         ),
@@ -747,4 +747,24 @@ fn native_v5_backfill_cancel_is_a_signed_bucket_write() {
     assert_eq!(row.bucket, Some(BucketParam::Path("bucket")));
     assert_eq!(row.request_body, BodyKind::Buffered);
     assert!(!row.anonymous && !row.caller_secret);
+}
+
+#[test]
+fn native_v5_only_replication_rule_save_and_backfill_start_default_to_accepted() {
+    // Dialect assembly checks each OperationSpec against the published overlay.
+    native::dialect().expect("native operation status matches its overlay");
+    let mut accepted = Vec::new();
+    for route in native::ROUTES.iter().filter(|row| row.group == "admin_v5") {
+        let status = native::OVERLAY
+            .row(route.operation)
+            .expect("native v5 overlay row")
+            .success_status;
+        match status {
+            200 => {}
+            202 => accepted.push(route.rustfs_handler),
+            _ => panic!("unexpected status {status} for {}", route.operation),
+        }
+    }
+    accepted.sort_unstable();
+    assert_eq!(accepted, ["SaveBucketReplicationRuleV5Handler", "StartBucketBackfillV5Handler"]);
 }

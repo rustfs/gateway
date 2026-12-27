@@ -400,6 +400,79 @@ class NativeV5PermissionTests(unittest.TestCase):
                       read.replace("get_v5_account", "put_v5_account"), read.replace("return Ok(());", "")):
             self.assertIsNone(re.fullmatch(v5.auth_read_branch(v5.enabled(self.specs, inventory.fail)), wrong))
 
+    def test_profile_receipts_require_all_four_read_actions_as_one_cohort(self):
+        v5 = metadata.admin_v5
+        previous = v5.CONFIGURATION_AND_EXECUTION_OPS
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(previous))
+        modules = {"get_v5_operations", "get_v5_operations_by_operation",
+                   "get_v5_artifacts_by_artifact", "get_media_v5_artifacts_by_artifact"}
+        self.assertEqual({m for m in previous if previous[m] != v5.OPS[m]}, modules)
+        for module in modules:
+            name, actions, scope, caller = v5.OPS[module]
+            self.assertEqual(actions[actions.index("admin:OBDInfo") + 1], "admin:Profiling")
+            self.assertEqual((name, tuple(a for a in actions if a != "admin:Profiling"), scope, caller),
+                             previous[module])
+            for old, new in [(previous, v5.OPS), (v5.OPS, previous)]:
+                with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**old, module: new[module]}, inventory.fail)
+
+    def test_only_two_async_operations_bind_the_accepted_overlay_status(self):
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        verify = metadata.admin_v5.check_route
+        accepted = "admin::spec_with_status(NAME, AUTH, false, OVERLAY_ROW.success_status)"
+        default = "admin::spec(NAME, AUTH, false)"
+        for module in ("post_v5_buckets_by_bucket_backfill_start", "post_v5_buckets_by_bucket_replication_save_rule"):
+            body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+            verify("POST", body, inventory.fail)
+            for old, new in [(accepted, default), ("success_status: 202,", "success_status: 200,"),
+                             ("false, OVERLAY_ROW", "true, OVERLAY_ROW"), ("OVERLAY_ROW.success_status", "202")]:
+                self.assertIn(old, body)
+                with self.subTest(module=module, old=old), self.assertRaises(inventory.InventoryError):
+                    verify("POST", body.replace(old, new), inventory.fail)
+            historical = body.replace(accepted, default).replace("success_status: 202,", "success_status: 200,")
+            verify("POST", historical, inventory.fail)
+        read = inventory.strip_comments((ops / "get_v5_operations.rs").read_text(encoding="utf-8"))
+        with self.assertRaises(inventory.InventoryError):
+            verify("GET", read.replace(default, accepted).replace("success_status: 200,", "success_status: 202,"), inventory.fail)
+
+    def test_replication_target_selector_requires_exact_host_authority(self):
+        mounted = frozenset(metadata.admin_v5.OPS)
+        guard = """const CROSS_BUCKET_TARGETS: &str = "/rustfs/admin/v5/buckets/-/replicationTargets";
+        fn check_native_target(request: &AuthzRequest<'_>, method: &http::Method, path: &str) -> S3Result<()> {
+            if path == CROSS_BUCKET_TARGETS {
+                if method == http::Method::GET
+                    && request.operation == ops::get_v5_buckets_by_bucket_replication_targets::NAME
+                    && request.action == "admin:GetBucketTarget"
+                    && request.route_action == request.action
+                    && request.resource == ResourceShape::Service
+                    && request.target_origin == rustfs_gateway::TargetOrigin::Path
+                    && request.subject.is_none() && request.bucket.is_none() && request.route_bucket.is_none()
+                    && request.key.is_none() && request.route_key.is_none() && request.version_id.is_none()
+                    && request.copy_source_identity.is_none()
+                { return Ok(()); }
+                return Err(s3_error!(AccessDenied, "unexpected cross-bucket target listing requirement"));
+            }
+            permission(request).map(|_| ())
+        }"""
+        call = "return check_native_target(request, &head.method, head.uri.path());"
+        reads = " | ".join(f"ops::{m}::NAME" for m in ["get_v3_storage_units", *sorted(mounted)])
+        branch = f"if matches!( request.operation, {reads} ) {{ {call} }}"
+        def check(source):
+            return metadata.native_read_branch(mounted, branch, source, inventory.matching_close, inventory.fail)
+        self.assertRegex(branch, "^" + check(guard) + "$")
+        self.assertNotRegex(branch.replace("head.uri.path()", '"/"'), "^" + check(guard) + "$")
+        for old, new in [("/-/replicationTargets", "/%2D/replicationTargets"), ("http::Method::GET", "http::Method::POST"),
+                         ("get_v5_buckets", "put_v5_buckets"), ("admin:GetBucketTarget", "admin:ServerInfo"),
+                         ("route_action == request.action", "route_action != request.action"), ("::Service", "::Bucket"),
+                         ("::Path", "::Host"), ("permission(request).map(|_| ())", "Ok(())"),
+                         ("fn check_native_target", "#[cfg(test)] fn check_native_target"),
+                         *((f"&& request.{field}.is_none()", "") for field in
+                           ("subject", "bucket", "route_bucket", "key", "route_key", "version_id", "copy_source_identity"))]:
+            self.assertIn(old, guard)
+            with self.subTest(old=old), self.assertRaises(inventory.InventoryError):
+                check(guard.replace(old, new))
+
     def test_v5_rows_never_mount_an_alias_or_request_the_callers_secret(self):
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         verify = metadata.admin_v5.check_route
@@ -692,7 +765,8 @@ class NativeV5PermissionTests(unittest.TestCase):
             previous_recovery = v5.IDENTITY_AND_RECOVERY_OPS[module]
             self.assertEqual(previous_recovery, (name, (*actions, recovery), "Service", False))
             publish = ("admin:TLSCertificatePublish",) if "uploads" in module else ()
-            self.assertEqual((current, scope, caller), ((*actions, recovery, *publish, "admin:InspectData"), "Service", False))
+            profile = () if "uploads" in module else ("admin:Profiling",)
+            self.assertEqual((current, scope, caller), ((*actions, *profile, recovery, *publish, "admin:InspectData"), "Service", False))
             for missing in (*publish, "admin:InspectData"):
                 reduced = tuple(a for a in current if a != missing)
                 with self.subTest(module=module, missing=missing), self.assertRaises(inventory.InventoryError):
@@ -1132,13 +1206,13 @@ class NativeV5PermissionTests(unittest.TestCase):
             "kms:GenerateDataKey", "admin:GetBucketOnDemandMigration", "admin:SiteReplicationOperation",
             "admin:ImportBucketMetadata", "admin:SetTier", "admin:RepairReplicationMetadata",
             "admin:SiteReplicationAdd", "admin:SiteReplicationRemove",
-            "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo",
+            "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo", "admin:Profiling",
             "admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount",
             "admin:ImportIAM",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
-        for missing in ("admin:SiteReplicationRemove", "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo"):
+        for missing in ("admin:SiteReplicationRemove", "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo", "admin:Profiling"):
             incomplete = tuple(action for action in actions if action != missing)
             with self.subTest(missing=missing), self.assertRaises(inventory.InventoryError):
                 v5.enabled({**expected, module: ("GetV5Operations", incomplete, "Service", False)}, inventory.fail)

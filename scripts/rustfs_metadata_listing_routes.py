@@ -266,6 +266,45 @@ def top_block(text, pattern, label, close, fail):
     return " ".join(text[opening + 1:close(text, opening, "{", "}")].split())
 
 
+def native_read_branch(mounted, authorize, authority, close, fail):
+    """Accept service authorization only for the literal cross-bucket replication target read."""
+    if "check_native_target" not in authorize:
+        return admin_v5.auth_read_branch(mounted)
+    if "get_v5_buckets_by_bucket_replication_targets" not in mounted:
+        fail("native authority: missing replication target listing")
+    selector = direct_item(authority, r"\bconst CROSS_BUCKET_TARGETS: &str = \s*;",
+                           "native_authority::CROSS_BUCKET_TARGETS", close, fail)
+    if authority[selector.start():selector.end()] != 'const CROSS_BUCKET_TARGETS: &str = "/rustfs/admin/v5/buckets/-/replicationTargets";':
+        fail("native authority: unexpected replication target collection selector")
+    target = top_block(
+        authority,
+        r"\bfn check_native_target\(request: &AuthzRequest<'_>, method: &http::Method, path: &str\) -> S3Result<\(\)>\s*\{",
+        "native_authority::check_native_target", close, fail,
+    )
+    if target != " ".join("""
+        if path == CROSS_BUCKET_TARGETS {
+            if method == http::Method::GET
+                && request.operation == ops::get_v5_buckets_by_bucket_replication_targets::NAME
+                && request.action == "admin:GetBucketTarget"
+                && request.route_action == request.action
+                && request.resource == ResourceShape::Service
+                && request.target_origin == rustfs_gateway::TargetOrigin::Path
+                && request.subject.is_none()
+                && request.bucket.is_none()
+                && request.route_bucket.is_none()
+                && request.key.is_none()
+                && request.route_key.is_none()
+                && request.version_id.is_none()
+                && request.copy_source_identity.is_none()
+            { return Ok(()); }
+            return Err(s3_error!(AccessDenied, "unexpected cross-bucket target listing requirement"));
+        }
+        permission(request).map(|_| ())
+    """.split()):
+        fail("native authority: unsupported cross-bucket target listing requirement")
+    return admin_v5.auth_read_branch(mounted, check_target=True)
+
+
 def native_hourly_permissions(permissions, op_specs, fail):
     operations = {
         "get_v4_buckets_by_bucket_lifecycle_hourly": "s3:GetLifecycleConfiguration",
@@ -468,7 +507,7 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         if "put_v3_site_replication_remove_v2" in op_specs
         else r""
     )
-    reads = admin_v5.auth_read_branch(v5) if v5 else storage_units.auth_read_branch()
+    reads = native_read_branch(v5, auth_fn, authority_src, close, fail) if v5 else storage_units.auth_read_branch()
     auth_pattern = (
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '

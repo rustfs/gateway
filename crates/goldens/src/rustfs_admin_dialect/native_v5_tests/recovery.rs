@@ -689,6 +689,7 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         "admin:SetTier",
         "admin:ReplicationDiff",
         "admin:OBDInfo",
+        "admin:Profiling",
         "kms:Backup",
         "admin:InspectData",
     ];
@@ -728,6 +729,25 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         let denied = assemble_with_policy(move |_, action| action == unrelated).exchange(wire(&signed));
         assert_eq!(denied.status, 403);
         assert!(denied.reached.is_empty());
+    }
+}
+
+#[test]
+fn profiling_allows_operation_reads_but_not_results_or_uploads() {
+    let service = assemble_with_policy(|_, action| action == "admin:Profiling");
+    let id = "stop-profile-acb40f86-0490-4f56-9fb5-9d788e1d3945";
+    for (suffix, operation) in [
+        ("operations".to_owned(), Some("rustfs:GetV5Operations")),
+        (format!("operations/{id}"), Some("rustfs:GetV5OperationsByOperation")),
+        (format!("operations/{id}/results"), None),
+        (format!("uploads/{id}"), None),
+    ] {
+        let path = format!("/rustfs/admin/v5/{suffix}");
+        let signed = ContextRequest::get("admin.example.org:9001", &path, "").signed(REGION);
+        let received = service.exchange(wire(&signed));
+        assert_eq!(received.status, if operation.is_some() { 200 } else { 403 }, "{path}");
+        assert_eq!(received.reached, operation.as_slice(), "{path}");
+        assert_eq!(received.asked.iter().any(|ask| ask.action == "admin:Profiling"), operation.is_some());
     }
 }
 

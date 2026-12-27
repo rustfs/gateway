@@ -473,7 +473,7 @@ fn operation(declared: &Declared, native: bool) -> String {
     } else {
         let _ = writeln!(out, "#[derive(Debug)]\npub struct {};\n", d.type_name);
     }
-    let _ = writeln!(out, "static SPEC: OperationSpec = admin::spec(NAME, AUTH, {});\n", d.caller_secret);
+    let success_status = native_render::write_spec(&mut out, d, native);
     if d.rule.anonymous {
         out.push_str(
             "/// Header-signed or anonymous, never presigned: the floor opts in to anonymous requests, which the\n\
@@ -543,7 +543,7 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {{
     selector: {selector:?},
     action: {action:?},
     resource: {resource},
-    success_status: 200,
+    success_status: {success_status},
     anonymous: {anonymous},
     evidence: &[{citations}, record::ISSUE],
 }};

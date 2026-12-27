@@ -14,7 +14,7 @@
 
 //! Generate native operation markers and the two host extension tables.
 //!
-//! Responsible for: rendering redacted secret operation markers and `crates/dialect-rustfs-admin/src/native/extensions.rs` with separate
+//! Responsible for: rendering operation specs, redacted secret markers and `crates/dialect-rustfs-admin/src/native/extensions.rs` with separate
 //! S3 and control-plane extension rows, folds, and shadowing declarations.
 //! NOT responsible for: checking extension rows against legacy operations (`super::super::native`)
 //! or declaring host-local admin claims and STS routes.
@@ -23,6 +23,25 @@
 use std::fmt::Write as _;
 
 use super::super::extension::Extended;
+
+pub(super) fn write_spec(out: &mut String, route: &super::Declared, native: bool) -> u16 {
+    let secret = route.caller_secret;
+    if native
+        && matches!(
+            route.handler.as_str(),
+            "SaveBucketReplicationRuleV5Handler" | "StartBucketBackfillV5Handler"
+        )
+    {
+        let _ = writeln!(
+            out,
+            "static SPEC: OperationSpec = admin::spec_with_status(NAME, AUTH, {secret}, OVERLAY_ROW.success_status);\n"
+        );
+        202
+    } else {
+        let _ = writeln!(out, "static SPEC: OperationSpec = admin::spec(NAME, AUTH, {secret});\n");
+        200
+    }
+}
 
 pub(super) fn write_secret_marker(out: &mut String, ty: &str) {
     // Keep the diagnostic name independent of any future request fields.

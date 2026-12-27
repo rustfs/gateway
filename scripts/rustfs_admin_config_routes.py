@@ -928,3 +928,14 @@ def configuration_and_execution_operations(previous):
         name, actions, scope, caller = previous[module]
         ops[module] = (name, (*actions, *extra), scope, caller)
     return ops
+
+
+def profile_read_operations(previous):
+    """Profile receipts and downloads require the matching sampling permission."""
+    ops = previous.copy()
+    for module in ("get_v5_operations", "get_v5_operations_by_operation",
+                   "get_v5_artifacts_by_artifact", "get_media_v5_artifacts_by_artifact"):
+        name, actions, scope, caller = previous[module]
+        index = actions.index("admin:OBDInfo") + 1
+        ops[module] = (name, (*actions[:index], "admin:Profiling", *actions[index:]), scope, caller)
+    return ops

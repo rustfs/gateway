@@ -225,3 +225,60 @@ fn signed_settings_apply_their_body_ceiling_and_never_accept_read_access() {
         assert!(refused.reached.is_empty());
     }
 }
+
+#[test]
+fn only_the_signed_replication_target_read_accepts_the_literal_all_buckets_selector() {
+    use rustfs_gateway_core::ResourceShape;
+    use rustfs_gateway_dialect_rustfs_admin::native::ops::get_v5_buckets_by_bucket_replication_targets as targets;
+
+    let allowed = assemble_with_policy(|_, action| action == "admin:GetBucketTarget");
+    let denied = assemble_with_policy(|_, action| action == "s3:GetReplicationConfiguration");
+    let get = |path: &str| wire(&ContextRequest::get("admin.example.org:9001", path, "").signed(REGION));
+    for (segment, shape, bucket) in [
+        ("-", ResourceShape::Service, None),
+        ("photos", ResourceShape::Bucket, Some("photos")),
+    ] {
+        let path = format!("/rustfs/admin/v5/buckets/{segment}/replicationTargets");
+        let result = allowed.exchange(get(&path));
+        assert_eq!(result.status, 200, "{path}");
+        assert_eq!(result.reached, [targets::NAME]);
+        assert_eq!(result.handed[0].bucket.as_deref(), bucket);
+        assert_eq!(result.handed[0].params, [("bucket".to_owned(), segment.to_owned())]);
+        assert_eq!(result.asked.iter().map(|ask| ask.stage).collect::<Vec<_>>(), ["route", "input"]);
+        for ask in result.asked {
+            assert_eq!(ask.resource, shape);
+            assert_eq!(ask.target_origin, rustfs_gateway::TargetOrigin::Path);
+            assert!(ask.key.is_none() && ask.subject.is_none());
+            assert_eq!(ask.action, "admin:GetBucketTarget");
+            assert_eq!(ask.bucket.as_deref(), bucket);
+            assert_eq!(ask.route_bucket.as_deref(), bucket);
+        }
+        let refusal = denied.exchange(get(&path));
+        assert_eq!(refusal.status, 403);
+        assert!(refusal.reached.is_empty());
+        let unsigned = allowed.exchange(super::unsigned(&targets::RECORD, &path));
+        assert!(!matches!(unsigned.status, 200..=299));
+        assert!(unsigned.reached.is_empty());
+    }
+    for suffix in [
+        "%2D/replicationTargets",
+        "x/replicationTargets",
+        "-/replication",
+        "-/notifications",
+    ] {
+        let result = allowed.exchange(get(&format!("/rustfs/admin/v5/buckets/{suffix}")));
+        assert_eq!(result.status, 400, "{suffix}");
+        assert!(result.asked.is_empty() && result.reached.is_empty());
+    }
+    let body = Bytes::from_static(b"{}");
+    let create = signed_json_method(
+        Method::POST,
+        "/rustfs/admin/v5/buckets/-/replicationTargets",
+        body.clone(),
+        digest(&body),
+        true,
+    );
+    let result = allowed.exchange(create);
+    assert_eq!(result.status, 400);
+    assert!(result.asked.is_empty() && result.reached.is_empty());
+}

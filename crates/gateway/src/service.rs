@@ -554,10 +554,7 @@ impl S3Service {
             }
         };
         let operation = dispatched.spec.name;
-        // Service-level addressing, the operation's own secret opt-in, and a claimed row's typed
-        // values, decided once from the routed row and before anything is authenticated (ADR-0024).
-        // A bound bucket and a named subject are decided here too, before authentication (ADR-0025).
-        let facts = match RoutedFacts::of(&dispatched, wire.raw_path().as_str(), wire.query().as_str(), &self.inner.names) {
+        let facts = match RoutedFacts::of(&dispatched, &wire, &self.inner.names) {
             Ok(facts) => facts,
             Err(refusal) => return outcome.refuse_at(Refused::Decode, from_codec(refusal, response_kind)),
         };
@@ -852,10 +849,13 @@ impl S3Service {
             .and_then(|plan| defer_post_success_check.then(|| plan.success_check()));
         let config = config.meta_auth();
         outcome.identity = verdict.identity().cloned();
-        let Some(requirement) = M::auth(&op) else {
+        let Some(mut requirement) = M::auth(&op) else {
             // Registration requires an action. Fail closed if that invariant breaks (rustfs/rustfs#4845).
             return outcome.refuse_handler(HandlerError::internal_error("this operation declares no authorisation action"));
         };
+        if facts.all_buckets {
+            requirement.resource = rustfs_gateway_core::ResourceShape::Service;
+        }
         // A named version selects the version action unless the RustFS profile keeps the legacy one (GHSA-3ppv).
         let (requirement, named_version) = match self.resolve_version_requirement(operation, requirement, &meta) {
             Ok(resolved) => resolved,

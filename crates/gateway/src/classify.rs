@@ -176,7 +176,7 @@ impl S3Service {
             }
             Err(error) => return Classification::refused(&from_pre_auth(error, kind)),
         };
-        match RoutedFacts::of(&dispatched, wire.raw_path().as_str(), wire.query().as_str(), &self.inner.names) {
+        match RoutedFacts::of(&dispatched, &wire, &self.inner.names) {
             Ok(_) => Classification::Operation(dispatched.spec.name),
             Err(refusal) => Classification::refused(&from_codec(refusal, kind)),
         }

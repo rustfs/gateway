@@ -33,6 +33,7 @@ pub(super) const ARTIFACT_ACTIONS: &[super::Form] = &[any_of(&[
     "admin:SetTier",
     "admin:ReplicationDiff",
     "admin:OBDInfo",
+    "admin:Profiling",
     "kms:Backup",
     "admin:InspectData",
 ])];
