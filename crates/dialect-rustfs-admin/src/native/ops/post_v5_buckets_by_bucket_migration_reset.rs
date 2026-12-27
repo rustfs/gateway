@@ -129,14 +129,14 @@ impl AdminOperation for PostV5BucketsByBucketMigrationReset {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 594,
+    precedence: 599,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/migration:reset\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:SetBucketOnDemandMigration",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/handlers/on_demand_migration/changes_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/on_demand_migration/changes_v5.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

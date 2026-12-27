@@ -28,6 +28,22 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/configuration", "GetV5Configuration", "admin:ConfigUpdate"),
+        (
+            "/pluginDelegations/{delegation}/runs",
+            "GetV5PluginDelegationsByDelegationRuns",
+            "admin:ListPluginRuns",
+        ),
+        (
+            "/pluginDelegations/{delegation}/runs/{run}",
+            "GetV5PluginDelegationsByDelegationRunsByRun",
+            "admin:GetPluginRun",
+        ),
+        (
+            "/pluginDelegations/{delegation}/runs/{run}/events",
+            "GetV5PluginDelegationsByDelegationRunsByRunEvents",
+            "admin:ListPluginRuns",
+        ),
         (
             "/pluginDelegations/{delegation}",
             "GetV5PluginDelegationsByDelegation",
@@ -113,6 +129,10 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
                 ("POST", "/rustfs/admin/v5/identityProviders") => Some("rustfs:PostV5IdentityProviders"),
                 ("PATCH", "/rustfs/admin/v5/identityProviders/{provider}") => Some("rustfs:PatchV5IdentityProvidersByProvider"),
                 ("DELETE", "/rustfs/admin/v5/identityProviders/{provider}") => Some("rustfs:DeleteV5IdentityProvidersByProvider"),
+                ("PATCH", "/rustfs/admin/v5/configuration") => Some("rustfs:PatchV5Configuration"),
+                ("POST", "/rustfs/admin/v5/pluginDelegations/{delegation}/runs") => {
+                    Some("rustfs:PostV5PluginDelegationsByDelegationRuns")
+                }
                 ("PATCH", "/rustfs/admin/v5/configSections/{section}") => Some("rustfs:PatchV5ConfigSectionsBySection"),
                 ("POST", "/rustfs/admin/v5/auditTargets") => Some("rustfs:PostV5AuditTargets"),
                 ("POST", "/rustfs/admin/v5/notificationTargets") => Some("rustfs:PostV5NotificationTargets"),

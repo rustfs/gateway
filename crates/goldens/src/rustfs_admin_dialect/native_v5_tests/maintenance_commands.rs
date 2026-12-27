@@ -22,7 +22,80 @@ use super::Method;
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 88] = [
+pub(super) const COMMANDS: [Command; 98] = [
+    (
+        Method::PATCH,
+        "configuration",
+        "updateMask=region&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5Configuration",
+        1024 * 1024,
+        "admin:ConfigUpdate",
+    ),
+    (
+        Method::POST,
+        "configRevisions/5a880128-4d96-4cb1-a45e-735bce9f3338:restore",
+        "",
+        "rustfs:PostV5ConfigRevisionsByRevisionRestore",
+        1024 * 1024,
+        "admin:ConfigUpdate",
+    ),
+    (
+        Method::POST,
+        "configRevisions:purge",
+        "",
+        "rustfs:PostV5ConfigRevisionsPurge",
+        1024 * 1024,
+        "admin:ConfigUpdate",
+    ),
+    (Method::POST, "iamImports", "", "rustfs:PostV5IamImports", 16 * 1024, "admin:ImportIAM"),
+    (
+        Method::POST,
+        "users/member-1:setAccess",
+        "",
+        "rustfs:PostV5UsersByUserSetAccess",
+        64 * 1024,
+        "admin:AttachUserOrGroupPolicy",
+    ),
+    (
+        Method::POST,
+        "inspectionArchives",
+        "",
+        "rustfs:PostV5InspectionArchives",
+        32 * 1024,
+        "admin:InspectData",
+    ),
+    (
+        Method::POST,
+        "tlsCertificate:publish",
+        "",
+        "rustfs:PostV5TlsCertificatePublish",
+        16 * 1024,
+        "admin:TLSCertificatePublish",
+    ),
+    (
+        Method::POST,
+        "pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs",
+        "instanceId=09ed6505-c8ed-40ad-9688-87ae56ee9e29&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5PluginDelegationsByDelegationRuns",
+        16 * 1024,
+        "admin:SubmitPluginJob",
+    ),
+    (
+        Method::POST,
+        "pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs/1fe19d64-3027-413f-929a-c86768851203:cancel",
+        "",
+        "rustfs:PostV5PluginDelegationsByDelegationRunsByRunCancel",
+        16 * 1024,
+        "admin:CancelPluginRun",
+    ),
+    (
+        Method::POST,
+        "pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs/1fe19d64-3027-413f-929a-c86768851203:replay",
+        "",
+        "rustfs:PostV5PluginDelegationsByDelegationRunsByRunReplay",
+        16 * 1024,
+        "admin:ReplayPluginRun",
+    ),
     (
         Method::POST,
         "identityProviders",

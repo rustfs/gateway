@@ -3,6 +3,12 @@
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
 CONTROL_VARIANTS = {
+    "admin:TLSCertificatePublish": "TLSCertificatePublishAdminAction",
+    "admin:SubmitPluginJob": "SubmitPluginJobAction",
+    "admin:ListPluginRuns": "ListPluginRunsAction",
+    "admin:GetPluginRun": "GetPluginRunAction",
+    "admin:CancelPluginRun": "CancelPluginRunAction",
+    "admin:ReplayPluginRun": "ReplayPluginRunAction",
     "admin:RemoveServiceAccount": "RemoveServiceAccountAdminAction",
     "admin:CreatePluginDelegation": "CreatePluginDelegationAction",
     "admin:GetPluginDelegation": "GetPluginDelegationAction",
@@ -702,9 +708,67 @@ _IDENTITY_AND_RECOVERY = {
         "Service", ("admin:RemoveServiceAccount",),
     ),
 }
+_CONFIG_AND_EXECUTION = {
+    "get_v5_configuration": (
+        "GetV5Configuration", "GET", "configuration",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "patch_v5_configuration": (
+        "PatchV5Configuration", "PATCH", "configuration",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_config_revisions_by_revision_restore": (
+        "PostV5ConfigRevisionsByRevisionRestore", "POST", "configRevisions/{revision}:restore",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_config_revisions_purge": (
+        "PostV5ConfigRevisionsPurge", "POST", "configRevisions:purge",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_iam_imports": (
+        "PostV5IamImports", "POST", "iamImports",
+        "Service", ("admin:ImportIAM",),
+    ),
+    "post_v5_users_by_user_set_access": (
+        "PostV5UsersByUserSetAccess", "POST", "users/{user}:setAccess",
+        "Service", ("admin:AttachUserOrGroupPolicy", "admin:AddUserToGroup", "admin:RemoveUserFromGroup"),
+    ),
+    "post_v5_inspection_archives": (
+        "PostV5InspectionArchives", "POST", "inspectionArchives",
+        "Service", ("admin:InspectData",),
+    ),
+    "post_v5_tls_certificate_publish": (
+        "PostV5TlsCertificatePublish", "POST", "tlsCertificate:publish",
+        "Service", ("admin:TLSCertificatePublish",),
+    ),
+    "post_v5_plugin_delegations_by_delegation_runs": (
+        "PostV5PluginDelegationsByDelegationRuns", "POST", "pluginDelegations/{delegation}/runs",
+        "Service", ("admin:SubmitPluginJob",),
+    ),
+    "get_v5_plugin_delegations_by_delegation_runs": (
+        "GetV5PluginDelegationsByDelegationRuns", "GET", "pluginDelegations/{delegation}/runs",
+        "Service", ("admin:ListPluginRuns",),
+    ),
+    "get_v5_plugin_delegations_by_delegation_runs_by_run": (
+        "GetV5PluginDelegationsByDelegationRunsByRun", "GET", "pluginDelegations/{delegation}/runs/{run}",
+        "Service", ("admin:GetPluginRun",),
+    ),
+    "get_v5_plugin_delegations_by_delegation_runs_by_run_events": (
+        "GetV5PluginDelegationsByDelegationRunsByRunEvents", "GET", "pluginDelegations/{delegation}/runs/{run}/events",
+        "Service", ("admin:ListPluginRuns",),
+    ),
+    "post_v5_plugin_delegations_by_delegation_runs_by_run_cancel": (
+        "PostV5PluginDelegationsByDelegationRunsByRunCancel", "POST", "pluginDelegations/{delegation}/runs/{run}:cancel",
+        "Service", ("admin:CancelPluginRun",),
+    ),
+    "post_v5_plugin_delegations_by_delegation_runs_by_run_replay": (
+        "PostV5PluginDelegationsByDelegationRunsByRunReplay", "POST", "pluginDelegations/{delegation}/runs/{run}:replay",
+        "Service", ("admin:ReplayPluginRun",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values(), *_SERVICE_ACCOUNT_AND_KMS.values(), *_IDENTITY_AND_RECOVERY.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values(), *_SELF_SERVICE.values(), *_KEY_AND_MFA_ADMIN.values(), *_SERVICE_ACCOUNT_AND_KMS.values(), *_IDENTITY_AND_RECOVERY.values(), *_CONFIG_AND_EXECUTION.values())
 }
 
 
@@ -840,6 +904,26 @@ def identity_and_recovery_operations(previous):
         ("get_v5_uploads_by_upload", ("kms:Restore",)),
         ("delete_v5_uploads_by_upload", ("kms:Restore",)),
         ("put_media_v5_uploads_by_upload", ("kms:Restore",)),
+    ):
+        name, actions, scope, caller = previous[module]
+        ops[module] = (name, (*actions, *extra), scope, caller)
+    return ops
+
+
+def configuration_and_execution_operations(previous):
+    """Enable media and operation permissions together with the routes that use them."""
+    ops = _operations(previous, _CONFIG_AND_EXECUTION)
+    upload = ("admin:TLSCertificatePublish", "admin:InspectData")
+    for module, extra in (
+        ("get_v5_operations_by_operation", ("admin:ImportIAM", *upload)),
+        ("get_v5_operations", ("admin:ImportIAM",)),
+        ("get_v5_operations_by_operation_results", ("admin:ImportIAM",)),
+        ("get_v5_artifacts_by_artifact", ("admin:InspectData",)),
+        ("get_media_v5_artifacts_by_artifact", ("admin:InspectData",)),
+        ("post_v5_uploads", upload),
+        ("get_v5_uploads_by_upload", upload),
+        ("delete_v5_uploads_by_upload", upload),
+        ("put_media_v5_uploads_by_upload", upload),
     ):
         name, actions, scope, caller = previous[module]
         ops[module] = (name, (*actions, *extra), scope, caller)

@@ -689,7 +689,14 @@ class NativeV5PermissionTests(unittest.TestCase):
             previous = v5.SERVICE_ACCOUNT_AND_KMS_OPS
             self.assertEqual(previous[module], (name, actions, "Service", False))
             recovery = "kms:Restore" if "uploads" in module else "kms:Backup"
-            self.assertEqual((current, scope, caller), ((*actions, recovery), "Service", False))
+            previous_recovery = v5.IDENTITY_AND_RECOVERY_OPS[module]
+            self.assertEqual(previous_recovery, (name, (*actions, recovery), "Service", False))
+            publish = ("admin:TLSCertificatePublish",) if "uploads" in module else ()
+            self.assertEqual((current, scope, caller), ((*actions, recovery, *publish, "admin:InspectData"), "Service", False))
+            for missing in (*publish, "admin:InspectData"):
+                reduced = tuple(a for a in current if a != missing)
+                with self.subTest(module=module, missing=missing), self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (name, reduced, scope, caller)}, inventory.fail)
             self.assertEqual(old[module], (name, actions[:1], scope, caller))
             with self.subTest(module=module, missing=recovery), self.assertRaises(inventory.InventoryError):
                 v5.enabled({**v5.OPS, module: previous[module]}, inventory.fail)
@@ -784,8 +791,11 @@ class NativeV5PermissionTests(unittest.TestCase):
                              (*v5.CONTROL_OPS[module][1], *additions))
         for module in ("post_v5_operations_by_operation_cancel", "get_v5_operations_by_operation_results"):
             self.assertEqual(v5.SERVICE_ACCOUNT_AND_KMS_OPS[module], v5.CONTROL_OPS[module])
-            self.assertEqual(v5.OPS[module][1], (*v5.CONTROL_OPS[module][1], "admin:AttachUserOrGroupPolicy",
-                                                "admin:DeleteUser", "admin:RemoveServiceAccount"))
+            previous = (*v5.CONTROL_OPS[module][1], "admin:AttachUserOrGroupPolicy",
+                        "admin:DeleteUser", "admin:RemoveServiceAccount")
+            self.assertEqual(v5.IDENTITY_AND_RECOVERY_OPS[module][1], previous)
+            extra = ("admin:ImportIAM",) if module.endswith("_results") else ()
+            self.assertEqual(v5.OPS[module][1], (*previous, *extra))
 
     def test_recovery_actions_retain_their_declared_authority(self):
         self.check_v5_workflow_routes(metadata.admin_v5.LIFECYCLE_CONTROL_OPS, [
@@ -1047,6 +1057,38 @@ class NativeV5PermissionTests(unittest.TestCase):
              "serviceAccounts:batchDelete", "Service", ("admin:RemoveServiceAccount",)),
         ])
 
+    def test_configuration_and_execution_operations_bind_each_action_and_body_mode(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.IDENTITY_AND_RECOVERY_OPS, [
+            ("get_v5_configuration", "GetV5Configuration", "GET",
+             "configuration", "Service", ("admin:ConfigUpdate",)),
+            ("patch_v5_configuration", "PatchV5Configuration", "PATCH",
+             "configuration", "Service", ("admin:ConfigUpdate",)),
+            ("post_v5_config_revisions_by_revision_restore", "PostV5ConfigRevisionsByRevisionRestore", "POST",
+             "configRevisions/{revision}:restore", "Service", ("admin:ConfigUpdate",)),
+            ("post_v5_config_revisions_purge", "PostV5ConfigRevisionsPurge", "POST",
+             "configRevisions:purge", "Service", ("admin:ConfigUpdate",)),
+            ("post_v5_iam_imports", "PostV5IamImports", "POST",
+             "iamImports", "Service", ("admin:ImportIAM",)),
+            ("post_v5_users_by_user_set_access", "PostV5UsersByUserSetAccess", "POST",
+             "users/{user}:setAccess", "Service", ("admin:AttachUserOrGroupPolicy", "admin:AddUserToGroup", "admin:RemoveUserFromGroup")),
+            ("post_v5_inspection_archives", "PostV5InspectionArchives", "POST",
+             "inspectionArchives", "Service", ("admin:InspectData",)),
+            ("post_v5_tls_certificate_publish", "PostV5TlsCertificatePublish", "POST",
+             "tlsCertificate:publish", "Service", ("admin:TLSCertificatePublish",)),
+            ("post_v5_plugin_delegations_by_delegation_runs", "PostV5PluginDelegationsByDelegationRuns", "POST",
+             "pluginDelegations/{delegation}/runs", "Service", ("admin:SubmitPluginJob",)),
+            ("get_v5_plugin_delegations_by_delegation_runs", "GetV5PluginDelegationsByDelegationRuns", "GET",
+             "pluginDelegations/{delegation}/runs", "Service", ("admin:ListPluginRuns",)),
+            ("get_v5_plugin_delegations_by_delegation_runs_by_run", "GetV5PluginDelegationsByDelegationRunsByRun", "GET",
+             "pluginDelegations/{delegation}/runs/{run}", "Service", ("admin:GetPluginRun",)),
+            ("get_v5_plugin_delegations_by_delegation_runs_by_run_events", "GetV5PluginDelegationsByDelegationRunsByRunEvents", "GET",
+             "pluginDelegations/{delegation}/runs/{run}/events", "Service", ("admin:ListPluginRuns",)),
+            ("post_v5_plugin_delegations_by_delegation_runs_by_run_cancel", "PostV5PluginDelegationsByDelegationRunsByRunCancel", "POST",
+             "pluginDelegations/{delegation}/runs/{run}:cancel", "Service", ("admin:CancelPluginRun",)),
+            ("post_v5_plugin_delegations_by_delegation_runs_by_run_replay", "PostV5PluginDelegationsByDelegationRunsByRunReplay", "POST",
+             "pluginDelegations/{delegation}/runs/{run}:replay", "Service", ("admin:ReplayPluginRun",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows, *, caller=False):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -1092,6 +1134,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             "admin:SiteReplicationAdd", "admin:SiteReplicationRemove",
             "admin:Decommission", "admin:ConfigUpdate", "admin:Rebalance", "admin:OBDInfo",
             "admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount",
+            "admin:ImportIAM",
         )
         expected = {**v5.OPS, module: ("GetV5Operations", actions, "Service", False)}
         self.assertEqual(v5.enabled(expected, inventory.fail), frozenset(expected))
@@ -1117,6 +1160,7 @@ class NativeV5PermissionTests(unittest.TestCase):
             "s3:GetReplicationConfiguration", "admin:AddUserToGroup", "admin:RemoveUserFromGroup", "admin:GetGroup",
             "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion",
             "admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount",
+            "admin:ImportIAM",
         )
         self.assertEqual(v5.OPS.get(module), (operation, actions, "Service", False))
         self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(v5.OPS))

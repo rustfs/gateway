@@ -21,25 +21,26 @@
 use super::{Admin, Arc, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_audit_targets_by_target as update_audit_target, patch_v5_config_sections_by_section as update_config_section,
-    patch_v5_identity_providers_by_provider as update_identity_provider, patch_v5_kms_config as update_kms_config,
-    patch_v5_kms_keys_by_key as update_kms_key, patch_v5_module_switches as update_module_switches,
-    patch_v5_notification_targets_by_target as update_notification_target,
+    patch_v5_configuration as update_configuration, patch_v5_identity_providers_by_provider as update_identity_provider,
+    patch_v5_kms_config as update_kms_config, patch_v5_kms_keys_by_key as update_kms_key,
+    patch_v5_module_switches as update_module_switches, patch_v5_notification_targets_by_target as update_notification_target,
     patch_v5_plugin_instances_by_instance as update_plugin_instance, patch_v5_policies_by_policy as update_policy,
     patch_v5_service_accounts_by_service_account as update_service_account, patch_v5_storage_units as update_storage_units,
     post_v5_audit_targets as create_audit_target, post_v5_batch_jobs as create_batch_job,
     post_v5_batch_jobs_by_job_cancel as cancel_batch_job, post_v5_cluster_start_rebalance as start_rebalance,
-    post_v5_config_sections_by_section_reset as reset_config_section, post_v5_decommissions as create_decommission,
-    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    post_v5_config_revisions_by_revision_restore as restore_config_revision,
+    post_v5_config_revisions_purge as purge_config_revisions, post_v5_config_sections_by_section_reset as reset_config_section,
+    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
     post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk as accept_heal_unverified_risk,
     post_v5_heal_responsibilities_by_responsibility_recheck as recheck_heal_responsibility,
     post_v5_heal_responsibilities_by_responsibility_refresh as refresh_heal_responsibility,
-    post_v5_identity_providers as create_identity_provider,
+    post_v5_iam_imports as create_iam_import, post_v5_identity_providers as create_identity_provider,
     post_v5_identity_providers_by_provider_revoke_tokens as revoke_identity_provider_tokens,
-    post_v5_identity_providers_validate as validate_identity_provider, post_v5_kms_backups as create_kms_backup,
-    post_v5_kms_clear_cache as clear_kms_cache, post_v5_kms_keys as create_kms_key,
+    post_v5_identity_providers_validate as validate_identity_provider, post_v5_inspection_archives as create_inspection_archive,
+    post_v5_kms_backups as create_kms_backup, post_v5_kms_clear_cache as clear_kms_cache, post_v5_kms_keys as create_kms_key,
     post_v5_kms_keys_by_key_add_tags as add_kms_key_tags, post_v5_kms_keys_by_key_cancel_deletion as cancel_kms_key_deletion,
     post_v5_kms_keys_by_key_destroy as destroy_kms_key, post_v5_kms_keys_by_key_disable as disable_kms_key,
     post_v5_kms_keys_by_key_enable as enable_kms_key, post_v5_kms_keys_by_key_generate_data_key as generate_data_key,
@@ -57,6 +58,9 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_object_data_cache_flush as flush_object_data_cache, post_v5_plugin_delegations as create_plugin_delegation,
     post_v5_plugin_delegations_by_delegation_issue_attempt as issue_plugin_attempt,
     post_v5_plugin_delegations_by_delegation_revoke as revoke_plugin_delegation,
+    post_v5_plugin_delegations_by_delegation_runs as create_plugin_run,
+    post_v5_plugin_delegations_by_delegation_runs_by_run_cancel as cancel_plugin_run,
+    post_v5_plugin_delegations_by_delegation_runs_by_run_replay as replay_plugin_run,
     post_v5_plugin_instances as create_plugin_instance, post_v5_policies as create_policy,
     post_v5_policy_bindings_attach as attach_policies, post_v5_policy_bindings_batch_replace as batch_replace_policy_bindings,
     post_v5_policy_bindings_detach as detach_policies, post_v5_policy_bindings_replace as replace_policy_bindings,
@@ -68,9 +72,10 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_service_accounts as create_service_account, post_v5_service_accounts_batch_delete as batch_delete_service_accounts,
     post_v5_service_accounts_by_service_account_rotate_secret as rotate_service_account_secret,
     post_v5_service_accounts_issue as issue_service_account, post_v5_speed_tests as create_speed_test,
-    post_v5_users as create_user, post_v5_users_batch_delete as batch_delete_users,
-    post_v5_users_by_user_disable as disable_user, post_v5_users_by_user_enable as enable_user,
-    post_v5_users_by_user_reset_mfa as reset_user_mfa, post_v5_users_by_user_reset_secret as reset_user_secret,
+    post_v5_tls_certificate_publish as publish_tls_certificate, post_v5_users as create_user,
+    post_v5_users_batch_delete as batch_delete_users, post_v5_users_by_user_disable as disable_user,
+    post_v5_users_by_user_enable as enable_user, post_v5_users_by_user_reset_mfa as reset_user_mfa,
+    post_v5_users_by_user_reset_secret as reset_user_secret, post_v5_users_by_user_set_access as set_user_access,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -83,6 +88,16 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | update_configuration::NAME
+            | restore_config_revision::NAME
+            | purge_config_revisions::NAME
+            | create_iam_import::NAME
+            | set_user_access::NAME
+            | create_inspection_archive::NAME
+            | publish_tls_certificate::NAME
+            | create_plugin_run::NAME
+            | cancel_plugin_run::NAME
+            | replay_plugin_run::NAME
             | create_identity_provider::NAME
             | update_identity_provider::NAME
             | validate_identity_provider::NAME
@@ -251,6 +266,16 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<batch_replace_policy_bindings::PostV5PolicyBindingsBatchReplace, _>(recorder())
         .register::<batch_delete_users::PostV5UsersBatchDelete, _>(recorder())
         .register::<batch_delete_service_accounts::PostV5ServiceAccountsBatchDelete, _>(recorder())
+        .register::<update_configuration::PatchV5Configuration, _>(recorder())
+        .register::<restore_config_revision::PostV5ConfigRevisionsByRevisionRestore, _>(recorder())
+        .register::<purge_config_revisions::PostV5ConfigRevisionsPurge, _>(recorder())
+        .register::<create_iam_import::PostV5IamImports, _>(recorder())
+        .register::<set_user_access::PostV5UsersByUserSetAccess, _>(recorder())
+        .register::<create_inspection_archive::PostV5InspectionArchives, _>(recorder())
+        .register::<publish_tls_certificate::PostV5TlsCertificatePublish, _>(recorder())
+        .register::<create_plugin_run::PostV5PluginDelegationsByDelegationRuns, _>(recorder())
+        .register::<cancel_plugin_run::PostV5PluginDelegationsByDelegationRunsByRunCancel, _>(recorder())
+        .register::<replay_plugin_run::PostV5PluginDelegationsByDelegationRunsByRunReplay, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())

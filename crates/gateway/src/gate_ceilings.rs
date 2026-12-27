@@ -52,7 +52,9 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5IdentityProviders"
         | b"rustfs:PatchV5IdentityProvidersByProvider"
         | b"rustfs:PostV5IdentityProvidersValidate"
+        | b"rustfs:PostV5UsersByUserSetAccess"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
+        b"rustfs:PostV5InspectionArchives" => Some(32 * 1024),
         b"rustfs:PostV5PoolsReload" => Some(512 * 1024),
         b"rustfs:PostV5PoolsCheckConfig"
         | b"rustfs:PostV5PoolsEnterMaintenance"
@@ -144,6 +146,11 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5PluginDelegations"
         | b"rustfs:PostV5PluginDelegationsByDelegationIssueAttempt"
         | b"rustfs:PostV5PluginDelegationsByDelegationRevoke"
+        | b"rustfs:PostV5IamImports"
+        | b"rustfs:PostV5TlsCertificatePublish"
+        | b"rustfs:PostV5PluginDelegationsByDelegationRuns"
+        | b"rustfs:PostV5PluginDelegationsByDelegationRunsByRunCancel"
+        | b"rustfs:PostV5PluginDelegationsByDelegationRunsByRunReplay"
         | b"rustfs:PostV5TransitionJobs"
         | b"rustfs:PostV5TransitionJobsByJobCancel"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
@@ -183,6 +190,9 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5PolicyBindingsBatchReplace"
         | b"rustfs:PostV5UsersBatchDelete"
         | b"rustfs:PostV5ServiceAccountsBatchDelete"
+        | b"rustfs:PatchV5Configuration"
+        | b"rustfs:PostV5ConfigRevisionsByRevisionRestore"
+        | b"rustfs:PostV5ConfigRevisionsPurge"
         | b"rustfs:PostV5GroupsBatchModifyMembers"
         | b"rustfs:PostV5GroupsByGroupAddMembers"
         | b"rustfs:PostV5GroupsByGroupRemoveMembers"
@@ -359,7 +369,9 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5IdentityProviders", 64 * 1024),
         ("rustfs:PatchV5IdentityProvidersByProvider", 64 * 1024),
         ("rustfs:PostV5IdentityProvidersValidate", 64 * 1024),
+        ("rustfs:PostV5UsersByUserSetAccess", 64 * 1024),
         ("rustfs:PostV5ObjectTransfers", 64 * 1024),
+        ("rustfs:PostV5InspectionArchives", 32 * 1024),
         ("rustfs:PatchV5BucketsByBucketDurability", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketDurabilityReset", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketEtagConfig", 16 * 1024),
@@ -477,6 +489,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5PluginDelegations", 16 * 1024),
         ("rustfs:PostV5PluginDelegationsByDelegationIssueAttempt", 16 * 1024),
         ("rustfs:PostV5PluginDelegationsByDelegationRevoke", 16 * 1024),
+        ("rustfs:PostV5IamImports", 16 * 1024),
+        ("rustfs:PostV5TlsCertificatePublish", 16 * 1024),
+        ("rustfs:PostV5PluginDelegationsByDelegationRuns", 16 * 1024),
+        ("rustfs:PostV5PluginDelegationsByDelegationRunsByRunCancel", 16 * 1024),
+        ("rustfs:PostV5PluginDelegationsByDelegationRunsByRunReplay", 16 * 1024),
         ("rustfs:PostV5TransitionJobs", 16 * 1024),
         ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
@@ -499,6 +516,9 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5PolicyBindingsBatchReplace", 1024 * 1024),
         ("rustfs:PostV5UsersBatchDelete", 1024 * 1024),
         ("rustfs:PostV5ServiceAccountsBatchDelete", 1024 * 1024),
+        ("rustfs:PatchV5Configuration", 1024 * 1024),
+        ("rustfs:PostV5ConfigRevisionsByRevisionRestore", 1024 * 1024),
+        ("rustfs:PostV5ConfigRevisionsPurge", 1024 * 1024),
         ("rustfs:PostV5GroupsBatchModifyMembers", 1024 * 1024),
         ("rustfs:PostV5GroupsByGroupAddMembers", 1024 * 1024),
         ("rustfs:PostV5GroupsByGroupRemoveMembers", 1024 * 1024),

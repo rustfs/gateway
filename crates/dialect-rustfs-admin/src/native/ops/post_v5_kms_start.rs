@@ -118,14 +118,14 @@ impl AdminOperation for PostV5KmsStart {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 637,
+    precedence: 646,
     selector: "PathTemplate(\"/rustfs/admin/v5/kms:start\") ∧ Method(POST)",
     action: "kms:ServiceControl",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/handlers/kms_v5/service.rs",
+        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/kms_v5/service.rs",
         record::ISSUE,
     ],
 };

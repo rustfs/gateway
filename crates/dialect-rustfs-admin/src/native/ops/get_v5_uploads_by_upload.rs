@@ -42,8 +42,16 @@ use crate::record::{self, BodyKind, RouteRecord};
 pub const NAME: &str = "rustfs:GetV5UploadsByUpload";
 
 /// What authorises it, on no bucket.
-pub const AUTH: AuthRequirement =
-    AuthRequirement::any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"], ResourceShape::Service);
+pub const AUTH: AuthRequirement = AuthRequirement::any_of(
+    &[
+        "admin:ImportIAM",
+        "admin:ImportBucketMetadata",
+        "kms:Restore",
+        "admin:TLSCertificatePublish",
+        "admin:InspectData",
+    ],
+    ResourceShape::Service,
+);
 
 static SELECTOR: &[Predicate] = &[Predicate::Method(http::Method::GET)];
 
@@ -121,14 +129,14 @@ impl AdminOperation for GetV5UploadsByUpload {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 411,
+    precedence: 415,
     selector: "PathTemplate(\"/rustfs/admin/v5/uploads/{+upload}\") ∧ Method(GET)",
-    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore, admin:TLSCertificatePublish, admin:InspectData)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/handlers/upload_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/upload_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,
@@ -144,7 +152,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     path: "/rustfs/admin/v5/uploads/{upload}",
     alias: None,
     query: None,
-    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)",
+    action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore, admin:TLSCertificatePublish, admin:InspectData)",
     ruled: Some("ContextualAuthorization"),
     subject: None,
     bucket: None,

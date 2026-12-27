@@ -77,6 +77,9 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:RemoveServiceAccount",
             "kms:Backup",
             "kms:Restore",
+            "admin:ImportIAM",
+            "admin:TLSCertificatePublish",
+            "admin:InspectData",
         ])],
     ),
     ruling(
@@ -113,6 +116,7 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:AttachUserOrGroupPolicy",
             "admin:DeleteUser",
             "admin:RemoveServiceAccount",
+            "admin:ImportIAM",
         ])],
     ),
     ruling(
@@ -154,6 +158,7 @@ pub(super) const ACTIONS: &[Ruling] = &[
             "admin:AttachUserOrGroupPolicy",
             "admin:DeleteUser",
             "admin:RemoveServiceAccount",
+            "admin:ImportIAM",
         ])],
     ),
 ];

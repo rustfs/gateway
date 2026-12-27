@@ -33,6 +33,8 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
     let profiling = assemble_with_policy(|_, action| action == "admin:Profiling");
     let targets = assemble_with_policy(|_, action| action == "admin:GetBucketTarget");
+    let run = assemble_with_policy(|_, action| action == "admin:GetPluginRun");
+    let runs = assemble_with_policy(|_, action| action == "admin:ListPluginRuns");
     let delegation = assemble_with_policy(|_, action| action == "admin:GetPluginDelegation");
     let inspect = assemble_with_policy(|_, action| action == "admin:InspectData");
     let list_keys = assemble_with_policy(|_, action| action == "kms:ListKeys");
@@ -40,6 +42,28 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let selection = format!("pool=pools%2F{}&set=0", "a".repeat(64));
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
+        ("/rustfs/admin/v5/configuration", "", "rustfs:GetV5Configuration", &config, &server),
+        (
+            "/rustfs/admin/v5/pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs",
+            "",
+            "rustfs:GetV5PluginDelegationsByDelegationRuns",
+            &runs,
+            &run,
+        ),
+        (
+            "/rustfs/admin/v5/pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs/1fe19d64-3027-413f-929a-c86768851203",
+            "",
+            "rustfs:GetV5PluginDelegationsByDelegationRunsByRun",
+            &run,
+            &runs,
+        ),
+        (
+            "/rustfs/admin/v5/pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/runs/1fe19d64-3027-413f-929a-c86768851203/events",
+            "",
+            "rustfs:GetV5PluginDelegationsByDelegationRunsByRunEvents",
+            &runs,
+            &run,
+        ),
         (
             "/rustfs/admin/v5/pluginDelegations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "",

@@ -759,6 +759,11 @@ class GroupRegistrationTests(unittest.TestCase):
             actions += ("admin:AttachUserOrGroupPolicy", "admin:DeleteUser", "admin:RemoveServiceAccount")
             if module == "get_v5_operations_by_operation":
                 actions += ("kms:Backup", "kms:Restore")
+            self.assertEqual(v5.IDENTITY_AND_RECOVERY_OPS[module], (op, actions, shape, caller))
+            if module != "post_v5_operations_by_operation_cancel":
+                actions += ("admin:ImportIAM",)
+            if module == "get_v5_operations_by_operation":
+                actions += ("admin:TLSCertificatePublish", "admin:InspectData")
             with self.subTest(module=module):
                 self.assertEqual(v5.OPS[module], (op, actions, shape, caller))
                 for i in range(len(actions)):

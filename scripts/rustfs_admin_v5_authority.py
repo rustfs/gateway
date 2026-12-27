@@ -5,7 +5,7 @@
 
 import re
 from rustfs_admin_recovery_routes import RECOVERY_OPS, RECOVERY_ROUTES
-from rustfs_admin_config_routes import CONFIG_ROUTES, CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations, settings_and_group_operations, policy_and_catalog_operations, binding_plugin_and_profile_operations, user_and_target_operations, configuration_section_operations, user_credential_operations, batch_job_operations, account_and_key_operations, service_account_and_kms_operations, identity_and_recovery_operations
+from rustfs_admin_config_routes import CONFIG_ROUTES, CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations, settings_and_group_operations, policy_and_catalog_operations, binding_plugin_and_profile_operations, user_and_target_operations, configuration_section_operations, user_credential_operations, batch_job_operations, account_and_key_operations, service_account_and_kms_operations, identity_and_recovery_operations, configuration_and_execution_operations
 
 INITIAL_READS = {
     "get_v5_account": ("GetV5Account", ("rustfs:GetAccountV5",), "Service", True),
@@ -482,7 +482,8 @@ USER_CREDENTIAL_OPS = user_credential_operations(CONFIGURATION_SECTION_OPS)
 BATCH_JOB_OPS = batch_job_operations(USER_CREDENTIAL_OPS)
 ACCOUNT_AND_KEY_OPS = account_and_key_operations(BATCH_JOB_OPS)
 SERVICE_ACCOUNT_AND_KMS_OPS = service_account_and_kms_operations(ACCOUNT_AND_KEY_OPS)
-OPS = identity_and_recovery_operations(SERVICE_ACCOUNT_AND_KMS_OPS)
+IDENTITY_AND_RECOVERY_OPS = identity_and_recovery_operations(SERVICE_ACCOUNT_AND_KMS_OPS)
+OPS = configuration_and_execution_operations(IDENTITY_AND_RECOVERY_OPS)
 ROUTES = {
     **CONFIG_ROUTES,
     **RECOVERY_ROUTES,
@@ -658,7 +659,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, SETTINGS_AND_GROUP_OPS, POLICY_AND_CATALOG_OPS, BINDING_PLUGIN_AND_PROFILE_OPS, USER_AND_TARGET_OPS, CONFIGURATION_SECTION_OPS, USER_CREDENTIAL_OPS, BATCH_JOB_OPS, ACCOUNT_AND_KEY_OPS, SERVICE_ACCOUNT_AND_KMS_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, SETTINGS_AND_GROUP_OPS, POLICY_AND_CATALOG_OPS, BINDING_PLUGIN_AND_PROFILE_OPS, USER_AND_TARGET_OPS, CONFIGURATION_SECTION_OPS, USER_CREDENTIAL_OPS, BATCH_JOB_OPS, ACCOUNT_AND_KEY_OPS, SERVICE_ACCOUNT_AND_KMS_OPS, IDENTITY_AND_RECOVERY_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

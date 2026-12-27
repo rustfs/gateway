@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -99,6 +99,7 @@ pub mod get_v5_cluster_snapshot;
 pub mod get_v5_config_revisions;
 pub mod get_v5_config_schemas_by_schema;
 pub mod get_v5_config_sections_by_section;
+pub mod get_v5_configuration;
 pub mod get_v5_data_usage;
 pub mod get_v5_decommissions;
 pub mod get_v5_delete_residues;
@@ -137,6 +138,9 @@ pub mod get_v5_operations;
 pub mod get_v5_operations_by_operation;
 pub mod get_v5_operations_by_operation_results;
 pub mod get_v5_plugin_delegations_by_delegation;
+pub mod get_v5_plugin_delegations_by_delegation_runs;
+pub mod get_v5_plugin_delegations_by_delegation_runs_by_run;
+pub mod get_v5_plugin_delegations_by_delegation_runs_by_run_events;
 pub mod get_v5_plugin_instances;
 pub mod get_v5_plugin_instances_by_instance;
 pub mod get_v5_plugins;
@@ -191,6 +195,7 @@ pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod patch_v5_config_sections_by_section;
+pub mod patch_v5_configuration;
 pub mod patch_v5_identity_providers_by_provider;
 pub mod patch_v5_kms_config;
 pub mod patch_v5_kms_keys_by_key;
@@ -219,7 +224,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/330980633b2d0bda49d1a1c40d8642b01f31829c/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -273,6 +278,8 @@ pub mod post_v5_buckets_by_bucket_settings_clear;
 pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
 pub mod post_v5_cluster_start_rebalance;
+pub mod post_v5_config_revisions_by_revision_restore;
+pub mod post_v5_config_revisions_purge;
 pub mod post_v5_config_sections_by_section_reset;
 pub mod post_v5_decommissions;
 pub mod post_v5_decommissions_by_decommission_cancel;
@@ -291,9 +298,11 @@ pub mod post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk;
 pub mod post_v5_heal_responsibilities_by_responsibility_recheck;
 pub mod post_v5_heal_responsibilities_by_responsibility_refresh;
 pub mod post_v5_iam_exports;
+pub mod post_v5_iam_imports;
 pub mod post_v5_identity_providers;
 pub mod post_v5_identity_providers_by_provider_revoke_tokens;
 pub mod post_v5_identity_providers_validate;
+pub mod post_v5_inspection_archives;
 pub mod post_v5_kms_backups;
 pub mod post_v5_kms_clear_cache;
 pub mod post_v5_kms_keys;
@@ -330,6 +339,9 @@ pub mod post_v5_operations_by_operation_cancel;
 pub mod post_v5_plugin_delegations;
 pub mod post_v5_plugin_delegations_by_delegation_issue_attempt;
 pub mod post_v5_plugin_delegations_by_delegation_revoke;
+pub mod post_v5_plugin_delegations_by_delegation_runs;
+pub mod post_v5_plugin_delegations_by_delegation_runs_by_run_cancel;
+pub mod post_v5_plugin_delegations_by_delegation_runs_by_run_replay;
 pub mod post_v5_plugin_instances;
 pub mod post_v5_policies;
 pub mod post_v5_policy_bindings_attach;
@@ -368,6 +380,7 @@ pub mod post_v5_tiers_by_tier_mutations_by_mutation_cancel;
 pub mod post_v5_tiers_by_tier_retry_cleanup;
 pub mod post_v5_tiers_by_tier_verify;
 pub mod post_v5_tiers_clear;
+pub mod post_v5_tls_certificate_publish;
 pub mod post_v5_transition_jobs;
 pub mod post_v5_transition_jobs_by_job_cancel;
 pub mod post_v5_transition_state_reconcile;
@@ -379,6 +392,7 @@ pub mod post_v5_users_by_user_disable;
 pub mod post_v5_users_by_user_enable;
 pub mod post_v5_users_by_user_reset_mfa;
 pub mod post_v5_users_by_user_reset_secret;
+pub mod post_v5_users_by_user_set_access;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;

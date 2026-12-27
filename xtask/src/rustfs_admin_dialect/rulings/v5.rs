@@ -18,6 +18,7 @@
 //! NOT responsible for: the inventory's explicit admin actions or evaluating a caller's policy.
 //! Upstream: RustFS's v5 handler registrations. Downstream: `super::native_rulings` and `super::native_retained`.
 
+use super::v5_configuration_and_execution::{ARTIFACT_ACTIONS, UPLOAD_ACTIONS};
 use super::{NATIVE_TLS, Retained, Ruling, TLS_NOTE, any_of, one, own, ruling};
 
 const V5_ACCOUNT_USAGE: &str = "/rustfs/admin/v5/account/usage";
@@ -80,15 +81,6 @@ const BUCKET_PROVISION_ACTIONS: &[super::Form] = &[any_of(&[
     "s3:PutBucketVersioning",
     "s3:PutBucketObjectLockConfiguration",
     "admin:SetBucketQuota",
-])];
-const UPLOAD_ACTIONS: &[super::Form] = &[any_of(&["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"])];
-const ARTIFACT_ACTIONS: &[super::Form] = &[any_of(&[
-    "admin:ExportIAM",
-    "admin:ExportBucketMetadata",
-    "admin:SetTier",
-    "admin:ReplicationDiff",
-    "admin:OBDInfo",
-    "kms:Backup",
 ])];
 const POOL_READ_ACTIONS: &[super::Form] = &[any_of(&["admin:ServerInfo", "admin:Decommission"])];
 

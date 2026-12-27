@@ -772,9 +772,9 @@ fn site_network_and_quota_migration_are_visible_only_to_operation_readers() {
 
 #[test]
 fn native_transfer_permissions_follow_the_upload_or_artifact_purpose() {
-    const UPLOAD: &str = "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore)";
-    const ARTIFACT: &str =
-        "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup)";
+    const UPLOAD: &str =
+        "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore, admin:TLSCertificatePublish, admin:InspectData)";
+    const ARTIFACT: &str = "anyOf(admin:ExportIAM, admin:ExportBucketMetadata, admin:SetTier, admin:ReplicationDiff, admin:OBDInfo, kms:Backup, admin:InspectData)";
     for (operation, actions) in [
         ("rustfs:PostV5Uploads", UPLOAD),
         ("rustfs:GetV5UploadsByUpload", UPLOAD),

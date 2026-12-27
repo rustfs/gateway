@@ -690,8 +690,15 @@ fn upload_and_artifact_reads_admit_their_own_purposes_only() {
         "admin:ReplicationDiff",
         "admin:OBDInfo",
         "kms:Backup",
+        "admin:InspectData",
     ];
-    let imports = ["admin:ImportIAM", "admin:ImportBucketMetadata", "kms:Restore"];
+    let imports = [
+        "admin:ImportIAM",
+        "admin:ImportBucketMetadata",
+        "kms:Restore",
+        "admin:TLSCertificatePublish",
+        "admin:InspectData",
+    ];
     let id = "acb40f86-0490-4f56-9fb5-9d788e1d3945";
     for (base, operation, permitted, unrelated) in [
         ("v5/uploads", "rustfs:GetV5UploadsByUpload", imports.as_slice(), exports[0]),

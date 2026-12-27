@@ -404,6 +404,86 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
             "batch-service-account-deletion",
         ),
         (
+            "PATCH",
+            "configuration",
+            "rustfs:PatchV5Configuration",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+            "configuration-update",
+        ),
+        (
+            "POST",
+            "configRevisions/{revision}:restore",
+            "rustfs:PostV5ConfigRevisionsByRevisionRestore",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+            "revision-restore",
+        ),
+        (
+            "POST",
+            "configRevisions:purge",
+            "rustfs:PostV5ConfigRevisionsPurge",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+            "revision-purge",
+        ),
+        (
+            "POST",
+            "iamImports",
+            "rustfs:PostV5IamImports",
+            "admin:ImportIAM",
+            BodyKind::Buffered,
+            "iam-import",
+        ),
+        (
+            "POST",
+            "users/{user}:setAccess",
+            "rustfs:PostV5UsersByUserSetAccess",
+            "anyOf(admin:AttachUserOrGroupPolicy, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
+            BodyKind::Buffered,
+            "user-access",
+        ),
+        (
+            "POST",
+            "inspectionArchives",
+            "rustfs:PostV5InspectionArchives",
+            "admin:InspectData",
+            BodyKind::Buffered,
+            "inspection-archive",
+        ),
+        (
+            "POST",
+            "tlsCertificate:publish",
+            "rustfs:PostV5TlsCertificatePublish",
+            "admin:TLSCertificatePublish",
+            BodyKind::Buffered,
+            "tls-publication",
+        ),
+        (
+            "POST",
+            "pluginDelegations/{delegation}/runs",
+            "rustfs:PostV5PluginDelegationsByDelegationRuns",
+            "admin:SubmitPluginJob",
+            BodyKind::Buffered,
+            "run-submission",
+        ),
+        (
+            "POST",
+            "pluginDelegations/{delegation}/runs/{run}:cancel",
+            "rustfs:PostV5PluginDelegationsByDelegationRunsByRunCancel",
+            "admin:CancelPluginRun",
+            BodyKind::Buffered,
+            "run-cancellation",
+        ),
+        (
+            "POST",
+            "pluginDelegations/{delegation}/runs/{run}:replay",
+            "rustfs:PostV5PluginDelegationsByDelegationRunsByRunReplay",
+            "admin:ReplayPluginRun",
+            BodyKind::Buffered,
+            "run-replay",
+        ),
+        (
             "POST",
             "policyBindings:attach",
             "rustfs:PostV5PolicyBindingsAttach",
@@ -571,6 +651,8 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
             .replace("{service_account}", "child-42")
             .replace("{provider}", "oidc:primary")
             .replace("{delegation}", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .replace("{run}", "1fe19d64-3027-413f-929a-c86768851203")
+            .replace("{revision}", "5a880128-4d96-4cb1-a45e-735bce9f3338")
             .replace("{restore}", "1fe19d64-3027-413f-929a-c86768851203")
             .replace("{key}", "key-34")
             .replace("{job}", "f4951fd4-0a4b-43e7-860b-e70b744a9812")
