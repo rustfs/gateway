@@ -13,6 +13,10 @@
 // limitations under the License.
 
 //! Signed deletes bind the original resource, revision and request identifier.
+//!
+//! Responsible for: checking each delete route with the signed request fixture.
+//! NOT responsible for: removing resources or evaluating their stored revisions.
+//! Upstream: the native admin stack. Downstream: the golden test runner.
 
 use super::signed_delete;
 
