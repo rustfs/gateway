@@ -34,6 +34,9 @@ const BOUNDARY: &str = "signed-filename";
 const POLICY: &[u8; 257] = br#"{"expiration":"2026-01-02T04:04:05Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
 const EXACT_POLICY: &[u8; 254] = br#"{"expiration":"2026-01-02T04:04:05Z","conditions":[{"bucket":"example-bucket"},{"key":"uploads/approved.txt"},{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
 const LONG_LIVED_POLICY: &[u8; 257] = br#"{"expiration":"2099-12-31T23:59:59Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
+const NEGATIVE_TTL_POLICY: &[u8; 257] = br#"{"expiration":"2026-01-02T03:04:04Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
+const ZERO_TTL_POLICY: &[u8; 257] = br#"{"expiration":"2026-01-02T03:04:05Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
+const ONE_SECOND_TTL_POLICY: &[u8; 257] = br#"{"expiration":"2026-01-02T03:04:06Z","conditions":[{"bucket":"example-bucket"},["starts-with","$key","uploads/"],{"x-amz-algorithm":"AWS4-HMAC-SHA256"},{"x-amz-credential":"AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request"},{"x-amz-date":"20260102T030405Z"}]}"#;
 
 #[derive(Default)]
 struct Backend(Mutex<Vec<(String, Bytes)>>);
@@ -297,6 +300,42 @@ async fn signed_form_older_than_seven_days_is_refused_before_expiration() {
         assert_eq!(status, StatusCode::FORBIDDEN, "legacy={legacy}: {body}");
         assert!(body.contains("<Code>RequestTimeTooSkewed</Code>"), "legacy={legacy}: {body}");
         assert_eq!(stored, 0);
+    }
+}
+
+/// A SigV4 POST policy must expire strictly after its signing timestamp (`expiration > x-amz-date`),
+/// even when the request arrives slightly ahead of `x-amz-date` within the future clock-skew window.
+#[tokio::test]
+async fn signed_form_with_non_positive_ttl_is_refused_with_positive_control() {
+    const URI: &str = "http://host.invalid/example-bucket";
+    for legacy in [false, true] {
+        // Check both at signing time (offset = 0) and 60s before signing time (offset = -60,
+        // inside the 15-minute future skew window where `now < expiration` still holds for
+        // zero- and negative-TTL policies), proving rejection comes from `expiration <= signed_at`
+        // rather than only `now >= expiration`.
+        for offset in [-60, 0] {
+            for (label, policy) in [("negative_ttl", NEGATIVE_TTL_POLICY), ("zero_ttl", ZERO_TTL_POLICY)] {
+                let (status, body, stored) = send_policy_together_at(policy, legacy, URI, offset).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "label={label}, legacy={legacy}, offset={offset}: {body}");
+                assert!(
+                    body.contains("<Code>InvalidAccessKeyId</Code>"),
+                    "label={label}, legacy={legacy}, offset={offset}: {body}"
+                );
+                assert_eq!(stored, 0, "label={label}, legacy={legacy}, offset={offset}");
+            }
+
+            let (status, body, stored) = send_policy_together_at(ONE_SECOND_TTL_POLICY, legacy, URI, offset).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "positive_ttl, legacy={legacy}, offset={offset}: {body}");
+            assert_eq!(stored, 4, "positive_ttl, legacy={legacy}, offset={offset}");
+        }
+
+        let (status, body, stored) = send_policy_together_at(ONE_SECOND_TTL_POLICY, legacy, URI, 1).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "positive_ttl_expired, legacy={legacy}: {body}");
+        assert!(
+            body.contains("<Code>InvalidAccessKeyId</Code>"),
+            "positive_ttl_expired, legacy={legacy}: {body}"
+        );
+        assert_eq!(stored, 0, "positive_ttl_expired, legacy={legacy}");
     }
 }
 
