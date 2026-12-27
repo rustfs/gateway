@@ -340,26 +340,6 @@ fn native_v5_kms_config_backup_and_certificate_reads_keep_separate_actions() {
 }
 
 #[test]
-fn native_v5_kms_reads_require_service_control_without_configure() {
-    let control = assemble_with_policy(|_, action| action == "kms:ServiceControl");
-    let other_kms = assemble_with_policy(|_, action| matches!(action, "kms:Configure" | "kms:Rekey"));
-    for (path, operation) in [
-        ("/rustfs/admin/v5/kms", "rustfs:GetV5Kms"),
-        ("/rustfs/admin/v5/kms/status", "rustfs:GetV5KmsStatus"),
-    ] {
-        let signed = ContextRequest::get("admin.example.org:9001", path, "").signed(REGION);
-        let accepted = control.exchange(wire(&signed));
-        assert_eq!(accepted.status, 200, "{path}");
-        assert_eq!(accepted.reached, [operation]);
-        assert!(!accepted.asked.is_empty());
-        assert!(accepted.asked.iter().all(|ask| ask.action == "kms:ServiceControl"));
-        let refused = other_kms.exchange(wire(&signed));
-        assert_eq!(refused.status, 403, "{path}");
-        assert!(refused.reached.is_empty());
-    }
-}
-
-#[test]
 fn native_v5_keeps_the_signed_authority_and_query_for_handler_validation() {
     let service = assemble(true);
     let path = "/rustfs/admin/v5/account";

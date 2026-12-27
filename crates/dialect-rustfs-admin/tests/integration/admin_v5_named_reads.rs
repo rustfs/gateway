@@ -95,6 +95,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("POST", "/rustfs/admin/v5/pluginInstances") => Some("rustfs:PostV5PluginInstances"),
+                ("PATCH", "/rustfs/admin/v5/pluginInstances/{instance}") => Some("rustfs:PatchV5PluginInstancesByInstance"),
+                ("DELETE", "/rustfs/admin/v5/pluginInstances/{instance}") => Some("rustfs:DeleteV5PluginInstancesByInstance"),
                 ("POST", "/rustfs/admin/v5/policies") => Some("rustfs:PostV5Policies"),
                 ("PATCH", "/rustfs/admin/v5/policies/{policy}") => Some("rustfs:PatchV5PoliciesByPolicy"),
                 ("PATCH", "/rustfs/admin/v5/kms/config") => Some("rustfs:PatchV5KmsConfig"),
@@ -138,11 +141,75 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
 }
 
 #[test]
-fn policy_mutations_bind_the_exact_target_and_original_body_mode() {
+fn management_mutations_bind_the_exact_target_and_original_body_mode() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));
     let data = resolver(None);
     for (method, path, operation, action, body, check) in [
+        (
+            "POST",
+            "policyBindings:attach",
+            "rustfs:PostV5PolicyBindingsAttach",
+            "admin:AttachUserOrGroupPolicy",
+            BodyKind::Buffered,
+            "binding-attach-generation",
+        ),
+        (
+            "POST",
+            "policyBindings:detach",
+            "rustfs:PostV5PolicyBindingsDetach",
+            "admin:AttachUserOrGroupPolicy",
+            BodyKind::Buffered,
+            "binding-detach-generation",
+        ),
+        (
+            "POST",
+            "policyBindings:replace",
+            "rustfs:PostV5PolicyBindingsReplace",
+            "admin:AttachUserOrGroupPolicy",
+            BodyKind::Buffered,
+            "binding-replace-generation",
+        ),
+        (
+            "POST",
+            "pluginInstances",
+            "rustfs:PostV5PluginInstances",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "plugin-create-generation",
+        ),
+        (
+            "PATCH",
+            "pluginInstances/{instance}",
+            "rustfs:PatchV5PluginInstancesByInstance",
+            "admin:SetBucketTarget",
+            BodyKind::Buffered,
+            "plugin-update-revision",
+        ),
+        (
+            "DELETE",
+            "pluginInstances/{instance}",
+            "rustfs:DeleteV5PluginInstancesByInstance",
+            "admin:SetBucketTarget",
+            BodyKind::NotRead,
+            "plugin-delete-revision",
+        ),
+        (
+            "POST",
+            "profiles",
+            "rustfs:PostV5Profiles",
+            "admin:Profiling",
+            BodyKind::Buffered,
+            "bounded-local-profile",
+        ),
+        (
+            "POST",
+            "profiles/{profile}:stop",
+            "rustfs:PostV5ProfilesByProfileStop",
+            "admin:Profiling",
+            BodyKind::Buffered,
+            "stopped-profile-revision",
+        ),
         (
             "POST",
             "policies",
@@ -169,11 +236,14 @@ fn policy_mutations_bind_the_exact_target_and_original_body_mode() {
         ),
     ] {
         let path = format!("/rustfs/admin/v5/{path}");
-        let target = path.replace("{policy}", "backup");
+        let target = path
+            .replace("{policy}", "backup")
+            .replace("{instance}", "relay")
+            .replace("{profile}", "f4951fd4-0a4b-43e7-860b-e70b744a9812");
         let row = native::ROUTES
             .iter()
             .find(|row| row.operation == operation)
-            .expect("policy operation");
+            .expect("management operation");
         assert_eq!(resolve(method, &target), Some(operation));
         assert_ne!(data(method, &target), Some(operation));
         assert_eq!(

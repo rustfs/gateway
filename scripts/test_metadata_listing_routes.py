@@ -858,6 +858,26 @@ class NativeV5PermissionTests(unittest.TestCase):
              "kmsKeys/{key}", "Service", ("kms:DescribeKey",)),
         ])
 
+    def test_binding_plugin_and_profile_writes_keep_distinct_authorities(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.POLICY_AND_CATALOG_OPS, [
+            ("post_v5_policy_bindings_attach", "PostV5PolicyBindingsAttach", "POST",
+             "policyBindings:attach", "Service", ("admin:AttachUserOrGroupPolicy",)),
+            ("post_v5_policy_bindings_detach", "PostV5PolicyBindingsDetach", "POST",
+             "policyBindings:detach", "Service", ("admin:AttachUserOrGroupPolicy",)),
+            ("post_v5_policy_bindings_replace", "PostV5PolicyBindingsReplace", "POST",
+             "policyBindings:replace", "Service", ("admin:AttachUserOrGroupPolicy",)),
+            ("post_v5_plugin_instances", "PostV5PluginInstances", "POST",
+             "pluginInstances", "Service", ("admin:SetBucketTarget",)),
+            ("patch_v5_plugin_instances_by_instance", "PatchV5PluginInstancesByInstance", "PATCH",
+             "pluginInstances/{instance}", "Service", ("admin:SetBucketTarget",)),
+            ("delete_v5_plugin_instances_by_instance", "DeleteV5PluginInstancesByInstance", "DELETE",
+             "pluginInstances/{instance}", "Service", ("admin:SetBucketTarget",)),
+            ("post_v5_profiles", "PostV5Profiles", "POST",
+             "profiles", "Service", ("admin:Profiling",)),
+            ("post_v5_profiles_by_profile_stop", "PostV5ProfilesByProfileStop", "POST",
+             "profiles/{profile}:stop", "Service", ("admin:Profiling",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

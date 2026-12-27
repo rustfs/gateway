@@ -117,14 +117,14 @@ impl AdminOperation for GetV5LegacyReplicaMetadata {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 344,
+    precedence: 345,
     selector: "PathTemplate(\"/rustfs/admin/v5/legacyReplicaMetadata\") ∧ Method(GET)",
     action: "admin:ReplicationDiff",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/ef7ffbe36c1726dcd88a1084ede65ddbc6ec5860/rustfs/src/admin/handlers/replication/reads_v5/legacy.rs",
+        "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/handlers/replication/reads_v5/legacy.rs",
         record::ISSUE,
     ],
 };

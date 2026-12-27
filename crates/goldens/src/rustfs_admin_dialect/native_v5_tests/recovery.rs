@@ -670,6 +670,17 @@ fn deleting_a_policy_signs_its_etag_request_id_and_name() {
     );
 }
 
+#[test]
+fn deleting_a_plugin_instance_binds_the_target_and_its_revision() {
+    signed_delete(
+        "/rustfs/admin/v5/pluginInstances/relay",
+        "/rustfs/admin/v5/pluginInstances/second",
+        "rustfs:DeleteV5PluginInstancesByInstance",
+        "admin:SetBucketTarget",
+        "admin:GetBucketTarget",
+    );
+}
+
 fn signed_delete(path: &str, successor: &str, operation: &str, permission: &'static str, other: &'static str) {
     let query = format!("etag=%22{}%22&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945", "a".repeat(64));
     let signed = ContextRequest::delete("admin.example.org:9001", path, &query).signed(REGION);

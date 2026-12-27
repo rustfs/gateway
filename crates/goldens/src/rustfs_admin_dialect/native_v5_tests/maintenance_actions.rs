@@ -21,9 +21,9 @@
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_kms_config as update_kms_config, patch_v5_module_switches as update_module_switches,
-    patch_v5_policies_by_policy as update_policy, patch_v5_storage_units as update_storage_units,
-    post_v5_cluster_start_rebalance as start_rebalance, post_v5_decommissions as create_decommission,
-    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    patch_v5_plugin_instances_by_instance as update_plugin_instance, patch_v5_policies_by_policy as update_policy,
+    patch_v5_storage_units as update_storage_units, post_v5_cluster_start_rebalance as start_rebalance,
+    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
@@ -36,11 +36,14 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh as refresh_node_heal_responsibility,
     post_v5_nodes_by_node_restart as restart_node, post_v5_nodes_by_node_stop as stop_node,
     post_v5_nodes_by_node_unfreeze as unfreeze_node, post_v5_object_data_cache_flush as flush_object_data_cache,
-    post_v5_policies as create_policy, post_v5_policy_bindings_search as search_policy_bindings,
+    post_v5_plugin_instances as create_plugin_instance, post_v5_policies as create_policy,
+    post_v5_policy_bindings_attach as attach_policies, post_v5_policy_bindings_detach as detach_policies,
+    post_v5_policy_bindings_replace as replace_policy_bindings, post_v5_policy_bindings_search as search_policy_bindings,
     post_v5_pools_check_config as check_pool_config, post_v5_pools_enter_maintenance as enter_pool_maintenance,
     post_v5_pools_exit_maintenance as exit_pool_maintenance, post_v5_pools_preflight_reload as preflight_pool_reload,
-    post_v5_pools_reload as reload_pools, post_v5_scanner_reset_cycle as reset_scanner_cycle,
-    post_v5_scanner_reset_usage as reset_scanner_usage, post_v5_speed_tests as create_speed_test,
+    post_v5_pools_reload as reload_pools, post_v5_profiles as create_profile, post_v5_profiles_by_profile_stop as stop_profile,
+    post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
+    post_v5_speed_tests as create_speed_test,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -53,6 +56,13 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | attach_policies::NAME
+            | detach_policies::NAME
+            | replace_policy_bindings::NAME
+            | create_plugin_instance::NAME
+            | update_plugin_instance::NAME
+            | create_profile::NAME
+            | stop_profile::NAME
             | create_policy::NAME
             | update_policy::NAME
             | update_storage_units::NAME
@@ -115,6 +125,13 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<update_module_switches::PatchV5ModuleSwitches, _>(recorder())
         .register::<create_policy::PostV5Policies, _>(recorder())
         .register::<update_policy::PatchV5PoliciesByPolicy, _>(recorder())
+        .register::<attach_policies::PostV5PolicyBindingsAttach, _>(recorder())
+        .register::<detach_policies::PostV5PolicyBindingsDetach, _>(recorder())
+        .register::<replace_policy_bindings::PostV5PolicyBindingsReplace, _>(recorder())
+        .register::<create_plugin_instance::PostV5PluginInstances, _>(recorder())
+        .register::<update_plugin_instance::PatchV5PluginInstancesByInstance, _>(recorder())
+        .register::<create_profile::PostV5Profiles, _>(recorder())
+        .register::<stop_profile::PostV5ProfilesByProfileStop, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -126,7 +143,63 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 35] = [
+pub(super) const COMMANDS: [Command; 42] = [
+    (
+        Method::POST,
+        "policyBindings:attach",
+        "",
+        "rustfs:PostV5PolicyBindingsAttach",
+        64 * 1024,
+        "admin:AttachUserOrGroupPolicy",
+    ),
+    (
+        Method::POST,
+        "policyBindings:detach",
+        "",
+        "rustfs:PostV5PolicyBindingsDetach",
+        64 * 1024,
+        "admin:AttachUserOrGroupPolicy",
+    ),
+    (
+        Method::POST,
+        "policyBindings:replace",
+        "",
+        "rustfs:PostV5PolicyBindingsReplace",
+        64 * 1024,
+        "admin:AttachUserOrGroupPolicy",
+    ),
+    (
+        Method::POST,
+        "pluginInstances",
+        "instanceId=relay&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5PluginInstances",
+        1024 * 1024,
+        "admin:SetBucketTarget",
+    ),
+    (
+        Method::PATCH,
+        "pluginInstances/relay",
+        "updateMask=keyValues&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5PluginInstancesByInstance",
+        1024 * 1024,
+        "admin:SetBucketTarget",
+    ),
+    (
+        Method::POST,
+        "profiles",
+        "requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5Profiles",
+        16 * 1024,
+        "admin:Profiling",
+    ),
+    (
+        Method::POST,
+        "profiles/f4951fd4-0a4b-43e7-860b-e70b744a9812:stop",
+        "",
+        "rustfs:PostV5ProfilesByProfileStop",
+        16 * 1024,
+        "admin:Profiling",
+    ),
     (
         Method::POST,
         "policies",

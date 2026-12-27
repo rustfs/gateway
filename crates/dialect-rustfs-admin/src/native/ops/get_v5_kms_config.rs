@@ -115,14 +115,14 @@ impl AdminOperation for GetV5KmsConfig {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 339,
+    precedence: 340,
     selector: "PathTemplate(\"/rustfs/admin/v5/kms/config\") ∧ Method(GET)",
     action: "kms:Configure",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/ef7ffbe36c1726dcd88a1084ede65ddbc6ec5860/rustfs/src/admin/handlers/kms_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/handlers/kms_v5.rs",
         record::ISSUE,
     ],
 };

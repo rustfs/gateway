@@ -3,6 +3,8 @@
 """Reviewed v5 writes plus the methods that reauthorize uploads, artifacts and receipts."""
 
 CONTROL_VARIANTS = {
+    "admin:AttachUserOrGroupPolicy": "AttachPolicyAdminAction",
+    "admin:SetBucketTarget": "SetBucketTargetAction",
     "admin:ConfigUpdate": "ConfigUpdateAdminAction",
     "admin:CreatePolicy": "CreatePolicyAdminAction",
     "admin:DeletePolicy": "DeletePolicyAdminAction",
@@ -375,9 +377,43 @@ _POLICIES_AND_CATALOGS = {
         "Service", ("kms:DescribeKey",),
     ),
 }
+_BINDINGS_PLUGINS_AND_PROFILES = {
+    "post_v5_policy_bindings_attach": (
+        "PostV5PolicyBindingsAttach", "POST", "policyBindings:attach",
+        "Service", ("admin:AttachUserOrGroupPolicy",),
+    ),
+    "post_v5_policy_bindings_detach": (
+        "PostV5PolicyBindingsDetach", "POST", "policyBindings:detach",
+        "Service", ("admin:AttachUserOrGroupPolicy",),
+    ),
+    "post_v5_policy_bindings_replace": (
+        "PostV5PolicyBindingsReplace", "POST", "policyBindings:replace",
+        "Service", ("admin:AttachUserOrGroupPolicy",),
+    ),
+    "post_v5_plugin_instances": (
+        "PostV5PluginInstances", "POST", "pluginInstances",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "patch_v5_plugin_instances_by_instance": (
+        "PatchV5PluginInstancesByInstance", "PATCH", "pluginInstances/{instance}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "delete_v5_plugin_instances_by_instance": (
+        "DeleteV5PluginInstancesByInstance", "DELETE", "pluginInstances/{instance}",
+        "Service", ("admin:SetBucketTarget",),
+    ),
+    "post_v5_profiles": (
+        "PostV5Profiles", "POST", "profiles",
+        "Service", ("admin:Profiling",),
+    ),
+    "post_v5_profiles_by_profile_stop": (
+        "PostV5ProfilesByProfileStop", "POST", "profiles/{profile}:stop",
+        "Service", ("admin:Profiling",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values())
 }
 
 
@@ -460,3 +496,8 @@ def settings_and_group_operations(previous):
 def policy_and_catalog_operations(previous):
     """Keep policy changes, plugin catalogs and key lookups separate from older deployments."""
     return _operations(previous, _POLICIES_AND_CATALOGS)
+
+
+def binding_plugin_and_profile_operations(previous):
+    """Add direct policy assignments and plugin mutations alongside local profile sampling."""
+    return _operations(previous, _BINDINGS_PLUGINS_AND_PROFILES)

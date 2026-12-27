@@ -127,14 +127,14 @@ impl AdminOperation for GetV5BucketsByBucketHourlyLifecycle {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 304,
+    precedence: 305,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/hourlyLifecycle\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "s3:GetLifecycleConfiguration",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/ef7ffbe36c1726dcd88a1084ede65ddbc6ec5860/rustfs/src/admin/handlers/hourly_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/6511ed22b18176fe7c0ce137a0f5ba09648ab0fe/rustfs/src/admin/handlers/hourly_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
