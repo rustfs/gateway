@@ -28,6 +28,8 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let getmetrics = assemble_with_policy(|_, action| action == "admin:GetMetrics");
     let resync = assemble_with_policy(|_, action| action == "admin:SiteReplicationResync");
     let server = assemble_with_policy(|_, action| action == "admin:ServerInfo");
+    let list_jobs = assemble_with_policy(|_, action| action == "admin:ListBatchJobs");
+    let describe_job = assemble_with_policy(|_, action| action == "admin:DescribeBatchJob");
     let config = assemble_with_policy(|_, action| action == "admin:ConfigUpdate");
     let profiling = assemble_with_policy(|_, action| action == "admin:Profiling");
     let targets = assemble_with_policy(|_, action| action == "admin:GetBucketTarget");
@@ -36,6 +38,27 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let selection = format!("pool=pools%2F{}&set=0", "a".repeat(64));
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
+        (
+            "/rustfs/admin/v5/batchJobs",
+            "pageSize=2&filter=kind%20%3D%20%22REPLICATE%22",
+            "rustfs:GetV5BatchJobs",
+            &list_jobs,
+            &describe_job,
+        ),
+        (
+            "/rustfs/admin/v5/batchJobs/f4951fd4-0a4b-43e7-860b-e70b744a9812",
+            "",
+            "rustfs:GetV5BatchJobsByJob",
+            &describe_job,
+            &list_jobs,
+        ),
+        (
+            "/rustfs/admin/v5/batchJobs/f4951fd4-0a4b-43e7-860b-e70b744a9812/status",
+            "",
+            "rustfs:GetV5BatchJobsByJobStatus",
+            &describe_job,
+            &list_jobs,
+        ),
         (
             "/rustfs/admin/v5/configSections/identity_openid:primary",
             "",

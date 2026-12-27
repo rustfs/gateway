@@ -25,6 +25,7 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_notification_targets_by_target as update_notification_target,
     patch_v5_plugin_instances_by_instance as update_plugin_instance, patch_v5_policies_by_policy as update_policy,
     patch_v5_storage_units as update_storage_units, post_v5_audit_targets as create_audit_target,
+    post_v5_batch_jobs as create_batch_job, post_v5_batch_jobs_by_job_cancel as cancel_batch_job,
     post_v5_cluster_start_rebalance as start_rebalance, post_v5_config_sections_by_section_reset as reset_config_section,
     post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
@@ -61,6 +62,8 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_batch_job::NAME
+            | cancel_batch_job::NAME
             | create_user::NAME
             | reset_user_secret::NAME
             | update_config_section::NAME
@@ -157,6 +160,8 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<reset_config_section::PostV5ConfigSectionsBySectionReset, _>(recorder())
         .register::<create_user::PostV5Users, _>(recorder())
         .register::<reset_user_secret::PostV5UsersByUserResetSecret, _>(recorder())
+        .register::<create_batch_job::PostV5BatchJobs, _>(recorder())
+        .register::<cancel_batch_job::PostV5BatchJobsByJobCancel, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -168,7 +173,23 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 52] = [
+pub(super) const COMMANDS: [Command; 54] = [
+    (
+        Method::POST,
+        "batchJobs",
+        "validateOnly=true&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5BatchJobs",
+        16 * 1024,
+        "admin:StartBatchJob",
+    ),
+    (
+        Method::POST,
+        "batchJobs/f4951fd4-0a4b-43e7-860b-e70b744a9812:cancel",
+        "",
+        "rustfs:PostV5BatchJobsByJobCancel",
+        16 * 1024,
+        "admin:CancelBatchJob",
+    ),
     (
         Method::POST,
         "users",

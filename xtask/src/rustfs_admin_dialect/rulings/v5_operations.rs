@@ -146,6 +146,41 @@ pub(super) const ACTIONS: &[Ruling] = &[
 
 pub(super) const CHECKS: &[Retained] = &[
     Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/batchJobs",
+        checks: &["batch-job-list"],
+        hand_on_body: false,
+        note: "Read one bounded page of jobs for this caller and bind filters to the cursor.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/batchJobs/{job}",
+        checks: &["batch-job-owner"],
+        hand_on_body: false,
+        note: "Check ownership before returning the stored definition of one job.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/batchJobs/{job}/status",
+        checks: &["batch-job-progress"],
+        hand_on_body: false,
+        note: "Read counters and failure state for the original worker generation.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/batchJobs",
+        checks: &["batch-job-admission"],
+        hand_on_body: false,
+        note: "Validate the configured target and require reset permission on the source bucket before admitting a job.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/batchJobs/{job}:cancel",
+        checks: &["batch-job-cancellation"],
+        hand_on_body: false,
+        note: "Recheck ownership, bucket reset permission and the recorded worker generation before cancellation.",
+    },
+    Retained {
         method: "POST",
         path: "/rustfs/admin/v5/users",
         checks: &["local-user-create"],

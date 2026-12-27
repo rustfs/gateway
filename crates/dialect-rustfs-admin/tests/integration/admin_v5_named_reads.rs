@@ -28,6 +28,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/batchJobs", "GetV5BatchJobs", "admin:ListBatchJobs"),
+        ("/batchJobs/{job}", "GetV5BatchJobsByJob", "admin:DescribeBatchJob"),
+        ("/batchJobs/{job}/status", "GetV5BatchJobsByJobStatus", "admin:DescribeBatchJob"),
         ("/configSections/{section}", "GetV5ConfigSectionsBySection", "admin:ConfigUpdate"),
         ("/configSchemas/{schema}", "GetV5ConfigSchemasBySchema", "admin:ConfigUpdate"),
         ("/configRevisions", "GetV5ConfigRevisions", "admin:ConfigUpdate"),
@@ -98,6 +101,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("POST", "/rustfs/admin/v5/batchJobs") => Some("rustfs:PostV5BatchJobs"),
                 ("POST", "/rustfs/admin/v5/users") => Some("rustfs:PostV5Users"),
                 ("PATCH", "/rustfs/admin/v5/configSections/{section}") => Some("rustfs:PatchV5ConfigSectionsBySection"),
                 ("POST", "/rustfs/admin/v5/auditTargets") => Some("rustfs:PostV5AuditTargets"),
@@ -126,6 +130,8 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         "/rustfs/admin/v5/configSections",
         "/rustfs/admin/v5/configSchemas",
         "/rustfs/admin/v5/configRevisions/extra",
+        "/rustfs/admin/v5/batchJobs/job/status/extra",
+        "/rustfs/admin/v5/batchJobs/job/unsupported",
         "/rustfs/admin/v5/healSummary/extra",
         "/rustfs/admin/v5/replacementRecovery/extra",
         "/rustfs/admin/v5/objectDataCache/extra",
@@ -212,6 +218,46 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
             "admin:CreateUser",
             BodyKind::Buffered,
             "local-user-secret-reset",
+        ),
+        (
+            "GET",
+            "batchJobs",
+            "rustfs:GetV5BatchJobs",
+            "admin:ListBatchJobs",
+            BodyKind::NotRead,
+            "batch-job-list",
+        ),
+        (
+            "GET",
+            "batchJobs/{job}",
+            "rustfs:GetV5BatchJobsByJob",
+            "admin:DescribeBatchJob",
+            BodyKind::NotRead,
+            "batch-job-owner",
+        ),
+        (
+            "GET",
+            "batchJobs/{job}/status",
+            "rustfs:GetV5BatchJobsByJobStatus",
+            "admin:DescribeBatchJob",
+            BodyKind::NotRead,
+            "batch-job-progress",
+        ),
+        (
+            "POST",
+            "batchJobs",
+            "rustfs:PostV5BatchJobs",
+            "admin:StartBatchJob",
+            BodyKind::Buffered,
+            "batch-job-admission",
+        ),
+        (
+            "POST",
+            "batchJobs/{job}:cancel",
+            "rustfs:PostV5BatchJobsByJobCancel",
+            "admin:CancelBatchJob",
+            BodyKind::Buffered,
+            "batch-job-cancellation",
         ),
         (
             "POST",
@@ -378,6 +424,7 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         let target = path
             .replace("{policy}", "backup")
             .replace("{instance}", "relay")
+            .replace("{job}", "f4951fd4-0a4b-43e7-860b-e70b744a9812")
             .replace("{section}", "identity_openid:primary")
             .replace("{schema}", "scanner")
             .replace("{user}", "alice")

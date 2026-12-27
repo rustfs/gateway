@@ -120,14 +120,14 @@ impl AdminOperation for PostV5LegacyReplicaMetadataRepair {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 615,
+    precedence: 620,
     selector: "PathTemplate(\"/rustfs/admin/v5/legacyReplicaMetadata:repair\") ∧ Method(POST)",
     action: "admin:RepairReplicationMetadata",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/c55626b19b08fed60996d39dceca6207bd90e4b1/rustfs/src/admin/handlers/replication/reads_v5/legacy/repair.rs",
+        "https://github.com/rustfs/rustfs/blob/8f6c812c92e25fab580ee1faca872368ad8789b1/rustfs/src/admin/handlers/replication/reads_v5/legacy/repair.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

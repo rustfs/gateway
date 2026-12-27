@@ -468,12 +468,7 @@ fn operation(declared: &Declared, native: bool) -> String {
     }
     let _ = writeln!(out, "/// `{request}`.");
     if native && d.type_name.contains("Secret") {
-        // Keep the diagnostic name independent of any future request fields.
-        let _ = writeln!(
-            out,
-            "pub struct {ty};\n\nimpl std::fmt::Debug for {ty} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(stringify!({ty}))\n    }}\n}}\n",
-            ty = d.type_name,
-        );
+        native_render::write_secret_marker(&mut out, &d.type_name);
     } else {
         let _ = writeln!(out, "#[derive(Debug)]\npub struct {};\n", d.type_name);
     }

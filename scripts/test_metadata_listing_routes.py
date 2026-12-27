@@ -922,6 +922,20 @@ class NativeV5PermissionTests(unittest.TestCase):
              "users/{user}:resetSecret", "Service", ("admin:CreateUser",)),
         ])
 
+    def test_batch_jobs_preserve_each_original_service_action(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.USER_CREDENTIAL_OPS, [
+            ("get_v5_batch_jobs", "GetV5BatchJobs", "GET",
+             "batchJobs", "Service", ("admin:ListBatchJobs",)),
+            ("get_v5_batch_jobs_by_job", "GetV5BatchJobsByJob", "GET",
+             "batchJobs/{job}", "Service", ("admin:DescribeBatchJob",)),
+            ("get_v5_batch_jobs_by_job_status", "GetV5BatchJobsByJobStatus", "GET",
+             "batchJobs/{job}/status", "Service", ("admin:DescribeBatchJob",)),
+            ("post_v5_batch_jobs", "PostV5BatchJobs", "POST",
+             "batchJobs", "Service", ("admin:StartBatchJob",)),
+            ("post_v5_batch_jobs_by_job_cancel", "PostV5BatchJobsByJobCancel", "POST",
+             "batchJobs/{job}:cancel", "Service", ("admin:CancelBatchJob",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

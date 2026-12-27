@@ -209,6 +209,8 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5UsersByUserDisable",
         "rustfs:PostV5Users",
         "rustfs:PostV5UsersByUserResetSecret",
+        "rustfs:PostV5BatchJobs",
+        "rustfs:PostV5BatchJobsByJobCancel",
         "rustfs:PostV5TransitionJobs",
         "rustfs:PostV5TransitionJobsByJobCancel",
         "rustfs:PatchV5BucketsByBucketMigration",

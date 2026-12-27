@@ -6,6 +6,10 @@ CONTROL_VARIANTS = {
     "admin:AttachUserOrGroupPolicy": "AttachPolicyAdminAction",
     "admin:SetBucketTarget": "SetBucketTargetAction",
     "admin:ConfigUpdate": "ConfigUpdateAdminAction",
+    "admin:CancelBatchJob": "CancelBatchJobAction",
+    "admin:DescribeBatchJob": "DescribeBatchJobAction",
+    "admin:ListBatchJobs": "ListBatchJobsAction",
+    "admin:StartBatchJob": "StartBatchJobAction",
     "admin:CreatePolicy": "CreatePolicyAdminAction",
     "admin:CreateUser": "CreateUserAdminAction",
     "admin:DeletePolicy": "DeletePolicyAdminAction",
@@ -485,9 +489,31 @@ _USER_CREDENTIALS = {
         "Service", ("admin:CreateUser",),
     ),
 }
+_BATCH_JOBS = {
+    "get_v5_batch_jobs": (
+        "GetV5BatchJobs", "GET", "batchJobs",
+        "Service", ("admin:ListBatchJobs",),
+    ),
+    "get_v5_batch_jobs_by_job": (
+        "GetV5BatchJobsByJob", "GET", "batchJobs/{job}",
+        "Service", ("admin:DescribeBatchJob",),
+    ),
+    "get_v5_batch_jobs_by_job_status": (
+        "GetV5BatchJobsByJobStatus", "GET", "batchJobs/{job}/status",
+        "Service", ("admin:DescribeBatchJob",),
+    ),
+    "post_v5_batch_jobs": (
+        "PostV5BatchJobs", "POST", "batchJobs",
+        "Service", ("admin:StartBatchJob",),
+    ),
+    "post_v5_batch_jobs_by_job_cancel": (
+        "PostV5BatchJobsByJobCancel", "POST", "batchJobs/{job}:cancel",
+        "Service", ("admin:CancelBatchJob",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values(), *_BATCH_JOBS.values())
 }
 
 
@@ -590,3 +616,8 @@ def configuration_section_operations(previous):
 def user_credential_operations(previous):
     """Bind local user creation and generation-bound credential changes."""
     return _operations(previous, _USER_CREDENTIALS)
+
+
+def batch_job_operations(previous):
+    """Require the original action for each caller-owned batch operation."""
+    return _operations(previous, _BATCH_JOBS)

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Generate the native host's two extension tables alongside the combined dialect.
+//! Generate native operation markers and the two host extension tables.
 //!
-//! Responsible for: rendering `crates/dialect-rustfs-admin/src/native/extensions.rs` with separate
+//! Responsible for: rendering redacted secret operation markers and `crates/dialect-rustfs-admin/src/native/extensions.rs` with separate
 //! S3 and control-plane extension rows, folds, and shadowing declarations.
 //! NOT responsible for: checking extension rows against legacy operations (`super::super::native`)
 //! or declaring host-local admin claims and STS routes.
@@ -23,6 +23,14 @@
 use std::fmt::Write as _;
 
 use super::super::extension::Extended;
+
+pub(super) fn write_secret_marker(out: &mut String, ty: &str) {
+    // Keep the diagnostic name independent of any future request fields.
+    let _ = writeln!(
+        out,
+        "pub struct {ty};\n\nimpl std::fmt::Debug for {ty} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(stringify!({ty}))\n    }}\n}}\n",
+    );
+}
 
 pub(in super::super) fn render_native_extensions(s3: &[Extended], control_plane: &[Extended], host_commit: &str) -> String {
     let license = super::LICENSE.split("// @generated").next().unwrap_or(super::LICENSE);

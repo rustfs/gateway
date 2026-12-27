@@ -105,6 +105,8 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5UsersByUserDisable"
         | b"rustfs:PostV5Users"
         | b"rustfs:PostV5UsersByUserResetSecret"
+        | b"rustfs:PostV5BatchJobs"
+        | b"rustfs:PostV5BatchJobsByJobCancel"
         | b"rustfs:PostV5TransitionJobs"
         | b"rustfs:PostV5TransitionJobsByJobCancel"
         | b"rustfs:PostV5BucketsByBucketIntegrityJobs"
@@ -397,6 +399,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5UsersByUserDisable", 16 * 1024),
         ("rustfs:PostV5Users", 16 * 1024),
         ("rustfs:PostV5UsersByUserResetSecret", 16 * 1024),
+        ("rustfs:PostV5BatchJobs", 16 * 1024),
+        ("rustfs:PostV5BatchJobsByJobCancel", 16 * 1024),
         ("rustfs:PostV5TransitionJobs", 16 * 1024),
         ("rustfs:PostV5TransitionJobsByJobCancel", 16 * 1024),
         ("rustfs:PatchV5BucketsByBucketMigration", 16 * 1024),
