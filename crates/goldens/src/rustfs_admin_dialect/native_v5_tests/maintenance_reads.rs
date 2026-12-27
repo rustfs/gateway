@@ -37,6 +37,27 @@ fn native_v5_maintenance_reads_require_their_own_service_action() {
     let intent = format!("/rustfs/admin/v5/usageRecoveryIntents/{}", "a".repeat(64));
     for (path, query, operation, allowed, denied) in [
         (
+            "/rustfs/admin/v5/configSections/identity_openid:primary",
+            "",
+            "rustfs:GetV5ConfigSectionsBySection",
+            &config,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/configSchemas/scanner",
+            "",
+            "rustfs:GetV5ConfigSchemasBySchema",
+            &config,
+            &server,
+        ),
+        (
+            "/rustfs/admin/v5/configRevisions",
+            "pageSize=2&pageToken=x%2Fy",
+            "rustfs:GetV5ConfigRevisions",
+            &config,
+            &server,
+        ),
+        (
             "/rustfs/admin/v5/healJobs/b953f371-9337-485b-88e7-55ea90ba3143",
             "pageToken=x%2Fy&pageSize=2",
             "rustfs:GetV5HealJobsByJob",

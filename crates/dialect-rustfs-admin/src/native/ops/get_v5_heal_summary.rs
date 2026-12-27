@@ -115,14 +115,14 @@ impl AdminOperation for GetV5HealSummary {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 336,
+    precedence: 339,
     selector: "PathTemplate(\"/rustfs/admin/v5/healSummary\") ∧ Method(GET)",
     action: "admin:Heal",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/handlers/heal_summary_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/c55626b19b08fed60996d39dceca6207bd90e4b1/rustfs/src/admin/handlers/heal_summary_v5.rs",
         record::ISSUE,
     ],
 };

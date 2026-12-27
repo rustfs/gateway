@@ -39,7 +39,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/c55626b19b08fed60996d39dceca6207bd90e4b1/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -91,6 +91,9 @@ pub mod get_v5_buckets_by_bucket_settings;
 pub mod get_v5_buckets_by_bucket_usage;
 pub mod get_v5_cluster;
 pub mod get_v5_cluster_snapshot;
+pub mod get_v5_config_revisions;
+pub mod get_v5_config_schemas_by_schema;
+pub mod get_v5_config_sections_by_section;
 pub mod get_v5_data_usage;
 pub mod get_v5_decommissions;
 pub mod get_v5_delete_residues;
@@ -180,6 +183,7 @@ pub mod patch_v5_buckets_by_bucket_migration;
 pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
+pub mod patch_v5_config_sections_by_section;
 pub mod patch_v5_kms_config;
 pub mod patch_v5_module_switches;
 pub mod patch_v5_notification_targets_by_target;
@@ -205,7 +209,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/c55626b19b08fed60996d39dceca6207bd90e4b1/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -252,6 +256,7 @@ pub mod post_v5_buckets_by_bucket_settings_clear;
 pub mod post_v5_buckets_migrate_quota_protocol;
 pub mod post_v5_buckets_provision;
 pub mod post_v5_cluster_start_rebalance;
+pub mod post_v5_config_sections_by_section_reset;
 pub mod post_v5_decommissions;
 pub mod post_v5_decommissions_by_decommission_cancel;
 pub mod post_v5_decommissions_by_decommission_clear;
@@ -322,8 +327,10 @@ pub mod post_v5_transition_jobs_by_job_cancel;
 pub mod post_v5_transition_state_reconcile;
 pub mod post_v5_transition_transactions_by_transaction_reconcile;
 pub mod post_v5_uploads;
+pub mod post_v5_users;
 pub mod post_v5_users_by_user_disable;
 pub mod post_v5_users_by_user_enable;
+pub mod post_v5_users_by_user_reset_secret;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;

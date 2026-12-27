@@ -7,6 +7,7 @@ CONTROL_VARIANTS = {
     "admin:SetBucketTarget": "SetBucketTargetAction",
     "admin:ConfigUpdate": "ConfigUpdateAdminAction",
     "admin:CreatePolicy": "CreatePolicyAdminAction",
+    "admin:CreateUser": "CreateUserAdminAction",
     "admin:DeletePolicy": "DeletePolicyAdminAction",
     "admin:DeleteUser": "DeleteUserAdminAction",
     "admin:DisableUser": "DisableUserAdminAction",
@@ -452,9 +453,41 @@ _USER_AND_TARGET_MUTATIONS = {
         "Service", ("admin:DeleteUser",),
     ),
 }
+_CONFIGURATION_SECTIONS = {
+    "get_v5_config_sections_by_section": (
+        "GetV5ConfigSectionsBySection", "GET", "configSections/{section}",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "get_v5_config_schemas_by_schema": (
+        "GetV5ConfigSchemasBySchema", "GET", "configSchemas/{schema}",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "get_v5_config_revisions": (
+        "GetV5ConfigRevisions", "GET", "configRevisions",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "patch_v5_config_sections_by_section": (
+        "PatchV5ConfigSectionsBySection", "PATCH", "configSections/{section}",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "post_v5_config_sections_by_section_reset": (
+        "PostV5ConfigSectionsBySectionReset", "POST", "configSections/{section}:reset",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+}
+_USER_CREDENTIALS = {
+    "post_v5_users": (
+        "PostV5Users", "POST", "users",
+        "Service", ("admin:CreateUser",),
+    ),
+    "post_v5_users_by_user_reset_secret": (
+        "PostV5UsersByUserResetSecret", "POST", "users/{user}:resetSecret",
+        "Service", ("admin:CreateUser",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values(), *_POLICIES_AND_CATALOGS.values(), *_BINDINGS_PLUGINS_AND_PROFILES.values(), *_USER_AND_TARGET_MUTATIONS.values(), *_CONFIGURATION_SECTIONS.values(), *_USER_CREDENTIALS.values())
 }
 
 
@@ -547,3 +580,13 @@ def binding_plugin_and_profile_operations(previous):
 def user_and_target_operations(previous):
     """Add local user state changes and audit and notification target mutations."""
     return _operations(previous, _USER_AND_TARGET_MUTATIONS)
+
+
+def configuration_section_operations(previous):
+    """Bind section reads, schema, history and conditional configuration edits."""
+    return _operations(previous, _CONFIGURATION_SECTIONS)
+
+
+def user_credential_operations(previous):
+    """Bind local user creation and generation-bound credential changes."""
+    return _operations(previous, _USER_CREDENTIALS)

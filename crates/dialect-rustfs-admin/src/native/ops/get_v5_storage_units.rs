@@ -123,14 +123,14 @@ impl AdminOperation for GetV5StorageUnits {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 388,
+    precedence: 391,
     selector: "PathTemplate(\"/rustfs/admin/v5/storageUnits\") ∧ Method(GET)",
     action: "rustfs:GetStorageUnitsV5 about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/7c697508b0a103f987ca1b0f1a86d06997b9a7fa/rustfs/src/admin/handlers/storage_units.rs",
+        "https://github.com/rustfs/rustfs/blob/c55626b19b08fed60996d39dceca6207bd90e4b1/rustfs/src/admin/handlers/storage_units.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

@@ -160,12 +160,12 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
-    check_signed_reads(false, 66);
+    check_signed_reads(false, 67);
 }
 
 #[test]
 fn native_v5_parameterized_reads_require_the_original_header_signed_request() {
-    check_signed_reads(true, 47);
+    check_signed_reads(true, 49);
 }
 
 fn check_signed_reads(parameterized: bool, expected: usize) {

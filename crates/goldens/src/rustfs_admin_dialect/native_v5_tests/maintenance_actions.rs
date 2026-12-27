@@ -20,12 +20,13 @@
 
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    patch_v5_audit_targets_by_target as update_audit_target, patch_v5_kms_config as update_kms_config,
-    patch_v5_module_switches as update_module_switches, patch_v5_notification_targets_by_target as update_notification_target,
+    patch_v5_audit_targets_by_target as update_audit_target, patch_v5_config_sections_by_section as update_config_section,
+    patch_v5_kms_config as update_kms_config, patch_v5_module_switches as update_module_switches,
+    patch_v5_notification_targets_by_target as update_notification_target,
     patch_v5_plugin_instances_by_instance as update_plugin_instance, patch_v5_policies_by_policy as update_policy,
     patch_v5_storage_units as update_storage_units, post_v5_audit_targets as create_audit_target,
-    post_v5_cluster_start_rebalance as start_rebalance, post_v5_decommissions as create_decommission,
-    post_v5_decommissions_by_decommission_cancel as cancel_decommission,
+    post_v5_cluster_start_rebalance as start_rebalance, post_v5_config_sections_by_section_reset as reset_config_section,
+    post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
     post_v5_heal_jobs as create_heal_job, post_v5_heal_jobs_by_job_cancel as cancel_heal_job,
@@ -46,8 +47,8 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_pools_preflight_reload as preflight_pool_reload, post_v5_pools_reload as reload_pools,
     post_v5_profiles as create_profile, post_v5_profiles_by_profile_stop as stop_profile,
     post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
-    post_v5_speed_tests as create_speed_test, post_v5_users_by_user_disable as disable_user,
-    post_v5_users_by_user_enable as enable_user,
+    post_v5_speed_tests as create_speed_test, post_v5_users as create_user, post_v5_users_by_user_disable as disable_user,
+    post_v5_users_by_user_enable as enable_user, post_v5_users_by_user_reset_secret as reset_user_secret,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -60,6 +61,10 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_user::NAME
+            | reset_user_secret::NAME
+            | update_config_section::NAME
+            | reset_config_section::NAME
             | create_audit_target::NAME
             | update_audit_target::NAME
             | create_notification_target::NAME
@@ -148,6 +153,10 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<update_notification_target::PatchV5NotificationTargetsByTarget, _>(recorder())
         .register::<enable_user::PostV5UsersByUserEnable, _>(recorder())
         .register::<disable_user::PostV5UsersByUserDisable, _>(recorder())
+        .register::<update_config_section::PatchV5ConfigSectionsBySection, _>(recorder())
+        .register::<reset_config_section::PostV5ConfigSectionsBySectionReset, _>(recorder())
+        .register::<create_user::PostV5Users, _>(recorder())
+        .register::<reset_user_secret::PostV5UsersByUserResetSecret, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -159,7 +168,39 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 48] = [
+pub(super) const COMMANDS: [Command; 52] = [
+    (
+        Method::POST,
+        "users",
+        "userId=alice&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5Users",
+        16 * 1024,
+        "admin:CreateUser",
+    ),
+    (
+        Method::POST,
+        "users/alice:resetSecret",
+        "",
+        "rustfs:PostV5UsersByUserResetSecret",
+        16 * 1024,
+        "admin:CreateUser",
+    ),
+    (
+        Method::PATCH,
+        "configSections/scanner",
+        "updateMask=values.speed&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5ConfigSectionsBySection",
+        1024 * 1024,
+        "admin:ConfigUpdate",
+    ),
+    (
+        Method::POST,
+        "configSections/identity_openid:primary:reset",
+        "",
+        "rustfs:PostV5ConfigSectionsBySectionReset",
+        1024 * 1024,
+        "admin:ConfigUpdate",
+    ),
     (
         Method::POST,
         "auditTargets",

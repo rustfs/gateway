@@ -900,6 +900,28 @@ class NativeV5PermissionTests(unittest.TestCase):
              "users/{user}", "Service", ("admin:DeleteUser",)),
         ])
 
+    def test_configuration_reads_and_edits_keep_service_ownership(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.USER_AND_TARGET_OPS, [
+            ("get_v5_config_sections_by_section", "GetV5ConfigSectionsBySection", "GET",
+             "configSections/{section}", "Service", ("admin:ConfigUpdate",)),
+            ("get_v5_config_schemas_by_schema", "GetV5ConfigSchemasBySchema", "GET",
+             "configSchemas/{schema}", "Service", ("admin:ConfigUpdate",)),
+            ("get_v5_config_revisions", "GetV5ConfigRevisions", "GET",
+             "configRevisions", "Service", ("admin:ConfigUpdate",)),
+            ("patch_v5_config_sections_by_section", "PatchV5ConfigSectionsBySection", "PATCH",
+             "configSections/{section}", "Service", ("admin:ConfigUpdate",)),
+            ("post_v5_config_sections_by_section_reset", "PostV5ConfigSectionsBySectionReset", "POST",
+             "configSections/{section}:reset", "Service", ("admin:ConfigUpdate",)),
+        ])
+
+    def test_local_credential_edits_keep_service_ownership(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.CONFIGURATION_SECTION_OPS, [
+            ("post_v5_users", "PostV5Users", "POST",
+             "users", "Service", ("admin:CreateUser",)),
+            ("post_v5_users_by_user_reset_secret", "PostV5UsersByUserResetSecret", "POST",
+             "users/{user}:resetSecret", "Service", ("admin:CreateUser",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

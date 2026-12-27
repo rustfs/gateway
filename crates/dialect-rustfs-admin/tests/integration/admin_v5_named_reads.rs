@@ -28,6 +28,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
     let resolve = resolver(Some(&dialect));
     let fallback = Some("rustfs:AdminFallback");
     for (path, operation, action) in [
+        ("/configSections/{section}", "GetV5ConfigSectionsBySection", "admin:ConfigUpdate"),
+        ("/configSchemas/{schema}", "GetV5ConfigSchemasBySchema", "admin:ConfigUpdate"),
+        ("/configRevisions", "GetV5ConfigRevisions", "admin:ConfigUpdate"),
         ("/extensions", "GetV5Extensions", "admin:ServerInfo"),
         ("/extensionInstances", "GetV5ExtensionInstances", "admin:GetBucketTarget"),
         ("/plugins", "GetV5Plugins", "admin:ServerInfo"),
@@ -95,6 +98,8 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE", "PATCH"] {
             let expected = match (method, path.as_str()) {
+                ("POST", "/rustfs/admin/v5/users") => Some("rustfs:PostV5Users"),
+                ("PATCH", "/rustfs/admin/v5/configSections/{section}") => Some("rustfs:PatchV5ConfigSectionsBySection"),
                 ("POST", "/rustfs/admin/v5/auditTargets") => Some("rustfs:PostV5AuditTargets"),
                 ("POST", "/rustfs/admin/v5/notificationTargets") => Some("rustfs:PostV5NotificationTargets"),
                 ("DELETE", "/rustfs/admin/v5/users/{user}") => Some("rustfs:DeleteV5UsersByUser"),
@@ -118,6 +123,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         "/rustfs/admin/v5/pluginInstances/webhook/extra",
         "/rustfs/admin/v5/kmsKeys/key/extra",
         "/rustfs/admin/v5/extensionInstances/named",
+        "/rustfs/admin/v5/configSections",
+        "/rustfs/admin/v5/configSchemas",
+        "/rustfs/admin/v5/configRevisions/extra",
         "/rustfs/admin/v5/healSummary/extra",
         "/rustfs/admin/v5/replacementRecovery/extra",
         "/rustfs/admin/v5/objectDataCache/extra",
@@ -149,6 +157,62 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
     let resolve = resolver(Some(&dialect));
     let data = resolver(None);
     for (method, path, operation, action, body, check) in [
+        (
+            "GET",
+            "configSections/{section}",
+            "rustfs:GetV5ConfigSectionsBySection",
+            "admin:ConfigUpdate",
+            BodyKind::NotRead,
+            "config-section-view",
+        ),
+        (
+            "GET",
+            "configSchemas/{schema}",
+            "rustfs:GetV5ConfigSchemasBySchema",
+            "admin:ConfigUpdate",
+            BodyKind::NotRead,
+            "config-schema-fields",
+        ),
+        (
+            "GET",
+            "configRevisions",
+            "rustfs:GetV5ConfigRevisions",
+            "admin:ConfigUpdate",
+            BodyKind::NotRead,
+            "config-revision-page",
+        ),
+        (
+            "PATCH",
+            "configSections/{section}",
+            "rustfs:PatchV5ConfigSectionsBySection",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+            "config-section-update",
+        ),
+        (
+            "POST",
+            "configSections/{section}:reset",
+            "rustfs:PostV5ConfigSectionsBySectionReset",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+            "config-section-reset",
+        ),
+        (
+            "POST",
+            "users",
+            "rustfs:PostV5Users",
+            "admin:CreateUser",
+            BodyKind::Buffered,
+            "local-user-create",
+        ),
+        (
+            "POST",
+            "users/{user}:resetSecret",
+            "rustfs:PostV5UsersByUserResetSecret",
+            "admin:CreateUser",
+            BodyKind::Buffered,
+            "local-user-secret-reset",
+        ),
         (
             "POST",
             "policyBindings:attach",
@@ -314,6 +378,8 @@ fn management_mutations_bind_the_exact_target_and_original_body_mode() {
         let target = path
             .replace("{policy}", "backup")
             .replace("{instance}", "relay")
+            .replace("{section}", "identity_openid:primary")
+            .replace("{schema}", "scanner")
             .replace("{user}", "alice")
             .replace("{target}", "webhook:primary")
             .replace("{profile}", "f4951fd4-0a4b-43e7-860b-e70b744a9812");
