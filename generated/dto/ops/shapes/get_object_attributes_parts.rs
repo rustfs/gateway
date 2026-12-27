@@ -35,10 +35,10 @@ pub struct GetObjectAttributesParts {
     pub part_number_marker: Option<String>,
     /// Wire `NextPartNumberMarker`, bound as BodyXml. Optional.
     pub next_part_number_marker: Option<String>,
-    /// Wire `MaxParts`, bound as BodyXml. Required.
-    pub max_parts: i32,
-    /// Wire `IsTruncated`, bound as BodyXml. Required.
-    pub is_truncated: bool,
+    /// Wire `MaxParts`, bound as BodyXml. Optional.
+    pub max_parts: Option<i32>,
+    /// Wire `IsTruncated`, bound as BodyXml. Optional.
+    pub is_truncated: Option<bool>,
     /// Wire `Part`, bound as BodyXml. Optional.
     pub parts: Vec<crate::ops::shapes::ObjectPart>,
 }
@@ -60,8 +60,6 @@ impl GetObjectAttributesParts {
     /// Returns [`crate::PlaceholderDefault`] naming the first offending member.
     pub fn check_required(&self) -> Result<(), crate::PlaceholderDefault> {
         crate::reject_placeholder("GetObjectAttributesParts", "TotalPartsCount", &self.total_parts_count)?;
-        crate::reject_placeholder("GetObjectAttributesParts", "MaxParts", &self.max_parts)?;
-        crate::reject_placeholder("GetObjectAttributesParts", "IsTruncated", &self.is_truncated)?;
         Ok(())
     }
 }

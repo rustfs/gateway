@@ -138,7 +138,10 @@ element_order = [
 # The part page of an attributes response: the same cursor shape ListParts has, over the same part
 # table, which is why `Part` repeats with no wrapper here too.
 [shape.GetObjectAttributesParts]
-required = ["TotalPartsCount", "MaxParts", "IsTruncated"]
+# A multipart object without checksum metadata answers only `PartsCount`; `MaxParts` and
+# `IsTruncated` accompany the part page, so they are omitted when no page is returned
+# (rustfs/rustfs#10716).
+required = ["TotalPartsCount"]
 hot = ["TotalPartsCount", "Parts"]
 element_order = [
   "TotalPartsCount",

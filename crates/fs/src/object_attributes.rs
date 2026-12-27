@@ -103,8 +103,8 @@ fn part_attributes(
         total_parts_count: metadata.len() as i32,
         part_number_marker: (marker > 0).then(|| marker.to_string()),
         next_part_number_marker: parts.last().map(|part| part.part_number).map(|number| number.to_string()),
-        max_parts,
-        is_truncated: selected.next().is_some(),
+        max_parts: Some(max_parts),
+        is_truncated: Some(selected.next().is_some()),
         parts,
     }))
 }

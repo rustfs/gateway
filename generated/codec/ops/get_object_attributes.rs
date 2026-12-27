@@ -213,12 +213,10 @@ fn write_get_object_attributes_parts(
     if let Some(v) = value.next_part_number_marker.as_ref() {
         writer.element("NextPartNumberMarker", v.as_str());
     }
-    {
-        let v = &value.max_parts;
+    if let Some(v) = value.max_parts.as_ref() {
         writer.element_i64("MaxParts", i64::from(*v));
     }
-    {
-        let v = &value.is_truncated;
+    if let Some(v) = value.is_truncated.as_ref() {
         writer.element("IsTruncated", if *v { "true" } else { "false" });
     }
     for item in &value.parts {
