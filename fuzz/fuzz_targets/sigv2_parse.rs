@@ -22,7 +22,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use rustfs_gateway_sig::RequestNow;
-use rustfs_gateway_sig::sig_v2::{parse_authorization, parse_presigned_credential, parse_presigned_expires, parse_sigv2_date};
+use rustfs_gateway_sig::sig_v2::{
+    parse_authorization, parse_presigned_credential, parse_presigned_expires, parse_sigv2_date, parse_sigv2_x_amz_date,
+};
 
 /// A fixed request time, so a verdict on `Expires` never depends on when the fuzzer ran.
 const NOW: RequestNow = RequestNow::from_unix_seconds(1_767_323_045);
@@ -47,6 +49,7 @@ fuzz_target!(|input: &[u8]| {
         }
         _ => {
             let _ = parse_sigv2_date(text);
+            let _ = parse_sigv2_x_amz_date(text);
         }
     }
 });

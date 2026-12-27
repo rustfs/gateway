@@ -56,9 +56,15 @@
 //!
 //! A header-signed SigV2 request (`AWS <key>:<signature>`) is dated by a single `x-amz-date`,
 //! else by a single `Date`, and refused, before the lookup: without either, `400 InvalidRequest`
-//! "missing date"; with an `x-amz-date` outside the SigV2 timestamp grammar, "invalid x-amz-date"; with a `Date` that is not IMF-fixdate ending in
-//! `GMT` (`+0000`, lower case and the SigV4 spelling included), "invalid date"; and past the skew
-//! window, `403 RequestTimeTooSkewed` "request time is too far from server time".
+//! "missing date"; with an `x-amz-date` outside the SigV2 timestamp grammar, "invalid x-amz-date";
+//! with a `Date` that is not IMF-fixdate ending in `GMT` (`+0000`, lower case and the SigV4
+//! spelling included), "invalid date"; and past the skew window, `403 RequestTimeTooSkewed`
+//! "request time is too far from server time".
+//!
+//! The SigV2 `x-amz-date` grammar is [`rustfs_gateway_sig::sig_v2::parse_sigv2_x_amz_date`]'s, so
+//! it includes RFC 2822 numeric offsets (`±HHMM`). A nonzero offset reaches the verifier and is
+//! judged by the UTC instant it names. The legacy reference build refused one, which is the
+//! compatibility gap rustfs/rustfs#9336 reports; the profile admits it instead.
 //!
 //! Observed against a legacy RustFS build (`RUSTFS_S3_STACK=legacy`, rustfs/rustfs `e870a6d25b`)
 //! over raw sockets, each refusal alone and each adjacent pair to fix the order. Where the gateway
@@ -252,13 +258,16 @@ fn sigv4_refusal(
 }
 
 /// Legacy RustFS's pre-lookup refusal of a header-signed SigV2 request: it dates the request by a
-/// single `x-amz-date` in a SigV2 timestamp spelling, else by a single `Date` in IMF-fixdate
-/// form. Both use the same skew window as the signature verifier.
+/// single `x-amz-date` in the SigV2 `x-amz-date` timestamp grammar (`parse_sigv2_x_amz_date`,
+/// including RFC 2822 numeric offsets), else by a single `Date` in IMF-fixdate form. Both use the
+/// same skew window as the signature verifier. A nonzero offset is admitted even though the legacy
+/// reference build refused it, because appliances send one and AWS reads it
+/// (rustfs/rustfs#9336); the request still has to pass the skew check and signature verification.
 fn sigv2_refusal(head: &SignedHead<'_>) -> Option<(ErrorCode, String)> {
     let refused = |code: ErrorCode, sentence: &str| Some((code, sentence.to_owned()));
     let signed_at = if head.headers.contains_key("x-amz-date") {
-        let Some(stamp) =
-            unique_value(head.headers, "x-amz-date").and_then(|value| rustfs_gateway_sig::sig_v2::parse_sigv2_date(value).ok())
+        let Some(stamp) = unique_value(head.headers, "x-amz-date")
+            .and_then(|value| rustfs_gateway_sig::sig_v2::parse_sigv2_x_amz_date(value).ok())
         else {
             return refused(ErrorCode::INVALID_REQUEST, "invalid x-amz-date");
         };

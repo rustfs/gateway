@@ -18,8 +18,10 @@
 //! [`SystemClock`] (where a snapshot comes from), [`SkewWindow`] (the accepted distance between
 //! the signed timestamp and that snapshot, capped at fifteen minutes), [`enforce_clock_skew`],
 //! `enforce_future_clock_skew` (presigned URLs) and `enforce_post_policy_clock_window` (POST
-//! policies), the [`ClockChecked`] receipt they produce, and [`enforce_expiry`] — the checked
-//! arithmetic behind a presigned URL's lifetime.
+//! policies), the [`ClockChecked`] receipt they produce, [`enforce_expiry`] — the checked
+//! arithmetic behind a presigned URL's lifetime — and the conversion between an [`AmzDate`] and
+//! civil Unix seconds used by SigV2's numeric offset normalisation
+//! (`crate::sig_v2::parse_sigv2_x_amz_date`).
 //! NOT responsible for: reading `X-Amz-Expires` off the wire (that is [`crate::presigned_expiry`],
 //! because it is a query-parsing rule), deciding which operations accept a presigned request
 //! ([`crate::floor`]), or verifying any signature.
@@ -441,6 +443,24 @@ pub(crate) fn unix_seconds(date: &AmzDate) -> Option<i64> {
         .checked_add(second)
 }
 
+/// Converts seconds since the Unix epoch back to `YYYYMMDDTHHMMSSZ`, or `None` when the civil
+/// year falls outside the four digits an [`AmzDate`] can spell.
+///
+/// The inverse of [`unix_seconds`], used by SigV2's numeric UTC offset normalisation
+/// (`crate::sig_v2::parse_sigv2_x_amz_date`). The civil-from-days step is the standard proleptic
+/// Gregorian algorithm paired with [`days_from_civil`], so the two directions agree at every
+/// boundary including leap days and the epoch.
+pub(crate) fn amz_date_from_unix_seconds(seconds: i64) -> Option<AmzDate> {
+    let (days, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let (year, month, day) = civil_from_days(days)?;
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let (hour, minute, second) = (time / 3_600, (time % 3_600) / 60, time % 60);
+    let text = format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z");
+    AmzDate::parse(&text).ok()
+}
+
 /// The shared Gregorian month boundary used by date validation and legacy POST leap seconds.
 pub(crate) fn last_day_of_month(year: i64, month: i64) -> Option<i64> {
     if !(1..=12).contains(&month) {
@@ -452,6 +472,24 @@ pub(crate) fn last_day_of_month(year: i64, month: i64) -> Option<i64> {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     })
+}
+
+/// The proleptic Gregorian date of a day count since `1970-01-01`.
+fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {
+    let z = days.checked_add(719_468)?;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    Some((year + i64::from(month <= 2), month, day))
 }
 
 /// Days from `1970-01-01` to a proleptic Gregorian date, positive or negative.
@@ -486,6 +524,35 @@ mod tests {
         // A leap day, and a century that is not a leap year in the Gregorian calendar.
         assert_eq!(unix_seconds(&date("20000229T000000Z")), Some(951_782_400));
         assert_eq!(unix_seconds(&date("19000301T000000Z")), Some(-2_203_891_200));
+    }
+
+    /// Positive — the inverse conversion reproduces every wire spelling it can express, across the
+    /// epoch, leap days, century boundaries, and both ends of the four-digit year range.
+    #[test]
+    fn the_amz_date_conversion_round_trips() {
+        for raw in [
+            "19700101T000000Z",
+            "20150830T123600Z",
+            "20000229T000000Z",
+            "19000301T000000Z",
+            "00000101T000000Z",
+            "00010101T000000Z",
+            "19691231T235959Z",
+            "20261231T233000Z",
+            "99991231T235959Z",
+        ] {
+            let stamp = date(raw);
+            let seconds = unix_seconds(&stamp).expect("a representable instant");
+            assert_eq!(amz_date_from_unix_seconds(seconds), Some(stamp), "{raw}");
+        }
+    }
+
+    /// Negative — an instant whose civil year is outside the four digits an `AmzDate` spells has
+    /// no wire spelling rather than a truncated or negative year.
+    #[test]
+    fn n_an_unrepresentable_instant_has_no_amz_date() {
+        assert_eq!(amz_date_from_unix_seconds(i64::MAX), None);
+        assert_eq!(amz_date_from_unix_seconds(i64::MIN), None);
     }
 
     /// Positive — a timestamp inside the window produces a receipt naming the same instant.
