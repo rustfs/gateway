@@ -27,6 +27,12 @@ const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 
 pub(super) const ACTIONS: &[Ruling] = &[
     ruling(
+        "POST",
+        "/rustfs/admin/v5/policyBindings:search",
+        "MultipleActions",
+        super::POLICY_ENTITIES,
+    ),
+    ruling(
         "GET",
         V5_OPERATION,
         "ContextualAuthorization",
@@ -139,6 +145,27 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/speedTests",
+        checks: &["speed-test-target"],
+        hand_on_body: false,
+        note: "Validate the measurement kind and selected peer before recording the operation.",
+    },
+    Retained {
+        method: "GET",
+        path: "/rustfs/admin/v5/notificationTargets/{target}/subscriptions",
+        checks: &["notification-subscription-buckets"],
+        hand_on_body: false,
+        note: "Resolve the configured target and recheck access to each bucket before returning subscriptions.",
+    },
+    Retained {
+        method: "POST",
+        path: "/rustfs/admin/v5/policyBindings:search",
+        checks: &["policy-binding-source"],
+        hand_on_body: false,
+        note: "Authorize a directory action and distinguish direct local bindings from unverified directory aliases.",
+    },
     Retained {
         method: "GET",
         path: "/rustfs/admin/v5/healResponsibilities",

@@ -302,9 +302,23 @@ _RECOVERY_ACTIONS = {
         "Service", ("admin:ConfigUpdate",),
     ),
 }
+_DIRECTORY_AND_SPEED = {
+    "post_v5_speed_tests": (
+        "PostV5SpeedTests", "POST", "speedTests",
+        "Service", ("admin:OBDInfo",),
+    ),
+    "get_v5_notification_targets_by_target_subscriptions": (
+        "GetV5NotificationTargetsByTargetSubscriptions", "GET", "notificationTargets/{target}/subscriptions",
+        "Service", ("admin:GetBucketTarget",),
+    ),
+    "post_v5_policy_bindings_search": (
+        "PostV5PolicyBindingsSearch", "POST", "policyBindings:search",
+        "Service", ("admin:ListGroups", "admin:ListUsers", "admin:ListUserPolicies"),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values())
 }
 
 
@@ -372,3 +386,8 @@ def lifecycle_operations(previous):
 def recovery_action_operations(previous):
     """Retain the exact action for each maintenance and key operation."""
     return _operations(previous, _RECOVERY_ACTIONS)
+
+
+def directory_and_speed_operations(previous):
+    """Keep the full set of policy discovery alternatives in the native binding."""
+    return _operations(previous, _DIRECTORY_AND_SPEED)

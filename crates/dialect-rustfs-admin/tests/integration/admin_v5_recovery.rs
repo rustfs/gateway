@@ -29,6 +29,23 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
     let heal_read = |path, name| ("GET", path, name, None, "admin:Heal", BodyKind::NotRead);
     let heal_action = |path, name| ("POST", path, name, None, "admin:Heal", BodyKind::Buffered);
     for (method, suffix, operation, scope, action, body) in [
+        ("POST", "speedTests", "rustfs:PostV5SpeedTests", None, "admin:OBDInfo", BodyKind::Buffered),
+        (
+            "GET",
+            "notificationTargets/{target}/subscriptions",
+            "rustfs:GetV5NotificationTargetsByTargetSubscriptions",
+            None,
+            "admin:GetBucketTarget",
+            BodyKind::NotRead,
+        ),
+        (
+            "POST",
+            "policyBindings:search",
+            "rustfs:PostV5PolicyBindingsSearch",
+            None,
+            "anyOf(admin:ListGroups, admin:ListUsers, admin:ListUserPolicies)",
+            BodyKind::Buffered,
+        ),
         heal_read("healResponsibilities", "rustfs:GetV5HealResponsibilities"),
         heal_read("nodes/{node}/healResponsibilities", "rustfs:GetV5NodesByNodeHealResponsibilities"),
         heal_read(

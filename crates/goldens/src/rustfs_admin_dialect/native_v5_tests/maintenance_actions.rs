@@ -34,10 +34,11 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh as refresh_node_heal_responsibility,
     post_v5_nodes_by_node_restart as restart_node, post_v5_nodes_by_node_stop as stop_node,
     post_v5_nodes_by_node_unfreeze as unfreeze_node, post_v5_object_data_cache_flush as flush_object_data_cache,
-    post_v5_pools_check_config as check_pool_config, post_v5_pools_enter_maintenance as enter_pool_maintenance,
-    post_v5_pools_exit_maintenance as exit_pool_maintenance, post_v5_pools_preflight_reload as preflight_pool_reload,
-    post_v5_pools_reload as reload_pools, post_v5_scanner_reset_cycle as reset_scanner_cycle,
-    post_v5_scanner_reset_usage as reset_scanner_usage,
+    post_v5_policy_bindings_search as search_policy_bindings, post_v5_pools_check_config as check_pool_config,
+    post_v5_pools_enter_maintenance as enter_pool_maintenance, post_v5_pools_exit_maintenance as exit_pool_maintenance,
+    post_v5_pools_preflight_reload as preflight_pool_reload, post_v5_pools_reload as reload_pools,
+    post_v5_scanner_reset_cycle as reset_scanner_cycle, post_v5_scanner_reset_usage as reset_scanner_usage,
+    post_v5_speed_tests as create_speed_test,
 };
 
 pub(super) fn records_json(operation: &str) -> bool {
@@ -50,6 +51,8 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | create_speed_test::NAME
+            | search_policy_bindings::NAME
             | force_unlock::NAME
             | refresh_heal_responsibility::NAME
             | recheck_heal_responsibility::NAME
@@ -100,6 +103,8 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<freeze_node::PostV5NodesByNodeFreeze, _>(recorder())
         .register::<unfreeze_node::PostV5NodesByNodeUnfreeze, _>(recorder())
         .register::<flush_object_data_cache::PostV5ObjectDataCacheFlush, _>(recorder())
+        .register::<create_speed_test::PostV5SpeedTests, _>(recorder())
+        .register::<search_policy_bindings::PostV5PolicyBindingsSearch, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -111,7 +116,23 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 29] = [
+pub(super) const COMMANDS: [Command; 31] = [
+    (
+        Method::POST,
+        "speedTests",
+        "requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PostV5SpeedTests",
+        4 * 1024,
+        "admin:OBDInfo",
+    ),
+    (
+        Method::POST,
+        "policyBindings:search",
+        "",
+        "rustfs:PostV5PolicyBindingsSearch",
+        64 * 1024,
+        "admin:ListGroups",
+    ),
     (
         Method::POST,
         "locks/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:forceUnlock",

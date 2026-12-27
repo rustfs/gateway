@@ -814,6 +814,16 @@ class NativeV5PermissionTests(unittest.TestCase):
              "objectDataCache:flush", "Service", ("admin:ConfigUpdate",)),
         ])
 
+    def test_directory_and_speed_actions_keep_their_declared_authority(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.RECOVERY_ACTION_OPS, [
+            ("post_v5_speed_tests", "PostV5SpeedTests", "POST",
+             "speedTests", "Service", ("admin:OBDInfo",)),
+            ("get_v5_notification_targets_by_target_subscriptions", "GetV5NotificationTargetsByTargetSubscriptions", "GET",
+             "notificationTargets/{target}/subscriptions", "Service", ("admin:GetBucketTarget",)),
+            ("post_v5_policy_bindings_search", "PostV5PolicyBindingsSearch", "POST",
+             "policyBindings:search", "Service", ("admin:ListGroups", "admin:ListUsers", "admin:ListUserPolicies")),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))

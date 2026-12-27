@@ -141,14 +141,14 @@ impl AdminOperation for PostV5BucketsByBucketObjectsInspect {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 557,
+    precedence: 558,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/objects:inspect\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(s3:GetObject, s3:GetObjectVersion, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:GetObjectRetention, s3:GetObjectLegalHold)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/9c836d7b867b7bf54810d0a9b5400f581cccaaec/rustfs/src/admin/handlers/inspection_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/handlers/inspection_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

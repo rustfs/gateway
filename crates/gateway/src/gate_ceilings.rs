@@ -38,6 +38,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5BucketsByBucketRepairReplicaMetadata"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaTags"
         | b"rustfs:PostV5TiersClear"
+        | b"rustfs:PostV5PolicyBindingsSearch"
         | b"rustfs:PostV5AccountCheckPermissions"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
         b"rustfs:PostV5PoolsReload" => Some(512 * 1024),
@@ -52,7 +53,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5Tiers"
         | b"rustfs:PatchV5TiersByTier"
         | b"rustfs:PostV5BucketsMigrateQuotaProtocol" => Some(128 * 1024),
-        b"rustfs:PostV5LocksByLockForceUnlock" => Some(4 * 1024),
+        b"rustfs:PostV5SpeedTests" | b"rustfs:PostV5LocksByLockForceUnlock" => Some(4 * 1024),
         b"rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh"
         | b"rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck"
         | b"rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk"
@@ -332,6 +333,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5NodesByNodeFreeze", 16 * 1024),
         ("rustfs:PostV5NodesByNodeUnfreeze", 16 * 1024),
         ("rustfs:PostV5ObjectDataCacheFlush", 16 * 1024),
+        ("rustfs:PostV5SpeedTests", 4 * 1024),
+        ("rustfs:PostV5PolicyBindingsSearch", 64 * 1024),
         ("rustfs:PostV5PoolsReload", 512 * 1024),
         ("rustfs:PostV5NodesByNodeRestart", 16 * 1024),
         ("rustfs:PostV5NodesByNodeStop", 16 * 1024),

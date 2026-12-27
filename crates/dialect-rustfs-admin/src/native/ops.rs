@@ -33,7 +33,7 @@ pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/9c836d7b867b7bf54810d0a9b5400f581cccaaec/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -112,6 +112,7 @@ pub mod get_v5_module_switches;
 pub mod get_v5_nodes_by_node_heal_responsibilities;
 pub mod get_v5_nodes_by_node_heal_responsibilities_by_responsibility;
 pub mod get_v5_notification_targets;
+pub mod get_v5_notification_targets_by_target_subscriptions;
 pub mod get_v5_object_data_cache;
 pub mod get_v5_operations;
 pub mod get_v5_operations_by_operation;
@@ -185,7 +186,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/9c836d7b867b7bf54810d0a9b5400f581cccaaec/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -262,6 +263,7 @@ pub mod post_v5_object_data_cache_flush;
 pub mod post_v5_object_transfers;
 pub mod post_v5_object_zip_downloads;
 pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_policy_bindings_search;
 pub mod post_v5_pools_check_config;
 pub mod post_v5_pools_enter_maintenance;
 pub mod post_v5_pools_exit_maintenance;
@@ -281,6 +283,7 @@ pub mod post_v5_site_replication_rotate_service_account;
 pub mod post_v5_site_replication_test_network;
 pub mod post_v5_site_resyncs;
 pub mod post_v5_site_resyncs_by_resync_cancel;
+pub mod post_v5_speed_tests;
 pub mod post_v5_tiers;
 pub mod post_v5_tiers_by_tier_mutations_by_mutation_cancel;
 pub mod post_v5_tiers_by_tier_retry_cleanup;

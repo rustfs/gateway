@@ -165,6 +165,8 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5NodesByNodeFreeze",
         "rustfs:PostV5NodesByNodeUnfreeze",
         "rustfs:PostV5ObjectDataCacheFlush",
+        "rustfs:PostV5SpeedTests",
+        "rustfs:PostV5PolicyBindingsSearch",
         "rustfs:PostV5PoolsReload",
         "rustfs:PostV5NodesByNodeRestart",
         "rustfs:PostV5NodesByNodeStop",
