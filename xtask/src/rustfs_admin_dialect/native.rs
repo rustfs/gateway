@@ -399,7 +399,17 @@ mod tests {
         let mut routes = Vec::new();
         super::add_gateway_routes(&mut routes, &gateway).expect("the four pinned Gateway routes");
         assert_eq!(routes.len(), 4);
-        assert!(super::add_gateway_routes(&mut routes, &gateway).is_err_and(|message| message.contains("host now registers")));
+        for route in routes {
+            assert!(
+                super::add_gateway_routes(&mut vec![route], &gateway)
+                    .is_err_and(|message| message.contains("host now registers"))
+            );
+        }
+        let mut record: Value = serde_json::from_str(&gateway).unwrap();
+        let missing = record["routes"].as_array_mut().unwrap().pop().unwrap();
+        assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
+        record["routes"].as_array_mut().unwrap().extend([missing.clone(), missing]);
+        assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
         let changed = gateway.replace("/scanner/progress", "/scanner/unknown");
         assert!(super::add_gateway_routes(&mut Vec::new(), &changed).is_err());
     }

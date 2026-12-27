@@ -80,8 +80,14 @@ const POST_V3_SERVICE_UNFREEZE_RECORD: RouteRecord = RouteRecord {
     retained: &[],
     ..ops::post_v3_service_unfreeze::RECORD
 };
+pub(super) const GATEWAY_ONLY: &[&str] = &[
+    ops::get_v3_scanner_config::NAME,
+    ops::get_v3_scanner_progress::NAME,
+    ops::post_v3_oidc_backchannel_logout_by_provider_id::NAME,
+    ops::put_v3_scanner_config::NAME,
+];
 macro_rules! registrations { ($(($op:ident, $precedence:literal, $evidence:literal, $record:expr)),* $(,)?) => {
-/// Every claimed route as recorded in the native inventory.
+/// All claimed routes, including operations retained for other Gateway hosts.
 pub static ROUTES: &[RouteRecord] = &[$($record),*];
 pub(super) static OVERLAY_ROWS: &[OverlayRow] = &[
 $(OverlayRow { precedence: $precedence, evidence: super::evidence::EVIDENCE[$evidence], ..ops::$op::OVERLAY_ROW },)*

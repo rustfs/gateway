@@ -35,6 +35,12 @@ pub use fold::fold_every_operation;
 pub use inventory::{FORM_ROUTES, PENDING, RUSTFS_SOURCE_COMMIT, STAYING};
 pub use rows::ROUTES;
 
+/// Claims from the pinned RustFS host inventory in overlay order.
+/// [`ROUTES`] also includes operations retained for other Gateway hosts.
+pub fn host_routes() -> impl Iterator<Item = &'static crate::RouteRecord> {
+    ROUTES.iter().filter(|row| !rows::GATEWAY_ONLY.contains(&row.operation))
+}
+
 /// The claimed operations, fallbacks and STS row for this host inventory.
 pub static OVERLAY: DialectOverlay = DialectOverlay {
     name: "rustfs-native-admin",

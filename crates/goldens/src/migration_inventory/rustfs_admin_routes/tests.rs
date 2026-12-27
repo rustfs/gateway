@@ -524,7 +524,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
 
 #[test]
 fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
-    use rustfs_gateway_dialect_rustfs_admin::native;
+    use rustfs_gateway_dialect_rustfs_admin::{RouteRecord, native};
     use std::collections::BTreeSet;
 
     let host = super::RustfsAdminRouteInventory::parse_native_at(
@@ -538,17 +538,28 @@ fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
         .filter(|row| !row.path.starts_with('?'))
         .map(|row| (row.method.as_str(), row.path.as_str()))
         .collect();
-    let mut declared: BTreeSet<_> = native::ROUTES.iter().map(|row| (row.method, row.path)).collect();
-    for row in native::ROUTES {
+    let mut declared = BTreeSet::new();
+    let mut operations = BTreeSet::new();
+    for row in native::host_routes() {
+        assert!(operations.insert(row.operation), "duplicate host claim {}", row.operation);
+        declared.insert((row.method, row.path));
         if let Some(alias) = row.alias.filter(|alias| alias.starts_with("/iceberg/v1/")) {
             declared.insert((row.method, alias));
         }
     }
     declared.extend(native::STAYING.iter().map(|row| (row.method, row.path)));
     declared.extend(native::FORM_ROUTES.iter().map(|row| (row.method, row.path)));
-    assert!(registered.is_subset(&declared));
+    assert_eq!(declared, registered);
+
+    // A single registration may select multiple operations. Check each form in overlay order.
+    let (host_claims, gateway_claims): (Vec<&RouteRecord>, _) = native::ROUTES
+        .iter()
+        .partition(|row| registered.contains(&(row.method, row.path)));
+    assert!(native::host_routes().eq(host_claims));
+    let mut extra: Vec<_> = gateway_claims.iter().map(|row| (row.method, row.path)).collect();
+    extra.sort_unstable();
     assert_eq!(
-        declared.difference(&registered).copied().collect::<Vec<_>>(),
+        extra,
         [
             ("GET", "/rustfs/admin/v3/scanner/config"),
             ("GET", "/rustfs/admin/v3/scanner/progress"),
