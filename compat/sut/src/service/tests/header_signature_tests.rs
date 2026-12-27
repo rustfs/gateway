@@ -257,6 +257,24 @@ fn sigv2_dates() -> (String, String) {
     (http_date, basic)
 }
 
+/// The current second with `zone` as its numeric UTC offset, shifting the rendered civil time by
+/// `offset_seconds` so the instant stays now: `+0100` is one hour ahead of UTC, `-0530` five and a
+/// half hours behind.
+fn sigv2_offset_date(zone: &str, offset_seconds: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after the epoch")
+        .as_secs();
+    let shifted = i64::try_from(now)
+        .expect("a representable clock")
+        .checked_add(offset_seconds)
+        .expect("a representable clock");
+    Timestamp::from_secs(shifted)
+        .render(TimestampFormat::HttpDate)
+        .expect("a representable HTTP-date")
+        .replace("GMT", zone)
+}
+
 /// Positive — a SigV2 request dated as legacy RustFS reads a date is served: an IMF-fixdate `Date`
 /// in `GMT`, and a SigV4-spelled `x-amz-date`.
 #[tokio::test]
@@ -273,15 +291,22 @@ async fn a_sigv2_date_legacy_rustfs_reads_is_served() {
     }
 }
 
-/// A PUT signed with the HTTP spelling of x-amz-date must write the signed object.
+/// A PUT signed with the HTTP spelling of x-amz-date must write the signed object, including when
+/// a nonzero RFC 2822 offset names the same instant (rustfs/rustfs#9336).
 #[tokio::test]
 async fn sigv2_put_accepts_http_x_amz_date_and_reads_back_the_payload() {
     let root = TestRoot::new();
     let service = with_object(&root).await;
     let (http_date, _) = sigv2_dates();
-    for (index, stamp) in [&http_date, &http_date.replace("GMT", "+0000")].into_iter().enumerate() {
+    let stamps = [
+        http_date.clone(),
+        http_date.replace("GMT", "+0000"),
+        sigv2_offset_date("+0100", 3_600),
+        sigv2_offset_date("-0530", -19_800),
+    ];
+    for (index, stamp) in stamps.iter().enumerate() {
         let path = format!("/headers/sigv2-{index}");
-        let put = sigv2(http::Method::PUT, &path, b"signed payload", None, Some(stamp));
+        let put = sigv2(http::Method::PUT, &path, b"signed payload", None, Some(stamp.as_str()));
         let answer = exchange(&service, put).await;
         assert_eq!(answer.status(), 200, "{}", body_of(&answer));
         let get = exchange(&service, as_main(http::Method::GET, &path, Bytes::new())).await;
@@ -296,7 +321,8 @@ async fn sigv2_put_accepts_http_x_amz_date_and_reads_back_the_payload() {
     assert_eq!((kept.status().as_u16(), body_of(&kept).as_str()), (200, "stored"));
 }
 
-/// Malformed x-amz-date, an unsupported Date spelling and a missing date must leave storage unchanged.
+/// Malformed x-amz-date, an unsupported Date spelling, a missing date, and a nonzero offset whose
+/// wall time is an hour away from now must leave storage unchanged.
 #[tokio::test]
 async fn n_a_sigv2_date_legacy_rustfs_cannot_read_is_refused_and_stores_nothing() {
     let root = TestRoot::new();
@@ -304,11 +330,12 @@ async fn n_a_sigv2_date_legacy_rustfs_cannot_read_is_refused_and_stores_nothing(
     let (http_date, basic) = sigv2_dates();
     let plus = http_date.replace("GMT", "+0000");
     let bad_zone = http_date.replace("GMT", "XYZ");
-    let non_utc = http_date.replace("GMT", "+0100");
+    let bad_offset = http_date.replace("GMT", "+2400");
+    let skewed_offset = http_date.replace("GMT", "+0100");
     for path in ["/headers/absent", "/headers/k"] {
         for (method, body) in [(http::Method::GET, &b""[..]), (http::Method::PUT, &b"replaced"[..])] {
             for (date, amz_date, sentence) in [
-                (None, Some(non_utc.as_str()), "invalid x-amz-date"),
+                (None, Some(bad_offset.as_str()), "invalid x-amz-date"),
                 (Some(http_date.as_str()), Some(bad_zone.as_str()), "invalid x-amz-date"),
                 (Some(plus.as_str()), None, "invalid date"),
                 (Some(basic.as_str()), None, "invalid date"),
@@ -317,6 +344,13 @@ async fn n_a_sigv2_date_legacy_rustfs_cannot_read_is_refused_and_stores_nothing(
                 let request = sigv2(method.clone(), path, body, date, amz_date);
                 refused(&exchange(&service, request).await, 400, "InvalidRequest", sentence);
             }
+            let request = sigv2(method.clone(), path, body, None, Some(&skewed_offset));
+            refused(
+                &exchange(&service, request).await,
+                403,
+                "RequestTimeTooSkewed",
+                "request time is too far from server time",
+            );
         }
     }
     let absent = exchange(&service, as_main(http::Method::GET, "/headers/absent", Bytes::new())).await;
