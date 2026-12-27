@@ -115,14 +115,14 @@ impl AdminOperation for GetV5Rebalance {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 357,
+    precedence: 358,
     selector: "PathTemplate(\"/rustfs/admin/v5/rebalance\") ∧ Method(GET)",
     action: "admin:Rebalance",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/handlers/pools_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/339eceddbe79aedd0b6eafd35c9e4fbf6affc160/rustfs/src/admin/handlers/pools_v5.rs",
         record::ISSUE,
     ],
 };

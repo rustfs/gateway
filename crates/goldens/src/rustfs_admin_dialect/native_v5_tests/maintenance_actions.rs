@@ -20,7 +20,8 @@
 
 use super::{Admin, Arc, Method, RecordedJson, ServiceBuilder};
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
-    patch_v5_kms_config as update_kms_config, post_v5_cluster_start_rebalance as start_rebalance,
+    patch_v5_kms_config as update_kms_config, patch_v5_module_switches as update_module_switches,
+    patch_v5_storage_units as update_storage_units, post_v5_cluster_start_rebalance as start_rebalance,
     post_v5_decommissions as create_decommission, post_v5_decommissions_by_decommission_cancel as cancel_decommission,
     post_v5_decommissions_by_decommission_clear as clear_decommission,
     post_v5_delete_residues_by_residue_discard as discard_delete_residue, post_v5_diagnostic_reports as create_diagnostic_report,
@@ -51,6 +52,8 @@ pub(super) fn records_json(operation: &str) -> bool {
             | create_heal_job::NAME
             | cancel_heal_job::NAME
             | discard_delete_residue::NAME
+            | update_storage_units::NAME
+            | update_module_switches::NAME
             | create_speed_test::NAME
             | search_policy_bindings::NAME
             | force_unlock::NAME
@@ -105,6 +108,8 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<flush_object_data_cache::PostV5ObjectDataCacheFlush, _>(recorder())
         .register::<create_speed_test::PostV5SpeedTests, _>(recorder())
         .register::<search_policy_bindings::PostV5PolicyBindingsSearch, _>(recorder())
+        .register::<update_storage_units::PatchV5StorageUnits, _>(recorder())
+        .register::<update_module_switches::PatchV5ModuleSwitches, _>(recorder())
         .register::<check_pool_config::PostV5PoolsCheckConfig, _>(recorder())
         .register::<enter_pool_maintenance::PostV5PoolsEnterMaintenance, _>(recorder())
         .register::<exit_pool_maintenance::PostV5PoolsExitMaintenance, _>(recorder())
@@ -116,7 +121,23 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
 
 type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 31] = [
+pub(super) const COMMANDS: [Command; 33] = [
+    (
+        Method::PATCH,
+        "storageUnits",
+        "updateMask=mode&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5StorageUnits",
+        1024,
+        "admin:ConfigUpdate",
+    ),
+    (
+        Method::PATCH,
+        "moduleSwitches",
+        "updateMask=switches&requestId=b953f371-9337-485b-88e7-55ea90ba3143",
+        "rustfs:PatchV5ModuleSwitches",
+        1024,
+        "admin:ConfigUpdate",
+    ),
     (
         Method::POST,
         "speedTests",

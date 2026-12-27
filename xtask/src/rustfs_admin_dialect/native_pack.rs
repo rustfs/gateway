@@ -40,11 +40,14 @@ fn header(doc: &str, responsible: &str, not_responsible: &str, downstream: &str)
     )
 }
 
-/// Only these native tier operations require proof of an empty payload before dispatch.
-pub(super) fn empty_tier_body_doc(d: &Declared) -> Option<&'static str> {
+/// These native operations require proof of an empty payload before dispatch.
+pub(super) fn empty_body_doc(d: &Declared) -> Option<&'static str> {
     match (d.method.as_str(), d.path.as_str()) {
         ("POST", "/rustfs/admin/v5/tiers/{tier}:verify") => {
             Some("Tier verification rejects a nonempty request before contacting the remote tier.")
+        }
+        ("DELETE", "/rustfs/admin/v5/groups/{group}") => {
+            Some("Group deletion rejects a nonempty request before removing the group.")
         }
         ("DELETE", "/rustfs/admin/v5/tiers/{tier}") => Some("Tier deletion rejects a nonempty request before removing the tier."),
         _ => None,
@@ -288,7 +291,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 266);
+        assert_eq!(native, 269);
         for op in [
             "get_v3_storage_units.rs",
             "put_v3_storage_units.rs",

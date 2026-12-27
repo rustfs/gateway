@@ -87,8 +87,9 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         assert_eq!(resolve("GET", &target.replace("/rustfs/", "/minio/")), fallback);
         assert_eq!(resolve("GET", &format!("{target}/")), fallback);
         for method in ["POST", "PUT", "HEAD", "DELETE"] {
-            let expected = match (method, target.as_str()) {
+            let expected = match (method, path.as_str()) {
                 ("POST", "/rustfs/admin/v5/groups") => Some("rustfs:PostV5Groups"),
+                ("DELETE", "/rustfs/admin/v5/groups/{group}") => Some("rustfs:DeleteV5GroupsByGroup"),
                 _ => fallback,
             };
             assert_eq!(resolve(method, &target), expected, "{method} {target}");

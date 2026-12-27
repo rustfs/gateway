@@ -633,13 +633,33 @@ fn signed_configuration_writes_bind_their_target_and_limit_the_original_bytes() 
 
 #[test]
 fn deleting_a_tier_signs_its_etag_request_id_and_name() {
-    let path = "/rustfs/admin/v5/tiers/ARCHIVE";
+    signed_delete(
+        "/rustfs/admin/v5/tiers/ARCHIVE",
+        "/rustfs/admin/v5/tiers/SECOND",
+        "rustfs:DeleteV5TiersByTier",
+        "admin:SetTier",
+        "admin:ListTier",
+    );
+}
+
+#[test]
+fn deleting_a_group_signs_its_etag_request_id_and_name() {
+    signed_delete(
+        "/rustfs/admin/v5/groups/engineering",
+        "/rustfs/admin/v5/groups/second",
+        "rustfs:DeleteV5GroupsByGroup",
+        "admin:RemoveUserFromGroup",
+        "admin:AddUserToGroup",
+    );
+}
+
+fn signed_delete(path: &str, successor: &str, operation: &str, permission: &'static str, other: &'static str) {
     let query = format!("etag=%22{}%22&requestId=acb40f86-0490-4f56-9fb5-9d788e1d3945", "a".repeat(64));
     let signed = ContextRequest::delete("admin.example.org:9001", path, &query).signed(REGION);
-    let service = assemble_with_policy(|_, action| action == "admin:SetTier");
+    let service = assemble_with_policy(move |_, action| action == permission);
     let accepted = service.exchange(wire(&signed));
     assert_eq!(accepted.status, 200);
-    assert_eq!(accepted.reached, ["rustfs:DeleteV5TiersByTier"]);
+    assert_eq!(accepted.reached, [operation]);
     assert_eq!(accepted.handed[0].raw_query, query);
     assert!(accepted.handed[0].bucket.is_none());
     assert!(!accepted.asked.is_empty());
@@ -647,7 +667,7 @@ fn deleting_a_tier_signs_its_etag_request_id_and_name() {
         accepted
             .asked
             .iter()
-            .all(|ask| ask.action == "admin:SetTier" && ask.bucket.is_none())
+            .all(|ask| ask.action == permission && ask.bucket.is_none())
     );
     for length in [false, true] {
         let body = Bytes::from_static(b"{}");
@@ -656,17 +676,17 @@ fn deleting_a_tier_signs_its_etag_request_id_and_name() {
         assert_eq!(rejected.status, 400);
         assert!(rejected.reached.is_empty());
     }
-    let denied = assemble_with_policy(|_, action| action == "admin:ListTier").exchange(wire(&signed));
+    let denied = assemble_with_policy(move |_, action| action == other).exchange(wire(&signed));
     assert_eq!(denied.status, 403);
     assert!(denied.reached.is_empty());
     for (changed, status) in [
         (format!("{path}?{}", query.split_once('&').expect("request id").0), 403),
         (format!("{path}?{}", query.replace(&"a".repeat(64), &"b".repeat(64))), 403),
         (format!("{path}?{query}&%65tag=x"), 400),
-        (format!("/rustfs/admin/v5/tiers/SECOND?{query}"), 403),
+        (format!("{successor}?{query}"), 403),
     ] {
         let mut request = wire(&signed);
-        *request.uri_mut() = changed.parse().expect("changed tier URI");
+        *request.uri_mut() = changed.parse().expect("changed deletion URI");
         let rejected = service.exchange(request);
         assert_eq!(rejected.status, status, "{changed}");
         assert!(rejected.asked.is_empty() && rejected.reached.is_empty());

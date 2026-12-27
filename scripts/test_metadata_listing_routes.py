@@ -824,6 +824,16 @@ class NativeV5PermissionTests(unittest.TestCase):
              "policyBindings:search", "Service", ("admin:ListGroups", "admin:ListUsers", "admin:ListUserPolicies")),
         ])
 
+    def test_group_delete_and_preference_writes_keep_their_scoped_authority(self):
+        self.check_v5_workflow_routes(metadata.admin_v5.DIRECTORY_AND_SPEED_OPS, [
+            ("delete_v5_groups_by_group", "DeleteV5GroupsByGroup", "DELETE",
+             "groups/{group}", "Service", ("admin:RemoveUserFromGroup",)),
+            ("patch_v5_storage_units", "PatchV5StorageUnits", "PATCH",
+             "storageUnits", "Service", ("admin:ConfigUpdate",)),
+            ("patch_v5_module_switches", "PatchV5ModuleSwitches", "PATCH",
+             "moduleSwitches", "Service", ("admin:ConfigUpdate",)),
+        ])
+
     def check_v5_workflow_routes(self, previous, rows):
         v5 = metadata.admin_v5
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
@@ -1259,6 +1269,23 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
                 ).await?;""",
         }
         metadata.storage_units.handoff_contract(sources, inventory.fail)
+        bound = sources["write"].replace("authorize_admin_envelope_", "let credential = authorize_admin_envelope_") + """
+            let update = Self {
+                caller: super::operation_claims_v5::credential_digest(&credential),
+                context: context.ok_or_else(|| s3_error!(ServiceUnavailable, "storage layer not initialized"))?,
+                slot: envelope.server_context().cloned(),
+            };
+            update.active_store()?;
+            Ok(update)"""
+        metadata.storage_units.handoff_contract({**sources, "write": bound}, inventory.fail)
+        for before, after in [
+            ("ConfigUpdateAdminAction", "ServerInfoAdminAction"),
+            ("credential_digest(&credential)", "credential_digest(&unverified)"),
+            ("update.active_store()?;", ""),
+            ("slot: envelope.server_context().cloned()", "slot: None"),
+        ]:
+            with self.subTest(changed=before), self.assertRaisesRegex(inventory.InventoryError, "write handoff"):
+                metadata.storage_units.handoff_contract({**sources, "write": bound.replace(before, after)}, inventory.fail)
         for part, before, after in [
             ("slot", "Method::PUT", "Method::GET"),
             ("slot", ' | "/minio/admin/v3/storage-units"', ""),

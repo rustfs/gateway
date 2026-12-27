@@ -146,6 +146,27 @@ pub(super) const ACTIONS: &[Ruling] = &[
 
 pub(super) const CHECKS: &[Retained] = &[
     Retained {
+        method: "DELETE",
+        path: "/rustfs/admin/v5/groups/{group}",
+        checks: &["empty-group-revision"],
+        hand_on_body: false,
+        note: "Recheck group membership and the observed generation under the deletion lock before removing an empty group.",
+    },
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/storageUnits",
+        checks: &["storage-unit-generation"],
+        hand_on_body: false,
+        note: "Match the stored configuration generation and change only the requested display unit.",
+    },
+    Retained {
+        method: "PATCH",
+        path: "/rustfs/admin/v5/moduleSwitches",
+        checks: &["module-switch-generation"],
+        hand_on_body: false,
+        note: "Check the module switch generation and environment overrides before persisting the selected modules.",
+    },
+    Retained {
         method: "POST",
         path: "/rustfs/admin/v5/speedTests",
         checks: &["speed-test-target"],

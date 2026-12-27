@@ -211,6 +211,8 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         for method in ["PUT", "PATCH", "HEAD", "POST", "DELETE", "OPTIONS"] {
             let expected = match (method, path) {
                 ("POST", "/rustfs/admin/v5/tiers") => Some("rustfs:PostV5Tiers"),
+                ("PATCH", "/rustfs/admin/v5/moduleSwitches") => Some("rustfs:PatchV5ModuleSwitches"),
+                ("PATCH", "/rustfs/admin/v5/storageUnits") => Some("rustfs:PatchV5StorageUnits"),
                 ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota") => Some("rustfs:PatchV5BucketsByBucketQuota"),
                 ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings") => Some("rustfs:PatchV5BucketsByBucketSettings"),
                 _ => fallback,

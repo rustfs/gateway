@@ -152,6 +152,18 @@ def handoff_contract(sources, fail):
             valid = len(re.findall(pattern, source)) == 1
         if name == "read":
             valid = valid and source.count("authenticate_envelope_credentials_with_context(") == 1
+        if name == "write" and not valid:
+            # Hosts with replay receipts bind the scoped permit to the caller.
+            bound = expected.replace("authorize_admin_envelope_", "let credential = authorize_admin_envelope_") + """
+                let update = Self {
+                    caller: super::operation_claims_v5::credential_digest(&credential),
+                    context: context.ok_or_else(|| s3_error!(ServiceUnavailable, "storage layer not initialized"))?,
+                    slot: envelope.server_context().cloned(),
+                };
+                update.active_store()?;
+                Ok(update)
+            """
+            valid = re.fullmatch(_pattern(bound), source) is not None
         if not valid:
             fail(f"native authority: unsupported storage units {name} handoff")
 

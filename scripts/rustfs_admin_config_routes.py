@@ -316,9 +316,23 @@ _DIRECTORY_AND_SPEED = {
         "Service", ("admin:ListGroups", "admin:ListUsers", "admin:ListUserPolicies"),
     ),
 }
+_SETTINGS_AND_GROUP_DELETION = {
+    "delete_v5_groups_by_group": (
+        "DeleteV5GroupsByGroup", "DELETE", "groups/{group}",
+        "Service", ("admin:RemoveUserFromGroup",),
+    ),
+    "patch_v5_storage_units": (
+        "PatchV5StorageUnits", "PATCH", "storageUnits",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+    "patch_v5_module_switches": (
+        "PatchV5ModuleSwitches", "PATCH", "moduleSwitches",
+        "Service", ("admin:ConfigUpdate",),
+    ),
+}
 CONFIG_ROUTES = {
     name: (method, "/rustfs/admin/v5/" + path)
-    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values())
+    for name, method, path, _scope, _actions in (*_CLAIMS.values(), *_WORKFLOWS.values(), *_MAINTENANCE.values(), *_CONTROLS.values(), *_LIFECYCLE.values(), *_RECOVERY_ACTIONS.values(), *_DIRECTORY_AND_SPEED.values(), *_SETTINGS_AND_GROUP_DELETION.values())
 }
 
 
@@ -391,3 +405,8 @@ def recovery_action_operations(previous):
 def directory_and_speed_operations(previous):
     """Keep the full set of policy discovery alternatives in the native binding."""
     return _operations(previous, _DIRECTORY_AND_SPEED)
+
+
+def settings_and_group_operations(previous):
+    """Add conditional settings and group changes without extending earlier host cohorts."""
+    return _operations(previous, _SETTINGS_AND_GROUP_DELETION)

@@ -349,7 +349,7 @@ fn operation(declared: &Declared, native: bool) -> String {
     }
     out.push('\n');
     let handed_on = d.retained.is_some_and(|retained| retained.hand_on_body);
-    let (input, mode, decode, input_doc) = match (d.request_body, super::native_pack::empty_tier_body_doc(d)) {
+    let (input, mode, decode, input_doc) = match (d.request_body, super::native_pack::empty_body_doc(d)) {
         ("Buffered", _) if handed_on => (
             "ByteStream",
             "Streaming",

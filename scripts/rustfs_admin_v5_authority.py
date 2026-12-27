@@ -4,9 +4,8 @@
 """Verify the native v5 operations that defer serving-instance authorization to the handler."""
 
 import re
-
 from rustfs_admin_recovery_routes import RECOVERY_OPS, RECOVERY_ROUTES
-from rustfs_admin_config_routes import CONFIG_ROUTES, CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations
+from rustfs_admin_config_routes import CONFIG_ROUTES, CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations, settings_and_group_operations
 
 INITIAL_READS = {
     "get_v5_account": ("GetV5Account", ("rustfs:GetAccountV5",), "Service", True),
@@ -473,7 +472,8 @@ MAINTENANCE_OPS = maintenance_operations(WORKFLOW_OPS)
 CONTROL_OPS = control_operations(MAINTENANCE_OPS)
 LIFECYCLE_CONTROL_OPS = lifecycle_operations(CONTROL_OPS)
 RECOVERY_ACTION_OPS = recovery_action_operations(LIFECYCLE_CONTROL_OPS)
-OPS = directory_and_speed_operations(RECOVERY_ACTION_OPS)
+DIRECTORY_AND_SPEED_OPS = directory_and_speed_operations(RECOVERY_ACTION_OPS)
+OPS = settings_and_group_operations(DIRECTORY_AND_SPEED_OPS)
 ROUTES = {
     **CONFIG_ROUTES,
     **RECOVERY_ROUTES,
@@ -627,12 +627,12 @@ def check_route(method, source, fail):
             "request_body: BodyKind::Buffered,", "type Input = ByteStream;", "admin::streamed(body)",
         )):
             fail("native authority: the upload handler must receive and limit the live body")
-    elif operation[1] in {"PostV5TiersByTierVerify", "DeleteV5TiersByTier"}:
+    elif operation[1] in {"PostV5TiersByTierVerify", "DeleteV5TiersByTier", "DeleteV5GroupsByGroup"}:
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::NotRead,", "type Input = ();", "admin::require_empty(body)",
         )):
-            fail("native authority: tier verification and deletion must reject nonempty bodies")
+            fail("native authority: tier verification and conditional deletion must reject nonempty bodies")
     elif method in ("PATCH", "POST"):
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
@@ -649,7 +649,7 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

@@ -34,6 +34,7 @@ use crate::wire_read::RequestBodyUnfinished;
 /// A byte ceiling and a concrete header-signed digest are both required for these JSON requests.
 pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
+        b"rustfs:PatchV5StorageUnits" | b"rustfs:PatchV5ModuleSwitches" => Some(1024),
         b"rustfs:PostV5LegacyReplicaMetadataRepair"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaMetadata"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaTags"
@@ -333,6 +334,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5NodesByNodeFreeze", 16 * 1024),
         ("rustfs:PostV5NodesByNodeUnfreeze", 16 * 1024),
         ("rustfs:PostV5ObjectDataCacheFlush", 16 * 1024),
+        ("rustfs:PatchV5StorageUnits", 1024),
+        ("rustfs:PatchV5ModuleSwitches", 1024),
         ("rustfs:PostV5SpeedTests", 4 * 1024),
         ("rustfs:PostV5PolicyBindingsSearch", 64 * 1024),
         ("rustfs:PostV5PoolsReload", 512 * 1024),

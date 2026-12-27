@@ -28,12 +28,13 @@ pub mod delete_v3_target_by_target_type_by_target_name;
 pub mod delete_v3_tier_by_tier_mutations_by_mutation_id;
 pub mod delete_v5_buckets_by_bucket;
 pub mod delete_v5_buckets_by_bucket_replication_targets_by_target;
+pub mod delete_v5_groups_by_group;
 pub mod delete_v5_tiers_by_tier;
 pub mod delete_v5_uploads_by_upload;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/339eceddbe79aedd0b6eafd35c9e4fbf6affc160/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -167,8 +168,10 @@ pub mod patch_v5_buckets_by_bucket_quota;
 pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
 pub mod patch_v5_buckets_by_bucket_settings;
 pub mod patch_v5_kms_config;
+pub mod patch_v5_module_switches;
 pub mod patch_v5_replication_sites_by_site;
 pub mod patch_v5_site_replication;
+pub mod patch_v5_storage_units;
 pub mod patch_v5_tiers_by_tier;
 pub mod post_v3_account_mfa_activate;
 pub mod post_v3_account_mfa_disable;
@@ -186,7 +189,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/f5a7a3fc4a74c54c88caa3a4b144b6a5b60688dc/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/339eceddbe79aedd0b6eafd35c9e4fbf6affc160/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]

@@ -42,6 +42,33 @@ fn native_v5_group_creation_is_a_signed_collection_write() {
 }
 
 #[test]
+fn deletion_requires_one_named_group_and_no_body() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let row = &native::ops::delete_v5_groups_by_group::RECORD;
+    assert_eq!(
+        resolve("DELETE", "/rustfs/admin/v5/groups/ops%2Bblue?etag=x"),
+        Some("rustfs:DeleteV5GroupsByGroup")
+    );
+    assert_eq!(
+        (row.method, row.path, row.rustfs_handler),
+        ("DELETE", "/rustfs/admin/v5/groups/{group}", "DeleteGroupV5Handler")
+    );
+    assert_eq!(row.action, "admin:RemoveUserFromGroup");
+    assert_eq!(row.retained, ["empty-group-revision"]);
+    assert_eq!((row.request_body, row.response_body), (BodyKind::NotRead, BodyKind::Buffered));
+    assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
+    assert!(!row.anonymous && !row.caller_secret);
+    for path in [
+        "/rustfs/admin/v5/groups",
+        "/rustfs/admin/v5/groups/team/extra",
+        "/minio/admin/v5/groups/team",
+    ] {
+        assert_eq!(resolve("DELETE", path), Some("rustfs:AdminFallback"), "{path}");
+    }
+}
+
+#[test]
 fn batch_membership_changes_require_the_exact_collection_action() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));
@@ -133,7 +160,8 @@ fn group_actions_require_the_exact_terminal_suffix() {
             let path = format!("/rustfs/admin/v5/groups/{group}:{suffix}");
             assert_eq!(resolve("POST", &path), Some(row.operation), "{path}");
             assert_eq!(resolve("GET", &path), Some("rustfs:GetV5GroupsByGroup"));
-            assert_eq!(resolve("DELETE", &path), fallback);
+            // DELETE treats the entire segment as the group ID, never as a POST action.
+            assert_eq!(resolve("DELETE", &path), Some("rustfs:DeleteV5GroupsByGroup"));
         }
         for path in [
             format!("/minio/admin/v5/groups/team:{suffix}"),
