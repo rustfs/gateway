@@ -413,6 +413,20 @@ impl Operation for Handler {
                 text = FIXTURE.replace('Kind::Read => json_response("read"),', f"Kind::Read => json_response({spelling}),")
                 self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
 
+    def test_notification_response_follows_its_admission_wrapper(self):
+        text = read_with("build_response(req).await") + """
+async fn build_response(req: Request) -> S3Result<AdminResponse> {
+    with_admission(req, &ADMISSION).await
+}
+async fn with_admission(req: Request, permit: &Permit) -> S3Result<AdminResponse> {
+    Ok(AdminResponse::new(Body::from_stream(rx)))
+}
+"""
+        self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
+        self.assertEqual(facts("Probe", text), ("none", "not-read", "buffered"))
+        self.assertEqual(facts("Read", text.replace("with_admission(req,", "other.with_admission(req,")),
+                         ("none", "not-read", "buffered"))
+
     def test_owned_body_from_bytes_stays_buffered(self):
         for spelling in ("Body::from(bytes)", "Body::empty()", "Body::from_streamed_len(n)"):
             with self.subTest(spelling=spelling):

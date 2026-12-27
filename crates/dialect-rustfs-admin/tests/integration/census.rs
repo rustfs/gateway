@@ -465,8 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// Positive — the v2 native dialect assembles cleanly with all host routes accounted for,
-/// including the six pool maintenance and hot-reload operations and the unread step-up MFA body.
+/// The native dialect covers the host inventory and the four Gateway-only operations.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
     use rustfs_gateway_core::codec::OperationCodec;
@@ -492,7 +491,7 @@ fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes(
     assert_eq!(control_extensions, 7);
     assert_eq!(
         unique_paths.len() + native::STAYING.len() + native::FORM_ROUTES.len() + control_extensions,
-        757
+        761
     );
     for method in ["GET", "PUT"] {
         assert!(native::STAYING.iter().any(|route| {
@@ -785,15 +784,16 @@ fn native_storage_unit_routes_require_a_signed_caller_and_limit_config_updates()
 }
 
 #[test]
-fn native_group_status_retains_the_handlers_status_specific_action() {
+fn native_backchannel_logout_accepts_only_post_with_a_buffered_form() {
     use rustfs_gateway_dialect_rustfs_admin::native;
-
-    let row = native::ROUTES
-        .iter()
-        .find(|row| row.path == "/rustfs/admin/v3/set-group-status")
-        .expect("group status registration");
-    assert_eq!(row.method, "PUT");
-    assert_eq!(row.alias, Some("/minio/admin/v3/set-group-status"));
-    assert_eq!(row.action, "anyOf(admin:EnableGroup, admin:DisableGroup)");
-    assert_eq!(row.retained, ["group-status-action"]);
+    let logout = "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}";
+    let mut records = native::ROUTES.iter().filter(|row| row.path == logout);
+    let row = records.next().expect("OIDC back-channel logout route");
+    assert!(records.next().is_none());
+    assert!(row.anonymous);
+    assert_eq!((row.method, row.ruled), ("POST", Some("OidcBootstrap")));
+    assert_eq!(row.alias, Some("/minio/admin/v3/oidc/backchannel-logout/{provider_id}"));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert!(!row.caller_secret);
+    assert!(row.bucket.is_none());
 }

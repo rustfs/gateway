@@ -38,6 +38,8 @@ const CONFIGURATION_ONLY: &[&str] = &[
     "c-sig-0548",
     // The legacy POST form grammar, which the RustFS profile selects.
     "c-post-0022",
+    // Exercises a deployment without CreateSession registered (501 NotImplemented, not ListObjects).
+    "c-bucketconfig-0063",
 ];
 
 /// Case-id literals in `source` outside comments and its trailing `mod tests` block.

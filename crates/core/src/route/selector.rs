@@ -33,14 +33,15 @@
 //! makes that property checkable by reading one file, and it is also what makes the build-time
 //! overlap decision in `lattice` possible at all: an opaque callback has no lattice.
 //!
-//! # Values are matched as they arrived
+//! # Values are matched as they arrived on the S3 table
 //!
 //! [`Predicate::QueryEquals`] compares against the still-percent-encoded value, because that is
 //! what [`QueryView`](rustfs_gateway_http::QueryView) hands out and because decoding here would be
 //! a second decode of a value the decoder will decode again. Every routing value in the model is
 //! an ASCII token (`list-type=2`), so the two spellings coincide; a client that sent `list-type=%32`
-//! would not be routed to `ListObjectsV2`. That is recorded as a known limitation rather than
-//! hidden: the alternative is decoding on the pre-auth path.
+//! would not be routed to `ListObjectsV2`. Claimed host routes whose handlers decode a single
+//! form-urlencoded query parameter before choosing an action use [`Predicate::QueryDecodedEquals`],
+//! which compares the decoded bytes in place without allocating.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -152,6 +153,69 @@ impl HostClass {
     }
 }
 
+/// Which AWS S3 Express One Zone endpoint shape a request arrived on.
+///
+/// Populated only when the request host matches an explicit S3 Express hostname pattern
+/// (`s3express-control.<region>.<domain>` or `<label>.s3express-<zone-id>.<region>.<domain>`),
+/// never inferred solely from a bucket name's `--x-s3` suffix.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ExpressEndpointKind {
+    /// Regional control endpoint: `s3express-control.<region>.<domain>` (path-style routing).
+    RegionalControl,
+    /// Availability or Local Zone data endpoint: `<bucket>.s3express-<zone-id>.<region>.<domain>`.
+    ZonalData {
+        /// Zone identifier parsed from the `s3express-<zone-id>` host label.
+        zone_id: String,
+    },
+    /// Directory bucket access point endpoint: `<alias>.s3express-<zone-id>.<region>.<domain>`
+    /// where `<alias>` ends with `--<zone-id>--xa-s3`.
+    AccessPoint {
+        /// Access point alias extracted from the virtual-host label.
+        alias: String,
+        /// Zone identifier parsed from the `s3express-<zone-id>` host label.
+        zone_id: String,
+    },
+}
+
+impl ExpressEndpointKind {
+    /// The zone identifier carried by a zonal data or access-point endpoint, or `None` for the
+    /// regional control endpoint.
+    #[must_use]
+    pub fn zone_id(&self) -> Option<&str> {
+        match self {
+            Self::RegionalControl => None,
+            Self::ZonalData { zone_id } | Self::AccessPoint { zone_id, .. } => Some(zone_id.as_str()),
+        }
+    }
+
+    /// The access point alias for [`Self::AccessPoint`], or `None` for other endpoint kinds.
+    #[must_use]
+    pub fn access_point_alias(&self) -> Option<&str> {
+        match self {
+            Self::AccessPoint { alias, .. } => Some(alias.as_str()),
+            Self::RegionalControl | Self::ZonalData { .. } => None,
+        }
+    }
+
+    /// Whether this is the regional control endpoint (`s3express-control.<region>.<domain>`).
+    #[must_use]
+    pub const fn is_regional_control(&self) -> bool {
+        matches!(self, Self::RegionalControl)
+    }
+
+    /// Whether this is a zonal data endpoint (`<bucket>.s3express-<zone-id>.<region>.<domain>`).
+    #[must_use]
+    pub const fn is_zonal_data(&self) -> bool {
+        matches!(self, Self::ZonalData { .. })
+    }
+
+    /// Whether this is a directory bucket access point endpoint.
+    #[must_use]
+    pub const fn is_access_point(&self) -> bool {
+        matches!(self, Self::AccessPoint { .. })
+    }
+}
+
 /// The ARN shape occupying the bucket position of the path.
 ///
 /// Orthogonal to [`TargetKind`]: an access-point ARN followed by a key is still an `Object`
@@ -190,7 +254,9 @@ impl ArnForm {
 
 /// One question a route entry asks about a request.
 ///
-/// The list is closed and mirrors `spec/ir.schema.json`'s `predicate` definition one for one.
+/// The list is closed; the S3-table variants mirror `spec/ir.schema.json`'s `predicate` definition
+/// one for one, and [`Predicate::QueryDecodedEquals`] extends claimed dialect rows whose host
+/// handlers form-decode a single query parameter before selecting an authorization action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Predicate {
     /// The request method.
@@ -201,6 +267,8 @@ pub enum Predicate {
     QueryPresent(&'static str),
     /// The query key is present with this exact (still-encoded) value.
     QueryEquals(&'static str, &'static str),
+    /// The query key appears once and its form-urlencoded value decodes to this exact text.
+    QueryDecodedEquals(&'static str, &'static str),
     /// The query key is absent.
     QueryAbsent(&'static str),
     /// The endpoint family the request arrived on.
@@ -240,6 +308,9 @@ impl Predicate {
             Self::Target(target) => request.target == target,
             Self::QueryPresent(key) => request.query.contains(key),
             Self::QueryEquals(key, value) => request.query.get(key) == Some(value),
+            Self::QueryDecodedEquals(key, value) => {
+                request.query.count(key) == 1 && request.query.get(key).is_some_and(|raw| form_decoded_equals(raw, value))
+            }
             Self::QueryAbsent(key) => !request.query.contains(key),
             Self::HostClass(class) => request.host_class == class,
             Self::PathLiteral(path) => request.path == path,
@@ -264,9 +335,53 @@ impl Predicate {
     #[must_use]
     pub(crate) fn query_key(&self) -> Option<&'static str> {
         match *self {
-            Self::QueryPresent(key) | Self::QueryEquals(key, _) | Self::QueryAbsent(key) => Some(key),
+            Self::QueryPresent(key) | Self::QueryEquals(key, _) | Self::QueryDecodedEquals(key, _) | Self::QueryAbsent(key) => {
+                Some(key)
+            }
             _ => None,
         }
+    }
+}
+
+/// Zero-allocation form-urlencoded value test (`+` as space and `%HH` hex escapes decoded once).
+///
+/// Matches `serde_urlencoded` / `form_urlencoded` on valid UTF-8 target values that contain no
+/// `U+FFFD` replacement character: malformed `%` sequences stay literal `%` bytes, and any raw
+/// byte sequence that is not valid UTF-8 cannot equal `expected.as_bytes()`.
+#[must_use]
+pub(crate) fn form_decoded_equals(raw: &str, expected: &str) -> bool {
+    let mut raw = raw.as_bytes();
+    let mut expected = expected.as_bytes();
+    while let [byte, rest @ ..] = raw {
+        let (decoded, next_raw) = match *byte {
+            b'+' => (b' ', rest),
+            b'%' => match rest {
+                [hi, lo, tail @ ..] => match (hex_nibble(*hi), hex_nibble(*lo)) {
+                    (Some(hi), Some(lo)) => ((hi << 4) | lo, tail),
+                    _ => (b'%', rest),
+                },
+                _ => (b'%', rest),
+            },
+            other => (other, rest),
+        };
+        let [exp, next_expected @ ..] = expected else {
+            return false;
+        };
+        if decoded != *exp {
+            return false;
+        }
+        raw = next_raw;
+        expected = next_expected;
+    }
+    expected.is_empty()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
     }
 }
 
@@ -289,6 +404,7 @@ impl fmt::Display for Predicate {
             Self::Target(target) => write!(f, "Target({})", target.as_str()),
             Self::QueryPresent(key) => write!(f, "QueryPresent({key:?})"),
             Self::QueryEquals(key, value) => write!(f, "QueryEquals({key:?}, {value:?})"),
+            Self::QueryDecodedEquals(key, value) => write!(f, "QueryDecodedEquals({key:?}, {value:?})"),
             Self::QueryAbsent(key) => write!(f, "QueryAbsent({key:?})"),
             Self::HostClass(class) => write!(f, "HostClass({})", class.as_str()),
             Self::PathLiteral(path) => write!(f, "PathLiteral({path:?})"),
@@ -334,17 +450,13 @@ pub struct RouteRequestParts<'a> {
 }
 
 impl<'a> RouteRequestParts<'a> {
-    /// The first value of a header, by lowercase name.
-    ///
-    /// Walks the map rather than building an [`http::HeaderName`], because constructing a name
-    /// from a `&str` can allocate for a non-standard name and this is the pre-auth path. Only the
-    /// two header predicates reach here, and only for entries that carry one.
+    /// The first UTF-8 field line for an exact lowercase name, including empty text.
     #[must_use]
-    fn first_header(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn first_header(&self, name: &str) -> Option<&'a str> {
         self.headers
-            .iter_text()
-            .find(|(header, _)| header.as_str() == name)
-            .map(|(_, value)| value)
+            .iter_raw()
+            .filter(|(header, _)| header.as_str() == name)
+            .find_map(|(_, value)| core::str::from_utf8(value.as_bytes()).ok())
     }
 }
 

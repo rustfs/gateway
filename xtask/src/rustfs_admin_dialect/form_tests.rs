@@ -249,7 +249,7 @@ fn native_account_permissions_is_about_the_authenticated_caller() {
     route.auth_detail = Some("CredentialOnly".to_owned());
     let (forms, _) = super::forms(&route, &route.path, &super::rulings::native_rulings(), &mut Default::default())
         .expect("the native account permission rule");
-    let [(None, rule, _)] = forms.as_slice() else {
+    let [(None, false, rule, _)] = forms.as_slice() else {
         panic!("one unconditional route rule");
     };
     assert_eq!(rule.render(), "rustfs:AccountPermissions about caller");
@@ -283,7 +283,7 @@ fn native_self_service_mutations_keep_the_host_policy_checks() {
         let mut route = route("POST", &path, "user", "custom", None);
         route.auth_detail = Some("ContextualAuthorization".to_owned());
         let (forms, _) = super::forms(&route, &path, &rulings, &mut Default::default()).expect("native self-service rule");
-        let [(None, rule, _)] = forms.as_slice() else {
+        let [(None, false, rule, _)] = forms.as_slice() else {
             panic!("one route-stage caller rule for {path}");
         };
         assert_eq!(rule.subject_expression().as_deref(), Some("SubjectRule::Caller"));
@@ -307,7 +307,7 @@ fn native_pool_maintenance_status_is_any_of_server_info_and_decommission() {
     route.auth_detail = Some("MultipleActions".to_owned());
     let (forms, _) = super::forms(&route, &route.path, &super::rulings::native_rulings(), &mut Default::default())
         .expect("the native pool maintenance status rule");
-    let [(None, rule, ruled)] = forms.as_slice() else {
+    let [(None, false, rule, ruled)] = forms.as_slice() else {
         panic!("one unconditional route rule");
     };
     assert_eq!(rule.render(), "anyOf(admin:ServerInfo, admin:Decommission)");

@@ -18,7 +18,7 @@
 //!
 //! Responsible for: mounting new or changed native operation modules and re-exporting shared `crate::ops` modules.
 //! NOT responsible for: declaring route placement (`super::rows`, `super::fold`) or backend execution.
-//! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `cargo xtask rustfs-admin-dialect`.
+//! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `crates/goldens/src/migration_inventory/rustfs_admin_routes_gateway.json`.
 //! Downstream: `super::rows`, `super::fold`, and RustFS native control-plane route registration.
 
 pub(super) use crate::ops::*;
@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -49,8 +49,11 @@ pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core
     }];
 pub mod get_media_v5_artifacts_by_artifact;
 pub mod get_v3_bucket_etag_by_bucket;
+pub mod get_v3_decommission_status;
 pub mod get_v3_pools_maintenance_status;
 pub mod get_v3_replication_legacy_metadata;
+pub mod get_v3_scanner_config;
+pub mod get_v3_scanner_progress;
 pub mod get_v3_site_replication_remove_v2_capabilities;
 pub mod get_v3_storage_units;
 pub mod get_v3_tier_by_tier_mutation;
@@ -213,6 +216,7 @@ pub mod post_v3_account_mfa_disable;
 pub mod post_v3_account_mfa_enroll;
 pub mod post_v3_account_mfa_recovery_codes;
 pub mod post_v3_account_password;
+pub mod post_v3_oidc_backchannel_logout_by_provider_id;
 pub mod post_v3_pools_config_check;
 pub mod post_v3_pools_maintenance_enter;
 pub mod post_v3_pools_maintenance_exit;
@@ -224,7 +228,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -397,7 +401,12 @@ pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_k
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;
 pub mod put_v3_bucket_etag_by_bucket;
-pub mod put_v3_set_group_status;
+pub mod put_v3_scanner_config;
+pub mod put_v3_set_group_status_disabled;
+pub mod put_v3_set_group_status_enabled;
+pub mod put_v3_set_user_status_disabled;
+pub mod put_v3_set_user_status_enabled;
+pub mod put_v3_site_replication_peer_edit;
 pub mod put_v3_site_replication_peer_remove_v2;
 pub mod put_v3_site_replication_remove_v2;
 pub mod put_v3_storage_units;

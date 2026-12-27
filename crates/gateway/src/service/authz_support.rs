@@ -35,9 +35,14 @@ use rustfs_gateway_types::ObjectKey;
 
 use crate::builder::view_policy::ViewPolicy;
 use crate::close::ConnectionIntent;
-use crate::ext::{AuthSchemeRef, AuthzAuditEvent, AuthzAuditSink, AuthzRequest, AuthzStage, InputAuthzRequest, emit_safely};
+use crate::ext::{
+    AuthSchemeRef, AuthzAuditEvent, AuthzAuditSink, AuthzRequest, AuthzStage, InputAuthzRequest, RequestContext, ResolvedHost,
+    emit_safely,
+};
 use crate::render::{S3Error, from_handler};
-use crate::{RequestId, SnapshotId, TargetOrigin};
+use crate::{PolicySnapshot, RequestId, SnapshotId, TargetOrigin};
+use rustfs_gateway_http::WireRequest;
+use rustfs_gateway_sig::{RequestNow, Verdict};
 
 /// Keep one primary question inline. An expanded list starts with that question.
 pub(super) struct AuthzQuestions<'a> {
@@ -298,6 +303,28 @@ pub(super) fn emit_input_audit(
         },
         input_request.visibility().zip(visibility),
     );
+}
+
+/// Builds an authorization [`RequestContext`] carrying the resolved host and S3 Express endpoint context.
+pub(super) fn authz_context<'a>(
+    now: RequestNow,
+    policy: &'a PolicySnapshot,
+    auth_scheme: AuthSchemeRef,
+    verdict: &'a Verdict,
+    wire: &'a WireRequest<()>,
+    raw_query: &'a str,
+    resolved: &'a ResolvedHost,
+) -> RequestContext<'a> {
+    RequestContext::from_request(
+        now,
+        policy,
+        auth_scheme,
+        verdict.verified_scope(),
+        wire,
+        raw_query,
+        resolved.host_class,
+        resolved.express_endpoint.as_ref(),
+    )
 }
 
 /// Finalizes the [`RequestContextView`] handed to the operation handler.

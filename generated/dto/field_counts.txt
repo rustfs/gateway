@@ -15,6 +15,7 @@ AnnotationTableConfigurationResult 6
 AnnotationTableConfigurationUpdates 3
 BlockedEncryptionTypes 1
 Bucket 4
+BucketInfo 2
 BucketLifecycleConfiguration 2
 BucketLoggingStatus 1
 Checksum 11
@@ -29,13 +30,13 @@ CopyObjectInput 46
 CopyObjectOutput 23
 CorsConfiguration 1
 CorsRule 6
-CreateBucketConfiguration 1
+CreateBucketConfiguration 4
 CreateBucketInput 10
 CreateBucketMetadataConfigurationInput 5
 CreateBucketMetadataConfigurationOutput 0
 CreateBucketMetadataTableConfigurationInput 5
 CreateBucketMetadataTableConfigurationOutput 0
-CreateBucketOutput 1
+CreateBucketOutput 2
 CreateMultipartUploadInput 34
 CreateMultipartUploadOutput 15
 CreateSessionInput 6
@@ -177,7 +178,7 @@ GlacierJobParameters 1
 Grant 2
 Grantee 5
 HeadBucketInput 2
-HeadBucketOutput 1
+HeadBucketOutput 5
 HeadObjectInput 21
 HeadObjectOutput 47
 IndexDocument 1
@@ -229,6 +230,7 @@ ListObjectsV2Input 11
 ListObjectsV2Output 14
 ListPartsInput 10
 ListPartsOutput 17
+LocationInfo 2
 LoggingEnabled 4
 MetadataConfiguration 3
 MetadataConfigurationResult 4

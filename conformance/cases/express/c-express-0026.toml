@@ -1,0 +1,60 @@
+[case]
+id = "c-express-0026"
+schema_version = 3
+title = "Shared directory-bucket operation GetObject accepts both s3 and s3express signing services"
+rationale = """
+The 35 operations shared between general-purpose S3 and S3 Express directory buckets must admit
+both SigService::S3 (standard IAM/STS signing) and SigService::S3Express (non-session Express SDK
+signing) on the same operation floor."""
+polarity = "positive"
+operation = "GetObject"
+tags = ["signature", "sigv4", "vhost", "round-trip"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-overview.html"
+summary = "Shared S3/S3 Express data operations accept both s3 and s3express SigV4 signing scopes."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "dual.txt"
+body = { utf8 = "dual-service-ok" }
+
+[[exchanges]]
+name = "signed-with-s3"
+
+[exchanges.request]
+method = "GET"
+target = "/dual.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = "dual-service-ok"
+
+[[exchanges]]
+name = "signed-with-s3express"
+
+[exchanges.request]
+method = "GET"
+target = "/dual.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = "dual-service-ok"

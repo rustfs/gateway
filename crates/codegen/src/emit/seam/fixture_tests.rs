@@ -46,19 +46,15 @@ const NO_SHAPES: BTreeMap<&str, &Shape> = BTreeMap::new();
 
 #[test]
 fn a_fixture_sets_every_paired_member_and_justifies_every_unset_one() {
-    // `CreateBucketOutput.bucket_arn` is legacy-only in the override table.
+    // `CreateBucketInput.bucket_namespace` is legacy-only in the override table.
     let facts =
-        facts("struct CreateBucketOutput\n  location: Option<String>\n  bucket_arn: Option<String>\n  future: Option<opaque>\n");
-    let fields = [field("Location", Type::String, false)];
-    let fixture = fixture::struct_literal(&ctx(&facts), &NO_SHAPES, "CreateBucketOutput", &fields, "super").expect("renders");
-    assert!(
-        fixture.literal.contains("location: Some(\"location\".to_owned()),"),
-        "{}",
-        fixture.literal
-    );
-    assert!(fixture.literal.contains("bucket_arn: Default::default(),"), "{}", fixture.literal);
+        facts("struct CreateBucketInput\n  bucket: String\n  bucket_namespace: Option<String>\n  future: Option<opaque>\n");
+    let fields = [field("Bucket", Type::BucketName, true)];
+    let fixture = fixture::struct_literal(&ctx(&facts), &NO_SHAPES, "CreateBucketInput", &fields, "super").expect("renders");
+    assert!(fixture.literal.contains("bucket: \"fixture-bucket\".to_owned(),"), "{}", fixture.literal);
+    assert!(fixture.literal.contains("bucket_namespace: Default::default(),"), "{}", fixture.literal);
     assert!(fixture.literal.contains("future: Default::default(),"), "{}", fixture.literal);
-    assert_eq!(fixture.held, ["location"]);
+    assert_eq!(fixture.held, ["bucket"]);
 }
 
 #[test]

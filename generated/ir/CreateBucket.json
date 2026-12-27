@@ -154,10 +154,50 @@
                             "type": { "kind": "String" },
                             "hot": true,
                             "quirk_refs": []
+                          },
+                          {
+                            "name": "BucketArn",
+                            "wire_name": "x-amz-bucket-arn",
+                            "required": false,
+                            "binding": { "kind": "Header" },
+                            "type": { "kind": "String" },
+                            "hot": false,
+                            "quirk_refs": []
                           }
                         ]
             },
   "shapes": {
+              "BucketInfo": {
+                              "kind": "Structure",
+                              "fields": [
+                                          {
+                                            "name": "DataRedundancy",
+                                            "wire_name": "DataRedundancy",
+                                            "required": false,
+                                            "binding": { "kind": "BodyXml" },
+                                            "type": {
+                                                      "kind": "StringEnum",
+                                                      "values": ["SingleAvailabilityZone", "SingleLocalZone"]
+                                                    },
+                                            "hot": false,
+                                            "quirk_refs": []
+                                          },
+                                          {
+                                            "name": "Type",
+                                            "wire_name": "Type",
+                                            "required": false,
+                                            "binding": { "kind": "BodyXml" },
+                                            "type": { "kind": "StringEnum", "values": ["Directory"] },
+                                            "hot": false,
+                                            "quirk_refs": []
+                                          }
+                                        ],
+                              "xml": {
+                                       "element_order": ["DataRedundancy", "Type"],
+                                       "empty_value_policy": { "DataRedundancy": "emit", "Type": "emit" },
+                                       "attributes": []
+                                     }
+                            },
               "CreateBucketConfiguration": {
                                              "kind": "Structure",
                                              "fields": [
@@ -211,14 +251,115 @@
                                                                    },
                                                            "hot": false,
                                                            "quirk_refs": []
+                                                         },
+                                                         {
+                                                           "name": "Location",
+                                                           "wire_name": "Location",
+                                                           "required": false,
+                                                           "binding": { "kind": "BodyXml" },
+                                                           "type": { "kind": "Structure", "shape": "LocationInfo" },
+                                                           "hot": false,
+                                                           "quirk_refs": []
+                                                         },
+                                                         {
+                                                           "name": "Bucket",
+                                                           "wire_name": "Bucket",
+                                                           "required": false,
+                                                           "binding": { "kind": "BodyXml" },
+                                                           "type": { "kind": "Structure", "shape": "BucketInfo" },
+                                                           "hot": false,
+                                                           "quirk_refs": []
+                                                         },
+                                                         {
+                                                           "name": "Tags",
+                                                           "wire_name": "Tags",
+                                                           "required": false,
+                                                           "binding": { "kind": "BodyXml" },
+                                                           "type": {
+                                                                     "kind": "List",
+                                                                     "member": { "kind": "Structure", "shape": "Tag" },
+                                                                     "flattened": false,
+                                                                     "member_name": "Tag"
+                                                                   },
+                                                           "hot": false,
+                                                           "quirk_refs": []
                                                          }
                                                        ],
                                              "xml": {
-                                                      "element_order": ["LocationConstraint"],
-                                                      "empty_value_policy": { "LocationConstraint": "emit" },
+                                                      "element_order": [
+                                                                         "LocationConstraint",
+                                                                         "Location",
+                                                                         "Bucket",
+                                                                         "Tags"
+                                                                       ],
+                                                      "empty_value_policy": {
+                                                                              "LocationConstraint": "emit",
+                                                                              "Location": "emit",
+                                                                              "Bucket": "emit",
+                                                                              "Tags": "emit"
+                                                                            },
                                                       "attributes": []
                                                     }
-                                           }
+                                           },
+              "LocationInfo": {
+                                "kind": "Structure",
+                                "fields": [
+                                            {
+                                              "name": "Type",
+                                              "wire_name": "Type",
+                                              "required": false,
+                                              "binding": { "kind": "BodyXml" },
+                                              "type": {
+                                                        "kind": "StringEnum",
+                                                        "values": ["AvailabilityZone", "LocalZone"]
+                                                      },
+                                              "hot": false,
+                                              "quirk_refs": []
+                                            },
+                                            {
+                                              "name": "Name",
+                                              "wire_name": "Name",
+                                              "required": false,
+                                              "binding": { "kind": "BodyXml" },
+                                              "type": { "kind": "String" },
+                                              "hot": false,
+                                              "quirk_refs": []
+                                            }
+                                          ],
+                                "xml": {
+                                         "element_order": ["Type", "Name"],
+                                         "empty_value_policy": { "Type": "emit", "Name": "emit" },
+                                         "attributes": []
+                                       }
+                              },
+              "Tag": {
+                       "kind": "Structure",
+                       "fields": [
+                                   {
+                                     "name": "Key",
+                                     "wire_name": "Key",
+                                     "required": true,
+                                     "binding": { "kind": "BodyXml" },
+                                     "type": { "kind": "String" },
+                                     "hot": true,
+                                     "quirk_refs": []
+                                   },
+                                   {
+                                     "name": "Value",
+                                     "wire_name": "Value",
+                                     "required": true,
+                                     "binding": { "kind": "BodyXml" },
+                                     "type": { "kind": "String" },
+                                     "hot": true,
+                                     "quirk_refs": []
+                                   }
+                                 ],
+                       "xml": {
+                                "element_order": ["Key", "Value"],
+                                "empty_value_policy": { "Key": "emit", "Value": "emit" },
+                                "attributes": []
+                              }
+                     }
             },
   "xml": {
            "request_root": null,

@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! c-param-1003 on a real operation: `id` both selects `GetBucketAnalyticsConfiguration` and is
-//! its required parameter.
+//! Route selection and required parameters on real operations.
+//!
+//! In c-param-1003, `id` selects `GetBucketAnalyticsConfiguration` and is required by it.
+//! Header predicates and required headers both use the first UTF-8 field line.
 //!
 //! Responsible for: the runtime answer each of the two roles produces — the selector sends a
 //! request without `id` to the listing rather than to a route miss, and the required role makes a
@@ -33,8 +35,8 @@ use http::{Request, StatusCode};
 use rustfs_gateway_core::codec::{MetaView, OperationCodec, RequestBody};
 use rustfs_gateway_core::dispatch::Router;
 use rustfs_gateway_core::op::Operation;
-use rustfs_gateway_core::registry::Registry;
-use rustfs_gateway_core::route::TargetKind;
+use rustfs_gateway_core::registry::{Registry, check_required};
+use rustfs_gateway_core::route::{Predicate, TargetKind};
 use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_types::ErrorCode;
 use rustfs_gateway_types::dto;
@@ -101,4 +103,44 @@ fn c_param_1003_the_read_with_its_required_parameter_decodes_it() {
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
     let input = dto::GetBucketAnalyticsConfiguration::decode(&view, RequestBody::None).expect("decodes");
     assert_eq!(input.id, "report");
+}
+
+#[test]
+fn header_selectors_use_the_first_text_line_for_the_exact_name() {
+    for name in ["x-amz-copy-source", "content-type", "x-extension"] {
+        let request = Req::new("PUT /bucket/key")
+            .header("x-other", "other")
+            .header_bytes(name, &[0xff]);
+        let absent = Predicate::HeaderPresent {
+            header: name,
+            negated: true,
+        };
+        assert!(absent.matches(&request.parts()));
+
+        let request = request.header(name, "first").header(name, "second");
+        assert!(!Predicate::HeaderPrefix(name, "second").matches(&request.parts()));
+        assert!(Predicate::HeaderPrefix(name, "first").matches(&request.parts()));
+    }
+}
+
+#[test]
+fn header_selectors_keep_empty_text_and_do_not_normalize_extension_names() {
+    let request = Req::new("PUT /bucket/key")
+        .header("x-extension", "")
+        .header("x-extension", "later");
+    let parts = request.parts();
+    assert!(Predicate::HeaderPrefix("x-extension", "").matches(&parts));
+    assert!(!Predicate::HeaderPrefix("x-extension", "later").matches(&parts));
+    assert!(!Predicate::HeaderPrefix("X-Extension", "").matches(&parts));
+}
+
+#[test]
+fn required_headers_skip_opaque_lines_but_accept_later_text() {
+    let spec = <dto::GetObjectAttributes as Operation>::spec();
+    let request = Req::new("GET /bucket/key?attributes")
+        .header("x-amz-object-attributes-extra", "ETag")
+        .header_bytes("x-amz-object-attributes", &[0xff]);
+    assert!(check_required(spec, &request.parts()).is_err());
+    let request = request.header("x-amz-object-attributes", "ETag");
+    assert!(check_required(spec, &request.parts()).is_ok());
 }

@@ -36,13 +36,11 @@
 //! work against RustFS today. Refusing them is a request legacy RustFS accepts answered
 //! differently, which the RustFS profile must not do.
 //!
-//! Legacy RustFS decodes its query as a form, so a literal `+` on the wire is a space there and
-//! only an escaped `%2B` is a plus; the legacy readings below read their value the same way, so a
-//! literal `+5` is refused exactly as legacy RustFS refuses it.
+//! A literal `+` on the wire is a space, as it is everywhere in a [`crate::RawQuery`], and only an
+//! escaped `%2B` is a plus, so a literal `+5` is refused exactly as legacy RustFS refuses it.
 
 use crate::clock::{ClockChecked, PresignExpiry, RequestNow, enforce_expiry, enforce_legacy_rustfs_expiry};
 use crate::floor::{WireView, X_AMZ_EXPIRES};
-use crate::query::RawQuery;
 use crate::sig_v2::SIGV2_EXPIRES_PARAM;
 use crate::verdict::AuthError;
 
@@ -90,7 +88,7 @@ impl PresignedExpiryRule {
                 // already ended, where AWS refuses both spellings and the value. Kept so no URL
                 // RustFS honours today stops working; the intended future behaviour is the AWS
                 // rule.
-                let raw = legacy_form_value(view, X_AMZ_EXPIRES)?;
+                let raw = single_value(view, X_AMZ_EXPIRES)?;
                 let seconds = legacy_unsigned(&raw).ok_or(AuthError::AuthorizationQueryParametersError)?;
                 enforce_legacy_rustfs_expiry(clock, seconds)
             }
@@ -112,7 +110,7 @@ impl PresignedExpiryRule {
                 .decoded_value(SIGV2_EXPIRES_PARAM)
                 .map_err(|_| AuthError::AuthorizationQueryParametersError)?
                 .ok_or(AuthError::AuthorizationQueryParametersError)?,
-            Self::LegacyRustfs | Self::Rustfs => legacy_form_value(view, SIGV2_EXPIRES_PARAM)?,
+            Self::LegacyRustfs | Self::Rustfs => single_value(view, SIGV2_EXPIRES_PARAM)?,
         };
         self.sigv2_expires(&raw, now)
     }
@@ -165,7 +163,7 @@ impl PresignedExpiryRule {
 /// [`AuthError::AuthorizationQueryParametersError`] for every spelling fault and for a value
 /// outside `1..=604800`; [`AuthError::RequestExpired`] when the URL's lifetime has passed.
 pub fn enforce_presign_expiry(view: &WireView<'_>, clock: ClockChecked) -> Result<PresignExpiry, AuthError> {
-    let raw = single_expires(view)?;
+    let raw = single_value(view, X_AMZ_EXPIRES)?;
     let digits = raw.as_bytes();
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return Err(AuthError::AuthorizationQueryParametersError);
@@ -180,25 +178,12 @@ pub fn enforce_presign_expiry(view: &WireView<'_>, clock: ClockChecked) -> Resul
     enforce_expiry(clock, seconds)
 }
 
-/// The one decoded `X-Amz-Expires` value, refusing a missing or repeated one.
-fn single_expires(view: &WireView<'_>) -> Result<String, AuthError> {
-    if view.count_query_param(X_AMZ_EXPIRES) != 1 {
-        return Err(AuthError::AuthorizationQueryParametersError);
-    }
-    view.query()
-        .decoded_value(X_AMZ_EXPIRES)
-        .map_err(|_| AuthError::AuthorizationQueryParametersError)?
-        .ok_or(AuthError::AuthorizationQueryParametersError)
-}
-
-/// The one value of `name`, decoded as legacy RustFS decodes its query: as a form, so a literal
-/// `+` is a space and only `%2B` is a plus.
-fn legacy_form_value(view: &WireView<'_>, name: &str) -> Result<String, AuthError> {
+/// The one decoded value of `name`, refusing a missing or repeated one.
+fn single_value(view: &WireView<'_>, name: &str) -> Result<String, AuthError> {
     if view.count_query_param(name) != 1 {
         return Err(AuthError::AuthorizationQueryParametersError);
     }
-    let spaced = view.query().as_str().replace('+', "%20");
-    RawQuery::new(&spaced)
+    view.query()
         .decoded_value(name)
         .map_err(|_| AuthError::AuthorizationQueryParametersError)?
         .ok_or(AuthError::AuthorizationQueryParametersError)
@@ -233,6 +218,7 @@ mod tests {
 
     use crate::clock::enforce_clock_skew;
     use crate::parse::AmzDate;
+    use crate::query::RawQuery;
     use crate::{MAX_PRESIGNED_EXPIRY_SECONDS, SkewWindow};
 
     /// 2026-01-02T03:04:05Z.

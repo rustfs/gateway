@@ -8,7 +8,7 @@ c-sig-0307|positive|H4|crates/sig/tests/security_floor.rs|fn c_sig_0307_a_reques
 c-sig-0308|positive|H4|crates/gateway/tests/custom_signature_verifier.rs|fn c_sig_0308_a_non_aws_request_reaches_the_installed_custom_verifier
 c-sig-0320|negative|H1|crates/sig/tests/security_floor.rs|fn c_sig_0320_a_stale_header_signature_is_refused
 c-sig-0321|negative|H1|crates/sig/tests/security_floor.rs|fn c_sig_0321_a_header_signature_too_far_ahead_is_refused
-c-sig-0322|negative|H1|crates/sig/tests/security_floor.rs|fn c_sig_0322_the_post_policy_path_is_held_to_the_same_window
+c-sig-0322|negative|H1|crates/sig/tests/security_floor.rs|fn c_sig_0322_the_post_policy_path_keeps_the_future_bound
 c-sig-0323|negative|H2|crates/sig/tests/security_floor.rs|fn c_sig_0323_expiry_over_the_ceiling_is_refused
 c-sig-0324|negative|H2|crates/sig/tests/security_floor.rs|fn c_sig_0324_expiry_one_second_over_the_ceiling_is_refused
 c-sig-0325|negative|H2|crates/sig/tests/security_floor.rs|fn c_sig_0325_zero_expiry_is_refused

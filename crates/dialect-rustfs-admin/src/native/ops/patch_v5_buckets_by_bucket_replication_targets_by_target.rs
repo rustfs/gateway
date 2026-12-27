@@ -132,14 +132,14 @@ impl AdminOperation for PatchV5BucketsByBucketReplicationTargetsByTarget {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 429,
+    precedence: 431,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/replicationTargets/{+target}\") ∧ Method(PATCH) ⇒ BucketParam(\"bucket\")",
     action: "admin:SetBucketTarget",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/bucket_replication_v5/save_request/target_write.rs",
+        "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/handlers/bucket_replication_v5/save_request/target_write.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

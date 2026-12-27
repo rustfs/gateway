@@ -14,8 +14,9 @@
 
 //! Unit controls for route predicate matching on `selector.rs`.
 //!
-//! Responsible for: verifying ASCII case-insensitive `Predicate::HeaderPrefix` matching against
-//! accepted `WireRequest` headers.
+//! Responsible for: verifying ASCII case-insensitive `Predicate::HeaderPrefix` matching and
+//! single-value form-decoded `Predicate::QueryDecodedEquals` matching against accepted
+//! `WireRequest` heads.
 //! NOT responsible for: full route-table resolution (`crates/core/tests/route_table.rs`) or
 //! lattice overlap checks (`lattice.rs`).
 //! Upstream: the parent `selector` module. Downstream: nothing; this is a leaf test module.
@@ -68,4 +69,59 @@ fn n_header_prefix_matches_ascii_case_insensitively() {
     }
     let absent = accept_with_content_type(None);
     assert!(!predicate.matches(&parts_of(&absent)));
+}
+
+fn accept_with_query(query: &str) -> WireRequest<()> {
+    let uri = if query.is_empty() {
+        "http://host.invalid/rustfs/admin/v3/set-group-status".to_owned()
+    } else {
+        format!("http://host.invalid/rustfs/admin/v3/set-group-status?{query}")
+    };
+    let request = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("host", "host.invalid")
+        .body(())
+        .expect("valid request");
+    WireRequest::accept(request, &Limits::default()).expect("accepted")
+}
+
+#[test]
+fn query_decoded_equals_matches_single_form_decoded_values_without_changing_raw_query_equals() {
+    let decoded = Predicate::QueryDecodedEquals("status", "enabled");
+    let raw = Predicate::QueryEquals("status", "enabled");
+    for encoded in [
+        "group=ops&status=%65nabled",
+        "group=ops&status=en%61bl%65%64",
+        "group=ops&status=%65%6E%61%62%6C%65%64",
+    ] {
+        let wire = accept_with_query(encoded);
+        let parts = parts_of(&wire);
+        assert!(decoded.matches(&parts), "decoded predicate missed {encoded}");
+        assert!(!raw.matches(&parts), "raw predicate unexpectedly matched {encoded}");
+    }
+    let literal = accept_with_query("group=ops&status=enabled");
+    assert!(decoded.matches(&parts_of(&literal)));
+    assert!(raw.matches(&parts_of(&literal)));
+
+    for rejected in [
+        "",
+        "group=ops",
+        "group=ops&status=disabled",
+        "group=ops&status=%64isabled",
+        "group=ops&status=enabled+",
+        "group=ops&status=enabled%20",
+        "group=ops&status=%2565nabled",
+        "group=ops&status=enabled&status=disabled",
+        "group=ops&status=enabled&status=enabled",
+    ] {
+        let wire = accept_with_query(rejected);
+        assert!(!decoded.matches(&parts_of(&wire)), "unexpectedly matched {rejected}");
+    }
+
+    let spaced = Predicate::QueryDecodedEquals("note", "a b%c");
+    for matching in ["note=a+b%25c", "note=a%20b%c", "note=%61+b%25%63"] {
+        let wire = accept_with_query(matching);
+        assert!(spaced.matches(&parts_of(&wire)), "failed for {matching}");
+    }
 }

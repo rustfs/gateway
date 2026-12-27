@@ -172,7 +172,7 @@ fn n_each_rule_alone_is_answered_as_legacy_rustfs_answers_it() {
             answer(
                 501,
                 "NotImplemented",
-                "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables",
+                "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables, s3express",
             ),
         ),
         (
@@ -417,14 +417,22 @@ fn a_sigv2_date_legacy_rustfs_reads_is_left_to_the_pipeline() {
     }
 }
 
-/// s3cmd signs the HTTP spelling of x-amz-date on PUT. The legacy error mapping must
-/// hand these original headers to the same verifier that checks the signature.
+/// s3cmd signs the HTTP spelling of x-amz-date on PUT, and appliances sign it with a numeric UTC
+/// offset. The legacy error mapping must hand these original headers to the same verifier that
+/// checks the signature, judging skew by the instant the offset names (rustfs/rustfs#9336).
 #[test]
 fn sigv2_put_with_a_signed_http_date_reaches_the_verifier() {
-    for zone in ["GMT", "+0000", "-0000"] {
-        let stamp = format!("Sun, 30 Aug 2015 12:36:00 {zone}");
-        let (headers, query, _) = sigv2(Some("an unused Date"), Some(&stamp));
-        assert_eq!(legacy(&(headers, query, Method::PUT)), None, "{zone}");
+    for stamp in [
+        "Sun, 30 Aug 2015 12:36:00 GMT",
+        "Sun, 30 Aug 2015 12:36:00 +0000",
+        "Sun, 30 Aug 2015 12:36:00 -0000",
+        "Sun, 30 Aug 2015 13:36:00 +0100",
+        "Sun, 30 Aug 2015 07:06:00 -0530",
+        "Mon, 31 Aug 2015 12:35:00 +2359",
+        "Sat, 29 Aug 2015 12:37:00 -2359",
+    ] {
+        let (headers, query, _) = sigv2(Some("an unused Date"), Some(stamp));
+        assert_eq!(legacy(&(headers, query, Method::PUT)), None, "{stamp}");
     }
 }
 
@@ -435,8 +443,12 @@ fn n_a_sigv2_date_legacy_rustfs_refuses_is_answered_as_it_answers() {
     let cases = [
         (sigv2(None, None), answer(400, "InvalidRequest", "missing date")),
         (
-            sigv2(None, Some("Sun, 30 Aug 2015 12:36:00 +0100")),
+            sigv2(None, Some("Sun, 30 Aug 2015 12:36:00 +2400")),
             answer(400, "InvalidRequest", "invalid x-amz-date"),
+        ),
+        (
+            sigv2(None, Some("Sun, 30 Aug 2015 12:36:00 +0100")),
+            answer(403, "RequestTimeTooSkewed", "request time is too far from server time"),
         ),
         (
             sigv2(Some("Sun, 30 Aug 2015 12:36:00 GMT"), Some("Sun, 30 Aug 2015 24:00:00 GMT")),
@@ -529,7 +541,7 @@ fn n_s3vectors_scope_still_refuses_malformed_date_and_payload_under_legacy_profi
         answer(
             501,
             "NotImplemented",
-            "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables",
+            "unknown service 'foo' in credential scope; expected one of: s3, sts, s3tables, s3express",
         )
     );
 }

@@ -585,50 +585,34 @@ fn n_an_empty_legacy_region_is_refused_not_written_as_none() {
 }
 
 #[test]
-fn n_every_legacy_only_output_member_set_is_refused_by_name() {
-    let base = || oracle::HeadBucketOutput {
+fn s3_express_bucket_output_members_round_trip_through_the_seam() {
+    let head = oracle::HeadBucketOutput {
         bucket_region: Some("us-east-1".to_owned()),
-        ..Default::default()
+        access_point_alias: Some(true),
+        bucket_arn: Some("arn:aws:s3express:us-east-1:123456789012:bucket/b--use1-az4--x-s3".to_owned()),
+        bucket_location_name: Some("use1-az4".to_owned()),
+        bucket_location_type: Some(oracle::LocationType::from("AvailabilityZone".to_owned())),
     };
-    let rows: [(&str, oracle::HeadBucketOutput); 4] = [
-        (
-            "access_point_alias",
-            oracle::HeadBucketOutput {
-                access_point_alias: Some(true),
-                ..base()
-            },
-        ),
-        (
-            "bucket_arn",
-            oracle::HeadBucketOutput {
-                bucket_arn: Some("arn:aws:s3:::b".to_owned()),
-                ..base()
-            },
-        ),
-        (
-            "bucket_location_name",
-            oracle::HeadBucketOutput {
-                bucket_location_name: Some("usw2-az1".to_owned()),
-                ..base()
-            },
-        ),
-        (
-            "bucket_location_type",
-            oracle::HeadBucketOutput {
-                bucket_location_type: Some(oracle::LocationType::from("AvailabilityZone".to_owned())),
-                ..base()
-            },
-        ),
-    ];
-    for (member, output) in rows {
-        let error = ops::head_bucket::output_from_s3s(output).expect_err(member);
-        assert_eq!(error.field, member);
-    }
+    let converted = ops::head_bucket::output_from_s3s(head).expect("express head bucket fields convert");
+    assert_eq!(converted.bucket_region, "us-east-1");
+    assert_eq!(converted.access_point_alias, Some(true));
+    assert_eq!(
+        converted.bucket_arn.as_deref(),
+        Some("arn:aws:s3express:us-east-1:123456789012:bucket/b--use1-az4--x-s3")
+    );
+    assert_eq!(converted.bucket_location_name.as_deref(), Some("use1-az4"));
+    assert_eq!(converted.bucket_location_type.as_ref().map(|v| v.as_str()), Some("AvailabilityZone"));
+
     let created = oracle::CreateBucketOutput {
-        bucket_arn: Some("arn:aws:s3:::b".to_owned()),
-        ..Default::default()
+        location: Some("/b--use1-az4--x-s3".to_owned()),
+        bucket_arn: Some("arn:aws:s3express:us-east-1:123456789012:bucket/b--use1-az4--x-s3".to_owned()),
     };
-    assert_eq!(ops::create_bucket::output_from_s3s(created).expect_err("bucket_arn").field, "bucket_arn");
+    let converted = ops::create_bucket::output_from_s3s(created).expect("express create bucket arn converts");
+    assert_eq!(converted.location.as_deref(), Some("/b--use1-az4--x-s3"));
+    assert_eq!(
+        converted.bucket_arn.as_deref(),
+        Some("arn:aws:s3express:us-east-1:123456789012:bucket/b--use1-az4--x-s3")
+    );
 }
 
 /// A legacy body may hand the legacy writer a deferred completion to stream behind keep-alive

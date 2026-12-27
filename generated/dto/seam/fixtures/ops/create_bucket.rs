@@ -23,7 +23,13 @@ use super::super::super::s3s;
 pub const INPUT_HELD: &[&str] = &[
     "acl",
     "bucket",
+    "create_bucket_configuration.bucket.data_redundancy",
+    "create_bucket_configuration.bucket.type_",
+    "create_bucket_configuration.location.name",
+    "create_bucket_configuration.location.type_",
     "create_bucket_configuration.location_constraint",
+    "create_bucket_configuration.tags[].key",
+    "create_bucket_configuration.tags[].value",
     "grant_full_control",
     "grant_read",
     "grant_read_acp",
@@ -35,6 +41,7 @@ pub const INPUT_HELD: &[&str] = &[
 
 /// Every member path the output fixture holds.
 pub const OUTPUT_HELD: &[&str] = &[
+    "bucket_arn",
     "location",
 ];
 
@@ -60,7 +67,7 @@ pub fn input() -> s3s::dto::CreateBucketInput {
 #[must_use]
 pub fn output() -> s3s::dto::CreateBucketOutput {
     s3s::dto::CreateBucketOutput {
-        bucket_arn: Default::default(),
+        bucket_arn: Some("bucket_arn".to_owned()),
         location: Some("location".to_owned()),
     }
 }
@@ -112,13 +119,5 @@ mod tests {
         value.bucket_namespace = Some(s3s::dto::BucketNamespace::from(String::new()));
         let error = ops::create_bucket::input_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
         assert_eq!(error.field, "bucket_namespace", "a member the gateway shape cannot hold, refused rather than dropped");
-    }
-
-    #[test]
-    fn n_output_refuses_bucket_arn_set() {
-        let mut value = super::output();
-        value.bucket_arn = Some(String::new());
-        let error = ops::create_bucket::output_from_s3s(value).expect_err("a member the gateway shape cannot hold, refused rather than dropped");
-        assert_eq!(error.field, "bucket_arn", "a member the gateway shape cannot hold, refused rather than dropped");
     }
 }

@@ -374,8 +374,13 @@ impl Handler<dto::DeleteObjects> for Stub {
         request: Req<dto::DeleteObjects>,
     ) -> impl core::future::Future<Output = HandlerResult<dto::DeleteObjects>> + Send {
         let input = request.input();
-        let outcome = match request.resources().resolve(request.read_proof()) {
-            Some(objects) => self.delete_objects(&input.bucket, input.delete.quiet.unwrap_or(false), objects),
+        let outcome = match request.resources().resolve_objects(request.read_proof()) {
+            Some(objects) => super::handlers_express::delete_objects_with_conditions(
+                self,
+                &input.bucket,
+                input.delete.quiet.unwrap_or(false),
+                objects,
+            ),
             None => Err(HandlerError::internal_error("the batch-delete authorization proof did not match")),
         };
         async move { outcome }
@@ -387,8 +392,13 @@ impl Handler<dto::DeleteObjects> for Stub {
         _context: rustfs_gateway::HandlerContext,
     ) -> impl core::future::Future<Output = HandlerResult<dto::DeleteObjects>> + Send {
         let input = request.input();
-        let outcome = match request.resources().resolve(request.read_proof()) {
-            Some(objects) => self.delete_objects(&input.bucket, input.delete.quiet.unwrap_or(false), objects),
+        let outcome = match request.resources().resolve_objects(request.read_proof()) {
+            Some(objects) => super::handlers_express::delete_objects_with_conditions(
+                self,
+                &input.bucket,
+                input.delete.quiet.unwrap_or(false),
+                objects,
+            ),
             None => Err(HandlerError::internal_error("the batch-delete authorization proof did not match")),
         };
         async move { outcome }

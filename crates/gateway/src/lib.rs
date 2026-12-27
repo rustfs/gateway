@@ -171,17 +171,17 @@ pub use crate::ext::{
     Addressing, AuthSchemeRef, Authentication, AuthenticationOutcome, Authenticator, Authorizer, AuthzAuditEvent, AuthzAuditSink,
     AuthzRequest, AuthzStage, BaseDomain, BodyQuota, BodyQuotaExceeded, BucketOwnerError, BucketOwnerSource, CORS_PREFLIGHT,
     CachedCorsSource, ChunkSink, ChunkVerification, ClassKind, ClientAddr, ClientFacts, CorsCacheConfig, CorsSource,
-    CorsSourceError, Credential, CredentialGuardConfig, CredentialLookup, CredentialProvider, CredentialRefusal, Credentials,
-    CredentialsError, DEFAULT_POLICY_SNAPSHOT_TIMEOUT, Decision, DefaultGovernor, Denial, DenyAllAuthorizer, DomainError,
-    FROZEN_WIRE_HEADERS, FrozenHeader, Governor, GovernorRates, GovernorRequest, GuardedCredentialProvider, HostQuery,
-    HostRefusal, HostResolver, InputAuthzRequest, InputDecisions, LayeredGovernor, Lease, LegacyDomainError,
-    LegacyRustfsVirtualHosts, MAX_BASE_DOMAIN_BYTES, MAX_POLICY_SNAPSHOT_TIMEOUT, Next, NoAuthzAudit, NoBucketOwner, NoCors,
-    NoObserver, NoPolicy, Observer, OpLayer, PathStyleOnly, PendingSessionRefusal, PolicyError, PolicySnapshot, PolicySource,
-    PolicyTimeout, PolicyTimeoutError, ProviderError, ProviderMetrics, Rate, RequestContext, RequestEvent, ResolvedHost,
-    ResponseView, RoutedView, ServerExtensions, SessionBinding, SessionBindingError, SigV2Authentication, SigV4Authenticator,
-    SnapshotId, StageFilter, StaticCredentials, TargetOrigin, Unavailable, Unlimited, VerifiedBodyProgress, VhostHint,
-    VirtualHostStyle, WireHead, allow_when, decide_with, fn_credential_provider, op_layer, policy_from, response_filter,
-    routed_filter, wire_filter,
+    CorsSourceError, Credential, CredentialGuardConfig, CredentialLookup, CredentialLookupContext, CredentialProvider,
+    CredentialRefusal, Credentials, CredentialsError, DEFAULT_POLICY_SNAPSHOT_TIMEOUT, Decision, DefaultGovernor, Denial,
+    DenyAllAuthorizer, DomainError, ExpressEndpointKind, FROZEN_WIRE_HEADERS, FrozenHeader, Governor, GovernorRates,
+    GovernorRequest, GuardedCredentialProvider, HostQuery, HostRefusal, HostResolver, InputAuthzRequest, InputDecisions,
+    LayeredGovernor, Lease, LegacyDomainError, LegacyRustfsVirtualHosts, MAX_BASE_DOMAIN_BYTES, MAX_POLICY_SNAPSHOT_TIMEOUT,
+    Next, NoAuthzAudit, NoBucketOwner, NoCors, NoObserver, NoPolicy, Observer, OpLayer, PathStyleOnly, PendingSessionRefusal,
+    PolicyError, PolicySnapshot, PolicySource, PolicyTimeout, PolicyTimeoutError, ProviderError, ProviderMetrics, Rate,
+    RequestContext, RequestEvent, ResolvedHost, ResponseView, RoutedView, ServerExtensions, SessionBinding, SessionBindingError,
+    SessionSurface, SigV2Authentication, SigV4Authenticator, SnapshotId, StageFilter, StaticCredentials, TargetOrigin,
+    Unavailable, Unlimited, VerifiedBodyProgress, VhostHint, VirtualHostStyle, WireHead, allow_when, decide_with,
+    fn_credential_provider, op_layer, policy_from, response_filter, routed_filter, wire_filter,
 };
 #[cfg(feature = "dangerous-allow-all-authorizer")]
 pub use crate::ext::{AllowAllAuthorizer, DangerAck};
@@ -229,11 +229,12 @@ pub use rustfs_gateway_core::{
     Answer, ArnForm, AuthRequirement, Authorized, BodyPolicy, BoxFuture, CodecError, CommitOutcome, CommitWork,
     CommittedResponse, DeferredOperation, DerivedResourceError, ELEMENT_ORDER, EncodedResponse, ErrorContext, ErrorDetail,
     ErrorHeader, ErrorResolution, Handler, HandlerCancellation, HandlerContext, HandlerDeadlineClass, HandlerError,
-    HandlerErrorContext, HandlerResult, HasOperation, HeadPart, HeadPartError, HttpDate, InvalidErrorContext, LegacyRustfsFacts,
-    LegacyRustfsRefusal, MetaView, MissingHandlers, MissingObject, NoDerived, OWNED_RESPONSE_HEADERS, Operation, OperationCodec,
-    OperationSet, OperationSpec, PRECONDITION_FAILED_MESSAGE, ParamKind, PreAuthError, Predicate, RANGE_NOT_SATISFIABLE_MESSAGE,
-    Req, RequestBody, RequestBodyMode, RequiredParam, ResourceIdentity, ResourceShape, ResourceVisibility, Resp, ResponseBody,
-    ResponseKind, ResponseOverride, RouteEntry, RouteSelector, RouterBuilder, TargetKind, resolve,
+    HandlerErrorContext, HandlerResult, HasOperation, HeadPart, HeadPartError, HostClass, HttpDate, InvalidErrorContext,
+    LegacyRustfsFacts, LegacyRustfsRefusal, MetaView, MissingHandlers, MissingObject, NoDerived, OWNED_RESPONSE_HEADERS,
+    Operation, OperationCodec, OperationSet, OperationSpec, PRECONDITION_FAILED_MESSAGE, ParamKind, PreAuthError, Predicate,
+    RANGE_NOT_SATISFIABLE_MESSAGE, Req, RequestBody, RequestBodyMode, RequiredParam, ResourceIdentity, ResourceShape,
+    ResourceVisibility, Resp, ResponseBody, ResponseKind, ResponseOverride, RouteEntry, RouteSelector, RouterBuilder, TargetKind,
+    resolve,
 };
 pub use rustfs_gateway_core::{Everyone, MAX_SUBJECTS, Subjects};
 
@@ -530,8 +531,10 @@ pub use tower::Service as TowerService;
 // service but not the values the service returns is not a facade.
 pub use rustfs_gateway_types::{
     AwsNameValidator, BucketName, ChecksumAlgorithm, ChecksumDigest, ChecksumSpec, ChecksumType, Checksummer, CopySourceValue,
-    ETag, ErrorCode, KeyFloor, LegacyRustfsNameValidator, NamePolicy, NameRejection, NameValidator, ObjectKey, PathSplit,
-    SlashPolicy, SseCustomerKey, Stricter, Timestamp, TimestampFormat, decode_once, floor_check_bucket, floor_check_key,
+    DIRECTORY_ACCESS_POINT_SUFFIX, DIRECTORY_BUCKET_SUFFIX, ETag, ErrorCode, KeyFloor, LegacyRustfsNameValidator, NamePolicy,
+    NameRejection, NameValidator, ObjectKey, PathSplit, SlashPolicy, SseCustomerKey, Stricter, Timestamp, TimestampFormat,
+    decode_once, floor_check_bucket, floor_check_key, is_valid_directory_access_point_alias, is_valid_directory_bucket_name,
+    parse_directory_access_point_az, parse_directory_bucket_az,
 };
 
 #[cfg(test)]

@@ -119,12 +119,16 @@ const NAMES: [&str; 31] = [
     "acme:R21", "acme:R22", "acme:R23", "acme:R24", "acme:R25", "acme:R26", "acme:R27", "acme:R28", "acme:R29", "acme:R30",
 ];
 
-const fn spec(index: usize) -> OperationSpec {
-    OperationSpec::builder(NAMES[index], 200, None)
+const fn rule_spec(name: &'static str, auth: AuthRequirement) -> OperationSpec {
+    OperationSpec::builder(name, 200, None)
         .handler_deadline_class(HandlerDeadlineClass::Standard)
         .required_params(&[])
-        .auth(REQUIREMENTS[index])
+        .auth(auth)
         .build()
+}
+
+const fn spec(index: usize) -> OperationSpec {
+    rule_spec(NAMES[index], REQUIREMENTS[index])
 }
 
 static SPECS: [OperationSpec; 31] = [
@@ -372,8 +376,8 @@ fn an_anonymous_operation_under_its_own_label_is_registrable() {
 #[test]
 fn a_vectors_iam_action_requires_a_signed_dialect_operation() {
     const AUTH: AuthRequirement = AuthRequirement::new("s3vectors:GetVectors", ResourceShape::Service);
-    static SIGNED: OperationSpec = OperationSpec::builder("acme:ReadVectors", 200, None).auth(AUTH).build();
-    static ANONYMOUS: OperationSpec = OperationSpec::builder("s3vectors:ReadVectors", 200, None).auth(AUTH).build();
+    static SIGNED: OperationSpec = rule_spec("acme:ReadVectors", AUTH);
+    static ANONYMOUS: OperationSpec = rule_spec("s3vectors:ReadVectors", AUTH);
 
     assert_eq!(super::check_dialect_actions(&SIGNED, false), Ok(()));
     assert!(matches!(

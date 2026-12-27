@@ -33,7 +33,9 @@ static SPEC: OperationSpec = OperationSpec::standard("ListBucketMetricsConfigura
     .auth(AuthRequirement::new("s3:GetMetricsConfiguration", ResourceShape::Bucket))
     .build();
 
-static FLOOR: OperationFloor = OperationFloor::builtin("ListBucketMetricsConfigurations", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("ListBucketMetricsConfigurations", SigService::S3)
+    .allow_s3_express_signing_service()
+    .refuse_s3_express_session_auth();
 
 impl Operation for ListBucketMetricsConfigurations {
     const NAME: &'static str = "ListBucketMetricsConfigurations";

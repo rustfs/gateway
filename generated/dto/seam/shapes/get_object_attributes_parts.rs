@@ -28,8 +28,8 @@ use crate::compat::ConversionError;
 #[allow(clippy::too_many_lines, clippy::needless_question_mark, clippy::redundant_closure_call)]
 pub fn get_object_attributes_parts_to_s3s(value: crate::ops::shapes::GetObjectAttributesParts) -> Result<s3s::dto::GetObjectAttributesParts, ConversionError> {
     Ok(s3s::dto::GetObjectAttributesParts {
-        is_truncated: Some(value.is_truncated),
-        max_parts: Some(value.max_parts),
+        is_truncated: value.is_truncated,
+        max_parts: value.max_parts,
         next_part_number_marker: value.next_part_number_marker.map(|x| -> Result<_, ConversionError> { Ok(leaf::parse_i32("next_part_number_marker", &x)?) }).transpose()?,
         part_number_marker: value.part_number_marker.map(|x| -> Result<_, ConversionError> { Ok(leaf::parse_i32("part_number_marker", &x)?) }).transpose()?,
         parts: if value.parts.is_empty() { None } else { Some({ let x = value.parts; x.into_iter().map(|e| -> Result<_, ConversionError> { Ok(super::super::shapes::object_part::object_part_to_s3s(e)?) }).collect::<Result<Vec<_>, ConversionError>>()? }) },
@@ -56,8 +56,8 @@ pub fn get_object_attributes_parts_output_from_s3s(value: s3s::dto::GetObjectAtt
         total_parts_count: match total_parts_count { Some(x) => x, None => return Err(ConversionError { field: "total_parts_count", reason: "the gateway shape requires this member" }) },
         part_number_marker: part_number_marker.map(|x| -> Result<_, ConversionError> { Ok(x.to_string()) }).transpose()?,
         next_part_number_marker: next_part_number_marker.map(|x| -> Result<_, ConversionError> { Ok(x.to_string()) }).transpose()?,
-        max_parts: match max_parts { Some(x) => x, None => return Err(ConversionError { field: "max_parts", reason: "the gateway shape requires this member" }) },
-        is_truncated: match is_truncated { Some(x) => x, None => return Err(ConversionError { field: "is_truncated", reason: "the gateway shape requires this member" }) },
+        max_parts,
+        is_truncated,
         parts: match parts { Some(x) => x.into_iter().map(|e| -> Result<_, ConversionError> { Ok(super::super::shapes::object_part::object_part_output_from_s3s(e)?) }).collect::<Result<Vec<_>, ConversionError>>()?, None => Default::default() },
     })
 }

@@ -100,8 +100,16 @@ impl Input {
 /// leaving the decode path.
 #[derive(Debug, Clone, Default)]
 pub struct Output {
+    /// Wire `x-amz-bucket-arn`, bound as Header. Optional.
+    pub bucket_arn: Option<String>,
+    /// Wire `x-amz-bucket-location-type`, bound as Header. Optional.
+    pub bucket_location_type: Option<crate::ops::enums::BucketLocationType>,
+    /// Wire `x-amz-bucket-location-name`, bound as Header. Optional.
+    pub bucket_location_name: Option<String>,
     /// Wire `x-amz-bucket-region`, bound as Header. Required.
     pub bucket_region: String,
+    /// Wire `x-amz-access-point-alias`, bound as Header. Optional.
+    pub access_point_alias: Option<bool>,
 }
 
 impl Output {

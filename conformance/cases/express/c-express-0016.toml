@@ -1,0 +1,41 @@
+[case]
+id = "c-express-0016"
+schema_version = 3
+title = "RenameObject refuses a destination key with a trailing slash"
+rationale = """
+S3 Express RenameObject operates on individual objects and rejects directory-style keys ending
+with a trailing slash with 400 InvalidRequest."""
+polarity = "negative"
+operation = "RenameObject"
+tags = ["validation", "naming", "error-shape"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_RenameObject.html"
+summary = "RenameObject does not support renaming directories (keys ending in '/')."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "src.txt"
+body = { utf8 = "data" }
+
+[request]
+method = "PUT"
+target = "/dir/?renameObject"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-rename-source" = "src.txt" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidRequest"
+request_id_present = true

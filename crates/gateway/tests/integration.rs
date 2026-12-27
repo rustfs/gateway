@@ -213,6 +213,8 @@ mod precondition_contract;
 mod precondition_reachability;
 #[path = "presigned_put.rs"]
 mod presigned_put;
+#[path = "query_plus.rs"]
+mod query_plus;
 #[path = "raw_path_fallback.rs"]
 mod raw_path_fallback;
 #[path = "refusal_order_guards.rs"]

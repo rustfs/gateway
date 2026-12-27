@@ -425,20 +425,22 @@ mod legacy_only_outputs {
 
     #[test]
     fn a_set_legacy_only_output_member_is_refused_rather_than_dropped() {
-        // `HeadBucketOutput.bucket_arn` is a reviewed legacy-only member.
-        let facts = facts("struct HeadBucketOutput\n  bucket_region: Option<String>\n  bucket_arn: Option<String>\n");
+        // `CreateBucketInput.bucket_namespace` is a reviewed legacy-only (`S3sOnly`) member.
+        let facts = facts("struct CreateBucketInput\n  bucket: String\n  bucket_namespace: Option<String>\n");
         let text = backward::backward_struct(
             &ctx(&facts),
-            "HeadBucketOutput",
-            &[field("BucketRegion", Type::String, false)],
+            "CreateBucketInput",
+            &[field("Bucket", Type::BucketName, false)],
             "G",
             "output",
             Side::Output,
         )
         .expect("renders");
-        assert!(text.contains("        bucket_arn,\n"), "{text}");
+        assert!(text.contains("        bucket_namespace,\n"), "{text}");
         assert!(
-            text.contains("    if bucket_arn.is_some() {\n        return Err(ConversionError { field: \"bucket_arn\""),
+            text.contains(
+                "    if bucket_namespace.is_some() {\n        return Err(ConversionError { field: \"bucket_namespace\""
+            ),
             "{text}"
         );
     }

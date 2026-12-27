@@ -1,0 +1,75 @@
+# c-sig-0611 — a signature over a plus sent as `+` does not cover `%2B`.
+#
+# Schema dimensions exercised: sign.tamper replacing one spelling of a query value with another.
+
+[case]
+id = "c-sig-0611"
+schema_version = 1
+title = "A signature over a plus read as a space does not verify an escaped plus"
+rationale = """
+`+` is a space in a query and `%2B` is a plus, so they name two different keys. A server that gives \
+both one signature lets whoever holds a signed listing for one key turn it into a listing for the \
+other without the secret. The request is signed as sent with `+` and its value is then replaced \
+with `%2B`."""
+polarity = "negative"
+operation = "ListObjectsV2"
+tags = ["signature", "sigv4", "security", "list"]
+timeout_ms = 15000
+quirks = []
+
+[[case.evidence]]
+url = "https://github.com/rustfs/gateway/issues/2008"
+summary = "Amazon S3 refused a plus signed as %2B on 2026-12-26, and its CanonicalRequest spelled that byte %20."
+kind = "observed"
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html"
+summary = "A signer writes a space in the canonical query as %20."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "conf-sig-plus"
+
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/a"
+body = { utf8 = "a" }
+
+# Sorts after "data/sp ace" and before "data/sp+ace", so the page shows which one was read.
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/sp!between"
+body = { utf8 = "b" }
+
+[[setup.objects]]
+bucket = "conf-sig-plus"
+key = "data/z"
+body = { utf8 = "z" }
+
+[request]
+method = "GET"
+target = "/conf-sig-plus?list-type=2&start-after=data%2Fsp+ace"
+
+[request.sign]
+mode = "sigv4_header"
+service = "s3"
+region = "us-east-1"
+credential = "valid"
+
+[request.sign.tamper]
+component = "canonical_query"
+target = "start-after"
+new_value = "data/sp+ace"
+
+[expect]
+kind = "response"
+status = 403
+
+[expect.error]
+code = "SignatureDoesNotMatch"
+request_id_present = true
+
+[expect.body]
+redact = ["RequestId", "HostId", "StringToSign", "CanonicalRequest", "SignatureProvided", "StringToSignBytes"]
+contains_utf8 = ["<Code>SignatureDoesNotMatch</Code>"]
+not_contains_utf8 = ["<Key>", "SecretAccessKey"]

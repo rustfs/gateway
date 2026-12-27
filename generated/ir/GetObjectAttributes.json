@@ -409,7 +409,7 @@
                                                         {
                                                           "name": "MaxParts",
                                                           "wire_name": "MaxParts",
-                                                          "required": true,
+                                                          "required": false,
                                                           "binding": { "kind": "BodyXml" },
                                                           "type": { "kind": "Integer" },
                                                           "hot": false,
@@ -418,7 +418,7 @@
                                                         {
                                                           "name": "IsTruncated",
                                                           "wire_name": "IsTruncated",
-                                                          "required": true,
+                                                          "required": false,
                                                           "binding": { "kind": "BodyXml" },
                                                           "type": { "kind": "Boolean" },
                                                           "hot": false,

@@ -292,8 +292,8 @@ fn n_a_member_only_legacy_rustfs_reads_is_absent_from_the_model_and_not_kept() {
             assert!(line.contains("kept: false") && line.contains("required: false"), "{operation}: {line}");
         }
     }
-    let create = module_of(&modules, "CreateBucket");
     for (name, members) in LEGACY_ONLY_SHAPES {
+        let create = module_of(&modules, "CreateBucket");
         assert!(LEGACY_ONLY.iter().any(|extra| extra.value == *name), "{name} is recorded and unused");
         let block = block(create, name);
         assert!(block.contains("unknown: Unknown::Refuse"), "{block}");

@@ -1,0 +1,32 @@
+[case]
+id = "c-express-0002"
+schema_version = 3
+title = "ListDirectoryBuckets on the regional control host rejects requests signed for service s3"
+rationale = """
+ListDirectoryBuckets is strictly scoped to the s3express signing service. Accepting a signature whose
+credential scope names s3 would allow cross-service replay onto the S3 Express control surface."""
+polarity = "negative"
+operation = "ListDirectoryBuckets"
+tags = ["signature", "sigv4", "routing", "security"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListDirectoryBuckets.html"
+summary = "ListDirectoryBuckets requires SigV4 credential scope service s3express."
+kind = "aws-doc"
+
+[request]
+method = "GET"
+target = "/"
+host = "s3express-control.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "AuthorizationHeaderMalformed"
+request_id_present = true

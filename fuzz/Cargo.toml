@@ -239,3 +239,38 @@ path = "fuzz_targets/sse_context_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "express_host"
+path = "fuzz_targets/express_host.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "express_auth"
+path = "fuzz_targets/express_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "express_xml"
+path = "fuzz_targets/express_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "express_rename"
+path = "fuzz_targets/express_rename.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "express_offset"
+path = "fuzz_targets/express_offset.rs"
+test = false
+doc = false
+bench = false

@@ -180,6 +180,7 @@ pub struct ExpectedScope<'a> {
     empty_region: bool,
     any_spelling: bool,
     any_length: bool,
+    also_accept_s3_express: bool,
     services: Option<&'a [&'a str]>,
 }
 
@@ -194,6 +195,7 @@ impl<'a> ExpectedScope<'a> {
             empty_region: false,
             any_spelling: false,
             any_length: false,
+            also_accept_s3_express: false,
             services: None,
         }
     }
@@ -250,6 +252,14 @@ impl<'a> ExpectedScope<'a> {
         self
     }
 
+    /// Admits [`SigService::S3Express`] alongside [`Self::service`] for shared S3 / S3 Express
+    /// operations that declared [`crate::OperationFloor::allow_s3_express_signing_service`].
+    #[must_use]
+    pub const fn also_accepting_s3_express(mut self) -> Self {
+        self.also_accept_s3_express = true;
+        self
+    }
+
     /// Admits a scope naming any service in `names`, whatever service the routed operation belongs
     /// to, for a verifier whose deployment verifies those services on every route (the RustFS
     /// profile, rustfs/gateway#1130). Only the names listed: the key is still derived from the
@@ -272,7 +282,10 @@ impl<'a> ExpectedScope<'a> {
             // the ones it serves on every route today. The intended future behaviour is the
             // default: the scope names the routed operation's own service.
             Some(names) => names.contains(&service),
-            None => SigService::parse(service) == Ok(self.service),
+            None => match SigService::parse(service) {
+                Ok(parsed) => parsed == self.service || (self.also_accept_s3_express && parsed == SigService::S3Express),
+                Err(_) => false,
+            },
         }
     }
 
@@ -543,5 +556,28 @@ mod tests {
         assert!(enforce_scope(&wrong_day, clock(), &expected).is_err());
         let wrong_region = any_service("AKID/20150830/eu-west-1/s3tables/aws4_request").expect("a name");
         assert!(enforce_scope(&wrong_region, clock(), &expected).is_err());
+    }
+
+    /// Positive and negative — `also_accepting_s3_express` admits `s3` and `s3express` only,
+    /// keeping `sts` and `s3control` refused.
+    #[test]
+    fn shared_s3_express_scope_admits_s3_and_s3express_only() {
+        let regions = RegionSet::new(["us-east-1"]).expect("non-empty");
+        let shared = ExpectedScope::new(SigService::S3, &regions).also_accepting_s3_express();
+        let s3 = CredentialScope::parse("AKID/20150830/us-east-1/s3/aws4_request").expect("valid");
+        let express = CredentialScope::parse("AKID/20150830/us-east-1/s3express/aws4_request").expect("valid");
+        let control = CredentialScope::parse("AKID/20150830/us-east-1/s3control/aws4_request").expect("valid");
+        let sts = CredentialScope::parse("AKID/20150830/us-east-1/sts/aws4_request").expect("valid");
+
+        assert_eq!(enforce_scope(&s3, clock(), &shared).expect("s3").service(), "s3");
+        assert_eq!(enforce_scope(&express, clock(), &shared).expect("express").service(), "s3express");
+        assert!(enforce_scope(&control, clock(), &shared).is_err());
+        assert!(enforce_scope(&sts, clock(), &shared).is_err());
+
+        // Strictly S3Control scope admits only s3control.
+        let ctrl_expected = ExpectedScope::new(SigService::S3Control, &regions);
+        assert_eq!(enforce_scope(&control, clock(), &ctrl_expected).expect("ctrl").service(), "s3control");
+        assert!(enforce_scope(&s3, clock(), &ctrl_expected).is_err());
+        assert!(enforce_scope(&express, clock(), &ctrl_expected).is_err());
     }
 }

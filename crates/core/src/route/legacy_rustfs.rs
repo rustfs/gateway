@@ -48,8 +48,8 @@
 use http::Method;
 use rustfs_gateway_types::decode_once;
 
-use super::selector::{RouteRequestParts, TargetKind};
-use Cond::{First, Header, Key, NoHeader, NoKey, Value};
+use super::selector::{HostClass, RouteRequestParts, TargetKind};
+use Cond::{First, Header, Host, Key, NoHeader, NoKey, Value};
 
 /// How a router chooses the operation a request outside every dialect claim names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +110,8 @@ enum Cond {
     Header(&'static str),
     /// The header is absent.
     NoHeader(&'static str),
+    /// The host resolver classified the request into this endpoint family.
+    Host(HostClass),
 }
 
 /// An operation and every condition it needs.
@@ -208,7 +210,10 @@ const EXTENSIONS: &[Extension] = &[
 const COPY_SOURCE: &str = "x-amz-copy-source";
 
 const GET_SERVICE: Partition = Partition {
-    candidates: &[when("ListDirectoryBuckets", &[Value("x-id", "ListDirectoryBuckets")])],
+    candidates: &[
+        when("ListDirectoryBuckets", &[Value("x-id", "ListDirectoryBuckets")]),
+        when("ListDirectoryBuckets", &[Host(HostClass::S3Express)]),
+    ],
     otherwise: Some("ListBuckets"),
 };
 
@@ -331,7 +336,7 @@ const PUT_BUCKET: Partition = Partition {
 const PUT_OBJECT: Partition = Partition {
     candidates: &[
         when("PutObjectAnnotation", &[Key("annotation")]),
-        when("RenameObject", &[Key("renameObject")]),
+        when("RenameObject", &[Host(HostClass::S3Express), Key("renameObject")]),
         when("PutObjectAcl", &[Key("acl")]),
         when("PutObjectLegalHold", &[Key("legal-hold")]),
         when("PutObjectRetention", &[Key("retention")]),
@@ -405,6 +410,7 @@ fn holds(cond: Cond, parts: &RouteRequestParts<'_>) -> bool {
         First(key, expected) => parts.query.get(key) == Some(expected),
         Header(name) => has_header(parts, name),
         NoHeader(name) => !has_header(parts, name),
+        Host(class) => parts.host_class == class,
     }
 }
 
@@ -518,8 +524,14 @@ pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl
                 (Some(partition), Some(name)) => partition
                     .candidates
                     .iter()
+                    .filter(|candidate| {
+                        offered(&candidate.op)
+                            && candidate
+                                .when
+                                .iter()
+                                .all(|cond| !matches!(cond, Host(_)) || holds(*cond, parts))
+                    })
                     .map(|candidate| candidate.op)
-                    .filter(offered)
                     .chain(partition.otherwise)
                     .find(|op| *op == name)
                     .map_or(LegacySelection::Undeclared, |op| select_operation(op, parts)),
@@ -531,6 +543,15 @@ pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl
     let Some(partition) = partition else {
         return LegacySelection::Unknown;
     };
+    // `PUT /{Bucket}/{Key+}?renameObject` is strictly an S3 Express operation and must never fall
+    // through to `PutObject` or `CopyObject` on a standard endpoint.
+    if *parts.method == Method::PUT
+        && parts.target == TargetKind::Object
+        && parts.query.contains("renameObject")
+        && parts.host_class != HostClass::S3Express
+    {
+        return LegacySelection::Unknown;
+    }
     partition
         .candidates
         .iter()
@@ -544,3 +565,7 @@ pub fn legacy_rustfs_selection_with(parts: &RouteRequestParts<'_>, handles: impl
 #[cfg(test)]
 #[path = "tests/legacy_rustfs.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/legacy_rustfs_s3_express.rs"]
+mod s3_express_tests;

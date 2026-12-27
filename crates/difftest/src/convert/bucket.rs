@@ -23,14 +23,13 @@
 
 use rustfs_gateway_types::dto;
 
-use super::{Converted, absent, enumeration, required};
+use super::{Converted, enumeration, required};
 use crate::s3s::dto as oracle;
 
 /// CreateBucket.
 pub(crate) fn create_bucket(output: oracle::CreateBucketOutput) -> Converted<dto::CreateBucketOutput> {
     let oracle::CreateBucketOutput { bucket_arn, location } = output;
-    absent("bucket_arn", bucket_arn.as_ref())?;
-    Ok(dto::CreateBucketOutput { location })
+    Ok(dto::CreateBucketOutput { bucket_arn, location })
 }
 
 /// DeleteBucket.
@@ -48,11 +47,11 @@ pub(crate) fn head_bucket(output: oracle::HeadBucketOutput) -> Converted<dto::He
         bucket_location_type,
         bucket_region,
     } = output;
-    absent("access_point_alias", access_point_alias.as_ref())?;
-    absent("bucket_arn", bucket_arn.as_ref())?;
-    absent("bucket_location_name", bucket_location_name.as_ref())?;
-    absent("bucket_location_type", bucket_location_type.as_ref())?;
     Ok(dto::HeadBucketOutput {
+        access_point_alias,
+        bucket_arn,
+        bucket_location_name,
+        bucket_location_type: enumeration(bucket_location_type),
         bucket_region: required("bucket_region", bucket_region)?,
     })
 }

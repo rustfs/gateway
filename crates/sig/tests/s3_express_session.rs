@@ -42,6 +42,10 @@ fn create_session_floor() -> OperationFloor {
         .refuse_s3_express_session_auth()
 }
 
+fn s3_express_shared_op() -> OperationFloor {
+    s3_object_op().allow_s3_express_signing_service()
+}
+
 // ── negative ───────────────────────────────────────────────────────────────────────────────────
 
 /// Negative — a lone `x-amz-s3session-token` header is credential presence and never anonymous.
@@ -173,7 +177,7 @@ fn n_s3session_token_on_two_surfaces_is_malformed() {
 #[test]
 fn n_empty_or_malformed_s3session_token_is_refused() {
     let floor = SecurityFloor::new();
-    let op = s3_object_op();
+    let op = s3_express_shared_op();
 
     let mut empty_header = signed_headers(SIGNED_AT);
     empty_header.insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static(""));
@@ -209,18 +213,62 @@ fn n_empty_or_malformed_s3session_token_is_refused() {
     }
 }
 
-/// Negative — a query `X-Amz-S3session-Token` beside a header signature is malformed.
+/// Negative — a query `X-Amz-S3session-Token` beside a header signature is malformed, and a
+/// header `x-amz-s3session-token` beside a presigned query signature is likewise malformed.
 #[test]
 fn n_query_s3session_token_with_header_signature_is_malformed() {
+    let op = s3_express_shared_op();
     let headers = signed_headers(SIGNED_AT);
     let query = format!("{X_AMZ_S3SESSION_TOKEN}=express-tok");
     let floor = SecurityFloor::new();
     assert_eq!(
-        floor
-            .admit(WireView::new(&headers, RawQuery::new(&query)), &s3_object_op(), now())
-            .err(),
+        floor.admit(WireView::new(&headers, RawQuery::new(&query)), &op, now()).err(),
         Some(AuthError::AuthorizationHeaderMalformed)
     );
+
+    let hdr = header_map(&[(X_AMZ_S3SESSION_TOKEN_HEADER, "express-tok")]);
+    let presigned = presigned_query(SIGNED_AT, "60");
+    assert_eq!(
+        floor.admit(WireView::new(&hdr, RawQuery::new(&presigned)), &op, now()).err(),
+        Some(AuthError::AuthorizationHeaderMalformed)
+    );
+}
+
+/// Negative — S3 operations that do not opt into `SigService::S3Express` refuse
+/// `x-amz-s3session-token` on both header and presigned query surfaces (default-closed floor).
+#[test]
+fn n_non_express_s3_operations_refuse_s3session_token() {
+    let floor = SecurityFloor::new();
+    let mut headers = signed_headers(SIGNED_AT);
+    headers.insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static("express-tok"));
+    let empty = HeaderMap::new();
+    let presigned = format!("{}&{X_AMZ_S3SESSION_TOKEN}=express-tok", presigned_query(SIGNED_AT, "60"));
+
+    for op_name in [
+        "ListBuckets",
+        "PutBucketAcl",
+        "PutPublicAccessBlock",
+        "PutBucketVersioning",
+        "PutBucketReplication",
+        "PutObjectLockConfiguration",
+    ] {
+        let op = OperationFloor::builtin(op_name, SigService::S3);
+        assert_eq!(
+            floor.admit(WireView::new(&headers, RawQuery::new("")), &op, now()).err(),
+            Some(AuthError::AccessDenied),
+            "header session token must be refused on {op_name}"
+        );
+        let presigned_op = OperationFloor::builtin(op_name, SigService::S3)
+            .allow_presigned()
+            .expect("presigned op floor");
+        assert_eq!(
+            floor
+                .admit(WireView::new(&empty, RawQuery::new(&presigned)), &presigned_op, now())
+                .err(),
+            Some(AuthError::AccessDenied),
+            "presigned session token must be refused on {op_name}"
+        );
+    }
 }
 
 /// Negative — SigV2 (header and presigned) cannot use S3 Express session tokens even when SigV2
@@ -437,14 +485,14 @@ fn n_presign_refuses_preexisting_s3session_token_query_param() {
 
 // ── positive ───────────────────────────────────────────────────────────────────────────────────
 
-/// Positive — header `x-amz-s3session-token` on an S3 operation seals `SigService::S3Express`.
+/// Positive — header `x-amz-s3session-token` on an Express-capable S3 operation seals `SigService::S3Express`.
 #[test]
 fn s3session_token_header_seals_s3express_service() {
     let mut headers = signed_headers(SIGNED_AT);
     headers.insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static("express-tok"));
     let floor = SecurityFloor::new();
     let Admission::Sealed(sealed) = floor
-        .admit(WireView::new(&headers, RawQuery::new("")), &s3_object_op(), now())
+        .admit(WireView::new(&headers, RawQuery::new("")), &s3_express_shared_op(), now())
         .expect("admitted")
     else {
         panic!("expected SealedAws");
@@ -454,14 +502,14 @@ fn s3session_token_header_seals_s3express_service() {
     assert!(!sealed.presence().has_security_token());
 }
 
-/// Positive — presigned `X-Amz-S3session-Token` on a presigned S3 op seals `SigService::S3Express`.
+/// Positive — presigned `X-Amz-S3session-Token` on a presigned Express-capable S3 op seals `SigService::S3Express`.
 #[test]
 fn s3session_token_presigned_query_seals_s3express_service() {
     let empty = HeaderMap::new();
     let query = format!("{}&{X_AMZ_S3SESSION_TOKEN}=express%2Btok", presigned_query(SIGNED_AT, "60"));
     let floor = SecurityFloor::new();
     let Admission::Sealed(sealed) = floor
-        .admit(WireView::new(&empty, RawQuery::new(&query)), &s3_object_op(), now())
+        .admit(WireView::new(&empty, RawQuery::new(&query)), &s3_express_shared_op(), now())
         .expect("admitted")
     else {
         panic!("expected SealedAws");
@@ -529,12 +577,9 @@ fn signer_mints_and_signs_s3session_token_header_and_presigned_query() {
     );
 
     let floor = SecurityFloor::new();
+    let op = s3_express_shared_op();
     let Admission::Sealed(sealed_hdr) = floor
-        .admit(
-            WireView::new(signed_hdr.headers(), RawQuery::new(signed_hdr.query())),
-            &s3_object_op(),
-            now(),
-        )
+        .admit(WireView::new(signed_hdr.headers(), RawQuery::new(signed_hdr.query())), &op, now())
         .expect("floor admits signed header")
     else {
         panic!("expected SealedAws");
@@ -549,14 +594,71 @@ fn signer_mints_and_signs_s3session_token_header_and_presigned_query() {
     );
     assert!(!signed_query.query().contains(X_AMZ_SECURITY_TOKEN), "{}", signed_query.query());
     let Admission::Sealed(sealed_q) = floor
-        .admit(
-            WireView::new(signed_query.headers(), RawQuery::new(signed_query.query())),
-            &s3_object_op(),
-            now(),
-        )
+        .admit(WireView::new(signed_query.headers(), RawQuery::new(signed_query.query())), &op, now())
         .expect("floor admits presigned query")
     else {
         panic!("expected SealedAws");
     };
     assert_eq!(sealed_q.expected_service(), SigService::S3Express);
+}
+
+/// Positive & negative — shared S3/S3Express operations seal `also_accepts_s3_express` when no
+/// session token is present, while session-token requests and strictly `S3Express` operations
+/// never allow fallback to plain `s3`.
+#[test]
+fn shared_s3_express_floor_allows_non_session_dual_service_without_weakening_strict_ops() {
+    let floor = SecurityFloor::new();
+    let shared_op = s3_object_op().allow_s3_express_signing_service();
+    assert!(shared_op.allows_s3_express_signing_service());
+    assert!(shared_op.admits_service(SigService::S3));
+    assert!(shared_op.admits_service(SigService::S3Express));
+    assert!(!shared_op.admits_service(SigService::S3Control));
+
+    // Shared op without session token -> expected S3 + also accepts S3Express.
+    let no_session = signed_headers(SIGNED_AT);
+    let Admission::Sealed(sealed) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &shared_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed.expected_service(), SigService::S3);
+    assert!(sealed.also_accepts_s3_express());
+
+    // Shared op WITH session token -> strictly S3Express (no fallback).
+    let mut with_session = signed_headers(SIGNED_AT);
+    with_session.insert(X_AMZ_S3SESSION_TOKEN_HEADER, HeaderValue::from_static("express-tok"));
+    let Admission::Sealed(sealed_session) = floor
+        .admit(WireView::new(&with_session, RawQuery::new("")), &shared_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_session.expected_service(), SigService::S3Express);
+    assert!(!sealed_session.also_accepts_s3_express());
+
+    // Non-shared S3 op without session token -> strictly S3.
+    let plain_op = s3_object_op();
+    assert!(!plain_op.admits_service(SigService::S3Express));
+    let Admission::Sealed(sealed_plain) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &plain_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_plain.expected_service(), SigService::S3);
+    assert!(!sealed_plain.also_accepts_s3_express());
+
+    // Strict S3Express op (CreateSession) -> strictly S3Express.
+    let strict_op = create_session_floor();
+    assert!(!strict_op.admits_service(SigService::S3));
+    assert!(strict_op.admits_service(SigService::S3Express));
+    let Admission::Sealed(sealed_strict) = floor
+        .admit(WireView::new(&no_session, RawQuery::new("")), &strict_op, now())
+        .expect("admitted")
+    else {
+        panic!("expected SealedAws");
+    };
+    assert_eq!(sealed_strict.expected_service(), SigService::S3Express);
+    assert!(!sealed_strict.also_accepts_s3_express());
 }

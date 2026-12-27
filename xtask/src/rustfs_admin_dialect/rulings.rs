@@ -76,6 +76,9 @@ pub(super) enum About {
 /// account it acts on.
 pub(super) struct Form {
     pub(super) query: Option<(&'static str, &'static str)>,
+    /// Whether the route selector form-decodes `query`'s value before comparing it, matching host
+    /// handlers that deserialize the query string before selecting an authorization action.
+    pub(super) query_decoded: bool,
     pub(super) rule: Ruled,
     pub(super) about: Option<About>,
     /// Whether the operation opts in to anonymous requests (ADR-0026 (f)): only a route the
@@ -99,6 +102,7 @@ pub(super) struct Ruling {
 const fn one(action: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(action),
         about: None,
         anonymous: false,
@@ -108,6 +112,7 @@ const fn one(action: &'static str) -> Form {
 const fn any_of(actions: &'static [&'static str]) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::AnyOf(actions),
         about: None,
         anonymous: false,
@@ -117,6 +122,17 @@ const fn any_of(actions: &'static [&'static str]) -> Form {
 const fn service(value: &'static str, action: &'static str) -> Form {
     Form {
         query: Some(("action", value)),
+        query_decoded: false,
+        rule: Ruled::One(action),
+        about: None,
+        anonymous: false,
+    }
+}
+
+const fn decoded_query(key: &'static str, value: &'static str, action: &'static str) -> Form {
+    Form {
+        query: Some((key, value)),
+        query_decoded: true,
         rule: Ruled::One(action),
         about: None,
         anonymous: false,
@@ -128,6 +144,7 @@ const fn service(value: &'static str, action: &'static str) -> Form {
 const fn own(label: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(label),
         about: Some(About::Caller),
         anonymous: false,
@@ -141,6 +158,7 @@ const fn own(label: &'static str) -> Form {
 const fn bootstrap(label: &'static str) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(label),
         about: None,
         anonymous: true,
@@ -152,6 +170,7 @@ const fn bootstrap(label: &'static str) -> Form {
 const fn named(action: &'static str, param: &'static str, aliases: &'static [&'static str], absent: Absent) -> Form {
     Form {
         query: None,
+        query_decoded: false,
         rule: Ruled::One(action),
         about: Some(About::Query { param, aliases, absent }),
         anonymous: false,
@@ -167,6 +186,7 @@ const USER_DN: &[&str] = &["user-dn", "user"];
 /// and `admin:ListUsers` on top for `all=true` (ADR-0026 (c)).
 const BULK: &[Form] = &[Form {
     query: None,
+    query_decoded: false,
     rule: Ruled::One("admin:ListServiceAccounts"),
     about: Some(About::Set {
         param: "users",
@@ -416,22 +436,25 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
-const GROUP_STATUS: &str = "/rustfs/admin/v3/set-group-status";
+const GROUP_STATUS_PATH: &str = "/rustfs/admin/v3/set-group-status";
+const USER_STATUS_PATH: &str = "/rustfs/admin/v3/set-user-status";
 
-const GROUP_STATUS_RULE: Ruling = ruling(
-    "PUT",
-    GROUP_STATUS,
-    "MultipleActions",
-    &[any_of(&["admin:EnableGroup", "admin:DisableGroup"])],
-);
-
-const RESOURCE_CHECKS: &[Retained] = &[Retained {
-    method: "PUT",
-    path: GROUP_STATUS,
-    checks: &["group-status-action"],
-    hand_on_body: false,
-    note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
-}];
+const RESOURCE_CHECKS: &[Retained] = &[
+    Retained {
+        method: "PUT",
+        path: USER_STATUS_PATH,
+        checks: &["user-status-action", "self-or-parent"],
+        hand_on_body: false,
+        note: "The handler checks the requested user status action and rejects changes to the caller or its parent identity.",
+    },
+    Retained {
+        method: "PUT",
+        path: GROUP_STATUS_PATH,
+        checks: &["group-status-action"],
+        hand_on_body: false,
+        note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
+    },
+];
 
 const HOURLY_LIFECYCLE: &[Ruling] = &[
     ruling(
@@ -487,10 +510,47 @@ const NATIVE_REPLICA_REPAIR_CHECKS: &[Retained] = &[
     },
 ];
 
+const BACKCHANNEL_LOGOUT: Ruling = ruling(
+    "POST",
+    "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}",
+    "OidcBootstrap",
+    &[bootstrap("rustfs:OidcBackchannelLogout")],
+);
+
+// RustFS decodes the status query value before selecting the permission.
+const USER_STATUS: Ruling = ruling(
+    "PUT",
+    USER_STATUS_PATH,
+    "MultipleActions",
+    &[
+        decoded_query("status", "enabled", "admin:EnableUser"),
+        decoded_query("status", "disabled", "admin:DisableUser"),
+    ],
+);
+const GROUP_STATUS: Ruling = ruling(
+    "PUT",
+    GROUP_STATUS_PATH,
+    "MultipleActions",
+    &[
+        decoded_query("status", "enabled", "admin:EnableGroup"),
+        decoded_query("status", "disabled", "admin:DisableGroup"),
+    ],
+);
+
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
     let mut rulings = RULINGS.to_vec();
+    // The native router now supplies these IAM actions directly.
+    rulings.retain(|r| {
+        !matches!(
+            (r.method, r.path),
+            ("GET" | "POST", "/rustfs/admin/v3/inspect-data") | ("GET", "/rustfs/admin/v3/list-remote-targets")
+        )
+    });
     for rule in &mut rulings {
+        if rule.method == "POST" && rule.path == "/rustfs/admin/v3/service" {
+            rule.auth_detail = "MultipleActions";
+        }
         if NATIVE_MUTATIONS
             .iter()
             .any(|entry| entry.method == rule.method && entry.path == rule.path)
@@ -498,7 +558,13 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
             rule.auth_detail = "ContextualAuthorization";
         }
     }
-    rulings.push(GROUP_STATUS_RULE);
+    rulings.push(USER_STATUS);
+    rulings.push(Ruling {
+        path: "/rustfs/admin/v3/decommission/status",
+        ..POOLS_MAINTENANCE_STATUS
+    });
+    rulings.push(GROUP_STATUS);
+    rulings.push(BACKCHANNEL_LOGOUT);
     rulings.extend_from_slice(v5::READS);
     rulings.extend_from_slice(v5_bucket_actions::ACTIONS);
     rulings.extend_from_slice(v5_account_and_key_writes::ACTIONS);

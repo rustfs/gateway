@@ -51,7 +51,7 @@ static SPEC: OperationSpec = OperationSpec::standard("DeleteObject")
     .build();
 
 /// Header signatures only, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin("DeleteObject", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("DeleteObject", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for DeleteObject {
     const NAME: &'static str = "DeleteObject";

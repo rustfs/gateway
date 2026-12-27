@@ -97,10 +97,8 @@ query_absent = [
   "versioning",
   "website",
 ]
-# The regional-ARN / S3 Express surface is out of scope for the gateway (see ops/excluded.toml);
-# the classic operation neither reads a bucket namespace nor reports a bucket ARN.
+# Classic bucket namespace remains excluded; `BucketArn` is restored for S3 Express One Zone.
 input_drop = ["BucketNamespace"]
-output_drop = ["BucketArn"]
 input_hot = ["CreateBucketConfiguration", "ObjectLockEnabledForBucket"]
 output_hot = ["Location"]
 
@@ -155,20 +153,15 @@ error_codes = ["NoSuchBucket", "AccessDenied", "PermanentRedirect"]
 quirk_refs = ["q-bkt-0009", "q-bkt-0010"]
 output_required = ["BucketRegion"]
 output_hot = ["BucketRegion"]
-# The access-point and S3 Express location surfaces are out of scope for the gateway; the classic
-# response is the region header and nothing else.
-output_drop = ["AccessPointAlias", "BucketArn", "BucketLocationName", "BucketLocationType"]
 
 # =============================================================================================
 # Nested shapes owned by this family
 # =============================================================================================
 
-# The optional request payload: one constraint, or nothing. The `Location`, `Bucket` and `Tags`
-# members are the directory-bucket / S3 Express creation surface, out of scope for the gateway
-# for the same reason the metadata-table operations are excluded.
+# The optional request payload: standard `LocationConstraint` or S3 Express directory-bucket
+# `Location`, `Bucket`, and `Tags` configuration.
 [shape.CreateBucketConfiguration]
-drop = ["Location", "Bucket", "Tags"]
-element_order = ["LocationConstraint"]
+element_order = ["LocationConstraint", "Location", "Bucket", "Tags"]
 
 # =============================================================================================
 # GetBucketLocation

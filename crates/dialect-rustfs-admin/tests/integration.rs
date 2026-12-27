@@ -42,19 +42,18 @@ use rustfs_gateway_dialect_rustfs_admin::{
     AdminOperation, BodyKind, OVERLAY, OperationFold, ROUTES, RouteRecord, fold_every_operation, rustfs_admin_dialect,
 };
 use rustfs_gateway_http::{Limits, WireRequest};
-
 #[path = "integration/admin_v5.rs"]
 mod admin_v5;
-
 #[path = "integration/census.rs"]
 mod census;
-
 #[path = "integration/extensions.rs"]
 mod extensions;
-
 #[path = "integration/metadata_listing.rs"]
 mod metadata_listing;
-
+#[path = "integration/native_group_status.rs"]
+mod native_group_status;
+#[path = "integration/scanner_controls.rs"]
+mod scanner_controls;
 #[path = "integration/sts_form.rs"]
 mod sts_form;
 

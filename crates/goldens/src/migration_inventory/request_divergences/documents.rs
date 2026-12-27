@@ -89,14 +89,17 @@ pub(super) const DOCUMENT_DIVERGENCES: [RequestDivergence; 7] = [
     RequestDivergence {
         id: "rd-doc-0004",
         operation: "PutBucketLifecycleConfiguration, PutObjectRetention, CompleteMultipartUpload, DeleteObjects",
-        request: "a date with a non-zero UTC offset, or an entity tag no gateway tag can hold (empty in a CompleteMultipartUpload \
-                  part, or holding a quote; an empty DeleteObjects entry tag is carried as the strong-empty condition)",
-        aws: "lifecycle dates are midnight UTC and a retention date is an ISO 8601 instant; an entity tag is a quoted string",
+        request: "a date with a non-zero UTC offset, an entity tag no gateway tag can hold (empty in a CompleteMultipartUpload \
+                  part, or holding a quote; an empty DeleteObjects entry tag is carried as the strong-empty condition), or a \
+                  negative DeleteObjects conditional Size",
+        aws: "lifecycle dates are midnight UTC, a retention date is an ISO 8601 instant, an entity tag is a quoted string, and \
+              an object size is a non-negative byte count",
         aws_evidence: API_LIFECYCLE_EXPIRATION,
         s3s: "the legacy stack keeps the offset — RustFS stores a retention date with it, and writes a lifecycle date's local \
-              digits followed by Z — and reads any printable text as a strong entity tag",
-        gateway: "400 InvalidArgument: the gateway's timestamp is a UTC instant and its entity tag refuses a quote, so the value \
-                  is refused rather than stored differently",
+              digits followed by Z — reads any printable text as a strong entity tag, and parses negative DeleteObjects Size \
+              values as a signed i64 without range checking",
+        gateway: "400 InvalidArgument: the gateway's timestamp is a UTC instant, its entity tag refuses a quote, and \
+                  DeleteObjects Size enforces >= 0, so the value is refused rather than stored or compared differently",
         client_impact: "a client sending an offset date gets 400 where RustFS stored a shifted or offset-bearing date; a part or \
                         object named by such a tag was refused by RustFS later",
         ruling: DivergenceRuling::KeepGateway,

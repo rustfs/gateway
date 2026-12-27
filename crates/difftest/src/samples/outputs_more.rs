@@ -519,7 +519,7 @@ pub(crate) fn rows() -> Vec<OutputRow> {
                     bucket_arn: Some("arn:aws:s3:::newbkt".to_owned()),
                 })
             },
-            &["kd-encode-0045"],
+            stamped!(),
         ),
         row(
             "delete-bucket",
@@ -542,25 +542,25 @@ pub(crate) fn rows() -> Vec<OutputRow> {
             "head-bucket-access-point-alias",
             RawRequest::head("/bkt"),
             || head_bucket(|output| output.access_point_alias = Some(false)),
-            &["kd-encode-0046"],
+            stamped!(),
         ),
         row(
             "head-bucket-arn",
             RawRequest::head("/bkt"),
             || head_bucket(|output| output.bucket_arn = Some("arn:aws:s3:::bkt".to_owned())),
-            &["kd-encode-0048"],
+            stamped!(),
         ),
         row(
             "head-bucket-location-name",
             RawRequest::head("/bkt"),
             || head_bucket(|output| output.bucket_location_name = Some("usw2-az1".to_owned())),
-            &["kd-encode-0049"],
+            stamped!(),
         ),
         row(
             "head-bucket-location-type",
             RawRequest::head("/bkt"),
             || head_bucket(|output| output.bucket_location_type = text("AvailabilityZone")),
-            &["kd-encode-0050"],
+            stamped!(),
         ),
         row(
             "get-bucket-location",

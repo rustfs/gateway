@@ -527,17 +527,16 @@ fn n_an_undeclared_order_or_outcome_fails_the_row() {
     assert!(problems.iter().any(|problem| problem.contains("handed the output over")), "{problems:?}");
 
     let differ = SeamDiffer::new().expect("both stacks assemble");
-    let arn = || legacy::HeadBucketOutput {
-        bucket_arn: Some("arn:aws:s3:::bucket".to_owned()),
-        bucket_region: Some("us-east-1".to_owned()),
+    let empty_region = || legacy::HeadBucketOutput {
+        bucket_region: Some(String::new()),
         ..Default::default()
     };
     let refused = differ
-        .answer_diff_pair(&RawRequest::head("/bucket"), &arn, &arn)
+        .answer_diff_pair(&RawRequest::head("/bucket"), &empty_region, &empty_region)
         .expect("both stacks answer");
-    assert_eq!(refused.refused.as_ref().map(|error| error.field), Some("bucket_arn"));
+    assert_eq!(refused.refused.as_ref().map(|error| error.field), Some("bucket_region"));
     let problems = judge(
-        "arn",
+        "empty-region",
         &refused,
         crate::seam::Written::As {
             known: XML,
@@ -547,10 +546,12 @@ fn n_an_undeclared_order_or_outcome_fails_the_row() {
         &register,
     );
     assert!(
-        problems.iter().any(|problem| problem.contains("the seam refused bucket_arn")),
+        problems
+            .iter()
+            .any(|problem| problem.contains("the seam refused bucket_region")),
         "{problems:?}"
     );
-    assert!(judge("arn", &refused, crate::seam::Written::Refused("bucket_arn"), &register).is_empty());
+    assert!(judge("empty-region", &refused, crate::seam::Written::Refused("bucket_region"), &register).is_empty());
 }
 
 /// Negative — the answer register is well formed: unique `sa-<nnnn>` ids in order, each for a

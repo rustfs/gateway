@@ -521,12 +521,13 @@ impl<'a> MetaView<'a> {
     /// The suffix is lowercased by the transport already; user metadata keys are returned in that
     /// form, which is the form AWS returns them in too.
     pub fn headers_with_prefix(&self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.headers
-            .iter_text()
-            .filter_map(move |(name, value)| name.as_str().strip_prefix(prefix).map(|suffix| (suffix, value)))
+        self.headers.iter_raw().filter_map(move |(name, value)| {
+            let suffix = name.as_str().strip_prefix(prefix)?;
+            Some((suffix, core::str::from_utf8(value.as_bytes()).ok()?))
+        })
     }
 
-    /// A query parameter, percent-decoded once as strict UTF-8.
+    /// A query parameter, decoded once as strict UTF-8: `%HH` is its octet and `+` is a space.
     ///
     /// `Ok(None)` covers "absent"; `Ok(Some(""))` is a present empty value. A parameter clamped by
     /// [`MetaView::with_page_size_ceiling`] reads as its ceiling when the request asked for more.

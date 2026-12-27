@@ -50,6 +50,7 @@
 //! before it is computed and is not revisited afterwards.
 
 use http::Method;
+pub use rustfs_gateway_core::ExpressEndpointKind;
 use rustfs_gateway_core::{Addressed, AddressingStyle, ArnForm, HostClass, TargetKind};
 use rustfs_gateway_http::EffectiveHost;
 use rustfs_gateway_types::{BucketName, ObjectKey};
@@ -179,6 +180,9 @@ pub struct ResolvedHost {
     pub target: TargetKind,
     /// Which endpoint family the request arrived on.
     pub host_class: HostClass,
+    /// Which S3 Express One Zone endpoint shape matched, when `host_class` is
+    /// [`HostClass::S3Express`] from an explicit S3 Express hostname.
+    pub express_endpoint: Option<ExpressEndpointKind>,
     /// The ARN shape in the bucket position, when there is one.
     pub arn_form: Option<ArnForm>,
     /// Whether the bucket came from the host or from the path.
@@ -197,6 +201,7 @@ impl ResolvedHost {
         Self {
             target,
             host_class: HostClass::Standard,
+            express_endpoint: None,
             arn_form: None,
             addressing: Addressing::Path,
             diagnostic: None,
@@ -209,10 +214,79 @@ impl ResolvedHost {
         Self {
             target,
             host_class: HostClass::Standard,
+            express_endpoint: None,
             arn_form: None,
             addressing: Addressing::VirtualHosted { bucket, region },
             diagnostic: None,
         }
+    }
+
+    /// A path-style request on the S3 Express One Zone regional control endpoint
+    /// (`s3express-control.<region>.<domain>`).
+    #[must_use]
+    pub const fn s3_express_control(target: TargetKind) -> Self {
+        Self {
+            target,
+            host_class: HostClass::S3Express,
+            express_endpoint: Some(ExpressEndpointKind::RegionalControl),
+            arn_form: None,
+            addressing: Addressing::Path,
+            diagnostic: None,
+        }
+    }
+
+    /// A virtual-hosted request on an S3 Express One Zone zonal data endpoint
+    /// (`<bucket>.s3express-<zone-id>.<region>.<domain>`).
+    #[must_use]
+    pub const fn s3_express_zonal(target: TargetKind, bucket: BucketName, region: Option<Box<str>>, zone_id: String) -> Self {
+        Self {
+            target,
+            host_class: HostClass::S3Express,
+            express_endpoint: Some(ExpressEndpointKind::ZonalData { zone_id }),
+            arn_form: None,
+            addressing: Addressing::VirtualHosted { bucket, region },
+            diagnostic: None,
+        }
+    }
+
+    /// A virtual-hosted request on an S3 Express One Zone directory bucket access point endpoint
+    /// (`<alias>.s3express-<zone-id>.<region>.<domain>`).
+    #[must_use]
+    pub const fn s3_express_access_point(
+        target: TargetKind,
+        bucket: BucketName,
+        region: Option<Box<str>>,
+        alias: String,
+        zone_id: String,
+    ) -> Self {
+        Self {
+            target,
+            host_class: HostClass::S3Express,
+            express_endpoint: Some(ExpressEndpointKind::AccessPoint { alias, zone_id }),
+            arn_form: None,
+            addressing: Addressing::VirtualHosted { bucket, region },
+            diagnostic: None,
+        }
+    }
+
+    /// Overrides the classified endpoint family.
+    #[must_use]
+    pub const fn with_host_class(mut self, host_class: HostClass) -> Self {
+        self.host_class = host_class;
+        self
+    }
+
+    /// Attaches or clears the S3 Express endpoint kind.
+    #[must_use]
+    pub fn with_express_endpoint(mut self, express_endpoint: Option<ExpressEndpointKind>) -> Self {
+        self.express_endpoint = express_endpoint;
+        self
+    }
+
+    /// The S3 Express endpoint kind, when the host matched an explicit S3 Express endpoint.
+    #[must_use]
+    pub const fn express_endpoint(&self) -> Option<&ExpressEndpointKind> {
+        self.express_endpoint.as_ref()
     }
 
     /// The same classification carrying a hint.
@@ -289,6 +363,9 @@ pub trait HostResolver: Send + Sync + 'static {
     /// This is a candidate for an ordinary S3 request. After dispatch, a declared route
     /// discards it and signs its own path without a host-derived bucket (ADR-0044).
     fn signing_bucket(&self, _query: &HostQuery<'_>, resolved: &ResolvedHost) -> Option<String> {
+        if resolved.host_class == HostClass::S3Express {
+            return None;
+        }
         resolved.bucket().map(|bucket| bucket.as_str().to_owned())
     }
 }

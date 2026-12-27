@@ -45,9 +45,9 @@ use rustfs_gateway_types::ErrorCode;
 const SCOPE_DATE_SENTENCE: &str = "credential scope date does not match x-amz-date";
 
 /// The credential-scope services legacy RustFS verifies, on every route: the legacy stack's two
-/// defaults and the table catalog's signing name, in the order its refusal lists them (rustfs/rustfs
-/// `e870a6d25b` `rustfs/src/server/http.rs:166-172`, `rustfs_s3_config`).
-const LEGACY_RUSTFS_SIGNING_SERVICES: [&str; 3] = ["s3", "sts", "s3tables"];
+/// defaults, the table catalog's signing name, and S3 Express One Zone, in the order its refusal
+/// lists them.
+const LEGACY_RUSTFS_SIGNING_SERVICES: [&str; 4] = ["s3", "sts", "s3tables", "s3express"];
 
 /// The opt-in credential-scope policies of [`SigV4Authenticator`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

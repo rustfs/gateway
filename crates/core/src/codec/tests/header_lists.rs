@@ -12,13 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Comma-delimited list headers, decoded from the IR's delimited `List` form.
+//! Comma-delimited attribute list headers and count-only `ObjectParts` serialization.
 //!
 //! Responsible for: `x-amz-object-attributes` and `x-amz-optional-object-attributes` reaching a
-//! handler as the list the model declares, not as one opaque string and not dropped.
-//! NOT responsible for: what a handler does with an attribute name it does not recognise; the
-//! element type is an open enumeration, so an unknown name survives decoding by design.
-//! Upstream: the generated decoders of `GetObjectAttributes` and the three listing operations.
+//! handler as the list the model declares, not as one opaque string and not dropped; and a
+//! count-only `ObjectParts` omitting `MaxParts` and `IsTruncated` while a paged answer writes both
+//! (rustfs/rustfs#10716).
+//! NOT responsible for: what a handler does with an attribute name it does not recognise — the
+//! element type is an open enumeration, so an unknown name survives decoding by design — or how a
+//! backend computes part counts or validates page bounds.
+//! Upstream: the generated decoders and encoder of `GetObjectAttributes` and the three listing
+//! operations.
 //! Downstream: nothing.
 
 use super::*;
@@ -100,4 +104,39 @@ fn n_an_absent_optional_list_header_is_an_empty_list() {
     let view = MetaView::of(&request, TargetKind::Bucket).expect("view");
     let input = dto::ListObjectsV2::decode(&view, RequestBody::None).expect("decodes");
     assert!(input.optional_object_attributes.is_empty());
+}
+
+fn encode_parts(parts: dto::GetObjectAttributesParts) -> String {
+    let request = accepted("GET", "/bucket/key?attributes", &[("x-amz-object-attributes", "ObjectParts")]);
+    let view = MetaView::of(&request, TargetKind::Object).expect("view");
+    let output = dto::GetObjectAttributesOutput {
+        object_parts: Some(parts),
+        ..Default::default()
+    };
+    let response = dto::GetObjectAttributes::encode(output, &view, 200).expect("encodes");
+    body_text(&response.body)
+}
+
+#[test]
+fn count_only_object_parts_omits_the_page_fields() {
+    let body = encode_parts(dto::GetObjectAttributesParts {
+        total_parts_count: 2,
+        ..Default::default()
+    });
+    assert!(body.contains("<PartsCount>2</PartsCount>"), "{body}");
+    assert!(!body.contains("<MaxParts>"), "{body}");
+    assert!(!body.contains("<IsTruncated>"), "{body}");
+    assert!(!body.contains("<Part>"), "{body}");
+}
+
+#[test]
+fn paged_object_parts_emits_max_parts_and_explicit_false_truncation() {
+    let body = encode_parts(dto::GetObjectAttributesParts {
+        total_parts_count: 2,
+        max_parts: Some(1),
+        is_truncated: Some(false),
+        ..Default::default()
+    });
+    assert!(body.contains("<MaxParts>1</MaxParts>"), "{body}");
+    assert!(body.contains("<IsTruncated>false</IsTruncated>"), "{body}");
 }

@@ -118,6 +118,8 @@ impl Input {
 pub struct Output {
     /// Wire `location`, bound as Header. Optional.
     pub location: Option<String>,
+    /// Wire `x-amz-bucket-arn`, bound as Header. Optional.
+    pub bucket_arn: Option<String>,
 }
 
 impl Output {

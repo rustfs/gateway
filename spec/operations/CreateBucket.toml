@@ -150,12 +150,52 @@ required = false
 hot = true
 quirks = []
 
+[[output]]
+name = "BucketArn"
+wire_name = "x-amz-bucket-arn"
+binding = "Header"
+type = "String"
+required = false
+hot = false
+quirks = []
+
+[shape.BucketInfo]
+kind = "Structure"
+element_order = ["DataRedundancy", "Type"]
+
+[shape.BucketInfo.empty_value]
+DataRedundancy = "emit"
+Type = "emit"
+
+[[shape.BucketInfo.field]]
+name = "DataRedundancy"
+wire_name = "DataRedundancy"
+binding = "BodyXml"
+type = "StringEnum"
+required = false
+hot = false
+values = ["SingleAvailabilityZone", "SingleLocalZone"]
+quirks = []
+
+[[shape.BucketInfo.field]]
+name = "Type"
+wire_name = "Type"
+binding = "BodyXml"
+type = "StringEnum"
+required = false
+hot = false
+values = ["Directory"]
+quirks = []
+
 [shape.CreateBucketConfiguration]
 kind = "Structure"
-element_order = ["LocationConstraint"]
+element_order = ["LocationConstraint", "Location", "Bucket", "Tags"]
 
 [shape.CreateBucketConfiguration.empty_value]
 LocationConstraint = "emit"
+Location = "emit"
+Bucket = "emit"
+Tags = "emit"
 
 [[shape.CreateBucketConfiguration.field]]
 name = "LocationConstraint"
@@ -165,4 +205,84 @@ type = "StringEnum"
 required = false
 hot = false
 values = ["af-south-1", "ap-east-1", "ap-east-2", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7", "ca-central-1", "ca-west-1", "cn-north-1", "cn-northwest-1", "EU", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1", "mx-central-1", "sa-east-1", "us-east-2", "us-gov-east-1", "us-gov-west-1", "us-west-1", "us-west-2"]
+quirks = []
+
+[[shape.CreateBucketConfiguration.field]]
+name = "Location"
+wire_name = "Location"
+binding = "BodyXml"
+type = "Structure(LocationInfo)"
+required = false
+hot = false
+quirks = []
+
+[[shape.CreateBucketConfiguration.field]]
+name = "Bucket"
+wire_name = "Bucket"
+binding = "BodyXml"
+type = "Structure(BucketInfo)"
+required = false
+hot = false
+quirks = []
+
+[[shape.CreateBucketConfiguration.field]]
+name = "Tags"
+wire_name = "Tags"
+binding = "BodyXml"
+type = "List<Structure(Tag)>(Tag)"
+required = false
+hot = false
+quirks = []
+
+[shape.LocationInfo]
+kind = "Structure"
+element_order = ["Type", "Name"]
+
+[shape.LocationInfo.empty_value]
+Type = "emit"
+Name = "emit"
+
+[[shape.LocationInfo.field]]
+name = "Type"
+wire_name = "Type"
+binding = "BodyXml"
+type = "StringEnum"
+required = false
+hot = false
+values = ["AvailabilityZone", "LocalZone"]
+quirks = []
+
+[[shape.LocationInfo.field]]
+name = "Name"
+wire_name = "Name"
+binding = "BodyXml"
+type = "String"
+required = false
+hot = false
+quirks = []
+
+[shape.Tag]
+kind = "Structure"
+element_order = ["Key", "Value"]
+
+[shape.Tag.empty_value]
+Key = "emit"
+Value = "emit"
+
+[[shape.Tag.field]]
+name = "Key"
+wire_name = "Key"
+binding = "BodyXml"
+type = "String"
+required = true
+hot = true
+quirks = []
+
+[[shape.Tag.field]]
+name = "Value"
+wire_name = "Value"
+binding = "BodyXml"
+type = "String"
+required = true
+hot = true
 quirks = []

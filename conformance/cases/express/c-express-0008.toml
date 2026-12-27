@@ -1,0 +1,37 @@
+[case]
+id = "c-express-0008"
+schema_version = 3
+title = "CreateSession on a zonal virtual host returns CreateSessionResult credentials XML"
+rationale = """
+GET /?session on a zonal S3 Express host signed with IAM credentials under service s3express
+dispatches CreateSession and emits a CreateSessionResult XML document carrying temporary credentials."""
+polarity = "positive"
+operation = "CreateSession"
+tags = ["signature", "sigv4", "xml", "vhost"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateSession.html"
+summary = "CreateSession returns temporary session credentials in CreateSessionResult XML."
+kind = "aws-doc"
+
+[clock]
+fixed = "2026-01-01T00:00:00Z"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "GET"
+target = "/?session"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[expect.body]
+contains_utf8 = ["<CreateSessionResult", "<Credentials>", "<AccessKeyId>", "<SecretAccessKey>", "<SessionToken>", "<Expiration>"]

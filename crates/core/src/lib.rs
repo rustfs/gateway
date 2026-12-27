@@ -168,10 +168,10 @@ pub use crate::request_context::{
     RequestPrincipal,
 };
 pub use crate::route::{
-    ArnForm, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, Explanation, FormClaim, FormClaimRejection, HostClass,
-    InstalledClaim, InstalledFormClaim, OpId, PathClaim, PathParamError, PathParams, PathTemplate, Predicate, RequestShape,
-    RouteBuildError, RouteEntry, RouteRequestParts, RouteSelector, RouteTable, ShadowingDecl, ShadowingDecls, ShadowingPolicy,
-    TargetKind,
+    ArnForm, ClaimedEntry, ClaimedTable, CompileError, CompiledRouter, Explanation, ExpressEndpointKind, FormClaim,
+    FormClaimRejection, HostClass, InstalledClaim, InstalledFormClaim, OpId, PathClaim, PathParamError, PathParams, PathTemplate,
+    Predicate, RequestShape, RouteBuildError, RouteEntry, RouteRequestParts, RouteSelector, RouteTable, ShadowingDecl,
+    ShadowingDecls, ShadowingPolicy, TargetKind,
 };
 pub use crate::sse::{
     DeferredSseRefusal, KeyFingerprint, KeyRejection, KeySide, PartRejection, PlaintextCustomerKeyAck, SseConfig, SseEnforced,

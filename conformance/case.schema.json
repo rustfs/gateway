@@ -577,7 +577,7 @@
           ],
           "description": "'anonymous' sends no credential at all. 'none' means the case supplies its own Authorization bytes verbatim and the runner must not touch them."
         },
-        "service": { "enum": ["s3", "sts"] },
+        "service": { "enum": ["s3", "sts", "s3express"] },
         "region": { "type": "string" },
         "credential": {
           "enum": [

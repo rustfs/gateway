@@ -20,16 +20,22 @@ use super::super::super::s3s;
 
 /// Every member path the fixture holds, as the census `present` spells them.
 pub const HELD: &[&str] = &[
+    "bucket.data_redundancy",
+    "bucket.type_",
+    "location.name",
+    "location.type_",
     "location_constraint",
+    "tags[].key",
+    "tags[].value",
 ];
 
 /// The fixture value.
 #[must_use]
 pub fn value() -> s3s::dto::CreateBucketConfiguration {
     s3s::dto::CreateBucketConfiguration {
-        bucket: Default::default(),
-        location: Default::default(),
+        bucket: Some(super::bucket_info::value()),
+        location: Some(super::location_info::value()),
         location_constraint: Some(s3s::dto::BucketLocationConstraint::from("location_constraint".to_owned())),
-        tags: Default::default(),
+        tags: Some(vec![super::tag::value()]),
     }
 }

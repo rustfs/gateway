@@ -68,7 +68,7 @@ static SPEC: OperationSpec = OperationSpec::standard("CopyObject")
 
 /// Header signatures only, and not privileged. The request carries no body, so no payload mode
 /// beyond the empty one is reachable.
-static FLOOR: OperationFloor = OperationFloor::builtin("CopyObject", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("CopyObject", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for CopyObject {
     const NAME: &'static str = "CopyObject";

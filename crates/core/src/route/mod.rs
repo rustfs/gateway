@@ -71,7 +71,9 @@ pub use self::generated::{ROUTES, RoutePredicate, RouteRow, RowError, generated_
 pub use self::lattice::{Contradiction, OverlapError};
 pub use self::legacy_rustfs::{LegacySelection, Selection, legacy_rustfs_selection, legacy_rustfs_selection_with};
 pub use self::mask::{CompileError, MAX_SUBRESOURCE_KEYS, SubresourceBits};
-pub use self::selector::{ArnForm, HostClass, Predicate, RouteEntry, RouteRequestParts, RouteSelector, TargetKind};
+pub use self::selector::{
+    ArnForm, ExpressEndpointKind, HostClass, Predicate, RouteEntry, RouteRequestParts, RouteSelector, TargetKind,
+};
 pub use self::shadowing::{SHADOWING, ShadowingDecl, ShadowingDecls, ShadowingPolicy};
 pub use self::shape::RequestShape;
 pub use self::table::{FALLBACK_BAND, RouteBuildError, RouteTable, SelectorReport, render_selector};

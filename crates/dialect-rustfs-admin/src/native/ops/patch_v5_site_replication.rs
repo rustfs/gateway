@@ -119,14 +119,14 @@ impl AdminOperation for PatchV5SiteReplication {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 442,
+    precedence: 444,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteReplication\") ∧ Method(PATCH)",
     action: "admin:SiteReplicationAdd",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/site_replication/update_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/handlers/site_replication/update_v5.rs",
         record::ISSUE,
     ],
 };

@@ -1,0 +1,36 @@
+[case]
+id = "c-express-0021"
+schema_version = 3
+title = "DeleteObject refuses negative x-amz-if-match-size with 400 InvalidArgument"
+rationale = """
+Object sizes are non-negative 64-bit integers. A negative x-amz-if-match-size header must be
+rejected by the codec as 400 InvalidArgument before invoking the backend."""
+polarity = "negative"
+operation = "DeleteObject"
+tags = ["delete", "validation", "boundary"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
+summary = "x-amz-if-match-size must be a non-negative byte size."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "DELETE"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-if-match-size" = "-1" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidArgument"
+request_id_present = true

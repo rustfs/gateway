@@ -126,7 +126,7 @@ fn fixture() -> &'static Fixture {
             for predicate in entry.selector.predicates() {
                 match *predicate {
                     Predicate::QueryPresent(key) | Predicate::QueryAbsent(key) => push(&mut query_keys, key),
-                    Predicate::QueryEquals(key, value) => {
+                    Predicate::QueryEquals(key, value) | Predicate::QueryDecodedEquals(key, value) => {
                         push(&mut query_keys, key);
                         push(&mut query_values, value);
                     }

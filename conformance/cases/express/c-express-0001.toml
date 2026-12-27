@@ -1,0 +1,42 @@
+[case]
+id = "c-express-0001"
+schema_version = 3
+title = "Regional S3 Express control host GET / dispatches ListDirectoryBuckets and lists only directory buckets"
+rationale = """
+The S3 Express regional control endpoint (s3express-control.<region>.<domain>) carries GET / for
+ListDirectoryBuckets rather than general-purpose ListBuckets. Routing must select ListDirectoryBuckets
+and omit general-purpose buckets from the directory-bucket listing."""
+polarity = "positive"
+operation = "ListDirectoryBuckets"
+tags = ["routing", "vhost", "list", "buckets"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListDirectoryBuckets.html"
+summary = "ListDirectoryBuckets is invoked at GET / against the s3express-control regional endpoint."
+kind = "aws-doc"
+
+[clock]
+fixed = "2026-01-01T00:00:00Z"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.buckets]]
+name = "plain-general-purpose"
+
+[request]
+method = "GET"
+target = "/"
+host = "s3express-control.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[expect.body]
+contains_utf8 = ["<ListAllMyDirectoryBucketsResult", "<Name>alpha--use1-az1--x-s3</Name>"]
+not_contains_utf8 = ["plain-general-purpose"]

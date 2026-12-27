@@ -28,10 +28,10 @@ use crate::compat::ConversionError;
 #[allow(clippy::too_many_lines, clippy::needless_question_mark, clippy::redundant_closure_call)]
 pub fn create_bucket_configuration_to_s3s(value: crate::ops::shapes::CreateBucketConfiguration) -> Result<s3s::dto::CreateBucketConfiguration, ConversionError> {
     Ok(s3s::dto::CreateBucketConfiguration {
-        bucket: Default::default(),
-        location: Default::default(),
+        bucket: value.bucket.map(|x| -> Result<_, ConversionError> { Ok(super::super::shapes::bucket_info::bucket_info_to_s3s(x)?) }).transpose()?,
+        location: value.location.map(|x| -> Result<_, ConversionError> { Ok(super::super::shapes::location_info::location_info_to_s3s(x)?) }).transpose()?,
         location_constraint: value.location_constraint.map(|x| -> Result<_, ConversionError> { Ok(s3s::dto::BucketLocationConstraint::from(x.as_str().to_owned())) }).transpose()?,
-        tags: Default::default(),
+        tags: value.tags.map(|x| -> Result<_, ConversionError> { Ok(x.into_iter().map(|e| -> Result<_, ConversionError> { Ok(super::super::shapes::tag::tag_to_s3s(e)?) }).collect::<Result<Vec<_>, ConversionError>>()?) }).transpose()?,
     })
 }
 
@@ -48,16 +48,10 @@ pub fn create_bucket_configuration_input_from_s3s(value: s3s::dto::CreateBucketC
         location_constraint,
         tags,
     } = value;
-    if bucket.is_some() {
-        return Err(ConversionError { field: "bucket", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
-    if location.is_some() {
-        return Err(ConversionError { field: "location", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
-    if tags.is_some() {
-        return Err(ConversionError { field: "tags", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
     Ok(crate::ops::shapes::CreateBucketConfiguration {
         location_constraint: location_constraint.map(|x| -> Result<_, ConversionError> { Ok(crate::ops::enums::LocationConstraint::custom(x.as_str().to_owned())) }).transpose()?,
+        location: location.map(|x| -> Result<_, ConversionError> { Ok(super::super::shapes::location_info::location_info_input_from_s3s(x)?) }).transpose()?,
+        bucket: bucket.map(|x| -> Result<_, ConversionError> { Ok(super::super::shapes::bucket_info::bucket_info_input_from_s3s(x)?) }).transpose()?,
+        tags: tags.map(|x| -> Result<_, ConversionError> { Ok(x.into_iter().map(|e| -> Result<_, ConversionError> { Ok(super::super::shapes::tag::tag_input_from_s3s(e)?) }).collect::<Result<Vec<_>, ConversionError>>()?) }).transpose()?,
     })
 }

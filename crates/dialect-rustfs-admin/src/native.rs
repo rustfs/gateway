@@ -27,11 +27,13 @@ use rustfs_gateway_core::dialect::{ClaimedRoute, Dialect, DialectBuilder, Dialec
 mod evidence;
 pub mod extensions;
 mod fold;
+mod inventory;
 pub mod ops;
 mod rows;
 
 pub use fold::fold_every_operation;
-pub use rows::{FORM_ROUTES, PENDING, ROUTES, RUSTFS_SOURCE_COMMIT, STAYING};
+pub use inventory::{FORM_ROUTES, PENDING, RUSTFS_SOURCE_COMMIT, STAYING};
+pub use rows::ROUTES;
 
 /// The claimed operations, fallbacks and STS row for this host inventory.
 pub static OVERLAY: DialectOverlay = DialectOverlay {

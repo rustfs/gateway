@@ -63,7 +63,7 @@ use rustfs_gateway_sig::{Identity, RawQuery, RequestNow, SecretBytes, SessionTok
 pub use rustfs_gateway_sig::{SessionBinding, SessionBindingError};
 
 pub use super::credential_provider::{
-    CredentialLookup, CredentialProvider, CredentialsError, StaticCredentials, fn_credential_provider,
+    CredentialLookup, CredentialLookupContext, CredentialProvider, CredentialsError, StaticCredentials, fn_credential_provider,
 };
 use super::session_answer::PendingSessionRefusal;
 
@@ -75,9 +75,13 @@ use super::session_answer::PendingSessionRefusal;
 /// `x-amz-security-token` to bypass `CreateSession`'s `DisableS3ExpressSessionAuth` or to
 /// authenticate against ordinary `s3`-scoped endpoints, and prevents STS tokens from authenticating
 /// on the `s3express` session surface.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionSurface {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionSurface {
+    /// STS temporary security token carried in `x-amz-security-token` / `X-Amz-Security-Token`
+    /// or a POST policy form field.
     Sts,
+    /// S3 Express One Zone session token carried in `x-amz-s3session-token` /
+    /// `X-Amz-S3session-Token`.
     S3Express,
 }
 

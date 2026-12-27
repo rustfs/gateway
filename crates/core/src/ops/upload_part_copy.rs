@@ -66,7 +66,7 @@ static SPEC: OperationSpec = OperationSpec::standard("UploadPartCopy")
 
 /// Header signatures only, and not privileged. The request carries no body: the bytes come from the
 /// source object, so there is no payload mode to freeze beyond the empty one.
-static FLOOR: OperationFloor = OperationFloor::builtin("UploadPartCopy", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("UploadPartCopy", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for UploadPartCopy {
     const NAME: &'static str = "UploadPartCopy";

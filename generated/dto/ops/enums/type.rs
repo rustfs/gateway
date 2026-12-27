@@ -23,7 +23,7 @@
 
 use std::borrow::Cow;
 
-/// The `Type` string enumeration. Bound by: GetBucketAcl, GetBucketLogging, GetObjectAcl, PutBucketAcl, PutBucketLogging, PutObjectAcl, RestoreObject, SelectObjectContent.
+/// The `Type` string enumeration. Bound by: CreateBucket, GetBucketAcl, GetBucketLogging, GetObjectAcl, PutBucketAcl, PutBucketLogging, PutObjectAcl, RestoreObject, SelectObjectContent.
 ///
 /// An open set: compare against the associated constants, and build a value the pinned
 /// model does not declare with [`Type::custom`]. Adding a constant is a minor version
@@ -32,6 +32,12 @@ use std::borrow::Cow;
 pub struct Type(Cow<'static, str>);
 
 impl Type {
+    /// `AvailabilityZone`
+    pub const AVAILABILITYZONE: Self = Self(Cow::Borrowed("AvailabilityZone"));
+    /// `LocalZone`
+    pub const LOCALZONE: Self = Self(Cow::Borrowed("LocalZone"));
+    /// `Directory`
+    pub const DIRECTORY: Self = Self(Cow::Borrowed("Directory"));
     /// `CanonicalUser`
     pub const CANONICALUSER: Self = Self(Cow::Borrowed("CanonicalUser"));
     /// `AmazonCustomerByEmail`
@@ -47,6 +53,9 @@ impl Type {
 
     /// Every value the pinned model declares, in model order.
     pub const VALUES: &'static [&'static str] = &[
+        "AvailabilityZone",
+        "LocalZone",
+        "Directory",
         "CanonicalUser",
         "AmazonCustomerByEmail",
         "Group",

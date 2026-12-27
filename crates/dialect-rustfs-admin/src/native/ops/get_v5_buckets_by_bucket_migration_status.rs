@@ -128,14 +128,14 @@ impl AdminOperation for GetV5BucketsByBucketMigrationStatus {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 319,
+    precedence: 321,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/migrationStatus\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "admin:GetBucketOnDemandMigration",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/068275bfe4c9c40f57aba0cee8da332237a2ad96/rustfs/src/admin/handlers/on_demand_migration.rs",
+        "https://github.com/rustfs/rustfs/blob/574bddda928e1daafcf3ba2c730f38e507f0ab8a/rustfs/src/admin/handlers/on_demand_migration.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

@@ -52,7 +52,7 @@ static SPEC: OperationSpec = OperationSpec::standard("ListObjectsV2")
     .build();
 
 /// Header signatures only, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin("ListObjectsV2", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin("ListObjectsV2", SigService::S3).allow_s3_express_signing_service();
 
 /// The cursors this operation pages with, in the order that decides which one applies.
 ///

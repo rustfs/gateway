@@ -521,3 +521,62 @@ fn native_v5_routes_never_have_a_minio_alias() {
         })
     ));
 }
+
+#[test]
+fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+    use std::collections::BTreeSet;
+
+    let host = super::RustfsAdminRouteInventory::parse_native_at(
+        include_str!("../rustfs_admin_routes_native.json"),
+        native::RUSTFS_SOURCE_COMMIT,
+    )
+    .expect("the collected host inventory");
+    let registered: BTreeSet<_> = host
+        .routes()
+        .iter()
+        .filter(|row| !row.path.starts_with('?'))
+        .map(|row| (row.method.as_str(), row.path.as_str()))
+        .collect();
+    let mut declared: BTreeSet<_> = native::ROUTES.iter().map(|row| (row.method, row.path)).collect();
+    for row in native::ROUTES {
+        if let Some(alias) = row.alias.filter(|alias| alias.starts_with("/iceberg/v1/")) {
+            declared.insert((row.method, alias));
+        }
+    }
+    declared.extend(native::STAYING.iter().map(|row| (row.method, row.path)));
+    declared.extend(native::FORM_ROUTES.iter().map(|row| (row.method, row.path)));
+    assert!(registered.is_subset(&declared));
+    assert_eq!(
+        declared.difference(&registered).copied().collect::<Vec<_>>(),
+        [
+            ("GET", "/rustfs/admin/v3/scanner/config"),
+            ("GET", "/rustfs/admin/v3/scanner/progress"),
+            ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
+            ("PUT", "/rustfs/admin/v3/scanner/config"),
+        ]
+    );
+}
+
+#[test]
+fn gateway_only_operations_keep_their_original_handler_evidence() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let record: Value = serde_json::from_str(include_str!("../rustfs_admin_routes_gateway.json")).unwrap();
+    assert_eq!(record["gateway_commit"], "e7c829c83ff76d814e575975761001858c46a214");
+    let pin = "b4e48a6e99152d625255a28a696a300d2004d5d4";
+    assert_eq!(record["rustfs_commit"], pin);
+    let routes: Vec<super::AdminRoute> = serde_json::from_value(record["routes"].clone()).unwrap();
+    assert_eq!(routes.len(), 4);
+    for route in routes {
+        super::check_route(&route, false).unwrap();
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.method == route.method.as_str() && row.path == route.path)
+            .expect("Gateway operation");
+        assert_eq!(row.rustfs_handler, route.handler);
+        let overlay = native::OVERLAY.operations.iter().find(|op| op.name == row.operation).unwrap();
+        let evidence = format!("https://github.com/rustfs/rustfs/blob/{pin}/{}", route.handler_file);
+        assert!(overlay.evidence.contains(&evidence.as_str()), "{}", row.operation);
+    }
+}

@@ -114,11 +114,11 @@ fn get(service: &str, secret: &str) -> http::Request<Bytes> {
         .expect("a valid request")
 }
 
-/// Positive — under the switch a scope naming `s3`, `sts` or `s3tables` is verified on an S3
-/// operation and reaches its handler, as legacy RustFS serves it.
+/// Positive — under the switch a scope naming `s3`, `sts`, `s3tables`, or `s3express` is verified
+/// on an S3 operation and reaches its handler, as legacy RustFS serves it.
 #[tokio::test]
 async fn the_legacy_services_are_verified_on_an_s3_operation() {
-    for scoped in ["s3", "sts", "s3tables"] {
+    for scoped in ["s3", "sts", "s3tables", "s3express"] {
         let (service, calls) = service(true);
         let (status, body) = support::exchange(&service, get(scoped, "secret")).await;
         assert_eq!(status, http::StatusCode::OK, "{scoped}: {body}");
@@ -131,13 +131,13 @@ async fn the_legacy_services_are_verified_on_an_s3_operation() {
 /// case.
 #[tokio::test]
 async fn n_another_service_is_refused_with_the_legacy_sentence() {
-    for scoped in ["foo", "s3express", "s3-outposts", "S3", "STS"] {
+    for scoped in ["foo", "s3control", "s3-outposts", "S3", "STS"] {
         let (service, calls) = service(true);
         let (status, body) = support::exchange(&service, get(scoped, "secret")).await;
         assert_eq!(status, http::StatusCode::NOT_IMPLEMENTED, "{scoped}: {body}");
         assert!(body.contains("<Code>NotImplemented</Code>"), "{scoped}: {body}");
         let sentence = format!(
-            "<Message>unknown service &apos;{scoped}&apos; in credential scope; expected one of: s3, sts, s3tables</Message>"
+            "<Message>unknown service &apos;{scoped}&apos; in credential scope; expected one of: s3, sts, s3tables, s3express</Message>"
         );
         assert!(body.contains(&sentence), "{scoped}: {body}");
         assert_eq!(*calls.lock().expect("the record is never poisoned"), 0, "{scoped}");
@@ -182,8 +182,9 @@ async fn n_the_legacy_services_still_bind_the_signature_to_the_service() {
 async fn n_the_default_verifies_only_the_routed_service() {
     for (scoped, expected, code) in [
         ("sts", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
-        ("s3express", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
+        ("s3control", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
         ("s3tables", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
+        ("s3express", http::StatusCode::BAD_REQUEST, "AuthorizationHeaderMalformed"),
         ("foo", http::StatusCode::FORBIDDEN, "InvalidAccessKeyId"),
     ] {
         let (service, calls) = service(false);

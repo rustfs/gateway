@@ -349,7 +349,18 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
             brace = text.find("{", free.end())
             if brace == -1:
                 continue
-            helpers.append(text[free.start():matching_close(text, brace, "{", "}")])
+            end = matching_close(text, brace, "{", "}")
+            helpers.append(text[free.start():end])
+            # A response wrapper may only supply the admission handle and await the real body.
+            forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", text[brace + 1:end])
+            if forward and re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
+                target = rf"^async fn {forward[1]}\b[^;{{}}]*->\s*S3Result<AdminResponse>\s*\{{"
+                delegated = list(re.finditer(target, text, re.M))
+                if len(delegated) > 1:
+                    fail(f"{relative}: ambiguous response helper {forward[1]}")
+                if delegated:
+                    start = delegated[0].end() - 1
+                    helpers.append(text[start:matching_close(text, start, "{", "}")])
         # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":

@@ -80,7 +80,7 @@ static SPEC: OperationSpec = OperationSpec::standard("GetObject")
     .build();
 
 /// Header and presigned signatures, matching `spec/operations/GetObject.toml`.
-static FLOOR: OperationFloor = OperationFloor::builtin_presigned("GetObject", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin_presigned("GetObject", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for GetObject {
     const NAME: &'static str = "GetObject";

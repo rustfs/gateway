@@ -70,20 +70,12 @@ pub fn output_from_s3s(output: s3s::dto::HeadBucketOutput) -> Result<crate::ops:
         bucket_location_type,
         bucket_region,
     } = output;
-    if access_point_alias.is_some() {
-        return Err(ConversionError { field: "access_point_alias", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
-    if bucket_arn.is_some() {
-        return Err(ConversionError { field: "bucket_arn", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
-    if bucket_location_name.is_some() {
-        return Err(ConversionError { field: "bucket_location_name", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
-    if bucket_location_type.is_some() {
-        return Err(ConversionError { field: "bucket_location_type", reason: "a legacy member the gateway shape cannot hold, refused rather than dropped" });
-    }
     Ok(crate::ops::head_bucket::Output {
+        bucket_arn,
+        bucket_location_type: bucket_location_type.map(|x| -> Result<_, ConversionError> { Ok(crate::ops::enums::BucketLocationType::custom(x.as_str().to_owned())) }).transpose()?,
+        bucket_location_name,
         bucket_region: match bucket_region { Some(x) if x.is_empty() => return Err(ConversionError { field: "bucket_region", reason: "an empty legacy value the gateway would write as unset" }), Some(x) => x, None => String::new() },
+        access_point_alias,
     })
 }
 
@@ -96,10 +88,10 @@ pub fn output_from_s3s(output: s3s::dto::HeadBucketOutput) -> Result<crate::ops:
 #[allow(clippy::too_many_lines, clippy::needless_question_mark, clippy::redundant_closure_call)]
 pub fn output_to_s3s(output: crate::ops::head_bucket::Output) -> Result<s3s::dto::HeadBucketOutput, ConversionError> {
     Ok(s3s::dto::HeadBucketOutput {
-        access_point_alias: Default::default(),
-        bucket_arn: Default::default(),
-        bucket_location_name: Default::default(),
-        bucket_location_type: Default::default(),
+        access_point_alias: output.access_point_alias,
+        bucket_arn: output.bucket_arn,
+        bucket_location_name: output.bucket_location_name,
+        bucket_location_type: output.bucket_location_type.map(|x| -> Result<_, ConversionError> { Ok(s3s::dto::LocationType::from(x.as_str().to_owned())) }).transpose()?,
         bucket_region: { let x = output.bucket_region; if x.is_empty() { None } else { Some(x) } },
     })
 }
@@ -115,6 +107,10 @@ pub fn output_to_s3s(output: crate::ops::head_bucket::Output) -> Result<s3s::dto
 /// headers would replace.
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 pub fn answer_from_legacy(mut output: s3s::dto::HeadBucketOutput, headers: http::HeaderMap) -> Result<(crate::ops::head_bucket::Output, http::HeaderMap), ConversionError> {
+    if headers.contains_key("x-amz-bucket-arn") { output.bucket_arn = None; }
+    if headers.contains_key("x-amz-bucket-location-type") { output.bucket_location_type = None; }
+    if headers.contains_key("x-amz-bucket-location-name") { output.bucket_location_name = None; }
     if headers.contains_key("x-amz-bucket-region") { output.bucket_region = None; }
+    if headers.contains_key("x-amz-access-point-alias") { output.access_point_alias = None; }
     Ok((output_from_s3s(output)?, headers))
 }

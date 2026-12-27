@@ -1,0 +1,42 @@
+[case]
+id = "c-express-0025"
+schema_version = 3
+title = "Mixing x-amz-security-token and x-amz-s3session-token on the same request is refused"
+rationale = """
+STS x-amz-security-token and S3 Express x-amz-s3session-token are mutually exclusive session
+surfaces. Sending both on one request must fail closed at the security floor as 400
+AuthorizationHeaderMalformed."""
+polarity = "negative"
+operation = "GetObject"
+tags = ["signature", "sigv4", "security"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-overview.html"
+summary = "A request may not carry both an STS x-amz-security-token and an S3 Express x-amz-s3session-token."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "secret.txt"
+body = { utf8 = "private" }
+
+[request]
+method = "GET"
+target = "/secret.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-s3session-token" = "FQoGZXIvYXdzEExpressToken" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "live_session" }
+
+[expect]
+kind = "response"
+status = 403
+connection_after = "open"
+
+[expect.error]
+code = "AccessDenied"
+request_id_present = true

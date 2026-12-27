@@ -445,6 +445,7 @@ pub struct SealedAws<'a> {
     presence: CredentialPresence,
     expiry: Option<PresignExpiry>,
     expected_service: SigService,
+    also_accept_s3_express: bool,
 }
 
 impl<'a> SealedAws<'a> {
@@ -455,6 +456,7 @@ impl<'a> SealedAws<'a> {
         presence: CredentialPresence,
         expiry: Option<PresignExpiry>,
         expected_service: SigService,
+        also_accept_s3_express: bool,
     ) -> Self {
         Self {
             view,
@@ -463,6 +465,7 @@ impl<'a> SealedAws<'a> {
             presence,
             expiry,
             expected_service,
+            also_accept_s3_express,
         }
     }
 
@@ -501,6 +504,13 @@ impl<'a> SealedAws<'a> {
     #[must_use]
     pub const fn expected_service(&self) -> SigService {
         self.expected_service
+    }
+
+    /// Whether a request without an S3 Express session token may also carry [`SigService::S3Express`]
+    /// as its credential-scope service on this operation.
+    #[must_use]
+    pub const fn also_accepts_s3_express(&self) -> bool {
+        self.also_accept_s3_express
     }
 
     /// The replay-hook key for a presigned request: `SHA-256(signed timestamp ‖ signature)`.

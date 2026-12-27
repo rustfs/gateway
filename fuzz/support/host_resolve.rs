@@ -61,8 +61,8 @@ use std::sync::LazyLock;
 
 use http::{HeaderValue, Method, Request, Uri, header::HOST};
 use rustfs_gateway::{
-    Addressing, BucketName, HostQuery, HostResolver, Limits, MetaView, PathStyleOnly, ResolvedHost, TargetKind, VirtualHostStyle,
-    WireRequest,
+    Addressing, BucketName, DIRECTORY_ACCESS_POINT_SUFFIX, HostQuery, HostResolver, Limits, MetaView, PathStyleOnly,
+    ResolvedHost, TargetKind, VirtualHostStyle, WireRequest, parse_directory_access_point_az, parse_directory_bucket_az,
 };
 
 /// The base domains every input is resolved under.
@@ -151,22 +151,15 @@ pub(crate) fn check(input: &[u8]) -> Option<Outcome> {
             "host {host:?} is under no configured domain and must resolve as if none were configured"
         ),
         // 3. A served host resolves by its prefix shape, and only by it.
-        Some(prefix) => match named_by(&prefix) {
-            Some((bucket, region)) => {
-                let target = if path.strip_prefix('/').unwrap_or(path).is_empty() {
-                    TargetKind::Bucket
-                } else {
-                    TargetKind::Object
-                };
-                let expected = ResolvedHost::virtual_hosted(target, bucket, region.map(Box::from));
-                assert_eq!(resolved, expected, "host {host:?} path {path:?}");
-            }
-            None => assert_eq!(
-                resolved,
-                ResolvedHost::standard(unconfigured.target),
-                "host {host:?} is served with the unreadable prefix {prefix:?} and must be path style with no hint"
-            ),
-        },
+        Some(prefix) => {
+            let vhost_target = if path.strip_prefix('/').unwrap_or(path).is_empty() {
+                TargetKind::Bucket
+            } else {
+                TargetKind::Object
+            };
+            let expected = expected_served(&prefix, unconfigured.target, vhost_target);
+            assert_eq!(resolved, expected, "host {host:?} path {path:?}");
+        }
     }
 
     // 4. The hint fires exactly when it should, and never on a resolution.
@@ -257,6 +250,47 @@ fn served_prefix(host: &str) -> Option<Vec<&str>> {
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, prefix)| prefix)
+}
+
+/// Independent oracle for a served prefix (standard + S3 Express One Zone shapes).
+fn expected_served(prefix: &[&str], path_target: TargetKind, vhost_target: TargetKind) -> ResolvedHost {
+    if let ["s3express-control", region] = prefix
+        && is_plausible_region(region)
+    {
+        return ResolvedHost::s3_express_control(path_target);
+    }
+    if let [label, service, region] = prefix
+        && is_plausible_region(region)
+        && let Some(zone_id) = service.strip_prefix("s3express-")
+        && zone_id != "control"
+        && !zone_id.contains("--")
+        && is_plausible_region(zone_id)
+    {
+        if label.ends_with(DIRECTORY_ACCESS_POINT_SUFFIX) {
+            if parse_directory_access_point_az(label) == Some(zone_id)
+                && let Ok(bucket) = BucketName::new(*label)
+            {
+                return ResolvedHost::s3_express_access_point(
+                    vhost_target,
+                    bucket,
+                    Some(Box::from(*region)),
+                    (*label).to_owned(),
+                    zone_id.to_owned(),
+                );
+            }
+            return ResolvedHost::standard(path_target);
+        }
+        if parse_directory_bucket_az(label) == Some(zone_id)
+            && let Ok(bucket) = BucketName::new(*label)
+        {
+            return ResolvedHost::s3_express_zonal(vhost_target, bucket, Some(Box::from(*region)), zone_id.to_owned());
+        }
+        return ResolvedHost::standard(path_target);
+    }
+    match named_by(prefix) {
+        Some((bucket, region)) => ResolvedHost::virtual_hosted(vhost_target, bucket, region.map(Box::from)),
+        None => ResolvedHost::standard(path_target),
+    }
 }
 
 /// The bucket and region a served prefix names, from the prefix-shape table.

@@ -24,10 +24,10 @@
 
 use std::collections::BTreeMap;
 
-use rustfs_gateway_core::BoxFuture;
-use rustfs_gateway_sig::SigParseError;
+use rustfs_gateway_core::{BoxFuture, HostClass};
+use rustfs_gateway_sig::{SigParseError, SigService};
 
-use super::credentials::{Credentials, ProviderError};
+use super::credentials::{Credentials, ProviderError, SessionSurface};
 
 /// A lookup's normal business result.
 ///
@@ -74,6 +74,44 @@ impl From<CredentialsError> for ProviderError {
     }
 }
 
+/// Request context passed to [`CredentialProvider::lookup_with_context`].
+///
+/// Allows deployments such as S3 Express One Zone to unseal stateless encrypted session tokens
+/// using the verified request surface, signing service, normalized bucket, and host class without
+/// performing an IAM user lookup for temporary access key IDs.
+///
+/// The hand-written [`core::fmt::Debug`] implementation redacts `session_token` so live tokens are
+/// never printed to logs.
+#[derive(Clone, Copy)]
+pub struct CredentialLookupContext<'a> {
+    /// Access key ID exactly as spelled in the request's credential scope.
+    pub access_key_id: &'a str,
+    /// Presented session token from `x-amz-s3session-token`, `x-amz-security-token`, presigned
+    /// query, or POST policy form, when present.
+    pub session_token: Option<&'a str>,
+    /// Wire surface carrying `session_token`, when present.
+    pub session_surface: Option<SessionSurface>,
+    /// Credential-scope signing service verified by scope enforcement.
+    pub sig_service: SigService,
+    /// Normalized bucket name (or access point alias) addressed by the request, when known.
+    pub bucket: Option<&'a str>,
+    /// Endpoint family classified by the [`crate::HostResolver`].
+    pub host_class: HostClass,
+}
+
+impl core::fmt::Debug for CredentialLookupContext<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CredentialLookupContext")
+            .field("access_key_id", &self.access_key_id)
+            .field("session_token", &self.session_token.map(|_| "<redacted>"))
+            .field("session_surface", &self.session_surface)
+            .field("sig_service", &self.sig_service)
+            .field("bucket", &self.bucket)
+            .field("host_class", &self.host_class)
+            .finish()
+    }
+}
+
 /// Where an access key id is resolved to a secret.
 ///
 /// Held as `Arc<dyn CredentialProvider>`, so the async method is a hand-written [`BoxFuture`]
@@ -91,11 +129,30 @@ pub trait CredentialProvider: Send + Sync + 'static {
     /// byte for byte: the access key id is part of the string that was signed, so a
     /// case-insensitive match would accept a signature computed over different bytes.
     fn lookup<'a>(&'a self, access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>>;
+
+    /// Resolves one access key id using full verified request context.
+    ///
+    /// The default implementation delegates to [`Self::lookup`] with `ctx.access_key_id`, keeping
+    /// existing providers backward-compatible while allowing S3 Express providers to unseal
+    /// encrypted session tokens directly from `ctx.session_token` and `ctx.bucket`.
+    fn lookup_with_context<'a>(
+        &'a self,
+        ctx: &'a CredentialLookupContext<'a>,
+    ) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+        self.lookup(ctx.access_key_id)
+    }
 }
 
 impl<T: CredentialProvider + ?Sized> CredentialProvider for std::sync::Arc<T> {
     fn lookup<'a>(&'a self, access_key_id: &'a str) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
         (**self).lookup(access_key_id)
+    }
+
+    fn lookup_with_context<'a>(
+        &'a self,
+        ctx: &'a CredentialLookupContext<'a>,
+    ) -> BoxFuture<'a, Result<CredentialLookup, ProviderError>> {
+        (**self).lookup_with_context(ctx)
     }
 }
 

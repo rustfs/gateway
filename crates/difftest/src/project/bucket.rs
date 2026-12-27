@@ -41,6 +41,16 @@ gateway_projection! {
             Some(configuration) => {
                 fields.set("create_bucket_configuration", crate::fields::FieldValue::Present("<document>".to_owned()));
                 fields.opt("create_bucket_configuration.location_constraint", configuration.location_constraint.as_ref());
+                fields.opt("create_bucket_configuration.location.name", configuration.location.as_ref().and_then(|location| location.name.as_ref()));
+                fields.opt("create_bucket_configuration.location.type", configuration.location.as_ref().and_then(|location| location.r#type.as_ref()));
+                fields.opt("create_bucket_configuration.bucket.data_redundancy", configuration.bucket.as_ref().and_then(|bucket| bucket.data_redundancy.as_ref()));
+                fields.opt("create_bucket_configuration.bucket.type", configuration.bucket.as_ref().and_then(|bucket| bucket.r#type.as_ref()));
+                fields.opt(
+                    "create_bucket_configuration.tags",
+                    configuration.tags.as_ref().map(|tags| {
+                        crate::fields::render_map(tags.iter().map(|tag| (tag.key.as_deref().unwrap_or(""), tag.value.as_deref().unwrap_or(""))))
+                    }).as_ref(),
+                );
             }
         }
         None

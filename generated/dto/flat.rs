@@ -24,19 +24,19 @@
 //! Upstream: `crate::ops`. Downstream: every consumer mid-migration.
 
 pub use crate::ops::enums::{
-    AccessTier, Acl, ArchiveStatus, CannedAcl, ChecksumAlgorithm, ChecksumMode, ChecksumType, CompressionType,
-    ConfigurationState, EncodingType, EncryptionType, EventHold, Events, Expiration, ExpressionType, FileHeaderInfo, Format,
-    Frequency, IncludedObjectVersions, LocationConstraint, MetadataDirective, MfaDelete, Mode, MultipartUploadStatus, Name,
-    ObjectAttributes, ObjectLockEnabled, ObjectLockEventHold, ObjectLockLegalHoldStatus, ObjectLockMode, ObjectOwnership,
-    OptionalFields, OptionalObjectAttributes, OutputSchemaVersion, PartitionDateSource, Payer, Permission, Protocol, QuoteFields,
-    ReplicationStatus, RequestCharged, RequestPayer, ServerSideEncryption, SessionMode, SseAlgorithm, Status, StorageClass,
-    TableBucketType, TaggingDirective, Tier, TransitionDefaultMinimumObjectSize, Type,
+    AccessTier, Acl, ArchiveStatus, BucketLocationType, CannedAcl, ChecksumAlgorithm, ChecksumMode, ChecksumType,
+    CompressionType, ConfigurationState, DataRedundancy, EncodingType, EncryptionType, EventHold, Events, Expiration,
+    ExpressionType, FileHeaderInfo, Format, Frequency, IncludedObjectVersions, LocationConstraint, MetadataDirective, MfaDelete,
+    Mode, MultipartUploadStatus, Name, ObjectAttributes, ObjectLockEnabled, ObjectLockEventHold, ObjectLockLegalHoldStatus,
+    ObjectLockMode, ObjectOwnership, OptionalFields, OptionalObjectAttributes, OutputSchemaVersion, PartitionDateSource, Payer,
+    Permission, Protocol, QuoteFields, ReplicationStatus, RequestCharged, RequestPayer, ServerSideEncryption, SessionMode,
+    SseAlgorithm, Status, StorageClass, TableBucketType, TaggingDirective, Tier, TransitionDefaultMinimumObjectSize, Type,
 };
 pub use crate::ops::shapes::{
     AbacStatus, AbortIncompleteMultipartUpload, AccelerateConfiguration, AccessControlPolicy, AccessControlTranslation,
     AnalyticsAndOperator, AnalyticsConfiguration, AnalyticsExportDestination, AnalyticsFilter, AnalyticsS3BucketDestination,
     AnnotationEntry, AnnotationTableConfiguration, AnnotationTableConfigurationResult, AnnotationTableConfigurationUpdates,
-    BlockedEncryptionTypes, Bucket, BucketLifecycleConfiguration, BucketLoggingStatus, Checksum, CommonPrefix,
+    BlockedEncryptionTypes, Bucket, BucketInfo, BucketLifecycleConfiguration, BucketLoggingStatus, Checksum, CommonPrefix,
     CompletedMultipartUpload, CompletedPart, Condition, ContinuationEvent, CorsConfiguration, CorsRule,
     CreateBucketConfiguration, CsvInput, CsvOutput, DefaultRetention, DelMarkerExpiration, Delete, DeleteMarkerEntry,
     DeleteMarkerReplication, DeleteReplication, DeletedObject, Destination, DestinationResult, Encryption,
@@ -47,7 +47,7 @@ pub use crate::ops::shapes::{
     InventoryConfiguration, InventoryDestination, InventoryEncryption, InventoryFilter, InventoryS3BucketDestination,
     InventorySchedule, InventoryTableConfiguration, InventoryTableConfigurationResult, InventoryTableConfigurationUpdates,
     JournalTableConfiguration, JournalTableConfigurationResult, JournalTableConfigurationUpdates, JsonInput, JsonOutput,
-    LambdaFunctionConfiguration, LifecycleExpiration, LifecycleRule, LifecycleRuleAndOperator, LifecycleRuleFilter,
+    LambdaFunctionConfiguration, LifecycleExpiration, LifecycleRule, LifecycleRuleAndOperator, LifecycleRuleFilter, LocationInfo,
     LoggingEnabled, MetadataConfiguration, MetadataConfigurationResult, MetadataEntry, MetadataTableConfiguration,
     MetadataTableConfigurationResult, MetadataTableEncryptionConfiguration, Metrics, MetricsAndOperator, MetricsConfiguration,
     MetricsFilter, MultipartUpload, NoncurrentVersionExpiration, NoncurrentVersionTransition, NotificationConfiguration,

@@ -19,7 +19,7 @@
 //! driving native dialect file generation or `--check` verification.
 //! NOT responsible for: collecting the inventory JSON, validating the goldens census (`goldens`),
 //! or rendering individual Rust source strings (`super::native_pack`, `super::render`).
-//! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `super`.
+//! Upstream: the native host census and separately pinned Gateway routes in the goldens inventory.
 //! Downstream: `crates/dialect-rustfs-admin/src/native/`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,50 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
         "The RustFS control-plane router verifies signed peer registration and persists the binding (ADR-0032 (b)).",
     ),
 ];
+
+/// These operations shipped in Gateway before the corresponding RustFS registrations.
+/// When a host starts registering one, retire its separate record instead of shadowing the host.
+const GATEWAY_ONLY: &[(&str, &str)] = &[
+    ("GET", "/rustfs/admin/v3/scanner/config"),
+    ("GET", "/rustfs/admin/v3/scanner/progress"),
+    ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
+    ("PUT", "/rustfs/admin/v3/scanner/config"),
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayInventory {
+    gateway_commit: String,
+    rustfs_commit: String,
+    routes: Vec<Route>,
+}
+
+pub(super) fn gateway_only(method: &str, path: &str) -> bool {
+    GATEWAY_ONLY.contains(&(method, path))
+}
+
+fn add_gateway_routes(routes: &mut Vec<Route>, text: &str) -> Result<(), String> {
+    let gateway: GatewayInventory = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if !sha(&gateway.gateway_commit)
+        || !sha(&gateway.rustfs_commit)
+        || !gateway
+            .routes
+            .iter()
+            .map(|r| (r.method.as_str(), r.path.as_str()))
+            .eq(GATEWAY_ONLY.iter().copied())
+    {
+        return Err("unexpected Gateway-only inventory or source revision".to_owned());
+    }
+    if let Some(row) = routes.iter().find(|row| gateway_only(&row.method, &row.path)) {
+        return Err(format!("{} {}: host now registers a Gateway-only route", row.method, row.path));
+    }
+    for mut row in gateway.routes {
+        row.gateway_pin = Some(gateway.rustfs_commit.clone());
+        routes.push(row);
+    }
+    routes.sort_by(|a, b| (&a.method, &a.path).cmp(&(&b.method, &b.path)));
+    Ok(())
+}
 
 #[derive(Deserialize)]
 struct InventoryV2 {
@@ -256,6 +300,8 @@ pub(super) fn generate(root: &Path, text: &str, installed: bool) -> Result<BTree
     let tables = input.extension_tables.checked(&legacy.extensions)?;
     let mut routes = input.routes;
     remove_dispatch(&mut routes, &tables.control_plane)?;
+    let gateway = std::fs::read_to_string(root.join(super::native_pack::GATEWAY)).map_err(|e| e.to_string())?;
+    add_gateway_routes(&mut routes, &gateway)?;
     let admin = Inventory {
         native: true,
         format: FORMAT.to_owned(),
@@ -345,6 +391,18 @@ mod tests {
     use super::{RecordedTables, remove_dispatch};
     use crate::rustfs_admin_dialect::tests::{recorded_plan, route};
     use serde_json::{Value, json};
+
+    #[test]
+    fn gateway_only_routes_never_replace_host_registrations_or_expand_implicitly() {
+        let gateway =
+            std::fs::read_to_string(super::super::repo_root().join(super::super::native_pack::GATEWAY)).expect("Gateway routes");
+        let mut routes = Vec::new();
+        super::add_gateway_routes(&mut routes, &gateway).expect("the four pinned Gateway routes");
+        assert_eq!(routes.len(), 4);
+        assert!(super::add_gateway_routes(&mut routes, &gateway).is_err_and(|message| message.contains("host now registers")));
+        let changed = gateway.replace("/scanner/progress", "/scanner/unknown");
+        assert!(super::add_gateway_routes(&mut Vec::new(), &changed).is_err());
+    }
 
     #[test]
     fn v5_cannot_gain_aliases_through_a_modified_inventory() {

@@ -54,7 +54,9 @@
 //! 4. **The scheme allow-list**, so a presigned request aimed at an admin operation is refused
 //!    before its timestamp is even read.
 //! 5. **Clock skew**, on whichever of the three paths carried the timestamp: both bounds for a
-//!    header or POST-policy signature, the future bound for a presigned URL.
+//!    header signature, the future bound for a presigned URL (paired immediately with step 6), and
+//!    the future bound plus the seven-day signing-key ceiling for a POST policy, whose narrower
+//!    `expiration` is enforced by [`crate::PostPolicy::parse_with`] (rustfs/rustfs#10856).
 //! 6. **Presigned expiry**, which needs the receipt step 5 produced, and is a presigned URL's
 //!    past bound (rustfs/gateway#723; see [`crate::clock`]).
 //!
@@ -67,7 +69,7 @@ use core::fmt;
 use http::HeaderMap;
 
 use crate::bearer::BearerAdmission;
-use crate::clock::{RequestNow, SkewWindow, enforce_clock_skew, enforce_presigned_clock_skew};
+use crate::clock::{RequestNow, SkewWindow, enforce_clock_skew, enforce_future_clock_skew, enforce_post_policy_clock_window};
 use crate::header_token::{HeaderTokenAdmission, HeaderTokenClaim};
 use crate::operation::{OperationFloor, SchemeSlot, SigV2Presigned};
 use crate::parse::{AmzDate, X_AMZ_ALGORITHM, X_AMZ_CREDENTIAL, X_AMZ_DATE, X_AMZ_SIGNED_HEADERS};
@@ -75,7 +77,7 @@ use crate::presigned_expiry::PresignedExpiryRule;
 #[cfg(test)]
 pub(crate) use crate::presigned_expiry::enforce_presign_expiry;
 use crate::query::{RawQuery, X_AMZ_SIGNATURE, query_name_matches};
-use crate::scheme::{SigFamily, SigLocation};
+use crate::scheme::{SigFamily, SigLocation, SigService};
 use crate::sig_v2::{SIGV2_EXPIRES_PARAM, SealedSigV2, SigV2Mode, SigV2Policy};
 use crate::sigv4a::{X_AMZ_REGION_SET, X_AMZ_REGION_SET_HEADER};
 use crate::timing::FailureFloor;
@@ -210,14 +212,14 @@ impl<'a> WireView<'a> {
         if raw.is_empty() || raw.len() < name.len() {
             return 0;
         }
-        // Decoding can only shorten a key. A leading escape can change its first byte.
+        // Decoding can only shorten a key. A leading escape or `+` can change its first byte.
         let first = name.as_bytes().first();
         raw.split('&')
             .filter(|component| {
                 let Some(&start) = component.as_bytes().first() else {
                     return false;
                 };
-                if start != b'%' && first.is_some_and(|&expected| start != expected) {
+                if !matches!(start, b'%' | b'+') && first.is_some_and(|&expected| start != expected) {
                     return false;
                 }
                 let raw_key = component.split_once('=').map_or(*component, |(key, _)| key);
@@ -580,6 +582,9 @@ impl SecurityFloor {
         };
         self.enforce_scheme_allowed(operation, slot, marker.family())?;
         let expected_service = self.admit_s3_express_session(&view, operation, marker, presence)?;
+        let also_accept_s3_express = !presence.has_s3_express_session_token()
+            && operation.allows_s3_express_signing_service()
+            && !matches!(expected_service, SigService::S3Express);
         if matches!(marker.family(), SigFamily::V2) {
             // Answered on its own branch rather than routed into the SigV4 verifier below: P2-06
             // owns the SigV2 string-to-sign, and a SigV2 request verified as SigV4 is a downgrade.
@@ -591,14 +596,16 @@ impl SecurityFloor {
         // 5. H1 — clock skew, on whichever path carried the timestamp.
         let signed_at = self.signed_timestamp(&view, marker.location())?;
         let presigned = marker.location().is_presigned();
-        let clock = if presigned {
-            enforce_presigned_clock_skew(&signed_at, now, self.skew)?
-        } else {
-            enforce_clock_skew(&signed_at, now, self.skew)?
+        let clock = match marker.location() {
+            SigLocation::Query => enforce_future_clock_skew(&signed_at, now, self.skew)?,
+            // A POST policy signs its own `expiration` (enforced by `PostPolicy::parse_with`),
+            // while the floor caps `x-amz-date` at the seven-day SigV4 derived signing-key ceiling.
+            SigLocation::FormField => enforce_post_policy_clock_window(&signed_at, now, self.skew)?,
+            _ => enforce_clock_skew(&signed_at, now, self.skew)?,
         };
 
         // 6. H2 — the presigned lifetime, from the receipt step 5 produced; for a presigned URL
-        // this is the past bound, so it runs on every receipt `enforce_presigned_clock_skew` made.
+        // this is the past bound, so it runs on every presigned receipt `enforce_future_clock_skew` made.
         let expiry = if presigned {
             Some(self.expiry.enforce(&view, clock)?)
         } else {
@@ -609,7 +616,15 @@ impl SecurityFloor {
         view.query = view
             .query
             .with_signed_event_list(operation.signed_event_list && matches!(marker.location(), SigLocation::Header));
-        Ok(Admission::Sealed(SealedAws::new(view, marker, clock, presence, expiry, expected_service)))
+        Ok(Admission::Sealed(SealedAws::new(
+            view,
+            marker,
+            clock,
+            presence,
+            expiry,
+            expected_service,
+            also_accept_s3_express,
+        )))
     }
 
     /// Reads the signed timestamp from whichever surface this signing path uses.

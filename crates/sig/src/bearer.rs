@@ -201,9 +201,10 @@ impl QueryBearerClaim {
             1 => {}
             _ => return Err(AuthError::AccessDenied),
         }
+        // The host issued the token and compares it itself, so a `+` in it stays a plus.
         let token = view
             .query()
-            .decoded_value(self.param)
+            .literal_plus_value(self.param)
             .map_err(|_| AuthError::AccessDenied)?
             .map(Zeroizing::new)
             .ok_or(AuthError::AccessDenied)?;
@@ -561,6 +562,7 @@ mod tests {
     #[test]
     fn one_literal_token_is_read_and_decoded_once() {
         assert_eq!(token_of("token=a%2Bb").expect("readable"), Some("a+b".to_owned()));
+        assert_eq!(token_of("token=a+b").expect("readable"), Some("a+b".to_owned()));
         assert_eq!(token_of("note=x&token=t").expect("readable"), Some("t".to_owned()));
         assert_eq!(token_of("note=x").expect("readable"), None);
     }
@@ -574,6 +576,8 @@ mod tests {
             "token",
             "token=%zz",
             "token=%ff",
+            "token=t&%zz=1",
+            "%zz=1&token=t",
         ] {
             assert_eq!(token_of(query), Err(AuthError::AccessDenied), "{query}");
         }

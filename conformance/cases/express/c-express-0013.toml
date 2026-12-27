@@ -1,0 +1,37 @@
+[case]
+id = "c-express-0013"
+schema_version = 3
+title = "PutObject refuses negative x-amz-write-offset-bytes with 400 InvalidArgument"
+rationale = """
+Byte write offsets are non-negative 64-bit integers. A negative x-amz-write-offset-bytes header
+must be rejected by the codec before reaching the handler."""
+polarity = "negative"
+operation = "PutObject"
+tags = ["validation", "boundary", "error-shape"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"
+summary = "x-amz-write-offset-bytes must be a non-negative integer."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[request]
+method = "PUT"
+target = "/log.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-write-offset-bytes" = "-1" }
+body = { utf8 = "bad" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidArgument"
+request_id_present = true

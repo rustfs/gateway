@@ -1,0 +1,84 @@
+[case]
+id = "c-express-0019"
+schema_version = 3
+title = "DeleteObject with matching x-amz-if-match-size and x-amz-if-match-last-modified-time deletes the object"
+rationale = """
+S3 Express conditional DeleteObject accepts x-amz-if-match-size and x-amz-if-match-last-modified-time.
+When both match the stored object, DELETE succeeds with 204 and removes the key."""
+polarity = "positive"
+operation = "DeleteObject"
+tags = ["delete", "conditional", "preconditions"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
+summary = "DeleteObject supports x-amz-if-match-size and x-amz-if-match-last-modified-time on directory buckets."
+kind = "aws-doc"
+
+[clock]
+fixed = "2026-01-01T00:00:00Z"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "item.txt"
+body = { utf8 = "12345" }
+
+[[exchanges]]
+name = "observe-last-modified"
+
+[exchanges.request]
+method = "HEAD"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 200
+connection_after = "open"
+
+[exchanges.expect.headers_present]
+"content-length" = "5"
+
+[exchanges.expect.capture]
+mtime = { header = "last-modified" }
+
+[[exchanges]]
+name = "conditional-delete-matches"
+
+[exchanges.request]
+method = "DELETE"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-if-match-size" = "5", "x-amz-if-match-last-modified-time" = "${capture.mtime}" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 204
+connection_after = "open"
+
+[exchanges.expect.body]
+exact_utf8 = ""
+
+[[exchanges]]
+name = "deleted-object-is-gone"
+
+[exchanges.request]
+method = "GET"
+target = "/item.txt"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[exchanges.expect]
+kind = "response"
+status = 404
+connection_after = "open"
+
+[exchanges.expect.error]
+code = "NoSuchKey"
+request_id_present = true

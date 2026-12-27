@@ -131,27 +131,6 @@ pub(crate) const SEAM_FINDINGS: &[SeamFinding] = &[
         "RustFS reads only the bucket name and the object-lock flag (rustfs/src/app/bucket_usecase.rs:1380-1385)",
     ),
     finding(
-        "sd-0012",
-        "CreateBucket",
-        "create_bucket_configuration.bucket",
-        SeamClass::DroppedUnread,
-        "RustFS reads only the bucket name and the object-lock flag (rustfs/src/app/bucket_usecase.rs:1380-1385)",
-    ),
-    finding(
-        "sd-0013",
-        "CreateBucket",
-        "create_bucket_configuration.location",
-        SeamClass::DroppedUnread,
-        "RustFS reads only the bucket name and the object-lock flag (rustfs/src/app/bucket_usecase.rs:1380-1385)",
-    ),
-    finding(
-        "sd-0014",
-        "CreateBucket",
-        "create_bucket_configuration.tags",
-        SeamClass::DroppedUnread,
-        "RustFS reads only the bucket name and the object-lock flag (rustfs/src/app/bucket_usecase.rs:1380-1385)",
-    ),
-    finding(
         "sd-0015",
         "GetObjectAttributes",
         "object_attributes",

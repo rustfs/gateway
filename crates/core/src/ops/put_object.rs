@@ -63,7 +63,7 @@ static SPEC: OperationSpec = OperationSpec::standard("PutObject")
     .build();
 
 /// Header and presigned signatures, and not privileged.
-static FLOOR: OperationFloor = OperationFloor::builtin_presigned("PutObject", SigService::S3);
+static FLOOR: OperationFloor = OperationFloor::builtin_presigned("PutObject", SigService::S3).allow_s3_express_signing_service();
 
 impl Operation for PutObject {
     const NAME: &'static str = "PutObject";

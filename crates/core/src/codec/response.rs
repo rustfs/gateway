@@ -396,7 +396,8 @@ impl ResponseOverride {
 /// the request chose.
 #[must_use]
 pub fn override_header_value(value: &str) -> Option<HeaderValue> {
-    HeaderValue::from_str(value).ok()
+    // Preserve UTF-8 as opaque header bytes while still validating the field value.
+    HeaderValue::from_bytes(value.as_bytes()).ok()
 }
 
 /// Turns a status the IR carries into an [`http::StatusCode`].

@@ -171,7 +171,7 @@ fn read_inventory_s3bucket_destination(
         shape.account_id = Some(raw.to_owned());
     }
     if let Some(raw) = node.child_text("Bucket") {
-        shape.bucket = value::bucket_name(raw, "Bucket")?;
+        shape.bucket = raw.to_owned();
     } else {
         return Err(CodecError::malformed_xml("the body omits a member the schema requires").about("Bucket"));
     }

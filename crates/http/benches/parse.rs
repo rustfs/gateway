@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use http::Request;
 use http::header::HOST;
-use rustfs_gateway_http::{Limits, QueryIndex, SignedHeaderList, WireRequest, effective_host};
+use rustfs_gateway_http::{BodyIntegrity, ChecksumSubject, Limits, QueryIndex, SignedHeaderList, WireRequest, effective_host};
 
 const ITERATIONS: u32 = 100_000;
 
@@ -129,6 +129,11 @@ fn main() {
     );
     record_time("parse/query_view_8params", ITERATIONS, || {
         black_box(QueryIndex::parse(black_box(query), black_box(&limits)).expect("the query fixture is accepted"));
+    });
+    record_time("parse/checksum_absent", ITERATIONS, || {
+        black_box(
+            BodyIntegrity::resolve(black_box(&accepted.headers()), ChecksumSubject::RequestBody).expect("no checksum claim"),
+        );
     });
     record_time("parse/canonical_headers_signed", ITERATIONS, || {
         output.clear();

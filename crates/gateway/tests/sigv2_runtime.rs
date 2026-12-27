@@ -181,6 +181,39 @@ async fn c_sig_0559_an_x_amz_date_client_authenticates_with_an_empty_date_line()
     assert_eq!(reached.load(Ordering::SeqCst), 1);
 }
 
+/// Positive — a nonzero RFC 2822 numeric offset in `x-amz-date` authenticates when it names the
+/// signed instant; skew is judged on the UTC instant the offset names, not its wall-clock fields
+/// (rustfs/rustfs#9336).
+#[tokio::test]
+async fn an_x_amz_date_with_a_nonzero_numeric_offset_authenticates() {
+    for stamp in ["Fri, 02 Jan 2026 04:04:05 +0100", "Thu, 01 Jan 2026 21:34:05 -0530"] {
+        let reached = Arc::new(AtomicUsize::new(0));
+        let service = service_with(SecurityFloor::new(), &reached);
+        let request = signed_v2(&[("x-amz-date", stamp)]);
+        let (status, body) = exchange(&service, request).await;
+        assert_eq!(status, http::StatusCode::OK, "{stamp}: {body}");
+        assert_eq!(reached.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Negative — an out-of-range offset in `x-amz-date` is refused before verification and never
+/// reaches the handler.
+#[tokio::test]
+async fn n_an_x_amz_date_with_an_out_of_range_offset_is_refused() {
+    for stamp in [
+        "Fri, 02 Jan 2026 04:04:05 +2400",
+        "Fri, 02 Jan 2026 03:04:05 +0060",
+        "Fri, 02 Jan 2026 03:04:05 +010",
+    ] {
+        let reached = Arc::new(AtomicUsize::new(0));
+        let service = service_with(SecurityFloor::new(), &reached);
+        let request = signed_v2(&[("x-amz-date", stamp)]);
+        let (status, body) = exchange(&service, request).await;
+        assert_eq!(status, http::StatusCode::FORBIDDEN, "{stamp}: {body}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0, "{stamp}");
+    }
+}
+
 /// Positive — c-sig-0560: presigned SigV2 authenticates once a deployment opts in, so the policy
 /// switch is not a control stuck on "refuse".
 #[tokio::test]

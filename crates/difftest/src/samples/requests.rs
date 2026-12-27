@@ -650,7 +650,7 @@ pub(super) fn requests() -> Vec<RequestRow> {
             &["kd-decode-0047", "kd-decode-0023"],
         ),
         row("create-bucket-namespace", RawRequest::new(Method::PUT, "/newbkt").header("x-amz-bucket-namespace", "global"), &["kd-decode-0048"]),
-        row("create-bucket-directory-configuration", RawRequest::put("/newbkt", b"<CreateBucketConfiguration><LocationConstraint>eu-west-1</LocationConstraint><Location><Name>usw2-az1</Name><Type>AvailabilityZone</Type></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket><Tags><Tag><Key>k</Key><Value>v</Value></Tag></Tags></CreateBucketConfiguration>"), &["kd-decode-0049"]),
+        row("create-bucket-directory-configuration", RawRequest::put("/newbkt", b"<CreateBucketConfiguration><LocationConstraint>eu-west-1</LocationConstraint><Location><Name>usw2-az1</Name><Type>AvailabilityZone</Type></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket><Tags><Tag><Key>k</Key><Value>v</Value></Tag></Tags></CreateBucketConfiguration>"), &[]),
         row("delete-bucket-force", RawRequest::delete("/bkt").header("x-minio-force-delete", "true"), &["kd-decode-0050"]),
         row(
             "put-versioning-excluded-prefixes",

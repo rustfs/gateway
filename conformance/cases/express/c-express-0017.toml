@@ -1,0 +1,46 @@
+[case]
+id = "c-express-0017"
+schema_version = 3
+title = "RenameObject returns 412 PreconditionFailed when If-None-Match: * collides with an existing destination"
+rationale = """
+Conditional rename with If-None-Match: * prevents accidental overwrite of an existing destination
+object, answering 412 PreconditionFailed while keeping both source and destination intact."""
+polarity = "negative"
+operation = "RenameObject"
+tags = ["conditional", "preconditions"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_RenameObject.html"
+summary = "RenameObject supports If-None-Match: * to fail with 412 PreconditionFailed if the destination exists."
+kind = "aws-doc"
+
+[[setup.buckets]]
+name = "alpha--use1-az1--x-s3"
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "src.txt"
+body = { utf8 = "source" }
+
+[[setup.objects]]
+bucket = "alpha--use1-az1--x-s3"
+key = "dst.txt"
+body = { utf8 = "existing" }
+
+[request]
+method = "PUT"
+target = "/dst.txt?renameObject"
+host = "alpha--use1-az1--x-s3.s3express-use1-az1.us-east-1.s3.example.com"
+headers = { "x-amz-rename-source" = "src.txt", "if-none-match" = "*" }
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 412
+connection_after = "open"
+
+[expect.error]
+code = "PreconditionFailed"
+request_id_present = true

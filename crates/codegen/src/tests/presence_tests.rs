@@ -63,6 +63,7 @@ fn the_carried_lists_are_the_optional_wrapped_lists_of_the_legacy_stack() {
         carried(&artifacts).into_iter().collect::<Vec<_>>(),
         [
             "AccessControlPolicy.Grants",
+            "CreateBucketConfiguration.Tags",
             "GetBucketAclOutput.Grants",
             "GetBucketWebsiteOutput.RoutingRules",
             "GetObjectAclOutput.Grants",

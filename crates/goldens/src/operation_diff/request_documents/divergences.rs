@@ -123,6 +123,11 @@ fn a_value_the_gateway_cannot_carry_is_refused_by_the_gateway_and_read_by_the_le
         "<Delete><Object><Key>k</Key><ETag>a\"b</ETag></Object></Delete>",
         "InvalidArgument",
     );
+    refused_where_legacy_accepts(
+        Op::DeleteObjects,
+        "<Delete><Object><Key>k</Key><Size>-1</Size></Object></Delete>",
+        "InvalidArgument",
+    );
 }
 
 /// An empty body where the legacy stack reads the document as optional and the model requires it:

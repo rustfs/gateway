@@ -50,25 +50,26 @@ pub(super) const LICENSE: &str = "// Copyright 2026 RustFS Team
 
 ";
 
+fn query_predicate(declared: &Declared) -> Option<String> {
+    let (key, value) = declared.query?;
+    let decoded = if declared.query_decoded { "Decoded" } else { "" };
+    Some(format!("Query{decoded}Equals({key:?}, {value:?})"))
+}
+
 fn selector(declared: &Declared) -> String {
     let mut predicates = format!("Predicate::Method(http::Method::{})", declared.method);
-    if let Some((key, value)) = declared.query {
-        let _ = write!(predicates, ", Predicate::QueryEquals({key:?}, {value:?})");
+    if let Some(predicate) = query_predicate(declared) {
+        let _ = write!(predicates, ", Predicate::{predicate}");
     }
     predicates
 }
 
-/// Native RustFS routing matches raw segments before interpreting their data (ADR-0040): its admin
-/// routes and its table catalog alike hand the handler the raw segment, so an Iceberg namespace
-/// whose levels are joined by `%1F` reaches the catalog (rustfs/gateway#1232). Inventory paths are
-/// kept untouched; only the rendered templates capture opaquely. An affixed parameter (`{id}.zip`)
-/// is one opaque capture of its whole segment, suffix included. A terminal v5 action
-/// keeps its literal suffix and binds only the resource name.
+/// Opaque captures preserve raw segments such as Iceberg's `%1F` (ADR-0040). Capture a suffix
+/// like `.zip` with its parameter, but keep a terminal v5 action literal.
 fn claimed_template(path: &str) -> String {
     let action = path
-        .starts_with("/rustfs/admin/v5/")
-        .then(|| path.rsplit('/').next())
-        .flatten();
+        .strip_prefix("/rustfs/admin/v5/")
+        .and_then(|rest| rest.rsplit('/').next());
     path.split('/')
         .map(|segment| match segment.strip_prefix('{').and_then(|inner| inner.split_once('}')) {
             Some((_, suffix)) if action == Some(segment) && suffix.starts_with(':') => segment.to_owned(),
@@ -84,8 +85,8 @@ fn rendered_selector(declared: &Declared) -> String {
     let row = |template: &str| {
         let template = claimed_template(template);
         let mut rendered = format!("PathTemplate({template:?}) ∧ Method({})", declared.method);
-        if let Some((key, value)) = declared.query {
-            let _ = write!(rendered, " ∧ QueryEquals({key:?}, {value:?})");
+        if let Some(predicate) = query_predicate(declared) {
+            let _ = write!(rendered, " ∧ {predicate}");
         }
         rendered
     };

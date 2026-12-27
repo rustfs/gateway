@@ -1,0 +1,32 @@
+[case]
+id = "c-express-0006"
+schema_version = 3
+title = "CreateBucket refuses a malformed directory bucket suffix missing its Availability Zone segment"
+rationale = """
+Directory bucket names must end with --<az-id>--x-s3 with a non-empty base prefix and valid AZ id.
+A malformed --x-s3 shape like bad--x-s3 must be rejected as 400 InvalidBucketName."""
+polarity = "negative"
+operation = "CreateBucket"
+tags = ["buckets", "naming", "validation"]
+timeout_ms = 10000
+quirks = []
+
+[[case.evidence]]
+url = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-naming-rules.html"
+summary = "Directory bucket names must follow the format bucket-base-name--azid--x-s3."
+kind = "aws-doc"
+
+[request]
+method = "PUT"
+target = "/bad--x-s3"
+host = "s3express-control.us-east-1.s3.example.com"
+sign = { mode = "sigv4_header", service = "s3express", region = "us-east-1", credential = "valid" }
+
+[expect]
+kind = "response"
+status = 400
+connection_after = "open"
+
+[expect.error]
+code = "InvalidBucketName"
+request_id_present = true
