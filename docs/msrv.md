@@ -16,6 +16,5 @@ dependency, select this compiler or a newer compatible release in the consuming 
 Cargo does not read a dependency's `rust-toolchain.toml`, and Gateway manifests omit
 `rust-version` metadata.
 
-`aws-sigv4` is still not used for verification: it has measured defects for server-side use
-(`?prefix=a+b` and `?prefix=a%20b` produce identical signatures), and this repository only needs two
-pure helper functions from it.
+`aws-sigv4` is still not used for verification: this repository only needs two pure helper functions
+from it.

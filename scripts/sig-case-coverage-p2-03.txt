@@ -8,7 +8,7 @@ c-sig-0207|positive|crates/sig/tests/effective_host.rs|fn c_sig_0207_an_h2_reque
 c-sig-0208|positive|crates/sig/tests/effective_host.rs|fn c_sig_0208_a_non_default_port_is_part_of_the_signed_host
 c-sig-0209|positive|crates/sig/src/full_chain_tests.rs|fn c_sig_0209_the_raw_path_fallback_verifies_a_proxy_rewritten_request
 c-sig-0210|positive|crates/sig/tests/canonical_request.rs|fn c_sig_0210_the_payload_token_is_the_client_s_own_spelling
-c-sig-0211|positive|crates/sig/tests/canonical_request.rs|fn c_sig_0211_a_literal_plus_is_encoded_and_does_not_collide_with_a_space
+c-sig-0211|positive|crates/sig/tests/canonical_request.rs|fn c_sig_0211_a_query_plus_is_a_space_and_an_escaped_plus_is_a_plus
 c-sig-0212|positive|crates/sig/src/full_chain_tests.rs|fn c_sig_official_suite
 c-sig-0213|positive|crates/sig/src/full_chain_tests.rs|fn c_sig_official_suite
 c-sig-0214|positive|crates/sig/src/full_chain_tests.rs|fn c_sig_official_suite

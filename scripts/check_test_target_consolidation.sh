@@ -826,6 +826,7 @@ gateway_modules = (
     "precondition_contract",
     "precondition_reachability",
     "presigned_put",
+    "query_plus",
     "raw_path_fallback",
     "refusal_order_guards",
     "reject_rendering",

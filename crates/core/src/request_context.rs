@@ -665,6 +665,8 @@ impl RequestContextView {
     }
 
     /// The query exactly as it arrived, without its `?`; empty when there is none.
+    ///
+    /// Read a `+` in it as a space and `%2B` as a plus, as the signature and the operation do.
     #[must_use]
     pub fn raw_query(&self) -> &str {
         &self.0.raw_query

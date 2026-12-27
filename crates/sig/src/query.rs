@@ -24,11 +24,11 @@
 //!
 //! # Two rules that are not stylistic
 //!
-//! **`+` is a literal plus.** SigV4's canonical query is not `application/x-www-form-urlencoded`.
-//! A decoder that turns `+` into a space makes `?prefix=a+b` and `?prefix=a%20b` — two different
-//! URIs — produce the same signature. That is measured, not theoretical: `aws-sigv4` 1.5.1 parses
-//! the query with `form_urlencoded::parse` and both spellings sign to the same value. Nothing in
-//! this module treats `+` as anything but the byte `0x2B`.
+//! **`+` in a query is a space.** Amazon S3 reads it so: the `CanonicalRequest` in its own refusal
+//! spells a received `+` as `%20` (rustfs/gateway#2008). Every method of [`RawQuery`] decodes it
+//! alike, and so does the core's query view, because a signature over one value must not admit an
+//! operation on another. `%2B` is a plus, and in a path, which [`percent_decode`] serves, so is `+`.
+//! One value keeps its `+`: a host's own bearer token, read by [`RawQuery::literal_plus_value`].
 //!
 //! **Every parameter is rebuilt, and there is no allow-list.** The canonical query is
 //! reconstructed from every parameter that arrived, minus [`QueryExclusion`]'s single documented
@@ -48,11 +48,10 @@ use crate::secret::SessionToken;
 use crate::signature::ct_bytes_equal;
 use crate::verdict::AuthError;
 
-/// Read-only query operations can borrow the wire bytes until an escape needs decoding.
-/// A literal plus is already in its decoded form.
+/// Decodes one query name or value, borrowing the wire bytes when there is nothing to decode.
 fn decoded_bytes(raw: &str) -> Result<Cow<'_, [u8]>, AuthError> {
-    if raw.as_bytes().contains(&b'%') {
-        percent_decode(raw).map(Cow::Owned)
+    if raw.contains('%') || raw.contains('+') {
+        decode(raw, b' ').map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(raw.as_bytes()))
     }
@@ -98,7 +97,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Percent-decodes strictly: a `%` must introduce exactly two hex digits, and `+` is a plus.
+/// Percent-decodes a path strictly: a `%` must introduce exactly two hex digits, and `+` is a plus.
 ///
 /// # Errors
 ///
@@ -106,13 +105,18 @@ fn hex_value(byte: u8) -> Option<u8> {
 /// through unchanged — what the `percent-encoding` crate does — would give one byte string two
 /// spellings, and a signature input may not have two spellings.
 pub fn percent_decode(input: &str) -> Result<Vec<u8>, AuthError> {
+    decode(input, b'+')
+}
+
+/// Percent-decodes strictly, reading an unescaped `+` as `plus`.
+fn decode(input: &str, plus: u8) -> Result<Vec<u8>, AuthError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0usize;
     while index < bytes.len() {
         let byte = bytes[index];
         if byte != b'%' {
-            out.push(byte);
+            out.push(if byte == b'+' { plus } else { byte });
             index += 1;
             continue;
         }
@@ -384,44 +388,39 @@ impl<'q> RawQuery<'q> {
     /// [`AuthError::AuthorizationHeaderMalformed`] on a malformed escape, or if the parameter
     /// appears more than once.
     pub fn decoded_value(&self, name: &str) -> Result<Option<String>, AuthError> {
+        self.value(name, b' ')
+    }
+
+    /// [`Self::decoded_value`], but an unescaped `+` in the value stays a plus.
+    pub(crate) fn literal_plus_value(&self, name: &str) -> Result<Option<String>, AuthError> {
+        self.value(name, b'+')
+    }
+
+    fn value(&self, name: &str, plus: u8) -> Result<Option<String>, AuthError> {
         let mut found: Option<String> = None;
-        for component in self.raw.split('&') {
-            if component.is_empty() {
-                continue;
-            }
-            let (raw_key, raw_value) = match component.split_once('=') {
-                Some((key, value)) => (key, Some(value)),
-                None => (component, None),
-            };
+        for component in self.raw.split('&').filter(|component| !component.is_empty()) {
+            let (raw_key, raw_value) = component.split_once('=').unwrap_or((component, ""));
             if decoded_bytes(raw_key)?.as_ref() != name.as_bytes() {
                 continue;
             }
             if found.is_some() {
                 return Err(AuthError::AuthorizationHeaderMalformed);
             }
-            let decoded = percent_decode(raw_value.unwrap_or(""))?;
-            found = Some(String::from_utf8(decoded).map_err(|_| AuthError::AuthorizationHeaderMalformed)?);
+            let decoded = String::from_utf8(decode(raw_value, plus)?);
+            found = Some(decoded.map_err(|_| AuthError::AuthorizationHeaderMalformed)?);
         }
         Ok(found)
     }
 
     pub(crate) fn decoded_pairs(&self) -> Result<Vec<(String, Option<String>)>, AuthError> {
         let mut pairs = Vec::new();
-        for component in self.raw.split('&') {
-            if component.is_empty() {
-                continue;
-            }
+        for component in self.raw.split('&').filter(|component| !component.is_empty()) {
             let (raw_name, raw_value) = component
                 .split_once('=')
                 .map_or((component, None), |(name, value)| (name, Some(value)));
-            let name = String::from_utf8(percent_decode(raw_name)?).map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
-            let value = raw_value
-                .map(percent_decode)
-                .transpose()?
-                .map(String::from_utf8)
-                .transpose()
-                .map_err(|_| AuthError::AuthorizationHeaderMalformed)?;
-            pairs.push((name, value));
+            let text =
+                |raw| String::from_utf8(decoded_bytes(raw)?.into_owned()).map_err(|_| AuthError::AuthorizationHeaderMalformed);
+            pairs.push((text(raw_name)?, raw_value.map(text).transpose()?));
         }
         Ok(pairs)
     }
@@ -451,7 +450,7 @@ impl<'q> RawQuery<'q> {
     }
 }
 
-/// Percent-decodes a secret into one exact-sized allocation and wipes it on drop.
+/// Decodes a secret query value into one exact-sized allocation and wipes it on drop.
 fn percent_decode_secret(input: &str) -> Result<Zeroizing<Box<[u8]>>, AuthError> {
     let bytes = input.as_bytes();
     let mut decoded_len = 0usize;
@@ -485,7 +484,7 @@ fn percent_decode_secret(input: &str) -> Result<Zeroizing<Box<[u8]>>, AuthError>
             out[written] = (hi << 4) | lo;
             read += 3;
         } else {
-            out[written] = bytes[read];
+            out[written] = if bytes[read] == b'+' { b' ' } else { bytes[read] };
             read += 1;
         }
         written += 1;
@@ -524,7 +523,7 @@ mod tests {
                 Err(AuthError::AuthorizationHeaderMalformed)
             );
         }
-        for (suffix, expected) in [("%2f", "%2F"), ("%fF", "%FF"), ("%41", "A"), ("+", "%2B")] {
+        for (suffix, expected) in [("%2f", "%2F"), ("%fF", "%FF"), ("%41", "A"), ("+", "%20")] {
             assert_eq!(canonical_component(&format!("a%2Fb{suffix}"))?, format!("a%2Fb{expected}"));
         }
         Ok(())
@@ -533,7 +532,7 @@ mod tests {
     #[test]
     fn reserved_and_escaped_components_keep_their_canonical_spelling() {
         for (raw, expected) in [
-            ("a+b", "a%2Bb"),
+            ("a+b", "a%20b"),
             ("a/b", "a%2Fb"),
             ("%2f", "%2F"),
             ("%252F", "%252F"),
@@ -552,7 +551,7 @@ mod tests {
             RawQuery::new(raw).canonical(QueryExclusion::PresignedSignature).as_deref(),
             Ok("x-amz-signature=keep")
         );
-        for raw in ["a=1&%61=2", "a+b=1&a%2Bb=2", "%=1", "key=%", "key=%7", "key=%7G"] {
+        for raw in ["a=1&%61=2", "a+b=1&a%20b=2", "%=1", "key=%", "key=%7", "key=%7G"] {
             assert_eq!(
                 RawQuery::new(raw).canonical(QueryExclusion::None),
                 Err(AuthError::AuthorizationHeaderMalformed)
@@ -562,7 +561,7 @@ mod tests {
 
     #[test]
     fn unescaped_query_names_reuse_the_wire_bytes() {
-        let raw = "prefix+name=photos%2F";
+        let raw = "prefix-name=photos%2F";
         let name = &raw.as_bytes()[..11];
         assert!(RawQuery::new(raw).any_name(|key| core::ptr::eq(key, name)));
     }
@@ -617,12 +616,14 @@ mod tests {
     }
 
     #[test]
-    fn a_plus_is_a_literal_plus_and_never_a_space() {
-        let plus = RawQuery::new("prefix=a+b").canonical(QueryExclusion::None).expect("valid");
-        let space = RawQuery::new("prefix=a%20b").canonical(QueryExclusion::None).expect("valid");
-        assert_eq!(plus, "prefix=a%2Bb");
-        assert_eq!(space, "prefix=a%20b");
-        assert_ne!(plus, space);
+    fn every_reader_takes_a_plus_as_a_space_and_an_escaped_plus_as_a_plus() {
+        let query = RawQuery::new("a+b=c+d&a%2Bb=c%2Bd");
+        assert_eq!(query.canonical(QueryExclusion::None).as_deref(), Ok("a%20b=c%20d&a%2Bb=c%2Bd"));
+        assert_eq!(query.decoded_value("a b"), Ok(Some("c d".into())));
+        assert_eq!(query.decoded_value("a+b"), Ok(Some("c+d".into())));
+        let pairs = [("a b", "c d"), ("a+b", "c+d")].map(|(name, value)| (name.into(), Some(value.into())));
+        assert_eq!(query.decoded_pairs(), Ok(pairs.to_vec()));
+        assert!(query_name_matches("a+b", "a b") && !query_name_matches("a+b", "a+b"));
     }
 
     #[test]
@@ -643,12 +644,11 @@ mod tests {
                 .expect("valid"),
             Some(true)
         );
-        assert_eq!(
-            RawQuery::new("X-Amz-Security-Token=other")
-                .session_token_matches("X-Amz-Security-Token", &expected)
-                .expect("valid"),
-            Some(false)
-        );
+        for (raw, matches) in [("a%2F%2B+token", true), ("a%2F+%20token", false), ("other", false)] {
+            let raw = format!("X-Amz-Security-Token={raw}");
+            let found = RawQuery::new(&raw).session_token_matches("X-Amz-Security-Token", &expected);
+            assert_eq!(found, Ok(Some(matches)), "{raw}");
+        }
     }
 
     #[test]

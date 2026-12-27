@@ -235,6 +235,8 @@ impl<'a> RequestContext<'a> {
     ///
     /// A presigned query carries the signature, so this is for a policy's own condition keys and
     /// not for a log line; this context's `Debug` prints the length only.
+    ///
+    /// Read a `+` in it as a space and `%2B` as a plus, as the signature and the operation do.
     #[must_use]
     pub const fn raw_query(&self) -> Option<&'a str> {
         self.raw_query
