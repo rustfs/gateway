@@ -58,6 +58,17 @@ impl Handler<dto::GetObject> for NoopGetObject {
     }
 }
 
+struct NoopPostObject;
+
+impl Handler<dto::PostObject> for NoopPostObject {
+    async fn call(&self, _request: Req<dto::PostObject>) -> HandlerResult<dto::PostObject> {
+        Ok(Resp::new(dto::PostObjectOutput {
+            e_tag: None,
+            version_id: None,
+        }))
+    }
+}
+
 struct DrainPutObject;
 
 impl Handler<dto::PutObject> for DrainPutObject {
@@ -110,6 +121,21 @@ fn rustfs_profile_service() -> S3Service {
         .register::<dto::GetObject, _>(Arc::new(NoopGetObject))
         .build()
         .expect("rustfs-profile test service")
+}
+
+fn rustfs_profile_post_service() -> S3Service {
+    let credentials =
+        Arc::new(StaticCredentials::new().with(Credentials::new("AKIDEXAMPLE", b"secret").expect("valid credentials")));
+    let authenticator =
+        Arc::new(SigV4Authenticator::new(credentials, RegionSet::new(["us-east-1"]).expect("region")).rustfs_profile());
+    ServiceBuilder::new()
+        .rustfs_profile()
+        .authenticator(authenticator)
+        .authorizer(rustfs_gateway::allow_when(|_| true))
+        .clock_with_skew_ack(fixed_clock(), ClockSkewAck::i_understand_a_skewed_clock_can_disable_signature_expiry())
+        .register::<dto::PostObject, _>(Arc::new(NoopPostObject))
+        .build()
+        .expect("rustfs-profile POST test service")
 }
 
 async fn assert_obeys_floor(label: &str, service: &S3Service, request: Request<Bytes>, expected_status: StatusCode) {
@@ -366,4 +392,37 @@ async fn n_rustfs_profile_pre_lookup_and_refused_post_auth_failures_obey_failure
         .body(Bytes::from_static(multipart_bad_sigv2.as_bytes()))
         .expect("refused_post sigv2 fixture");
     assert_obeys_floor("refused_post bad sigv2 signature", &service, refused_post_sigv2, StatusCode::FORBIDDEN).await;
+
+    // 5. Routed profile POST form with an incomplete authentication declaration (`400
+    // InvalidArgument`) still pays the authentication failure floor.
+    let multipart_missing = concat!(
+        "--boundary\r\n",
+        "Content-Disposition: form-data; name=\"key\"\r\n\r\n",
+        "upload\r\n",
+        "--boundary\r\n",
+        "Content-Disposition: form-data; name=\"AWSAccessKeyId\"\r\n\r\n",
+        "AKIDEXAMPLE\r\n",
+        "--boundary\r\n",
+        "Content-Disposition: form-data; name=\"policy\"\r\n\r\n",
+        "e30=\r\n",
+        "--boundary\r\n",
+        "Content-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\n",
+        "hi\r\n",
+        "--boundary--\r\n"
+    );
+    let routed_missing_signature = Request::builder()
+        .method(Method::POST)
+        .uri("/bucket")
+        .header(header::HOST, "s3.example.com")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=boundary")
+        .header(header::CONTENT_LENGTH, multipart_missing.len().to_string())
+        .body(Bytes::from_static(multipart_missing.as_bytes()))
+        .expect("routed missing-signature fixture");
+    assert_obeys_floor(
+        "routed POST missing signature",
+        &rustfs_profile_post_service(),
+        routed_missing_signature,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 }

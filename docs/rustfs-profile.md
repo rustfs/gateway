@@ -205,7 +205,7 @@ SigV4 scopes follow the route's configured service. Only header-signed catalog r
 
 Unsigned payloads are supported. A concrete SHA-256 declaration must match the body, including an empty body. Anonymous chunked uploads still require policy authorization. Checksum errors distinguish missing or unsupported declarations (`InvalidRequest`) and malformed `Content-MD5` (`InvalidDigest`) from malformed or mismatched `x-amz-checksum-*` values (`BadDigest`).
 
-POST uploads count the entire envelope excluding file bytes against 20 KiB. The file comes last. Duplicate fields and incomplete authentication are rejected. A policy may allow an empty file. The filename variable uses the final path component.
+POST uploads count the entire envelope excluding file bytes against 20 KiB. The file comes last. Duplicate fields and incomplete authentication are rejected. A policy may allow an empty file. The filename variable uses the final path component. A form whose policy binds another bucket or key is refused before authorization or handler dispatch. Bounded SigV2 policy parse errors use the same contract as its file-time policy errors: malformed policies are `400 InvalidPolicyDocument`, and failed conditions are `403 AccessDenied` "Invalid according to Policy".
 
 ## Configuration write checksums
 

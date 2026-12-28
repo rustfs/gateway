@@ -311,6 +311,46 @@ async fn mixed_case_sigv2_policy_conditions_and_fields_store_the_file() {
     assert_eq!(read.body().as_ref(), b"bar");
 }
 
+/// Parse-time SigV2 policy refusals under the bounded RustFS form use the same contract as its
+/// file-time policy refusals: a malformed expiration is `400 InvalidPolicyDocument`, and a failed
+/// condition is `403 AccessDenied` "Invalid according to Policy".
+#[tokio::test]
+async fn n_bounded_sigv2_policy_parse_refusals_match_the_rustfs_profile_contract() {
+    let root = TestRoot::new();
+    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    private_bucket(&service, "forms").await;
+    let post_signed = |document: &str| {
+        let (policy, signature) = signed_policy(document);
+        signed_form(
+            &[
+                ("key", "foo.txt"),
+                ("AWSAccessKeyId", MAIN_KEY),
+                ("signature", &signature),
+                ("policy", &policy),
+            ],
+            "foo.txt",
+            "bar",
+        )
+    };
+    let malformed = r#"{"expiration":"2099-01-01 00:00:00Z","conditions":[{"bucket":"forms"},{"key":"foo.txt"}]}"#;
+    let response = post(&service, "/forms", post_signed(malformed), true, &[]).await;
+    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    assert!(
+        body_of(&response).contains("<Code>InvalidPolicyDocument</Code>"),
+        "{}",
+        body_of(&response)
+    );
+
+    let failed_condition = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"forms"},{"key":"other.txt"}]}"#;
+    let response = post(&service, "/forms", post_signed(failed_condition), true, &[]).await;
+    assert_eq!(response.status(), 403, "{}", body_of(&response));
+    let refused = body_of(&response);
+    assert!(refused.contains("<Code>AccessDenied</Code>"), "{refused}");
+    assert!(refused.contains("Invalid according to Policy: Policy Condition failed"), "{refused}");
+    let read = exchange(&service, as_main(http::Method::GET, "/forms/foo.txt", Bytes::new())).await;
+    assert_eq!(read.status(), 404);
+}
+
 /// A SigV2 form carrying an access key but no signature is `400 InvalidArgument`, as AWS answers.
 #[tokio::test]
 async fn n_a_sigv2_post_form_without_its_signature_is_invalid_argument() {

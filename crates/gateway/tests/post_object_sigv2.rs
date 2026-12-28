@@ -18,6 +18,7 @@
 //! NOT responsible for: storage implementation or multipart grammar edge cases.
 //! Upstream: the RustFS compatibility settings. Downstream: the integration test target.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -38,6 +39,8 @@ mod aws_policy_errors;
 mod policy_bytes;
 #[path = "post_object_sigv2/policy_elements.rs"]
 mod policy_elements;
+#[path = "post_object_sigv2/profile_binding.rs"]
+mod profile_binding;
 
 const POLICY: &[u8; 127] = br#"{"expiration":"2026-01-02T04:04:05Z","conditions":[{"bucket":"example-bucket"},{"key":"upload"},["content-length-range",1,16]]}"#;
 const BOUNDARY: &str = "sigv2-browser-form";
@@ -45,10 +48,12 @@ const BOUNDARY: &str = "sigv2-browser-form";
 #[derive(Default)]
 struct Backend {
     stored: Mutex<Option<(String, Vec<u8>)>>,
+    calls: AtomicUsize,
 }
 
 impl Handler<PostObject> for Backend {
     async fn call(&self, request: Req<PostObject>) -> HandlerResult<PostObject> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let input = request.into_input();
         let mut body = input.body.into_body();
         let mut bytes = Vec::new();

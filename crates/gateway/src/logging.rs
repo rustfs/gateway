@@ -196,13 +196,14 @@ impl Refused {
         (!error.status().is_server_error()).then_some(Self::Decode)
     }
 
-    /// The stage a POST form's refusal belongs to: a policy the form fails is its authentication
-    /// (`403`); a form that cannot be read is a malformed input.
+    /// The stage a POST form's refusal belongs to: a policy the form fails or a missing
+    /// authentication declaration is its authentication; a form that cannot be read is a malformed
+    /// input.
     pub(crate) fn reading_a_form(error: &S3Error) -> Option<Self> {
         let status = error.status();
         if status.is_server_error() {
             None
-        } else if status == http::StatusCode::FORBIDDEN {
+        } else if error.form_authentication || status == http::StatusCode::FORBIDDEN {
             Some(Self::Authentication)
         } else {
             Some(Self::Decode)
@@ -434,6 +435,10 @@ mod tests {
         assert_eq!(Refused::reading_the_input(&refusal(ErrorCode::INTERNAL_ERROR)), None);
         assert_eq!(Refused::reading_a_form(&refusal(ErrorCode::ACCESS_DENIED)), Some(Refused::Authentication));
         assert_eq!(Refused::reading_a_form(&refusal(ErrorCode::INVALID_ARGUMENT)), Some(Refused::Decode));
+        assert_eq!(
+            Refused::reading_a_form(&refusal(ErrorCode::INVALID_ARGUMENT).with_form_authentication()),
+            Some(Refused::Authentication)
+        );
         assert_eq!(Refused::reading_a_form(&refusal(ErrorCode::INTERNAL_ERROR)), None);
     }
 }

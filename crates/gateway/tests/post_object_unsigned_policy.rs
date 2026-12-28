@@ -21,6 +21,7 @@
 //! form grammar (`post_object_legacy_form.rs`).
 //! Upstream: the facade public API. Downstream: the integration test target.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -40,10 +41,12 @@ const BASE: &str = r#"{"bucket":"example-bucket"},{"key":"uploads/report.txt"},[
 #[derive(Default)]
 struct Backend {
     stored: Mutex<Option<(String, Vec<u8>)>>,
+    calls: AtomicUsize,
 }
 
 impl Handler<PostObject> for Backend {
     async fn call(&self, request: Req<PostObject>) -> HandlerResult<PostObject> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let input = request.into_input();
         let mut body = input.body.into_body();
         let mut bytes = Vec::new();
@@ -77,6 +80,7 @@ struct Outcome {
     status: StatusCode,
     body: String,
     stored: Option<(String, Vec<u8>)>,
+    calls: usize,
     /// Whether each authorization the request reached carried an authenticated identity.
     authenticated: Vec<bool>,
 }
@@ -157,10 +161,14 @@ fn form(fields: &[(&str, &str)], file: &str) -> String {
 }
 
 async fn post_with(assembly: Assembly, fields: &[(&str, &str)], file: &str, declared_length: bool) -> Outcome {
+    post_at_uri(assembly, "http://host.invalid/example-bucket", fields, file, declared_length).await
+}
+
+async fn post_at_uri(assembly: Assembly, uri: &str, fields: &[(&str, &str)], file: &str, declared_length: bool) -> Outcome {
     let body = form(fields, file);
     let mut request = Request::builder()
         .method("POST")
-        .uri("http://host.invalid/example-bucket")
+        .uri(uri)
         .header("host", "host.invalid")
         .header("content-type", format!("multipart/form-data; boundary={BOUNDARY}"));
     if declared_length {
@@ -177,11 +185,13 @@ async fn exchange(assembly: Assembly, request: Request<Bytes>) -> Outcome {
     let status = response.status();
     let body = response.into_body().collect().await.expect("response body").to_bytes();
     let stored = backend.stored.lock().expect("observation lock").clone();
+    let calls = backend.calls.load(Ordering::SeqCst);
     let authenticated = authenticated.lock().expect("observation lock").clone();
     Outcome {
         status,
         body: String::from_utf8(body.to_vec()).expect("UTF-8 response"),
         stored,
+        calls,
         authenticated,
     }
 }
@@ -493,6 +503,29 @@ async fn n_a_form_bucket_other_than_the_routed_one_is_named() {
     let outcome = post(Assembly::Profile, &fields(&encoded, &[("bucket", "a<b")]), "hello").await;
     assert_refused(&outcome, StatusCode::BAD_REQUEST, "InvalidPolicyDocument", "a&lt;b");
     assert!(!outcome.body.contains("a<b"), "{}", outcome.body);
+}
+
+/// Negative — a form posted to a different bucket than its policy binds is refused before
+/// route authorization or the `PostObject` handler runs.
+#[tokio::test]
+async fn n_a_form_posted_to_another_bucket_is_refused_before_authorization_and_handler() {
+    let encoded = live("");
+    let outcome = post_at_uri(
+        Assembly::Profile,
+        "http://host.invalid/other-bucket",
+        &fields(&encoded, &[]),
+        "hello",
+        true,
+    )
+    .await;
+    assert_refused(
+        &outcome,
+        StatusCode::BAD_REQUEST,
+        "InvalidPolicyDocument",
+        "Policy condition for field &apos;bucket&apos; failed",
+    );
+    assert!(outcome.authenticated.is_empty(), "route authorization must not run");
+    assert_eq!(outcome.calls, 0, "the PostObject handler must not be invoked");
 }
 
 /// Negative — an expired unsigned policy is `403 AccessDenied`, as a signed one would be.

@@ -67,6 +67,9 @@ pub struct S3Error {
     pub(crate) answered_by_handler: bool,
     /// Uses its own RustFS-profile sentence and skips the default body-error rewording.
     pub(crate) keeps_its_sentence: bool,
+    /// A missing POST authentication declaration, answered `400 InvalidArgument` but classified
+    /// as authentication for the failure floor and logging.
+    pub(crate) form_authentication: bool,
     extras: Option<Box<Extras>>,
 }
 
@@ -158,6 +161,13 @@ impl S3Error {
     pub fn details(&self) -> &[ErrorDetail] {
         self.extras.as_ref().map_or(NO_DETAILS, |extras| &extras.details)
     }
+
+    /// Classifies this form refusal as authentication while keeping the rendered code.
+    #[must_use]
+    pub(crate) fn with_form_authentication(mut self) -> Self {
+        self.form_authentication = true;
+        self
+    }
 }
 
 impl From<ErrorResolution> for S3Error {
@@ -184,6 +194,7 @@ impl From<ErrorResolution> for S3Error {
             body_unfinished: None,
             answered_by_handler: false,
             keeps_its_sentence: false,
+            form_authentication: false,
             extras,
         }
     }
@@ -371,6 +382,7 @@ fn unreachable_internal_resolution() -> S3Error {
         body_unfinished: None,
         answered_by_handler: false,
         keeps_its_sentence: false,
+        form_authentication: false,
         extras: None,
     }
 }

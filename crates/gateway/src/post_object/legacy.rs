@@ -307,12 +307,12 @@ mod tests {
         let credential = ("x-amz-credential", "test");
         let signature = ("x-amz-signature", "test");
         let v2 = ("AWSAccessKeyId", "test");
-        let denied = Some(ErrorCode::ACCESS_DENIED);
+        let missing = Some(ErrorCode::INVALID_ARGUMENT);
         let bad = Some(ErrorCode::INVALID_REQUEST);
         for (fields, expected) in [
-            (vec![invalid, credential], denied.clone()),
-            (vec![("x-amz-algorithm", "test"), invalid], denied.clone()),
-            (vec![algorithm, sdk, v2, signature], denied),
+            (vec![invalid, credential], missing.clone()),
+            (vec![("x-amz-algorithm", "test"), invalid], missing.clone()),
+            (vec![algorithm, sdk, v2, signature], missing),
             (vec![invalid], bad.clone()),
             (vec![("x-amz-checksum-algorithm", "unknown")], bad.clone()),
             (vec![("x-amz-sdk-checksum-algorithm", "unknown")], bad.clone()),

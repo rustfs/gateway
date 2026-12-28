@@ -84,6 +84,15 @@ impl super::PostPolicy {
     pub fn key_constraints(&self) -> &PostKeyConstraints {
         &self.key_constraints
     }
+
+    /// Rechecks the routed bucket and final key before the file is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PostPolicyError::ConditionFailed`] when either differs from the parsed policy.
+    pub fn enforce_binding(&self, bucket: &str, key: &str) -> Result<(), PostPolicyError> {
+        enforce_binding_values(&self.bucket, &self.final_key, bucket, key)
+    }
 }
 
 impl super::SigV2PostPolicy {
@@ -91,6 +100,15 @@ impl super::SigV2PostPolicy {
     #[must_use]
     pub fn key_constraints(&self) -> &PostKeyConstraints {
         &self.key_constraints
+    }
+
+    /// Rechecks the routed bucket and final key before the file is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PostPolicyError::ConditionFailed`] when either differs from the parsed policy.
+    pub fn enforce_binding(&self, bucket: &str, key: &str) -> Result<(), PostPolicyError> {
+        enforce_binding_values(&self.bucket, &self.final_key, bucket, key)
     }
 }
 
@@ -120,6 +138,18 @@ impl BucketBinding {
                 BucketRule::StartsWith(prefix) => bucket.starts_with(prefix.as_str()),
             })
     }
+}
+
+pub(super) fn enforce_binding_values(
+    expected_bucket: &BucketBinding,
+    expected_key: &str,
+    bucket: &str,
+    key: &str,
+) -> Result<(), PostPolicyError> {
+    if !expected_bucket.admits(bucket) || key != expected_key {
+        return Err(PostPolicyError::ConditionFailed);
+    }
+    Ok(())
 }
 
 pub(super) fn parse_policy(root: JsonValue, ascii_case_insensitive: bool) -> Result<(String, Vec<Condition>), PostPolicyError> {
