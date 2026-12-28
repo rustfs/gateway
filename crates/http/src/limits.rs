@@ -234,6 +234,11 @@ impl Default for Limits {
 /// the chunk header before a single data byte is read, and has a hard ceiling that no
 /// configuration can raise. There is deliberately no `unlimited()` constructor.
 ///
+/// A streamed unsigned chunk is the one exception: it has no signature to verify before its bytes
+/// are delivered, so [`ChunkLimits::with_streamed_unsigned_chunks`] lets the decoder hand its data
+/// on as it arrives instead of holding it whole. That makes a per-chunk residency ceiling
+/// unnecessary for that mode; signed chunks and every non-streaming decoder keep the ceiling.
+///
 /// # Every field is private
 ///
 /// The invariants — one mebibyte by default, never above [`ChunkLimits::HARD_MAX_CHUNK_SIZE`], a
@@ -242,6 +247,7 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkLimits {
     max_chunk_size: u32,
+    streamed_unsigned_chunks: bool,
     max_chunk_meta_size: u16,
     min_chunk_size_for_count: u32,
     max_chunk_count_slack: u32,
@@ -255,10 +261,12 @@ pub struct ChunkLimits {
 }
 
 impl ChunkLimits {
-    /// The largest chunk size any configuration may permit.
+    /// The largest held chunk size any configuration may permit.
     ///
     /// A ceiling on the ceiling. The default is sixteen times lower; this exists so that raising
-    /// the limit for an unusual client cannot re-open the unbounded-buffer hole by accident.
+    /// the limit for an unusual client cannot re-open the unbounded-buffer hole by accident. A
+    /// streamed unsigned chunk is never held whole and is bounded by the declared decoded length
+    /// instead ([`ChunkLimits::with_streamed_unsigned_chunks`]).
     pub const HARD_MAX_CHUNK_SIZE: u32 = 16 * 1024 * 1024;
 
     /// The largest trailer section any configuration may permit, its final CRLF included: legacy
@@ -286,6 +294,13 @@ impl ChunkLimits {
     #[must_use]
     pub fn max_chunk_size(&self) -> u32 {
         self.max_chunk_size
+    }
+
+    /// Whether unsigned chunks are delivered as their bytes arrive instead of being held until the
+    /// chunk ends.
+    #[must_use]
+    pub fn streams_unsigned_chunks(&self) -> bool {
+        self.streamed_unsigned_chunks
     }
 
     /// The chunk-size line ceiling, in bytes, including the chunk extension and the CRLF.
@@ -403,11 +418,23 @@ impl ChunkLimits {
         self
     }
 
-    /// Sets the per-chunk data ceiling, clamped to [`ChunkLimits::HARD_MAX_CHUNK_SIZE`] and to at
-    /// least one byte.
+    /// Sets the per-chunk data ceiling for held chunks, clamped to
+    /// [`ChunkLimits::HARD_MAX_CHUNK_SIZE`] and to at least one byte.
     #[must_use]
     pub fn with_max_chunk_size(mut self, bytes: u32) -> Self {
         self.max_chunk_size = bytes.clamp(1, Self::HARD_MAX_CHUNK_SIZE);
+        self
+    }
+
+    /// Delivers an unsigned chunk's data as it arrives instead of holding the chunk until it ends.
+    ///
+    /// Off by default. With this enabled, [`ChunkLimits::max_chunk_size`] no longer bounds an
+    /// unsigned chunk's announced size: nothing is held whole, and the decoder still enforces the
+    /// declared decoded length and every framing rule. Signed chunks are unchanged and remain
+    /// bounded by the ceiling because their bytes must be held until the signature verifies.
+    #[must_use]
+    pub fn with_streamed_unsigned_chunks(mut self) -> Self {
+        self.streamed_unsigned_chunks = true;
         self
     }
 
@@ -458,6 +485,7 @@ impl Default for ChunkLimits {
     fn default() -> Self {
         Self {
             max_chunk_size: Self::DEFAULT_MAX_CHUNK_SIZE,
+            streamed_unsigned_chunks: false,
             max_chunk_meta_size: 256,
             min_chunk_size_for_count: 1024,
             max_chunk_count_slack: 16,

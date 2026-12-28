@@ -65,7 +65,7 @@
 //! | `identify_requests_as_legacy_rustfs` | non-S3 services keep the two request ID aliases without an extended ID | `rustfs/gateway#1634` (origin: ruling R10) |
 //! | `identify_s3_requests_as_rustfs` | one request ID in both aliases and an extended S3 request ID | `rustfs/gateway#1634` (origin: ruling R10) |
 //! | `leave_bodies_of_bodyless_operations_unread` | a body on a bodyless operation never polled | `rustfs/gateway#1634` (origin: `rustfs/gateway#1173`) |
-//! | `read_aws_chunks_as_legacy_rustfs` | aws-chunked framing with no chunk-count or share bound | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1173`) |
+//! | `read_aws_chunks_as_legacy_rustfs` | aws-chunked framing with no chunk-count or share bound, and unsigned chunks streamed without a per-chunk size ceiling (signed chunks still capped at 16 MiB) | `rustfs/gateway#1634` (DoS; origin: `rustfs/gateway#1173`) |
 //! | `read_empty_headers_as_absent` | non-S3 only, empty optional headers treated as absent | rustfs/backlog#2684 |
 //! | `read_checksum_declarations_as_legacy_rustfs` | a doubled `x-amz-checksum-algorithm` and a two-checksum trailer refused with RustFS's codes | `rustfs/gateway#1634` (origin: `rustfs/gateway#1349`) |
 //! | `read_rustfs_profile_documents` | S3 model for PutBucketCors, strict root members for PutPublicAccessBlock and all three Object Lock writes, complete lifecycle integers, RustFS shape checks otherwise | `rustfs/gateway#1634` (origin: `rustfs/gateway#1078`) |

@@ -24,24 +24,28 @@
 //!
 //! # Verify before deliver, and what it costs
 //!
-//! A chunk's signature arrives in that chunk's header and covers the data that follows it, so a
-//! chunk cannot be verified until all of its data has been read. [`IngestPolicy`] has exactly one
-//! variant, and it is the safe one: decoded bytes are held in the window until the chunk they
-//! belong to verifies, and only then become visible to the consumer. When a signature fails, the
-//! number of bytes the consumer has been shown from that chunk is zero — which is what makes
-//! "roll back the partial object" a question that never has to be asked.
+//! A signed chunk's signature arrives in that chunk's header and covers the data that follows it,
+//! so a signed chunk cannot be verified until all of its data has been read. [`IngestPolicy`] has
+//! exactly one variant, and it is the safe one: decoded bytes are held in the window until the
+//! chunk they belong to verifies, and only then become visible to the consumer. When a signature
+//! fails, the number of bytes the consumer has been shown from that chunk is zero — which is what
+//! makes "roll back the partial object" a question that never has to be asked.
 //!
-//! The price of that guarantee, stated plainly: the consumer's own read is one copy out of the
-//! window. It cannot be avoided while the guarantee holds, because writing unverified bytes into
-//! the consumer's buffer *is* delivering them. What has been removed relative to a stack of
+//! An unsigned chunk is delivered as it arrives, not held: framing, length, and trailer rules still
+//! run, `commit_allowed` stays false until the body completes, and the window compacts consumed bytes
+//! before each read. The window therefore still bounds what one connection holds.
+//!
+//! The price of the signed guarantee, stated plainly: the consumer's own read is one copy out of
+//! the window. It cannot be avoided while the guarantee holds, because writing unverified bytes
+//! into the consumer's buffer *is* delivering them. What has been removed relative to a stack of
 //! streams is everything else — the per-layer poll and waker hand-off, the per-chunk allocation,
 //! the re-slicing, and the extra pass each digest would otherwise make over the body.
 //!
 //! # What the window costs
 //!
-//! One chunk plus two metadata lines, grown on demand from 64 KiB and never beyond the ceiling
-//! that [`ChunkLimits::max_chunk_size`] implies. A body that announces a chunk larger than the
-//! ceiling is refused at that chunk's header, so the window never grows to hold it.
+//! One held chunk plus two metadata lines, grown on demand from 64 KiB and never beyond the
+//! ceiling that [`ChunkLimits::max_chunk_size`] implies; a body announcing a larger held chunk is
+//! refused at its header. A streamed unsigned chunk is not held; the window still starts at 64 KiB.
 //!
 //! [`ChunkLimits::max_chunk_size`]: crate::ChunkLimits::max_chunk_size
 
@@ -53,13 +57,11 @@ use rustfs_gateway_stream::{
 };
 use smallvec::SmallVec;
 
-use crate::ingest::ChunkFraming;
-use crate::ingest::DecodedLength;
-use crate::ingest::IngestPolicy;
 use crate::ingest::decoder::{ChunkAuth, ChunkDecoder, DecodeEvent, MIN_CHUNK_META_BYTES};
 use crate::ingest::reject::{ChunkReject, ModeConfusion, ZeroFillViolation};
 use crate::ingest::signer::ChunkSigner;
 use crate::ingest::trailer::{TrailerDeclaration, TrailerProgress, parse_trailer_section};
+use crate::ingest::{ChunkFraming, DecodedLength, IngestPolicy};
 use crate::limits::ChunkLimits;
 
 /// The window size the pipeline starts from before it learns how large the chunks really are.
@@ -67,6 +69,16 @@ const INITIAL_WINDOW_BYTES: usize = 64 * 1024;
 
 /// A run of bytes inside the window.
 type Run = (usize, usize);
+
+/// Appends `[start, start + len)` to `runs`, joining it to the previous run when contiguous.
+fn append_run(runs: &mut SmallVec<[Run; 4]>, start: usize, len: usize) {
+    match runs.last_mut() {
+        Some((previous_start, previous_len)) if previous_start.checked_add(*previous_len) == Some(start) => {
+            *previous_len = previous_len.saturating_add(len);
+        }
+        _ => runs.push((start, len)),
+    }
+}
 
 /// The single-pass `aws-chunked` ingest pipeline.
 ///
@@ -79,6 +91,8 @@ pub struct IngestPipeline<R> {
     framing: ChunkFraming,
     policy: IngestPolicy,
     declared: u64,
+    /// Whether this body's unsigned chunks are delivered as they arrive.
+    streams_unsigned_chunks: bool,
     window: Vec<u8>,
     window_ceiling: usize,
     filled: usize,
@@ -136,6 +150,7 @@ impl<R> IngestPipeline<R> {
             return Err(ChunkReject::SignatureChainBroken { chunk_index: 0 });
         }
 
+        let streams_unsigned_chunks = !framing.has_chunk_signatures() && limits.streams_unsigned_chunks();
         let meta = usize::from(limits.max_chunk_meta_size());
         let chunk = usize::try_from(limits.max_chunk_size()).unwrap_or(usize::MAX);
         let lookahead = usize::from(policy.lookahead_chunks());
@@ -165,6 +180,7 @@ impl<R> IngestPipeline<R> {
             framing,
             policy,
             declared: declared.get(),
+            streams_unsigned_chunks,
             window: vec![0u8; initial],
             window_ceiling,
             filled: 0,
@@ -421,7 +437,10 @@ impl<R> IngestPipeline<R> {
             return Ok(());
         }
         let cursor = self.decoder.cursor();
-        let retain = self.pending.first().map_or(cursor, |(start, _)| (*start).min(cursor));
+        let mut retain = self.pending.first().map_or(cursor, |(start, _)| (*start).min(cursor));
+        if let Some((start, _)) = self.deliverable.get(self.deliver_at..).and_then(|runs| runs.first()) {
+            retain = retain.min(*start);
+        }
         if retain > 0 {
             let moved = self.filled.saturating_sub(retain);
             self.window.copy_within(retain..self.filled, 0);
@@ -429,6 +448,9 @@ impl<R> IngestPipeline<R> {
             self.bytes_moved_total = self.bytes_moved_total.saturating_add(moved as u64);
             self.decoder.rebase(retain);
             for run in &mut self.pending {
+                run.0 = run.0.saturating_sub(retain);
+            }
+            for run in &mut self.deliverable {
                 run.0 = run.0.saturating_sub(retain);
             }
         }
@@ -526,11 +548,10 @@ impl<R: AsyncPayloadRead + Unpin> IngestPipeline<R> {
         match event {
             DecodeEvent::Data { start, len } => {
                 self.observe(start, len);
-                match self.pending.last_mut() {
-                    Some((previous_start, previous_len)) if previous_start.checked_add(*previous_len) == Some(start) => {
-                        *previous_len = previous_len.saturating_add(len);
-                    }
-                    _ => self.pending.push((start, len)),
+                if self.streams_unsigned_chunks {
+                    append_run(&mut self.deliverable, start, len);
+                } else {
+                    append_run(&mut self.pending, start, len);
                 }
                 Poll::Ready(Ok(()))
             }
