@@ -121,7 +121,7 @@ fn v5_signed_json_requires_a_single_header_digest() {
             .signed_payload(&head, operation, location, &mut None)
             .ok()
     };
-    for op in [
+    let ops = [
         "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
         "rustfs:PostV5BucketsByBucketObjectsInspect",
         "rustfs:PostV5BucketsProvision",
@@ -285,7 +285,30 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5GroupsByGroupRemoveMembers",
         "rustfs:PostV5GroupsByGroupEnable",
         "rustfs:PostV5GroupsByGroupDisable",
-    ] {
+        "rustfs:PostV5BucketsByBucketKvEntriesVerifyRead",
+        "rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys",
+        "rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey",
+        "rustfs:PatchV5BucketsByBucketSettings",
+        "rustfs:PostV5BucketsByBucketSettingsClear",
+        "rustfs:PatchV5BucketsByBucketQuota",
+        "rustfs:PostV5BucketsByBucketQuotaClear",
+        "rustfs:PostV5BucketsByBucketLifecycleSaveRule",
+        "rustfs:PostV5BucketsByBucketLifecycleRemoveRule",
+        "rustfs:PostV5BucketsByBucketNotificationsSaveRule",
+        "rustfs:PostV5BucketsByBucketNotificationsRemoveRule",
+        "rustfs:PostV5BucketsByBucketReplicationSaveRule",
+        "rustfs:PostV5BucketsByBucketReplicationRemoveRule",
+        "rustfs:PostV5BucketsByBucketBackfillCancel",
+        "rustfs:PostV5Uploads",
+        "rustfs:PostV5OperationsByOperationCancel",
+        "rustfs:PostV5AccessKeysSearch",
+        "rustfs:PostV5IamExports",
+        "rustfs:PostV5AccountBeginMfaChallenge",
+    ];
+    let unique: std::collections::BTreeSet<&str> = ops.iter().copied().collect();
+    assert_eq!(unique.len(), 182);
+    assert_eq!(ops.len(), 182);
+    for op in ops {
         assert_eq!(
             check(op, &[HEX], SigLocation::Header),
             Some((PayloadMode::ExactSha256([4; 32]), BodyDigestObligation::Sha256([4; 32])))

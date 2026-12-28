@@ -103,7 +103,8 @@ pub(super) fn effective_floor(host: HostClass, floor: &OperationFloor) -> Operat
 }
 
 impl S3Service {
-    /// Signed admin JSON uses the operation-specific limit at body handoff.
+    /// Signed admin JSON uses its operation limit at body handoff; v5 media uploads stream under
+    /// the handler's reserved upload ceiling instead of legacy RustFS's 1 MiB claimed-route cap.
     pub(super) fn claimed_ceiling(
         &self,
         config: &ConfigSnapshot,
@@ -111,7 +112,9 @@ impl S3Service {
         operation: &str,
         signing_service: Option<SigService>,
     ) -> Option<u64> {
-        if config.signed_admin_json_body_override(claimed, operation).is_some() {
+        if config.signed_admin_json_body_override(claimed, operation).is_some()
+            || (claimed && operation == "rustfs:PutMediaV5UploadsByUpload")
+        {
             None
         } else {
             self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service)

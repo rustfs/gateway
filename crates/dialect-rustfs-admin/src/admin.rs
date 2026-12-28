@@ -183,7 +183,7 @@ pub fn require_empty(body: RequestBody) -> Result<(), CodecError> {
     if buffered(body)?.is_empty() {
         Ok(())
     } else {
-        Err(CodecError::invalid_request("This tier operation accepts no request body"))
+        Err(CodecError::invalid_request("This operation accepts no request body"))
     }
 }
 
@@ -399,5 +399,12 @@ mod tests {
         assert_eq!(cookies, vec!["session=abc; Path=/; HttpOnly", "csrf=xyz; Path=/; SameSite=Lax"]);
         assert!(encoded.headers.get("content-length").is_none());
         assert!(encoded.headers.get("transfer-encoding").is_none());
+    }
+
+    #[test]
+    fn n_require_empty_accepts_empty_and_rejects_nonempty_with_generic_message() {
+        assert!(require_empty(RequestBody::Buffered(Bytes::new())).is_ok());
+        let error = require_empty(RequestBody::Buffered(Bytes::from_static(b"{}"))).expect_err("non-empty body rejected");
+        assert_eq!(error.message(), "This operation accepts no request body");
     }
 }

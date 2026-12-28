@@ -18,6 +18,7 @@
 //! NOT responsible for: RustFS's listener split, application JSON or the handler's IAM decisions.
 //! Upstream: the native dialect and the shared credentials and recorder. Downstream: nothing.
 
+mod body_ceilings;
 mod bucket_actions;
 mod bucket_observations;
 mod maintenance_actions;

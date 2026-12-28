@@ -36,7 +36,9 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
     match operation.as_bytes() {
         b"rustfs:PostV5IdentityProvidersByProviderRevokeTokens"
         | b"rustfs:PatchV5StorageUnits"
-        | b"rustfs:PatchV5ModuleSwitches" => Some(1024),
+        | b"rustfs:PatchV5ModuleSwitches"
+        | b"rustfs:PostV5AccountBeginMfaChallenge" => Some(1024),
+        b"rustfs:PostV5IamExports" => Some(2 * 1024),
         b"rustfs:PostV5LegacyReplicaMetadataRepair"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaMetadata"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaTags"
@@ -62,6 +64,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5PoolsPreflightReload"
         | b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
         b"rustfs:PostV5BucketMetadataExports"
+        | b"rustfs:PatchV5BucketsByBucketSettings"
         | b"rustfs:PostV5BucketsByBucketReplicationTargets"
         | b"rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget"
         | b"rustfs:PostV5Tiers"
@@ -172,7 +175,20 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5BucketSetupsBySetupResume"
         | b"rustfs:PostV5BucketsByBucketKvEntriesVerifyRead"
         | b"rustfs:PostV5BucketsByBucketObjectVersionsSearch"
-        | b"rustfs:PostV5BucketsByBucketObjectsInspect" => Some(16 * 1024),
+        | b"rustfs:PostV5BucketsByBucketObjectsInspect"
+        | b"rustfs:PostV5BucketsByBucketSettingsClear"
+        | b"rustfs:PatchV5BucketsByBucketQuota"
+        | b"rustfs:PostV5BucketsByBucketQuotaClear"
+        | b"rustfs:PostV5BucketsByBucketLifecycleSaveRule"
+        | b"rustfs:PostV5BucketsByBucketLifecycleRemoveRule"
+        | b"rustfs:PostV5BucketsByBucketNotificationsSaveRule"
+        | b"rustfs:PostV5BucketsByBucketNotificationsRemoveRule"
+        | b"rustfs:PostV5BucketsByBucketReplicationSaveRule"
+        | b"rustfs:PostV5BucketsByBucketReplicationRemoveRule"
+        | b"rustfs:PostV5BucketsByBucketBackfillCancel"
+        | b"rustfs:PostV5Uploads"
+        | b"rustfs:PostV5OperationsByOperationCancel"
+        | b"rustfs:PostV5AccessKeysSearch" => Some(16 * 1024),
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
         b"rustfs:PostV5BucketsByBucketObjectDeletions"
         | b"rustfs:PostV5ObjectZipDownloads"
@@ -357,7 +373,7 @@ async fn v5_per_operation_signed_json_limits() {
     use rustfs_gateway_http::BodyIntegrity;
     use sha2::{Digest, Sha256};
     let proof = MetadataAdmission::granted_for_test();
-    for (operation, limit) in [
+    let cases = [
         ("rustfs:PostV5BucketsByBucketObjectsInspect", 16 * 1024_usize),
         ("rustfs:PostV5BucketsProvision", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketObjectsModifyTags", 16 * 1024),
@@ -527,7 +543,27 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5BucketsByBucketKvEntriesVerifyRead", 16 * 1024),
         ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys", 8 * 1024 * 1024),
         ("rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey", 1024 * 1024),
-    ] {
+        ("rustfs:PatchV5BucketsByBucketSettings", 128 * 1024),
+        ("rustfs:PostV5BucketsByBucketSettingsClear", 16 * 1024),
+        ("rustfs:PatchV5BucketsByBucketQuota", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketQuotaClear", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketLifecycleSaveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketLifecycleRemoveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketNotificationsSaveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketNotificationsRemoveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketReplicationSaveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketReplicationRemoveRule", 16 * 1024),
+        ("rustfs:PostV5BucketsByBucketBackfillCancel", 16 * 1024),
+        ("rustfs:PostV5Uploads", 16 * 1024),
+        ("rustfs:PostV5OperationsByOperationCancel", 16 * 1024),
+        ("rustfs:PostV5AccessKeysSearch", 16 * 1024),
+        ("rustfs:PostV5IamExports", 2 * 1024),
+        ("rustfs:PostV5AccountBeginMfaChallenge", 1024),
+    ];
+    let unique: std::collections::BTreeSet<&str> = cases.iter().map(|(operation, _)| *operation).collect();
+    assert_eq!(unique.len(), 182);
+    assert_eq!(cases.len(), 182);
+    for (operation, limit) in cases {
         let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 16 * 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");
         assert_eq!(BodyCeilings::of(operation, 512).buffered, 512);
@@ -570,5 +606,15 @@ async fn v5_per_operation_signed_json_limits() {
             matches!(err, Err(err) if err.code() == Some(&ErrorCode::X_AMZ_CONTENT_SHA256_MISMATCH)),
             "tampered body"
         );
+    }
+    let mfa_cap = BodyCeilings::for_mode(RequestBodyMode::Full, "rustfs:PostV5AccountBeginMfaChallenge", 8 * 1024 * 1024);
+    assert_eq!(mfa_cap.buffered, 1024);
+    let empty_digest = BodyDigestObligation::Sha256(Sha256::digest(b"").into());
+    for declared in [Some(0), None] {
+        let (body, _) = ObservedBody::new(core::iter::empty::<Bytes>());
+        let bytes = SealedBody::seal(Some(body), declared)
+            .read(&proof, mfa_cap, BodyTimeouts::S3, None, empty_digest, BodyIntegrity::NONE)
+            .await;
+        assert_eq!(bytes.ok().as_ref(), Some(&Bytes::new()));
     }
 }
