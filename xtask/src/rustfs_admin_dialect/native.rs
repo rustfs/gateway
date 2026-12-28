@@ -53,7 +53,6 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
 const GATEWAY_ONLY: &[(&str, &str)] = &[
     ("GET", "/rustfs/admin/v3/scanner/config"),
     ("GET", "/rustfs/admin/v3/scanner/progress"),
-    ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
     ("PUT", "/rustfs/admin/v3/scanner/config"),
 ];
 
@@ -397,8 +396,8 @@ mod tests {
         let gateway =
             std::fs::read_to_string(super::super::repo_root().join(super::super::native_pack::GATEWAY)).expect("Gateway routes");
         let mut routes = Vec::new();
-        super::add_gateway_routes(&mut routes, &gateway).expect("the four pinned Gateway routes");
-        assert_eq!(routes.len(), 4);
+        super::add_gateway_routes(&mut routes, &gateway).expect("the three pinned Gateway routes");
+        assert_eq!(routes.len(), 3);
         for route in routes {
             assert!(
                 super::add_gateway_routes(&mut vec![route], &gateway)
