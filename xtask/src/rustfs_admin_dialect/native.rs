@@ -50,12 +50,7 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
 
 /// These operations shipped in Gateway before the corresponding RustFS registrations.
 /// When a host starts registering one, retire its separate record instead of shadowing the host.
-const GATEWAY_ONLY: &[(&str, &str)] = &[
-    ("GET", "/rustfs/admin/v3/scanner/config"),
-    ("GET", "/rustfs/admin/v3/scanner/progress"),
-    ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
-    ("PUT", "/rustfs/admin/v3/scanner/config"),
-];
+const GATEWAY_ONLY: &[(&str, &str)] = &[("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}")];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -397,8 +392,8 @@ mod tests {
         let gateway =
             std::fs::read_to_string(super::super::repo_root().join(super::super::native_pack::GATEWAY)).expect("Gateway routes");
         let mut routes = Vec::new();
-        super::add_gateway_routes(&mut routes, &gateway).expect("the four pinned Gateway routes");
-        assert_eq!(routes.len(), 4);
+        super::add_gateway_routes(&mut routes, &gateway).expect("the pinned Gateway route");
+        assert_eq!(routes.len(), 1);
         for route in routes {
             assert!(
                 super::add_gateway_routes(&mut vec![route], &gateway)
@@ -410,7 +405,7 @@ mod tests {
         assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
         record["routes"].as_array_mut().unwrap().extend([missing.clone(), missing]);
         assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
-        let changed = gateway.replace("/scanner/progress", "/scanner/unknown");
+        let changed = gateway.replace("/oidc/backchannel-logout/{provider_id}", "/oidc/unknown");
         assert!(super::add_gateway_routes(&mut Vec::new(), &changed).is_err());
     }
 
