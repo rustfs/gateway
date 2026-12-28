@@ -43,6 +43,8 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5BucketsByBucketRepairReplicaMetadata"
         | b"rustfs:PostV5BucketsByBucketRepairReplicaTags"
         | b"rustfs:PostV5TiersClear"
+        | b"rustfs:PostV5KmsConfigure"
+        | b"rustfs:PostV5KmsReconfigure"
         | b"rustfs:PostV5PolicyBindingsAttach"
         | b"rustfs:PostV5PolicyBindingsDetach"
         | b"rustfs:PostV5PolicyBindingsReplace"
@@ -65,6 +67,7 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PatchV5BucketsByBucketHourlyLifecycle" => Some(256 * 1024),
         b"rustfs:PostV5BucketMetadataExports"
         | b"rustfs:PatchV5BucketsByBucketSettings"
+        | b"rustfs:PostV5BucketsByBucketIntegrityJobsCreateFromManifest"
         | b"rustfs:PostV5BucketsByBucketReplicationTargets"
         | b"rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget"
         | b"rustfs:PostV5Tiers"
@@ -192,6 +195,8 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         b"rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys" => Some(8 * 1024 * 1024),
         b"rustfs:PostV5BucketsByBucketObjectDeletions"
         | b"rustfs:PostV5ObjectZipDownloads"
+        | b"rustfs:PutV5ConfigurationDirectives"
+        | b"rustfs:PutV5SiteReplicationAdminEndpoint"
         | b"rustfs:PostV5Groups"
         | b"rustfs:PostV5PluginInstances"
         | b"rustfs:PatchV5PluginInstancesByInstance"
@@ -491,6 +496,11 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5KmsKeysByKeyCancelDeletion", 16 * 1024),
         ("rustfs:PostV5KmsKeysByKeyRotate", 16 * 1024),
         ("rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret", 16 * 1024),
+        ("rustfs:PostV5KmsConfigure", 64 * 1024),
+        ("rustfs:PostV5KmsReconfigure", 64 * 1024),
+        ("rustfs:PostV5BucketsByBucketIntegrityJobsCreateFromManifest", 128 * 1024),
+        ("rustfs:PutV5ConfigurationDirectives", 1024 * 1024),
+        ("rustfs:PutV5SiteReplicationAdminEndpoint", 1024 * 1024),
         ("rustfs:PostV5KmsStart", 16 * 1024),
         ("rustfs:PostV5KmsStop", 16 * 1024),
         ("rustfs:PostV5KmsReload", 16 * 1024),
@@ -561,8 +571,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5AccountBeginMfaChallenge", 1024),
     ];
     let unique: std::collections::BTreeSet<&str> = cases.iter().map(|(operation, _)| *operation).collect();
-    assert_eq!(unique.len(), 182);
-    assert_eq!(cases.len(), 182);
+    assert_eq!(unique.len(), 187);
+    assert_eq!(cases.len(), 187);
     for (operation, limit) in cases {
         let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 16 * 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");

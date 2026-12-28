@@ -235,6 +235,11 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5KmsKeysByKeyCancelDeletion",
         "rustfs:PostV5KmsKeysByKeyRotate",
         "rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret",
+        "rustfs:PostV5KmsConfigure",
+        "rustfs:PostV5KmsReconfigure",
+        "rustfs:PostV5BucketsByBucketIntegrityJobsCreateFromManifest",
+        "rustfs:PutV5ConfigurationDirectives",
+        "rustfs:PutV5SiteReplicationAdminEndpoint",
         "rustfs:PostV5KmsStart",
         "rustfs:PostV5KmsStop",
         "rustfs:PostV5KmsReload",
@@ -306,8 +311,8 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5AccountBeginMfaChallenge",
     ];
     let unique: std::collections::BTreeSet<&str> = ops.iter().copied().collect();
-    assert_eq!(unique.len(), 182);
-    assert_eq!(ops.len(), 182);
+    assert_eq!(unique.len(), 187);
+    assert_eq!(ops.len(), 187);
     for op in ops {
         assert_eq!(
             check(op, &[HEX], SigLocation::Header),

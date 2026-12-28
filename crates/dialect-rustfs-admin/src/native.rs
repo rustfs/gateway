@@ -38,7 +38,7 @@ pub use rows::ROUTES;
 /// Claims from the pinned RustFS host inventory in overlay order.
 /// [`ROUTES`] also includes operations retained for other Gateway hosts.
 pub fn host_routes() -> impl Iterator<Item = &'static crate::RouteRecord> {
-    ROUTES.iter().filter(|row| !rows::GATEWAY_ONLY.contains(&row.operation))
+    ROUTES.iter().filter(|row| !inventory::GATEWAY_ONLY.contains(&row.operation))
 }
 
 /// The claimed operations, fallbacks and STS row for this host inventory.

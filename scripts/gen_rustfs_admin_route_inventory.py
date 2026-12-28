@@ -605,7 +605,7 @@ def surface(path, source):
         return "table-catalog-compat"
     if path.startswith(source.const("TABLE_CATALOG_PREFIX", relative) + "/"):
         return "table-catalog"
-    if any(path == base or path.startswith(base + "/") for base in (admin + "/v5", admin + "/media/v5")):
+    if any(path == base or path.startswith(base + "/") for base in (admin + "/v5", admin + "/media/v5", admin + "/auth/v5", admin + "/peer/v5")):
         return "admin-v5"
     if path.startswith(admin + "/v4/"):
         return "admin-v4"
@@ -618,6 +618,14 @@ def router_admits_anonymous(method, path, row, source):
     """Mirrors `S3Router::check_access` for a registered route: which requests pass unsigned."""
     oidc = (ADMIN / "handlers/oidc.rs").as_posix()
     admin = source.const("ADMIN_PREFIX", oidc)
+    if surface(path, source) == "admin-v5":
+        return method == "GET" and path in {
+            admin + "/auth/v5/oidc/providers",
+            admin + "/auth/v5/oidc/authorize/{provider_id}",
+            admin + "/auth/v5/oidc/callback/{provider_id}",
+            admin + "/auth/v5/oidc/logout",
+            admin + "/media/v5/objectZipDownloads/{id}.zip",
+        }
     if row["auth_mode"] == "anonymous":
         return True
     oidc_paths = (

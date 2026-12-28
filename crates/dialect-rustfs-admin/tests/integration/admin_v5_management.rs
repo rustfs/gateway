@@ -18,7 +18,39 @@
 //! NOT responsible for: executing the host operations.
 //! Upstream: native dialect and resolver. Downstream: integration assertions.
 
+use std::collections::BTreeSet;
+
 use super::{BodyKind, native, resolver};
+
+#[test]
+fn native_v5_transports_stay_with_the_host_and_site_bindings_keep_their_action() {
+    let transports = native::STAYING
+        .iter()
+        .filter(|route| {
+            ["/rustfs/admin/peer/v5/", "/rustfs/admin/auth/v5/", "/rustfs/admin/media/v5/"]
+                .iter()
+                .any(|prefix| route.path.starts_with(prefix))
+        })
+        .map(|route| (route.method, route.path))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(transports.len(), 24);
+    for (method, path) in transports {
+        assert!(
+            !native::ROUTES
+                .iter()
+                .any(|row| row.method == method && (row.path == path || row.alias == Some(path))),
+            "{method} {path} must be handled by the host"
+        );
+    }
+    for method in ["GET", "PUT"] {
+        let binding = native::ROUTES
+            .iter()
+            .find(|row| row.method == method && row.path == "/rustfs/admin/v5/siteReplication/adminEndpoint")
+            .expect("site management endpoint");
+        assert_eq!(binding.action, "admin:SiteReplicationAdd");
+        assert_eq!(binding.alias, None);
+    }
+}
 
 #[test]
 fn management_mutations_bind_the_exact_target_and_original_body_mode() {

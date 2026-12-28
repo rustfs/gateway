@@ -127,7 +127,7 @@ pub(super) fn files(
     ops.push_str("pub(super) use crate::ops::*;\nuse crate::record;\n");
     let mut inventory = header(
         "The native host revision and registrations outside the path table.",
-        "exposing `RUSTFS_SOURCE_COMMIT`, `PENDING`, `STAYING` and `FORM_ROUTES`.",
+        "exposing the source commit, pending and host routes, forms and Gateway-only operations.",
         "declaring path operations or routing their requests.",
         "`super` and host inventory parity tests.",
     );
@@ -289,7 +289,7 @@ pub(super) fn files(
     );
     evidence_file.push_str(&evidence);
     evidence_file.push_str("}\n");
-    let _ = writeln!(rows, "pub(super) const GATEWAY_ONLY: &[&str] = &[\n{gateway_operations}];");
+    let _ = writeln!(inventory, "pub(super) const GATEWAY_ONLY: &[&str] = &[\n{gateway_operations}];");
     rows.push_str(
         "macro_rules! registrations { ($(($op:ident, $precedence:literal, $evidence:literal, $record:expr)),* $(,)?) => {\n\
         /// All claimed routes, including operations retained for other Gateway hosts.\n\
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 375);
+        assert_eq!(native, 384);
         for op in [
             "get_v3_scanner_config.rs",
             "get_v3_scanner_progress.rs",
@@ -391,6 +391,15 @@ mod tests {
             "get_v5_tls_certificate.rs",
             "get_v5_kms_rekey_status.rs",
             "get_v5_kms_status.rs",
+            "get_v5_oidc_runtime.rs",
+            "post_v5_kms_configure.rs",
+            "post_v5_kms_reconfigure.rs",
+            "get_v5_site_replication_admin_endpoint.rs",
+            "put_v5_site_replication_admin_endpoint.rs",
+            "get_v5_configuration_directives.rs",
+            "put_v5_configuration_directives.rs",
+            "get_v5_delete_residue_inspection.rs",
+            "post_v5_buckets_by_bucket_integrity_jobs_create_from_manifest.rs",
             "get_v5_operations.rs",
             "get_v5_operations_by_operation_results.rs",
             "post_v5_operations_by_operation_cancel.rs",

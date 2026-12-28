@@ -60,7 +60,8 @@ use rustfs_gateway_stream::{Body, ByteStream, PayloadCaps, PayloadRead, PayloadS
 use sha2::{Digest, Sha256};
 
 use super::super::{
-    ACCESS_KEY, Admin, AdmitAll, Asked, Handed, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, amz_date, concrete,
+    ACCESS_KEY, Admin, AdmitAll, Asked, Handed, REGION, REGIONS, RecordingAuthorizer, SECRET_KEY, amz_date, check_in_lanes,
+    concrete,
 };
 use super::{RecordedJson, digest, signed_json_method};
 use crate::operation_diff::s3s_0_17_0::harness::block_on;
@@ -352,43 +353,29 @@ fn every_v5_buffered_json_operation_enforces_signed_digest_and_v5_ceiling_under_
     let rows = all_v5_buffered_json_records();
     assert_eq!(
         rows.len(),
-        182,
-        "expected all 182 RequestBodyMode::Full buffered-JSON Admin v5 operations"
+        187,
+        "expected all 187 RequestBodyMode::Full buffered-JSON Admin v5 operations"
     );
 
     let unsigned_service = ProfiledAssembly::new(true);
-    let per_lane = rows.len().div_ceil(32).max(1);
-    std::thread::scope(|scope| {
-        let lanes: Vec<_> = rows
-            .chunks(per_lane)
-            .map(|lane| {
-                let service = &unsigned_service.service;
-                scope.spawn(move || {
-                    for row in lane {
-                        let method = Method::from_bytes(row.method.as_bytes()).expect("HTTP method");
-                        let path = concrete(row.path);
-                        let request = signed_json_method(method, &path, Bytes::from_static(b"{}"), PayloadMode::Unsigned, true);
-                        let response = block_on(service.call_bytes(request));
-                        let collected = block_on(rustfs_gateway::collect(response)).expect("refusal body");
-                        let text = String::from_utf8_lossy(collected.body());
-                        assert_eq!(
-                            collected.status().as_u16(),
-                            400,
-                            "{} must reject UNSIGNED-PAYLOAD with 400 InvalidRequest: {text}",
-                            row.operation
-                        );
-                        assert!(
-                            text.contains("InvalidRequest"),
-                            "{} must answer InvalidRequest for UNSIGNED-PAYLOAD: {text}",
-                            row.operation
-                        );
-                    }
-                })
-            })
-            .collect();
-        for lane in lanes {
-            lane.join().expect("unsigned-payload lane");
-        }
+    check_in_lanes(&rows, 32, |row| {
+        let method = Method::from_bytes(row.method.as_bytes()).expect("HTTP method");
+        let path = concrete(row.path);
+        let request = signed_json_method(method, &path, Bytes::from_static(b"{}"), PayloadMode::Unsigned, true);
+        let response = block_on(unsigned_service.service.call_bytes(request));
+        let collected = block_on(rustfs_gateway::collect(response)).expect("refusal body");
+        let text = String::from_utf8_lossy(collected.body());
+        assert_eq!(
+            collected.status().as_u16(),
+            400,
+            "{} must reject UNSIGNED-PAYLOAD with 400 InvalidRequest: {text}",
+            row.operation
+        );
+        assert!(
+            text.contains("InvalidRequest"),
+            "{} must answer InvalidRequest for UNSIGNED-PAYLOAD: {text}",
+            row.operation
+        );
     });
     assert!(unsigned_service.asked.lock().expect("asked").is_empty());
     assert!(unsigned_service.admin.handed.lock().expect("handed").is_empty());
