@@ -31,11 +31,9 @@
 //! fails, the number of bytes the consumer has been shown from that chunk is zero — which is what
 //! makes "roll back the partial object" a question that never has to be asked.
 //!
-//! An unsigned chunk has no signature to verify. With [`ChunkLimits::with_streamed_unsigned_chunks`],
-//! its decoded bytes are delivered as they arrive rather than held until the chunk ends, while
-//! every framing, length and trailer rule still runs and `commit_allowed` remains false until the
-//! body completes. The window still bounds what one connection holds: consumed bytes are compacted
-//! before the next read, so a streamed unsigned chunk does not grow it to the chunk's size.
+//! An unsigned chunk is delivered as it arrives, not held: framing, length, and trailer rules still
+//! run, `commit_allowed` stays false until the body completes, and the window compacts consumed bytes
+//! before each read. The window therefore still bounds what one connection holds.
 //!
 //! The price of the signed guarantee, stated plainly: the consumer's own read is one copy out of
 //! the window. It cannot be avoided while the guarantee holds, because writing unverified bytes
@@ -46,10 +44,8 @@
 //! # What the window costs
 //!
 //! One held chunk plus two metadata lines, grown on demand from 64 KiB and never beyond the
-//! ceiling that [`ChunkLimits::max_chunk_size`] implies. A body that announces a held chunk larger
-//! than the ceiling is refused at that chunk's header, so the window never grows to hold it. A
-//! streamed unsigned chunk is not held and does not need that ceiling; the window still starts at
-//! 64 KiB and keeps only undelivered bytes.
+//! ceiling that [`ChunkLimits::max_chunk_size`] implies; a body announcing a larger held chunk is
+//! refused at its header. A streamed unsigned chunk is not held; the window still starts at 64 KiB.
 //!
 //! [`ChunkLimits::max_chunk_size`]: crate::ChunkLimits::max_chunk_size
 
@@ -61,13 +57,11 @@ use rustfs_gateway_stream::{
 };
 use smallvec::SmallVec;
 
-use crate::ingest::ChunkFraming;
-use crate::ingest::DecodedLength;
-use crate::ingest::IngestPolicy;
 use crate::ingest::decoder::{ChunkAuth, ChunkDecoder, DecodeEvent, MIN_CHUNK_META_BYTES};
 use crate::ingest::reject::{ChunkReject, ModeConfusion, ZeroFillViolation};
 use crate::ingest::signer::ChunkSigner;
 use crate::ingest::trailer::{TrailerDeclaration, TrailerProgress, parse_trailer_section};
+use crate::ingest::{ChunkFraming, DecodedLength, IngestPolicy};
 use crate::limits::ChunkLimits;
 
 /// The window size the pipeline starts from before it learns how large the chunks really are.
