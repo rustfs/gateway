@@ -353,8 +353,8 @@ fn every_v5_buffered_json_operation_enforces_signed_digest_and_v5_ceiling_under_
     let rows = all_v5_buffered_json_records();
     assert_eq!(
         rows.len(),
-        187,
-        "expected all 187 RequestBodyMode::Full buffered-JSON Admin v5 operations"
+        188,
+        "expected all 188 RequestBodyMode::Full buffered-JSON Admin v5 operations"
     );
 
     let unsigned_service = ProfiledAssembly::new(true);

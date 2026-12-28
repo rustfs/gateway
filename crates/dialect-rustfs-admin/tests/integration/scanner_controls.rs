@@ -92,3 +92,48 @@ fn native_scanner_progress_and_config_routes_require_server_info_and_config_upda
     assert_eq!(ops::get_v3_scanner_config::GetV3ScannerConfig::REQUEST_BODY, RequestBodyMode::None);
     assert_eq!(ops::put_v3_scanner_config::PutV3ScannerConfig::REQUEST_BODY, RequestBodyMode::Full);
 }
+
+#[test]
+fn v5_scanner_controls_are_signed_host_operations_without_legacy_aliases() {
+    use rustfs_gateway_dialect_rustfs_admin::{BodyKind, native};
+
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = super::resolver(Some(&dialect));
+    let s3 = super::resolver(None);
+    for (method, path, name, action, body) in [
+        (
+            "GET",
+            "/rustfs/admin/v5/scanner/progress",
+            "rustfs:GetV5ScannerProgress",
+            "admin:ServerInfo",
+            BodyKind::NotRead,
+        ),
+        (
+            "GET",
+            "/rustfs/admin/v5/scanner/config",
+            "rustfs:GetV5ScannerConfig",
+            "admin:ServerInfo",
+            BodyKind::NotRead,
+        ),
+        (
+            "PUT",
+            "/rustfs/admin/v5/scanner/config",
+            "rustfs:PutV5ScannerConfig",
+            "admin:ConfigUpdate",
+            BodyKind::Buffered,
+        ),
+    ] {
+        let row = native::host_routes()
+            .find(|row| row.method == method && row.path == path)
+            .unwrap_or_else(|| panic!("missing {method} {path}"));
+        assert_eq!(row.operation, name);
+        assert_eq!(row.action, action);
+        assert_eq!(row.request_body, body);
+        assert_eq!(row.response_body, BodyKind::Buffered);
+        assert!(row.alias.is_none() && row.bucket.is_none() && !row.anonymous && !row.caller_secret);
+        assert_eq!(resolve(method, path), Some(name));
+        assert_ne!(resolve(method, &path.replacen("/rustfs/", "/minio/", 1)), Some(name));
+        assert_ne!(resolve("DELETE", path), Some(name));
+        assert_ne!(s3(method, path), Some(name));
+    }
+}

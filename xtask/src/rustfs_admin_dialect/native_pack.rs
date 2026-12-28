@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 384);
+        assert_eq!(native, 387);
         for op in [
             "get_v3_scanner_config.rs",
             "get_v3_scanner_progress.rs",
@@ -397,6 +397,9 @@ mod tests {
             "get_v5_site_replication_admin_endpoint.rs",
             "put_v5_site_replication_admin_endpoint.rs",
             "get_v5_configuration_directives.rs",
+            "get_v5_scanner_progress.rs",
+            "get_v5_scanner_config.rs",
+            "put_v5_scanner_config.rs",
             "put_v5_configuration_directives.rs",
             "get_v5_delete_residue_inspection.rs",
             "post_v5_buckets_by_bucket_integrity_jobs_create_from_manifest.rs",

@@ -130,14 +130,14 @@ impl AdminOperation for PostV5BucketsByBucketKvEntriesVerifyRead {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 604,
+    precedence: 606,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/kvEntries:verifyRead\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "s3:GetObject",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/handlers/kv_verify_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/62d84438bb12ef71007c4ce2063c637e6d239537/rustfs/src/admin/handlers/kv_verify_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,
