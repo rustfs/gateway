@@ -535,19 +535,23 @@ pub(crate) fn in_lanes_installing<P, T: Sync>(
     P: Fn(&str, &str) -> bool + Copy + Send + Sync + 'static,
 {
     let assembled = assemble_installing(floor.clone(), policy, false, None, install);
-    let per_lane = items.len().div_ceil(LANES).max(1);
+    check_in_lanes(items, LANES, |item| check(&assembled, item));
+}
+
+fn check_in_lanes<T: Sync>(items: &[T], lanes: usize, check: impl Fn(&T) + Sync) {
+    let per_lane = items.len().div_ceil(lanes).max(1);
     let checked: usize = std::thread::scope(|scope| {
         let lanes: Vec<_> = items
             .chunks(per_lane)
             .map(|lane| {
-                let (assembled, check) = (&assembled, &check);
+                let check = &check;
                 std::thread::Builder::new()
                     .name("goldens-lane".to_owned())
                     .stack_size(LANE_STACK_BYTES)
                     .spawn_scoped(scope, move || {
                         let mut done = 0;
                         for item in lane {
-                            check(assembled, item);
+                            check(item);
                             done += 1;
                         }
                         done

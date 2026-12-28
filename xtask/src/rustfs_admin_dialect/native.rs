@@ -38,6 +38,126 @@ use rustfs_gateway_core::route::generated_entries;
 const NATIVE_STAYS: &[(&str, &str, &str)] = &[
     (
         "GET",
+        "/rustfs/admin/peer/v5/siteReplication/removalCapabilities",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/removeMember",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/peer/v5/siteReplication/metadata",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/peer/v5/siteReplication/speedTest",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/join",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/bucketOperations",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/iamItem",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/bucketMetadata",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/peer/v5/siteReplication/identityProviderSettings",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/editCapabilities",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/edit",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "PUT",
+        "/rustfs/admin/peer/v5/siteReplication/remove",
+        "The host authenticates the replication peer and enforces the site membership protocol.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/auth/v5/oidc/providers",
+        "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/auth/v5/oidc/authorize/{provider_id}",
+        "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/auth/v5/oidc/callback/{provider_id}",
+        "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/auth/v5/oidc/logout",
+        "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip",
+        "The host verifies the short-lived download ticket and reauthorizes its object selection.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/peer/v5/replicaRepair/tags/{bucket}",
+        "The host authenticates each repair and validates the destination binding.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/peer/v5/replicaRepair/metadata/{bucket}",
+        "The host authenticates each repair and validates the destination binding.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/media/v5/realtime",
+        "The host authenticates and bounds the diagnostic byte stream.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/media/v5/speedTest",
+        "The host authenticates and bounds the diagnostic byte stream.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/media/v5/speedTest",
+        "The host authenticates and bounds the diagnostic byte stream.",
+    ),
+    (
+        "GET",
+        "/rustfs/admin/media/v5/inspectData",
+        "The host authenticates and bounds the diagnostic byte stream.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/media/v5/inspectData",
+        "The host authenticates and bounds the diagnostic byte stream.",
+    ),
+    (
+        "GET",
         "/rustfs/admin/v3/site-replication/admin-endpoint",
         "The RustFS control-plane router authorizes reading the peer registration revision (ADR-0032 (b)).",
     ),
@@ -423,6 +543,10 @@ mod tests {
             "/rustfs/admin/v5/apiCapabilities",
             "/rustfs/admin/media/v5",
             "/rustfs/admin/media/v5/uploads",
+            "/rustfs/admin/auth/v5",
+            "/rustfs/admin/auth/v5/oidc/logout",
+            "/rustfs/admin/peer/v5",
+            "/rustfs/admin/peer/v5/siteReplication/metadata",
         ] {
             let mut input = inventory(vec![route("GET", path, "system", "sigv4-admin", Some("admin:ServerInfo"))]);
             input.native = true;

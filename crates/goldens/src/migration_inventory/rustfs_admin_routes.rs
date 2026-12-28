@@ -199,7 +199,7 @@ pub enum RouteSurface {
     AdminV3,
     /// `/rustfs/admin/v4/...`.
     AdminV4,
-    /// RustFS-only JSON and file transport routes.
+    /// RustFS-only JSON, media, browser authentication and peer transport routes.
     AdminV5,
     /// `/iceberg/v1/...`.
     TableCatalog,
@@ -222,14 +222,21 @@ impl RouteSurface {
     }
 
     fn of(path: &str) -> Self {
+        const V5_PREFIXES: [&str; 4] = [
+            "/rustfs/admin/v5",
+            "/rustfs/admin/media/v5",
+            "/rustfs/admin/auth/v5",
+            "/rustfs/admin/peer/v5",
+        ];
+
         if path.starts_with("/_iceberg/v1/") {
             Self::TableCatalogCompat
         } else if path.starts_with("/iceberg/v1/") {
             Self::TableCatalog
-        } else if matches!(path, "/rustfs/admin/v5" | "/rustfs/admin/media/v5")
-            || path.starts_with("/rustfs/admin/v5/")
-            || path.starts_with("/rustfs/admin/media/v5/")
-        {
+        } else if V5_PREFIXES.into_iter().any(|base| {
+            path.strip_prefix(base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) {
             Self::AdminV5
         } else if path.starts_with("/rustfs/admin/v4/") {
             Self::AdminV4

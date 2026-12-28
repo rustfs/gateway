@@ -118,14 +118,14 @@ impl AdminOperation for PostV5DiagnosticReports {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 628,
+    precedence: 633,
     selector: "PathTemplate(\"/rustfs/admin/v5/diagnosticReports\") ∧ Method(POST)",
     action: "admin:OBDInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/handlers/artifact_v5/diagnostic_report_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/handlers/artifact_v5/diagnostic_report_v5.rs",
         record::ISSUE,
     ],
 };

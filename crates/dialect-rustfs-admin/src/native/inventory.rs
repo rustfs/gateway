@@ -16,7 +16,7 @@
 
 //! The native host revision and registrations outside the path table.
 //!
-//! Responsible for: exposing `RUSTFS_SOURCE_COMMIT`, `PENDING`, `STAYING` and `FORM_ROUTES`.
+//! Responsible for: exposing the source commit, pending and host routes, forms and Gateway-only operations.
 //! NOT responsible for: declaring path operations or routing their requests.
 //! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `crates/goldens/src/migration_inventory/rustfs_admin_routes_gateway.json`.
 //! Downstream: `super` and host inventory parity tests.
@@ -24,7 +24,7 @@
 use super::ops;
 use crate::record::{FormRouteRecord, PendingGroup, StayingRoute};
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "9094e465f8541ff61340e3680192aeffd7c531d2";
+pub const RUSTFS_SOURCE_COMMIT: &str = "53472c540025851ea2414ed99d512e578a5e4c0b";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -41,6 +41,72 @@ pub static STAYING: &[StayingRoute] = &[
         path: "/health/ready",
         group: "health",
         reason: "The server's probe layer, ahead of the S3 service (ADR-0026 (h)).",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/auth/v5/oidc/authorize/{provider_id}",
+        group: "oidc",
+        reason: "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/auth/v5/oidc/callback/{provider_id}",
+        group: "oidc",
+        reason: "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/auth/v5/oidc/logout",
+        group: "oidc",
+        reason: "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/auth/v5/oidc/providers",
+        group: "oidc",
+        reason: "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/media/v5/inspectData",
+        group: "system",
+        reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip",
+        group: "object_zip_download",
+        reason: "The host verifies the short-lived download ticket and reauthorizes its object selection.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/media/v5/realtime",
+        group: "system",
+        reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/media/v5/speedTest",
+        group: "diagnostics",
+        reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/peer/v5/siteReplication/identityProviderSettings",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/peer/v5/siteReplication/metadata",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "GET",
+        path: "/rustfs/admin/peer/v5/siteReplication/removalCapabilities",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
     },
     StayingRoute {
         method: "GET",
@@ -61,6 +127,84 @@ pub static STAYING: &[StayingRoute] = &[
         reason: "The server's probe layer, ahead of the S3 service (ADR-0026 (h)).",
     },
     StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/media/v5/inspectData",
+        group: "system",
+        reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/media/v5/speedTest",
+        group: "diagnostics",
+        reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/peer/v5/replicaRepair/metadata/{bucket}",
+        group: "replication_handler",
+        reason: "The host authenticates each repair and validates the destination binding.",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/peer/v5/replicaRepair/tags/{bucket}",
+        group: "replication_handler",
+        reason: "The host authenticates each repair and validates the destination binding.",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/peer/v5/siteReplication/speedTest",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/bucketMetadata",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/bucketOperations",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/edit",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/editCapabilities",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/iamItem",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/join",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/remove",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
+        method: "PUT",
+        path: "/rustfs/admin/peer/v5/siteReplication/removeMember",
+        group: "site_replication",
+        reason: "The host authenticates the replication peer and enforces the site membership protocol.",
+    },
+    StayingRoute {
         method: "PUT",
         path: "/rustfs/admin/v3/site-replication/admin-endpoint",
         group: "site_replication",
@@ -70,3 +214,10 @@ pub static STAYING: &[StayingRoute] = &[
 
 /// Every route of a migrated group served behind a form claim rather than a path claim (ADR-0041).
 pub static FORM_ROUTES: &[FormRouteRecord] = &[ops::sts_form_post::RECORD];
+
+pub(super) const GATEWAY_ONLY: &[&str] = &[
+    ops::get_v3_scanner_config::NAME,
+    ops::get_v3_scanner_progress::NAME,
+    ops::post_v3_oidc_backchannel_logout_by_provider_id::NAME,
+    ops::put_v3_scanner_config::NAME,
+];

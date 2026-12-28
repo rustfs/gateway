@@ -118,6 +118,23 @@ def read_with(call):
 
 
 class VariantTests(unittest.TestCase):
+    def test_v5_browser_navigation_is_not_a_signed_operation(self):
+        class Prefixes:
+            @staticmethod
+            def const(name, relative):
+                return "/rustfs/admin" if name == "ADMIN_PREFIX" else "/legacy/" + name
+
+        def public(method, path):
+            return inventory.router_admits_anonymous(method, "/rustfs/admin/" + path, {"auth_mode": "sigv4-admin"}, Prefixes())
+
+        for path in ("auth/v5/oidc/providers", "auth/v5/oidc/callback/{provider_id}", "auth/v5/oidc/authorize/{provider_id}",
+                     "auth/v5/oidc/logout", "media/v5/objectZipDownloads/{id}.zip"):
+            self.assertTrue(public("GET", path), path)
+            self.assertFalse(public("POST", path), path)
+        for path in ("v5/oidcRuntime", "auth/v5/oidc/config", "media/v5/speedTest",
+                     "peer/v5/siteReplication/metadata", "media/v5/objectZipDownloads/{id}"):
+            self.assertFalse(public("GET", path), path)
+
     def test_v5_control_and_media_share_the_rustfs_only_surface(self):
         class Prefixes:
             @staticmethod
@@ -128,6 +145,12 @@ class VariantTests(unittest.TestCase):
         for path, surface in (
             ("/rustfs/admin/v5", "admin-v5"),
             ("/rustfs/admin/media/v5", "admin-v5"),
+            ("/rustfs/admin/auth/v5", "admin-v5"),
+            ("/rustfs/admin/auth/v5/oidc/providers", "admin-v5"),
+            ("/rustfs/admin/peer/v5", "admin-v5"),
+            ("/rustfs/admin/peer/v5/siteReplication/join", "admin-v5"),
+            ("/rustfs/admin/auth/v50/oidc/providers", "admin-v3"),
+            ("/rustfs/admin/peer/v50", "admin-v3"),
             ("/rustfs/admin/v50", "admin-v3"),
             ("/rustfs/admin/media/v50", "admin-v3"),
             ("/rustfs/admin/v5/apiCapabilities", "admin-v5"),

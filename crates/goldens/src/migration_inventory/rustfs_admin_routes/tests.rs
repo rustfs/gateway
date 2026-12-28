@@ -449,6 +449,10 @@ fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
     let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
     let inventory = super::RustfsAdminRouteInventory::parse_native_at(document, pin).unwrap();
     for (path, action, params) in [
+        ("/rustfs/admin/v5/configuration/directives", "admin:ConfigUpdate", &[][..]),
+        ("/rustfs/admin/v5/deleteResidueInspection", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/oidcRuntime", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/siteReplication/adminEndpoint", "admin:SiteReplicationAdd", &[][..]),
         ("/rustfs/admin/v5/kms", "kms:ServiceControl", &[][..]),
         ("/rustfs/admin/v5/kms/status", "kms:ServiceControl", &[][..]),
         ("/rustfs/admin/v5/kms/config", "kms:Configure", &[][..]),
@@ -492,7 +496,24 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&321));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&354));
+    let mut public: Vec<_> = inventory
+        .routes()
+        .iter()
+        .filter(|row| row.surface == super::RouteSurface::AdminV5 && row.router_admits_anonymous)
+        .map(|row| (row.method, row.path.as_str()))
+        .collect();
+    public.sort_unstable();
+    assert_eq!(
+        public,
+        [
+            (RouteMethod::Get, "/rustfs/admin/auth/v5/oidc/authorize/{provider_id}"),
+            (RouteMethod::Get, "/rustfs/admin/auth/v5/oidc/callback/{provider_id}"),
+            (RouteMethod::Get, "/rustfs/admin/auth/v5/oidc/logout"),
+            (RouteMethod::Get, "/rustfs/admin/auth/v5/oidc/providers"),
+            (RouteMethod::Get, "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip"),
+        ]
+    );
     assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
     assert_eq!(census.with_minio_admin_alias, 310);

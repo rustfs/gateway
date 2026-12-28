@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -103,8 +103,10 @@ pub mod get_v5_config_revisions;
 pub mod get_v5_config_schemas_by_schema;
 pub mod get_v5_config_sections_by_section;
 pub mod get_v5_configuration;
+pub mod get_v5_configuration_directives;
 pub mod get_v5_data_usage;
 pub mod get_v5_decommissions;
+pub mod get_v5_delete_residue_inspection;
 pub mod get_v5_delete_residues;
 pub mod get_v5_delete_residues_by_residue;
 pub mod get_v5_expiry_status;
@@ -137,6 +139,7 @@ pub mod get_v5_nodes_by_node_heal_responsibilities_by_responsibility;
 pub mod get_v5_notification_targets;
 pub mod get_v5_notification_targets_by_target_subscriptions;
 pub mod get_v5_object_data_cache;
+pub mod get_v5_oidc_runtime;
 pub mod get_v5_operations;
 pub mod get_v5_operations_by_operation;
 pub mod get_v5_operations_by_operation_results;
@@ -165,6 +168,7 @@ pub mod get_v5_scanner;
 pub mod get_v5_service_accounts;
 pub mod get_v5_service_accounts_by_service_account;
 pub mod get_v5_site_replication;
+pub mod get_v5_site_replication_admin_endpoint;
 pub mod get_v5_site_replication_metadata;
 pub mod get_v5_site_replication_removal_capabilities;
 pub mod get_v5_site_replication_repair_status;
@@ -228,7 +232,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -260,6 +264,7 @@ pub mod post_v5_buckets_by_bucket_integrity_jobs;
 pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel;
 pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_pause;
 pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_resume;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_create_from_manifest;
 pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
 pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
 pub mod post_v5_buckets_by_bucket_lifecycle_save_rule;
@@ -309,6 +314,7 @@ pub mod post_v5_identity_providers_validate;
 pub mod post_v5_inspection_archives;
 pub mod post_v5_kms_backups;
 pub mod post_v5_kms_clear_cache;
+pub mod post_v5_kms_configure;
 pub mod post_v5_kms_keys;
 pub mod post_v5_kms_keys_by_key_add_tags;
 pub mod post_v5_kms_keys_by_key_cancel_deletion;
@@ -319,6 +325,7 @@ pub mod post_v5_kms_keys_by_key_generate_data_key;
 pub mod post_v5_kms_keys_by_key_remove_tags;
 pub mod post_v5_kms_keys_by_key_rotate;
 pub mod post_v5_kms_keys_by_key_schedule_deletion;
+pub mod post_v5_kms_reconfigure;
 pub mod post_v5_kms_rekey;
 pub mod post_v5_kms_reload;
 pub mod post_v5_kms_restores;
@@ -411,3 +418,5 @@ pub mod put_v3_site_replication_peer_remove_v2;
 pub mod put_v3_site_replication_remove_v2;
 pub mod put_v3_storage_units;
 pub mod put_v4_buckets_by_bucket_lifecycle_hourly;
+pub mod put_v5_configuration_directives;
+pub mod put_v5_site_replication_admin_endpoint;

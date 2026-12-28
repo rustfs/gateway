@@ -465,7 +465,9 @@ fn plan_through(
             .path
             .strip_prefix(surface.prefix)
             .ok_or_else(|| format!("{at}: not under {}", surface.prefix))?;
-        let v5 = matches!(rest, "v5" | "media/v5") || rest.starts_with("v5/") || rest.starts_with("media/v5/");
+        let v5 = ["v5", "media/v5", "auth/v5", "peer/v5"]
+            .into_iter()
+            .any(|base| rest == base || rest.strip_prefix(base).is_some_and(|tail| tail.starts_with('/')));
         let alias = match surface.alias_from {
             AliasFrom::Flag if route.minio_admin_alias && v5 => return Err(format!("{at}: v5 has no MinIO alias")),
             AliasFrom::Flag if route.minio_admin_alias => Some(format!("{}{rest}", surface.alias)),
