@@ -55,12 +55,15 @@ set -euo pipefail
 #   its crate today is test data, and a test target is not compiled for a
 #   dependent.
 #
-#   Two kinds of path fail whatever they resolve to, in `include!` and in
-#   `#[path]`. An absolute path, the directory of an inline module included,
+#   Three kinds of path fail whatever they resolve to, in `include!` and in
+#   `#[path]`, the `#[path]` of an inline module included. An absolute path
 #   is outside every package. A `..` that steps back out of a symlink is read
 #   two ways: a vendored copy holds a real directory there and stays in the
 #   crate, while a checkout follows the link first and continues beside its
-#   target.
+#   target. A path that steps above its crate directory and comes back in by
+#   name, such as `../../http/generated/x.rs` from `crates/http/src`, exists
+#   only in a checkout: a vendored copy names that directory after the
+#   package, `rustfs-gateway-http`.
 #
 #   A plain directory in place of the symlink is a FAILURE, not an improvement:
 #   it is a duplicate of generated output that `cargo xtask spec verify` does
@@ -121,34 +124,52 @@ normalize() {
     printf '%s' "$out"
 }
 
-# The one path `normalize` and the filesystem read differently: a `..` that steps back out of a
-# symlink. `normalize` cancels it against the link's name, which is what holds in a vendored copy,
-# where the link is a real directory. In a checkout the kernel follows the link first, so the
-# path continues beside the link's target. Sets `left_symlink` to the first symlink a `..` in "$1"
-# steps out of, or to nothing. It sets a variable and prints nothing, so no caller forks for it.
-left_symlink=""
-find_symlink_left_by_dotdot() {
-    local path="$1" out="" part
+# Walks "$2" one segment at a time, the way a checkout resolves it, and records the two things a
+# vendored copy resolves differently. `normalize` alone misses both, because each of them ends
+# inside the crate on paper.
+#
+#   - A `..` that steps back out of a symlink. `normalize` cancels it against the link's name,
+#     which is what holds in a vendored copy, where the link is a real directory. In a checkout
+#     the kernel follows the link first, so the path continues beside the link's target.
+#   - A `..` that steps above the crate directory "$1", when a later segment comes back in by
+#     name. A vendored copy names that directory after the package, not after its workspace
+#     folder, so the way back in does not exist there.
+#
+# Sets `walk_resolved` to what `normalize` prints, `walk_symlink` to the first symlink a `..` steps
+# out of (or to nothing), and `walk_above` to 1 when a `..` steps above the crate directory (else
+# 0). It sets variables and prints nothing, so no caller forks for it.
+walk_resolved=""
+walk_symlink=""
+walk_above=0
+walk_path() {
+    local crate_dir="$1" path="$2" out="" part
     local IFS='/'
-    left_symlink=""
+    walk_symlink=""
+    walk_above=0
     for part in $path; do
         case "$part" in
             '' | '.') continue ;;
             '..')
                 if [[ -z "$out" || "${out##*/}" == '..' ]]; then
                     out="${out:+$out/}.."
-                elif [[ -L "$out" ]]; then
-                    left_symlink="$out"
-                    return
-                elif [[ "${out%/*}" == "$out" ]]; then
-                    out=""
                 else
-                    out="${out%/*}"
+                    if [[ -z "$walk_symlink" && -L "$out" ]]; then
+                        walk_symlink="$out"
+                    fi
+                    if [[ "${out%/*}" == "$out" ]]; then
+                        out=""
+                    else
+                        out="${out%/*}"
+                    fi
+                fi
+                if [[ "$out" != "$crate_dir" && "$out" != "$crate_dir"/* ]]; then
+                    walk_above=1
                 fi
                 ;;
             *) out="${out:+$out/}$part" ;;
         esac
     done
+    walk_resolved="$out"
 }
 
 # -----------------------------------------------------------------------------
@@ -168,11 +189,13 @@ path_candidates() {
     fi
 }
 
-# Every `#[path = "..."]` in a source, one per line as `target<TAB>base`, where `base` is the
-# directory rustc resolves the target from, relative to the source's own directory: empty at the
-# top level; inside an inline module, the directory that module's own `#[path]` names, else its
-# name under the enclosing one (under the file's stem in a non-mod-rs file). An attribute no
-# module declaration consumes — a comment decoy — is reported where it stands, as before.
+# Every `#[path = "..."]` in a source, one per line as `kind<TAB>target<TAB>base`. `kind` is `dir`
+# for the path of an inline module, which names the directory its children resolve under, and
+# `file` for any other. `base` is the directory rustc resolves the target from, relative to the
+# source's own directory: empty at the top level; inside an inline module, the directory that
+# module's own `#[path]` names, else its name under the enclosing one (under the file's stem in a
+# non-mod-rs file). An attribute no module declaration consumes — a comment decoy — is reported
+# where it stands, as before.
 path_targets() {
     local source="$1" stem
     stem="${source##*/}"
@@ -181,7 +204,7 @@ path_targets() {
     awk -v stem="$stem" '
         # An absolute path names its directory by itself, whatever encloses it.
         function join(a, b) { return (a == "" || substr(b, 1, 1) == "/") ? b : a "/" b }
-        function emit(target) { print target "\t" (top > 0 ? dir[top] : "") }
+        function emit(kind, target) { print kind "\t" target "\t" (top > 0 ? dir[top] : "") }
         BEGIN { top = 0; depth = 0; pending = "" }
         {
             line = $0
@@ -189,7 +212,7 @@ path_targets() {
                 attr = substr(line, RSTART, RLENGTH)
                 sub(/^#\[path[[:space:]]*=[[:space:]]*"/, "", attr)
                 sub(/"\]$/, "", attr)
-                if (pending != "") emit(pending)
+                if (pending != "") emit("file", pending)
                 pending = attr
             }
             if (match(line, /(^|[^A-Za-z0-9_])mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[{;]/)) {
@@ -200,14 +223,14 @@ path_targets() {
                 if (inline) {
                     outer_for_path = (top > 0 ? dir[top] : "")
                     outer_for_name = (top > 0 ? dir[top] : stem)
-                    # An absolute directory is reported at once: a plain `mod` inside it has no
+                    # The directory is reported in its own right: a plain `mod` inside it has no
                     # `#[path]` of its own to be read.
-                    if (substr(pending, 1, 1) == "/") emit(pending)
+                    if (pending != "") emit("dir", pending)
                     top++
                     opened[top] = depth
                     dir[top] = (pending != "" ? join(outer_for_path, pending) : join(outer_for_name, decl))
                 } else if (pending != "") {
-                    emit(pending)
+                    emit("file", pending)
                 }
                 pending = ""
             }
@@ -216,7 +239,7 @@ path_targets() {
             depth += opens - closes
             while (top > 0 && depth <= opened[top]) top--
         }
-        END { if (pending != "") emit(pending) }
+        END { if (pending != "") emit("file", pending) }
     ' "$source"
 }
 
@@ -226,8 +249,8 @@ while IFS= read -r source; do
     # Git emits relative crate/src paths containing a slash, with no trailing slash.
     source_dir="${source%/*}"
 
-    while IFS=$'\t' read -r target base; do
-        [[ -n "$target" ]] || continue
+    while IFS=$'\t' read -r kind target base; do
+        [[ -n "$kind" ]] || continue
         # rustc takes an absolute path as it stands; joined below, it would look crate-local.
         if [[ "$target" == /* ]]; then
             printf '%s: #[path = "%s"] is an absolute path, outside the crate directory %s\n' \
@@ -241,17 +264,23 @@ while IFS= read -r source; do
             status=1
             continue
         fi
-        find_symlink_left_by_dotdot "${source_dir}/${base:+$base/}${target}"
-        if [[ -n "$left_symlink" ]]; then
+        walk_path "$crate_dir" "${source_dir}/${base:+$base/}${target}"
+        if [[ -n "$walk_symlink" ]]; then
             printf '%s: #[path = "%s"] steps back out of the symlink %s with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently\n' \
-                "$source" "$target" "$left_symlink" >&2
+                "$source" "$target" "$walk_symlink" >&2
             status=1
             continue
         fi
-        resolved="$(normalize "${source_dir}/${base:+$base/}${target}")"
-        if [[ "$resolved" != "$crate_dir"/* ]]; then
+        # An inline module may be mounted at the crate directory itself; a file cannot be it.
+        if [[ "$walk_resolved" != "$crate_dir"/* && ( "$kind" != dir || "$walk_resolved" != "$crate_dir" ) ]]; then
             printf '%s: #[path = "%s"] resolves to %s, outside the crate directory %s\n' \
-                "$source" "$target" "$resolved" "$crate_dir" >&2
+                "$source" "$target" "$walk_resolved" "$crate_dir" >&2
+            status=1
+            continue
+        fi
+        if [[ "$walk_above" -eq 1 ]]; then
+            printf '%s: #[path = "%s"] steps above the crate directory %s and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout\n' \
+                "$source" "$target" "$crate_dir" >&2
             status=1
         fi
     done < <(path_targets "$source")
@@ -397,21 +426,26 @@ while IFS=$'\t' read -r kind line source target; do
         status=1
         continue
     fi
-    find_symlink_left_by_dotdot "${source_dir}/${target}"
-    if [[ -n "$left_symlink" ]]; then
+    walk_path "$crate_dir" "${source_dir}/${target}"
+    if [[ -n "$walk_symlink" ]]; then
         printf '%s: include!("%s") steps back out of the symlink %s with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently\n' \
-            "$source" "$target" "$left_symlink" >&2
+            "$source" "$target" "$walk_symlink" >&2
         status=1
         continue
     fi
-    resolved="$(normalize "${source_dir}/${target}")"
-    if [[ "$resolved" != "$crate_dir"/* ]]; then
+    if [[ "$walk_resolved" != "$crate_dir"/* ]]; then
         printf '%s: include!("%s") resolves to %s, outside the crate directory %s\n' \
-            "$source" "$target" "$resolved" "$crate_dir" >&2
+            "$source" "$target" "$walk_resolved" "$crate_dir" >&2
         status=1
         continue
     fi
-    inside="${resolved#"$crate_dir"/}"
+    if [[ "$walk_above" -eq 1 ]]; then
+        printf '%s: include!("%s") steps above the crate directory %s and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout\n' \
+            "$source" "$target" "$crate_dir" >&2
+        status=1
+        continue
+    fi
+    inside="${walk_resolved#"$crate_dir"/}"
     case "${inside%%/*}" in
         generated | generated-*) check_generated_mount "$crate_dir/${inside%%/*}" ;;
     esac

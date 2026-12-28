@@ -12926,6 +12926,53 @@ expect_fail check_generated_dto_packaged.sh \
     mut_generated_path_through_the_dto_symlink \
     '#[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated'
 
+# The `#[path]` of an inline module names the directory its children resolve under. A plain `mod`
+# inside it has no path of its own, so a scanner that judged only inner attributes, or only an
+# absolute directory, never saw this one leave the crate.
+mut_inline_module_at_a_relative_path_outside_the_crate() {
+    printf '\n#[path = "../../../generated"]\nmod inline {\n    mod error_status;\n}\n' \
+        >>crates/http/src/query_view.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an inline module mounted at a relative path outside the crate' \
+    mut_inline_module_at_a_relative_path_outside_the_crate \
+    'crates/http/src/query_view.rs: #[path = "../../../generated"] resolves to generated, outside the crate directory crates/http'
+
+mut_inline_module_through_the_dto_symlink() {
+    printf '\n#[path = "../generated/.."]\nmod inline {\n    mod error_status;\n}\n' \
+        >>crates/types/src/lib.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an inline module mounted through the dto symlink and back out with ..' \
+    mut_inline_module_through_the_dto_symlink \
+    'crates/types/src/lib.rs: #[path = "../generated/.."] steps back out of the symlink crates/types/generated'
+
+mut_inline_module_at_the_crate_directory() {
+    printf '\n#[path = ".."]\nmod inline {\n    mod never_compiled;\n}\n' >>crates/http/src/query_view.rs
+}
+expect_guard_pass check_generated_dto_packaged.sh \
+    'an inline module mounted at the crate directory itself' \
+    mut_inline_module_at_the_crate_directory
+
+# A path that steps above the crate directory and comes back in by the directory's workspace
+# name. It ends inside the crate on paper and compiles in a checkout; a vendored copy names the
+# directory after the package, so the way back in is gone.
+mut_generated_include_leaving_and_reentering_the_crate() {
+    rewrite_subresource_include 'include!("../../http/generated/subresource_bits.rs");'
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an include! that steps above the crate directory and comes back in by name' \
+    mut_generated_include_leaving_and_reentering_the_crate \
+    'crates/http/src/query_view.rs: include!("../../http/generated/subresource_bits.rs") steps above the crate directory crates/http'
+
+mut_path_leaving_and_reentering_the_crate() {
+    printf '\n#[path = "../../http/src/host.rs"]\nmod again;\n' >>crates/http/src/query_view.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a #[path] that steps above the crate directory and comes back in by name' \
+    mut_path_leaving_and_reentering_the_crate \
+    'crates/http/src/query_view.rs: #[path = "../../http/src/host.rs"] steps above the crate directory crates/http'
+
 mut_include_mount_copy_instead_of_symlink() {
     rm -f crates/http/generated
     mkdir crates/http/generated

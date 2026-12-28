@@ -101,6 +101,25 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     check('crates/types/src/lib.rs: include!("../generated/../table.rs") ' + left)
     source.write_text('#[path = "../generated/../table.rs"]\nmod dto;\n')
     check('crates/types/src/lib.rs: #[path = "../generated/../table.rs"] ' + left)
+    # The `#[path]` of an inline module is judged in its own right: a plain `mod` inside it has
+    # no path of its own to be read.
+    source.write_text('#[path = "../../../outside"]\nmod inline {\n    mod child;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "../../../outside"] resolves to outside, outside the crate directory crates/types')
+    source.write_text('#[path = "../generated/.."]\nmod inline {\n    mod child;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "../generated/.."] ' + left)
+    # An inline module may be mounted inside the crate, or at the crate directory itself.
+    source.write_text(valid + '#[path = "nested"]\nmod inside {\n    mod child;\n}\n'
+                      '#[path = ".."]\nmod at_root {\n    mod child;\n}\n')
+    check()
+    # A path that steps above the crate directory and comes back in by name exists only in a
+    # checkout: a vendored copy names that directory after the package.
+    above = "steps above the crate directory crates/types and comes back in by name"
+    source.write_text('include!("../../types/src/table.rs");\n')
+    check('crates/types/src/lib.rs: include!("../../types/src/table.rs") ' + above)
+    source.write_text('#[path = "../../types/src/table.rs"]\nmod dto;\n')
+    check('crates/types/src/lib.rs: #[path = "../../types/src/table.rs"] ' + above)
+    source.write_text('#[path = "../../types/src"]\nmod inline {\n    mod child;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "../../types/src"] ' + above)
     # Not invocations: the name in prose, including at the end of a wrapped comment, a longer
     # macro name, a comparison, and the sibling macro this guard does not read.
     source.write_text(valid + '// `include!` reads a file; include! is a macro.\n'
