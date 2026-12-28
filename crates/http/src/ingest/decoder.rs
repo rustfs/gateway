@@ -227,7 +227,7 @@ impl ChunkDecoder {
                 max: self.limits.max_chunk_size(),
             });
         }
-        if self.decoded_bytes.saturating_add(size) > self.declared {
+        if self.decoded_bytes.checked_add(size).is_none_or(|total| total > self.declared) {
             return Err(ChunkReject::DecodedLengthOverflow { declared: self.declared });
         }
 

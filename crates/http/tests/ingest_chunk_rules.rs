@@ -22,7 +22,7 @@
 //! (`ingest_framing`).
 //! Upstream: the module's declared inputs. Downstream: its callers and regression tests.
 //!
-//! 9 positive / 28 negative.
+//! 9 positive / 29 negative.
 
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
@@ -226,6 +226,20 @@ fn c_ing_0022_an_over_large_chunk_fed_one_byte_at_a_time_is_still_refused_immedi
     assert_eq!(err.bytes_before_error(), 0);
     assert!(matches!(pipeline.reject(), Some(ChunkReject::ChunkSizeTooLarge { .. })));
     assert!(pipeline.window_bytes() <= 64 * 1024);
+}
+
+/// Negative: a streamed unsigned chunk size whose addition to the decoded count overflows is
+/// refused at its header instead of saturating past the declared decoded length.
+#[test]
+fn n_a_streamed_unsigned_chunk_size_that_overflows_the_decoded_length_is_refused() {
+    let limits = ChunkLimits::default().with_streamed_unsigned_chunks();
+    let body = b"1\r\na\r\nffffffffffffffff\r\noverflowed!".to_vec();
+    let mut pipeline = unsigned_pipeline(body, 64, u64::MAX, no_observers(), limits);
+    let _ = drain_pipeline(&mut pipeline, 64).expect_err("the overflowing chunk header is refused");
+    assert_eq!(pipeline.reject(), Some(ChunkReject::DecodedLengthOverflow { declared: u64::MAX }));
+    assert_eq!(pipeline.decoded_bytes(), 1, "no byte of the overflowing chunk was read");
+    assert_eq!(pipeline.delivered_bytes(), 1, "only the verified first chunk was delivered");
+    assert!(!pipeline.commit_allowed());
 }
 
 /// Negative: one byte over the configured ceiling is over it.
