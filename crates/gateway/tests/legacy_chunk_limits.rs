@@ -16,9 +16,9 @@
 //! (rustfs/gateway#1173).
 //!
 //! Responsible for: proving that `ServiceBuilder::read_aws_chunks_as_legacy_rustfs` stores an
-//! upload sent as one 8 MiB unsigned chunk and one cut into many small chunks, byte for byte,
-//! which the default assembly refuses; and that a chunk past 16 MiB and a chunk past the declared
-//! length are still refused under it with nothing handed over.
+//! upload sent as one unsigned chunk of any size and one cut into many small chunks, byte for
+//! byte, which the default assembly refuses; and that a chunk past the declared length is still
+//! refused under it with nothing handed over.
 //! NOT responsible for: the limits' values (`src/builder/legacy_chunks.rs`'s unit tests), the
 //! decoder's rules (`rustfs-gateway-http`), or the launcher that turns it on (`compat/sut`).
 //! Upstream: `S3Service` with a recording `PutObject` backend. Downstream: none.
@@ -208,16 +208,15 @@ async fn n_the_default_refuses_many_small_chunks() {
     assert!(stored.0.lock().expect("never poisoned").is_empty());
 }
 
-/// Negative — under the switch a chunk one byte past 16 MiB is still refused, and nothing is
-/// stored.
+/// Positive — under the switch an unsigned chunk one byte past 16 MiB streams and is stored byte
+/// for byte; the ceiling no longer limits a chunk that is never held whole.
 #[tokio::test]
-async fn n_a_chunk_past_sixteen_mebibytes_is_still_refused_under_the_switch() {
+async fn a_chunk_past_sixteen_mebibytes_is_stored_under_the_switch() {
     let (service, stored) = assembled(true);
     let object = object(16 * MIB + 1);
     let (status, body) = exchange(&service, upload(object.len(), framed(&object, object.len()))).await;
-    assert_eq!(status, http::StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(support::element_text(&body, "Code"), Some("InvalidChunkSizeError"), "{body}");
-    assert!(stored.0.lock().expect("never poisoned").is_empty());
+    assert_eq!(status, http::StatusCode::OK, "{body}");
+    assert_eq!(stored.0.lock().expect("never poisoned").as_slice(), [object]);
 }
 
 /// Negative — under the switch a chunk longer than the declared decoded length is still refused.

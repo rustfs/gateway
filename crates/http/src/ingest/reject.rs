@@ -45,7 +45,9 @@ pub enum ChunkReject {
     /// The announced chunk size is above [`crate::ChunkLimits::max_chunk_size`].
     ///
     /// Refused at the chunk header, before one data byte is read. This is the ceiling whose
-    /// absence turns a chunk decoder into a remotely triggered memory exhaustion.
+    /// absence turns a chunk decoder into a remotely triggered memory exhaustion. It does not
+    /// apply to an unsigned chunk under [`crate::ChunkLimits::with_streamed_unsigned_chunks`],
+    /// whose bytes are delivered as they arrive instead of being held whole.
     ChunkSizeTooLarge {
         /// The size the peer announced.
         declared: u64,

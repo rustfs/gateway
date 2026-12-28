@@ -216,10 +216,12 @@ impl ChunkDecoder {
             return self.step(input);
         }
 
-        // Refused at the header: not one byte of an over-large chunk is read, and the buffer
-        // never grows to hold it. This is the ceiling whose absence is a remote memory-exhaustion
-        // primitive, because the chunk's signature only arrives after its data.
-        if size > u64::from(self.limits.max_chunk_size()) {
+        // Refused at the header when the chunk must be held: not one byte of an over-large chunk
+        // is read, and the buffer never grows to hold it. This is the ceiling whose absence is a
+        // remote memory-exhaustion primitive for a signed chunk, whose signature only arrives
+        // after its data. An unsigned chunk under streaming is delivered as it arrives and is
+        // never held whole, so only the declared decoded length bounds its size.
+        if size > u64::from(self.limits.max_chunk_size()) && (self.signed || !self.limits.streams_unsigned_chunks()) {
             return Err(ChunkReject::ChunkSizeTooLarge {
                 declared: size,
                 max: self.limits.max_chunk_size(),

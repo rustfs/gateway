@@ -15,16 +15,23 @@
 //! Chunk syntax and the ceilings that stop a chunk from being unbounded.
 //!
 //! Responsible for: every rule the decoder applies to a chunk-size line, the per-chunk data
-//! ceiling that is this task's security fix, the chunk-count and overhead ceilings, and the two
-//! directions in which the decoded length can disagree with what arrives.
+//! ceiling that is this task's security fix and its streamed-unsigned exception, the chunk-count
+//! and overhead ceilings, and the two directions in which the decoded length can disagree with
+//! what arrives.
 //! NOT responsible for: the signature chain (`ingest_verify`) or the framing decision
 //! (`ingest_framing`).
 //! Upstream: the module's declared inputs. Downstream: its callers and regression tests.
 //!
-//! 5 positive / 26 negative.
+//! 9 positive / 28 negative.
 
-use crate::support::ingest::{ScriptReader, drain_pipeline, no_observers, raw_chunk_body, unsigned_body, unsigned_pipeline};
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+
+use crate::support::ingest::{
+    ScriptReader, SignedChunker, drain_pipeline, no_observers, raw_chunk_body, signed_pipeline, unsigned_body, unsigned_pipeline,
+};
 use rustfs_gateway_http::{ChunkLimits, ChunkReject};
+use rustfs_gateway_stream::{AsyncPayloadRead, ReadProgress};
 
 pub(crate) const FOUR_GIB_CHUNK_HEADER: &[u8] = b"ffffffff\r\n";
 fn reject_of(body: Vec<u8>, declared: u64, limits: ChunkLimits) -> (ChunkReject, usize) {
@@ -91,6 +98,97 @@ fn an_uppercase_hex_chunk_size_is_accepted() {
     let mut pipeline = unsigned_pipeline(body, 64, 0x1A, no_observers(), ChunkLimits::default());
     let out = drain_pipeline(&mut pipeline, 64).expect("hex is case-insensitive");
     assert_eq!(out.len(), 0x1A);
+}
+
+/// Positive: with streaming enabled, an unsigned chunk above the configured ceiling is not held
+/// for its end; the first bytes are delivered while the chunk is still incomplete.
+#[test]
+fn a_streamed_unsigned_chunk_above_the_ceiling_delivers_before_it_ends() {
+    let limits = ChunkLimits::default().with_max_chunk_size(4).with_streamed_unsigned_chunks();
+    let mut pipeline = unsigned_pipeline(b"8\r\nab".to_vec(), 64, 8, no_observers(), limits);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut out = [0_u8; 8];
+    let written = match Pin::new(&mut pipeline).poll_fill(&mut cx, &mut out) {
+        Poll::Ready(Ok(ReadProgress::Filled(written))) => written,
+        _ => panic!("the first bytes of the streamed unsigned chunk must be deliverable"),
+    };
+    assert_eq!(&out[..written], b"ab");
+    assert_eq!(pipeline.decoded_bytes(), 2);
+    assert_eq!(pipeline.delivered_bytes(), 2);
+    assert!(!pipeline.commit_allowed(), "the chunk and body are incomplete");
+}
+
+/// Positive: an announced chunk above the crate's hard ceiling streams through a bounded window,
+/// delivering bytes before the chunk ends without growing toward the announced size.
+#[test]
+fn a_streamed_unsigned_chunk_above_the_hard_ceiling_keeps_the_window_bounded() {
+    const MIB: u64 = 1024 * 1024;
+    let limits = ChunkLimits::default()
+        .with_max_chunk_size(ChunkLimits::HARD_MAX_CHUNK_SIZE)
+        .with_streamed_unsigned_chunks();
+    // 0x1100000 bytes = 17 MiB, the aws-sdk-go-v2 default PutObject shape.
+    let mut body = b"1100000\r\n".to_vec();
+    body.extend_from_slice(&[b'x'; 4096]);
+    let mut pipeline = unsigned_pipeline(body, 4096, 17 * MIB, no_observers(), limits);
+    let initial_window = pipeline.window_bytes();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut out = vec![0_u8; 4096];
+    let written = match Pin::new(&mut pipeline).poll_fill(&mut cx, &mut out) {
+        Poll::Ready(Ok(ReadProgress::Filled(written))) => written,
+        _ => panic!("a streamed unsigned chunk past the hard ceiling must deliver its data"),
+    };
+    assert!(written > 0);
+    assert_eq!(&out[..written], &vec![b'x'; written][..]);
+    assert_eq!(pipeline.decoded_bytes(), written as u64);
+    assert!(pipeline.window_bytes() <= initial_window);
+    assert!(pipeline.window_bytes() <= 64 * 1024, "window grew towards the announced 17 MiB chunk");
+}
+
+/// Negative: streaming unsigned chunks raises no limit for signed chunks; a signed chunk above the
+/// ceiling is still refused at its header with nothing delivered.
+#[test]
+fn n_a_streamed_signed_chunk_above_the_ceiling_is_still_refused() {
+    const KEY: [u8; 32] = [0x11; 32];
+    const SEED: [u8; 32] = [0x22; 32];
+    let limits = ChunkLimits::default().with_max_chunk_size(4).with_streamed_unsigned_chunks();
+    let mut chunker = SignedChunker::new(KEY, SEED);
+    chunker.push(b"12345");
+    let mut pipeline = signed_pipeline(chunker.finish(), 64, 5, KEY, SEED, no_observers(), limits);
+    let _ = drain_pipeline(&mut pipeline, 8).expect_err("a signed chunk over the ceiling is refused");
+    assert_eq!(pipeline.reject(), Some(ChunkReject::ChunkSizeTooLarge { declared: 5, max: 4 }));
+    assert_eq!(pipeline.decoded_bytes(), 0);
+    assert_eq!(pipeline.delivered_bytes(), 0);
+    assert!(!pipeline.commit_allowed());
+}
+
+/// Negative: streamed unsigned data is still not committed when the chunk or body ends badly.
+#[test]
+fn n_a_streamed_unsigned_chunk_still_refuses_truncation_and_bad_framing() {
+    let limits = ChunkLimits::default().with_max_chunk_size(4).with_streamed_unsigned_chunks();
+    for (body, expected, delivered) in [
+        (b"8\r\nab".to_vec(), ChunkReject::TruncatedStream, 2),
+        (b"2\r\nabX".to_vec(), ChunkReject::BadLineTerminator, 2),
+    ] {
+        let mut pipeline = unsigned_pipeline(body, 64, 8, no_observers(), limits);
+        let _ = drain_pipeline(&mut pipeline, 8).expect_err("the body must not complete");
+        assert_eq!(pipeline.reject(), Some(expected));
+        assert_eq!(pipeline.delivered_bytes(), delivered);
+        assert!(!pipeline.commit_allowed());
+        assert_eq!(pipeline.deliverable_bytes(), 0, "refused bytes never become deliverable");
+    }
+}
+
+/// Positive: a streamed unsigned chunk much longer than the window round-trips through
+/// compaction byte for byte and is committable only after the terminal chunk.
+#[test]
+fn a_streamed_unsigned_chunk_longer_than_the_window_round_trips() {
+    let limits = ChunkLimits::default().with_max_chunk_size(4).with_streamed_unsigned_chunks();
+    let payload: Vec<u8> = (0..200_000_u32).map(|index| (index % 251) as u8).collect();
+    let mut pipeline = unsigned_pipeline(unsigned_body(&[&payload]), 4096, payload.len() as u64, no_observers(), limits);
+    let out = drain_pipeline(&mut pipeline, 512).expect("the streamed unsigned chunk decodes");
+    assert_eq!(out, payload);
+    assert!(pipeline.window_bytes() <= 64 * 1024, "streaming grew the window to hold the chunk");
+    assert!(pipeline.commit_allowed());
 }
 
 // ── negative ───────────────────────────────────────────────────────────────────────────

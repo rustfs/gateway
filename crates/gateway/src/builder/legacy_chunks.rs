@@ -38,13 +38,15 @@
 //!
 //! # What the RustFS profile keeps
 //!
-//! This crate holds a chunk whole until it ends, and verifies a signed one before any of it is
-//! delivered, so a chunk's size is what one connection holds. The profile lifts the ceiling to the
-//! largest this crate allows, [`ChunkLimits::HARD_MAX_CHUNK_SIZE`] (16 MiB), and no further: a
-//! chunk past it is still refused, `400 InvalidChunkSizeError` (`400 EntityTooLarge` under
-//! [`ServiceBuilder::answer_aws_chunk_refusals_as_legacy_rustfs`]), with nothing stored, where legacy
-//! RustFS streams an unsigned one of any size. Reading those needs a decoder that releases an
-//! unsigned chunk before it ends, which rustfs/gateway#1173 leaves open for a decision.
+//! A signed chunk must be held whole until its signature verifies, so its size is what one
+//! connection holds. The profile lifts that ceiling to the largest this crate allows,
+//! [`ChunkLimits::HARD_MAX_CHUNK_SIZE`] (16 MiB), and no further: a signed chunk past it is still
+//! refused, `400 InvalidChunkSizeError` (`400 EntityTooLarge` under
+//! [`ServiceBuilder::answer_aws_chunk_refusals_as_legacy_rustfs`]), with nothing stored.
+//! An unsigned chunk has no signature to verify, so the profile streams it as legacy RustFS does:
+//! [`ChunkLimits::with_streamed_unsigned_chunks`] delivers its bytes as they arrive, with no
+//! per-chunk size ceiling beyond the declared decoded length. The window still bounds resident bytes
+//! because consumed data is compacted away before the next read.
 //! The chunk count and the framing ratio are lifted entirely: each chunk carries at least one body
 //! byte and a bounded size line, so the work a body can ask for stays linear in its length.
 //!
@@ -120,6 +122,7 @@ impl ChunkReading {
             // stays linear in the body. The intended future behaviour is the core's bounds.
             limits = limits
                 .with_max_chunk_size(ChunkLimits::HARD_MAX_CHUNK_SIZE)
+                .with_streamed_unsigned_chunks()
                 .with_min_chunk_size_for_count(1)
                 .with_overhead_ratio_floor_bytes(u64::MAX);
         }
@@ -156,14 +159,15 @@ impl ChunkReading {
 
 impl ServiceBuilder {
     /// Decodes aws-chunked framing under legacy RustFS's chunk rules as far as this crate's
-    /// residency bound allows (rustfs/gateway#1173): a chunk up to 16 MiB
-    /// ([`ChunkLimits::HARD_MAX_CHUNK_SIZE`]) instead of 1 MiB, and any number of chunks spending
-    /// any share of the body on framing.
+    /// residency bound allows (rustfs/gateway#1173): a held chunk up to 16 MiB
+    /// ([`ChunkLimits::HARD_MAX_CHUNK_SIZE`]) instead of 1 MiB, unsigned chunks streamed as their
+    /// bytes arrive without a per-chunk size ceiling, and any number of chunks spending any share
+    /// of the body on framing.
     ///
     /// Off by default: the core refuses a chunk past 1 MiB, more chunks than one per KiB of body,
     /// and framing past 5% of it ([`ChunkLimits::default`]). Every other framing rule is unchanged
     /// — the declared decoded length, chunk signatures, the terminal chunk, the trailer — and a
-    /// chunk past 16 MiB is still refused before any of it is read.
+    /// signed chunk past 16 MiB is still refused before any of it is read.
     #[must_use]
     pub fn read_aws_chunks_as_legacy_rustfs(mut self) -> Self {
         self.view_policy.chunk_reading.legacy_chunks = true;
@@ -225,11 +229,13 @@ mod tests {
         legacy_refusals: false,
     };
 
-    /// Positive — the profile's limits admit a 16 MiB chunk and any chunk count or framing share.
+    /// Positive — the profile's limits admit a 16 MiB held chunk, stream unsigned chunks, and lift
+    /// the chunk count and framing share.
     #[test]
     fn the_profile_lifts_the_chunk_ceiling_count_and_ratio() {
         let limits = LEGACY_CHUNKS.limits();
         assert_eq!(limits.max_chunk_size(), ChunkLimits::HARD_MAX_CHUNK_SIZE);
+        assert!(limits.streams_unsigned_chunks());
         assert_eq!(limits.max_chunk_count(10), 10 + limits.max_chunk_count(0), "one chunk per body byte");
         assert_eq!(limits.overhead_ratio_floor_bytes(), u64::MAX);
     }
@@ -238,10 +244,12 @@ mod tests {
     #[test]
     fn n_the_default_is_the_cores_limits_and_the_meta_line_is_kept() {
         assert_eq!(ChunkReading::default().limits(), ChunkLimits::default());
+        assert!(!ChunkLimits::default().streams_unsigned_chunks());
         assert_eq!(LEGACY_CHUNKS.limits().max_chunk_meta_size(), ChunkLimits::default().max_chunk_meta_size());
     }
 
-    /// Negative — nothing past the crate's hard ceiling is admitted, however the profile asks.
+    /// Negative — nothing past the crate's hard ceiling is admitted for a held chunk, however the
+    /// profile asks; only unsigned chunks are streamed past it.
     #[test]
     fn n_the_profile_stops_at_the_hard_chunk_ceiling() {
         assert!(LEGACY_CHUNKS.limits().max_chunk_size() <= ChunkLimits::HARD_MAX_CHUNK_SIZE);
@@ -256,6 +264,7 @@ mod tests {
             ..ChunkReading::default()
         };
         assert!(reading.limits().accepts_empty_line_before_trailers());
+        assert!(!reading.limits().streams_unsigned_chunks());
         assert_eq!(reading.limits().max_chunk_size(), ChunkLimits::default().max_chunk_size());
     }
 

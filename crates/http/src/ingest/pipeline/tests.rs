@@ -207,6 +207,33 @@ fn n_separated_pending_ranges_are_not_joined_across_a_gap() {
     assert_eq!(pipeline.pending.as_slice(), &[(0, 1), (3, 3)]);
 }
 
+/// Positive — a streamed unsigned chunk is delivered before the chunk ends, and direct advancement
+/// across a window compaction keeps the undrained run's bytes intact when its offset is rebased.
+#[test]
+fn streamed_unsigned_compaction_rebases_an_undrained_deliverable_run() {
+    let payload = payload(70 * 1024);
+    let limits = ChunkLimits::default().with_streamed_unsigned_chunks();
+    let mut pipeline = unsigned_pipeline(unsigned_body(&[&payload]), 4096, payload.len() as u64, no_observers(), limits);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut steps = 0;
+    while pipeline.decoded_bytes() < payload.len() as u64 {
+        if let Poll::Ready(result) = pipeline.advance(&mut cx) {
+            result.expect("valid streamed body advances");
+        }
+        steps += 1;
+        assert!(steps < 100_000, "streamed fixture made no progress");
+    }
+    assert!(pipeline.bytes_moved_total() > 0, "the fixture must compact");
+    let mut out = vec![0_u8; payload.len()];
+    let mut written = 0;
+    while written < out.len() {
+        let count = pipeline.drain_into(&mut out[written..]);
+        assert!(count > 0, "streamed deliverable ended before the payload");
+        written += count;
+    }
+    assert_eq!(out, payload);
+}
+
 #[test]
 fn n_bad_fragmented_signatures_do_not_release_unverified_bytes() {
     for prefix in [Vec::new(), payload(512)] {

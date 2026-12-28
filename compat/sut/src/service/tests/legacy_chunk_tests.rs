@@ -15,10 +15,9 @@
 //! aws-chunked uploads cut the way legacy RustFS accepts them, as the RustFS-profile launcher
 //! stores them (rustfs/gateway#1173).
 //!
-//! Responsible for: an upload sent as one 8 MiB unsigned chunk and one cut into 64-byte chunks,
-//! each stored byte for byte as legacy RustFS stores it; and the controls that a chunk past
-//! 16 MiB stores nothing (an object or a part) and that small chunks are still held to their
-//! trailer checksum.
+//! Responsible for: an upload sent as one 8 MiB unsigned chunk, one unsigned chunk past 16 MiB,
+//! and one cut into 64-byte chunks, each stored byte for byte as legacy RustFS stores it; and the
+//! controls that an upload past its trailer checksum stores nothing.
 //! NOT responsible for: the switch's mechanics (`rustfs-gateway`'s `tests/legacy_chunk_limits.rs`).
 //! Upstream: the parent module's two-identity assembly. Downstream: nothing.
 //!
@@ -179,11 +178,10 @@ async fn an_upload_cut_into_small_chunks_is_stored_whole() {
     assert_eq!(stored.body().as_ref(), object.as_slice());
 }
 
-/// Negative — a chunk one byte past 16 MiB is refused and no object is stored, `400
-/// EntityTooLarge`: the code legacy RustFS gives a chunk past its own ceiling (s3s `5761ddf`
-/// `aws_chunked_stream.rs:150`), though it streams an unsigned one of any size.
+/// Positive — an upload sent as one unsigned chunk one byte past 16 MiB is streamed and stored
+/// byte for byte, as the aws-sdk-go-v2 default PutObject sends it.
 #[tokio::test]
-async fn n_a_chunk_past_sixteen_mebibytes_stores_nothing() {
+async fn an_upload_sent_as_one_chunk_past_sixteen_mebibytes_is_stored_whole() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     let object = object(16 * MIB + 1);
@@ -192,15 +190,15 @@ async fn n_a_chunk_past_sixteen_mebibytes_stores_nothing() {
         streaming_put("/chunks/huge", "", object.len(), framed(&object, object.len(), &object)),
     )
     .await;
-    assert_eq!(response.status(), 400, "{}", body_of(&response));
-    assert!(body_of(&response).contains("<Code>EntityTooLarge</Code>"), "{}", body_of(&response));
+    assert_eq!(response.status(), 200, "{}", body_of(&response));
     let read = exchange(&service, as_main(http::Method::GET, "/chunks/huge", Bytes::new())).await;
-    assert_eq!(read.status(), 404, "the refused upload was stored");
+    assert_eq!(read.status(), 200);
+    assert!(read.body().as_ref() == object.as_slice(), "the stored object differs from the upload");
 }
 
-/// Negative — a part sent as a chunk past 16 MiB is refused and the upload holds no part.
+/// Positive — a part sent as one unsigned chunk past 16 MiB streams and the upload holds it.
 #[tokio::test]
-async fn n_a_part_past_sixteen_mebibytes_leaves_no_part() {
+async fn a_part_sent_as_one_chunk_past_sixteen_mebibytes_is_stored() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     let created = exchange(&service, as_main(http::Method::POST, "/chunks/parted?uploads", Bytes::new())).await;
@@ -218,14 +216,40 @@ async fn n_a_part_past_sixteen_mebibytes_leaves_no_part() {
         streaming_put("/chunks/parted", &query, object.len(), framed(&object, object.len(), &object)),
     )
     .await;
-    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    assert_eq!(response.status(), 200, "{}", body_of(&response));
     let parts = exchange(
         &service,
         as_main(http::Method::GET, &format!("/chunks/parted?uploadId={upload_id}"), Bytes::new()),
     )
     .await;
     assert_eq!(parts.status(), 200, "{}", body_of(&parts));
-    assert!(!body_of(&parts).contains("<Part>"), "the refused part was stored: {}", body_of(&parts));
+    let listed = body_of(&parts);
+    assert!(
+        listed.contains("<PartNumber>1</PartNumber>"),
+        "the streamed part was not stored: {listed}"
+    );
+    assert!(
+        listed.contains(&format!("<Size>{}</Size>", object.len())),
+        "the streamed part was not stored whole: {listed}"
+    );
+}
+
+/// Negative — a large streamed unsigned chunk whose trailer checksum does not match stores
+/// nothing: streaming lifts no verification.
+#[tokio::test]
+async fn n_a_large_streamed_chunk_is_still_held_to_its_checksum() {
+    let root = TestRoot::new();
+    let service = with_bucket(&root).await;
+    let object = object(16 * MIB + 1);
+    let response = send(
+        &service,
+        streaming_put("/chunks/wrong-large", "", object.len(), framed(&object, object.len(), b"another object")),
+    )
+    .await;
+    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    assert!(body_of(&response).contains("<Code>BadDigest</Code>"), "{}", body_of(&response));
+    let read = exchange(&service, as_main(http::Method::GET, "/chunks/wrong-large", Bytes::new())).await;
+    assert_eq!(read.status(), 404, "the refused upload was stored");
 }
 
 /// Negative — small chunks whose trailer checksum does not match the object are refused and
