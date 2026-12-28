@@ -170,6 +170,13 @@ pub(crate) fn build_service(
         // `service/tests/rustfs_profile_tests.rs`. Everything below the two halves is the
         // host's: its credentials, its authorizer, its sources and its settings.
         .rustfs_profile();
+    // Mint's pinned MinIO clients omit the policy and versioning checksums (rustfs/gateway#1971).
+    // The waiver is requested explicitly by the launcher, never assumed by the profile itself.
+    let assembly = if options.accept_minio_client_checksum_omissions {
+        assembly.accept_minio_client_checksum_omissions()
+    } else {
+        assembly
+    };
     build_with_profile(options, backend, owners, assembly)
 }
 

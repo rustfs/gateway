@@ -144,6 +144,7 @@ sut_server_header() { printf '%s\n' "${FAKE_SERVER_HEADER-RustFS}"; }
         self.assertEqual(creates[1][-1], "aws-sdk-java-v2")
         self.assertEqual(report["measured_against"], {"sut": "gateway-fs"})
         self.assertNotIn("--external", self.launched)
+        self.assertIn("--accept-minio-client-checksum-omissions", self.launched)
 
     def test_help_lists_local_usage(self):
         result, calls, report = self.probe(["--help"])
@@ -201,7 +202,13 @@ sut_server_header() { printf '%s\n' "${FAKE_SERVER_HEADER-RustFS}"; }
         self.assertTrue(report["complete"])
         # The observer is launched in front of the endpoint, with no data root and no credential.
         self.assertIn('--external "$MINT_EXTERNAL"', self.launched)
-        for flag in ("--data", "--access-key", "--secret-key", "--region"):
+        for flag in (
+            "--data",
+            "--access-key",
+            "--secret-key",
+            "--region",
+            "--accept-minio-client-checksum-omissions",
+        ):
             self.assertNotIn(flag, self.launched)
         # Both passes still run, the TLS one against the observer's encrypted listener.
         self.assertEqual(len([c for c in calls if c[0] == "create"]), 2)

@@ -465,7 +465,15 @@ if mint_default < 0:
 else:
     if "target/release/compat-sut" not in mint_before_start:
         failures.append("ci/mint/run.sh's default SUT must be target/release/compat-sut")
-    mint_flags = ("--data", "--host", "--port", "--region", "--access-key", "--secret-key")
+    mint_flags = (
+        "--data",
+        "--host",
+        "--port",
+        "--region",
+        "--accept-minio-client-checksum-omissions",
+        "--access-key",
+        "--secret-key",
+    )
     missing_mint_flags = [flag for flag in mint_flags if flag not in mint_before_start[mint_default:]]
     if missing_mint_flags:
         failures.append(
