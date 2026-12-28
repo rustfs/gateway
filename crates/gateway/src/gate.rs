@@ -82,7 +82,7 @@ use ceilings::declared_body_cap;
 #[path = "gate_pre_verification.rs"]
 mod pre_verification;
 pub use ceilings::max_framed_upload_bytes;
-pub(crate) use ceilings::{object_ceiling_for, past_object_ceiling};
+pub(crate) use ceilings::{object_ceiling_for, past_object_ceiling, signed_admin_json_limit};
 pub(crate) use pre_verification::StsBodyReader;
 
 /// Evidence that a request's signature reached a verdict and the verdict was not a rejection.
@@ -151,7 +151,10 @@ impl BodyCeilings {
     /// The ceilings in force for one operation of this assembly.
     pub(crate) const fn of(operation: &str, buffered: u64) -> Self {
         Self {
-            buffered,
+            buffered: match signed_admin_json_limit(operation) {
+                Some(limit) if limit < buffered => limit,
+                _ => buffered,
+            },
             whole_body: true,
             declared: declared_body_cap(operation),
         }

@@ -15,20 +15,11 @@
 //! `cargo xtask rustfs-admin-dialect`: the RustFS admin dialect's operations, generated from the
 //! recorded route inventory (rustfs/backlog#1744).
 //!
-//! Responsible for: reading `crates/goldens/src/migration_inventory/rustfs_admin_routes.json`,
-//! choosing the routes of the groups ADR-0024's plan has migrated, applying the rulings
-//! (`rulings.rs`: ADR-0025's, ADR-0026's, ADR-0028's and ADR-0030's) to the custom-auth ones,
-//! ADR-0027's to templates and overlaps, ADR-0030's bucket binding to `{bucket}` and `{warehouse}`
-//! templates and the listed query parameters (`template.rs`), and ADR-0031's surfaces (the table
-//! catalog's `/_iceberg/v1` with its `/iceberg/v1` compat rows as aliases), refusing any route it has no rule for and any rule
-//! outside those ADRs' shapes, and writing one operation module per declared operation, the
-//! module list and the dialect's table files, plus ADR-0039's two fixed fallback operations, ADR-0041's
-//! form-claimed STS operation (`form.rs`) and the eight S3-shaped extension operations
-//! (`extension.rs`, rustfs/backlog#2753), each through rustfmt.
-//! `--check` compares instead, and fails on a stale, missing or extra file.
-//! NOT responsible for: validating the inventory (goldens' strict reader does, and binds the
-//! generated operations back to it), the claims or the shared shapes
-//! (`crates/dialect-rustfs-admin/src/{dialect,admin}.rs`), or any backend handler.
+//! Responsible for: planning the pinned legacy and native registrations under ADRs 0024–0031,
+//! including authorization, bucket binding, template overlaps and table aliases. Generates
+//! operation modules, route tables, fallback and STS operations, and S3-shaped extensions.
+//! Refuses unruled routes and stale rules. `--check` rejects stale, missing or extra files.
+//! NOT responsible for: validating the inventory (goldens), shared claim shapes or backend handlers.
 //! Upstream: the recorded inventory. Downstream: `rustfs-gateway-dialect-rustfs-admin`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,8 +51,7 @@ mod template;
 
 const INVENTORY: &str = "crates/goldens/src/migration_inventory/rustfs_admin_routes.json";
 const FORMAT: &str = "rustfs-admin-route-inventory/1";
-/// Where the generated files go. `ops/` and `table/` are wholly generated; `table.rs` is the one
-/// other file.
+/// Root of both generated dialects.
 const OUTPUT: &str = "crates/dialect-rustfs-admin/src";
 /// The directories under [`OUTPUT`] that hold nothing but generated files.
 const GENERATED_DIRS: [&str; 4] = ["ops", "table", "native", "native/ops"];
@@ -186,6 +176,8 @@ struct Source {
 
 #[derive(Clone, Deserialize)]
 struct Route {
+    #[serde(skip)]
+    gateway_pin: Option<String>,
     method: String,
     path: String,
     group: String,
@@ -473,7 +465,9 @@ fn plan_through(
             .path
             .strip_prefix(surface.prefix)
             .ok_or_else(|| format!("{at}: not under {}", surface.prefix))?;
+        let v5 = matches!(rest, "v5" | "media/v5") || rest.starts_with("v5/") || rest.starts_with("media/v5/");
         let alias = match surface.alias_from {
+            AliasFrom::Flag if route.minio_admin_alias && v5 => return Err(format!("{at}: v5 has no MinIO alias")),
             AliasFrom::Flag if route.minio_admin_alias => Some(format!("{}{rest}", surface.alias)),
             AliasFrom::Flag => None,
             AliasFrom::Twin => {
@@ -487,6 +481,10 @@ fn plan_through(
             "request-on-minio-alias" | "response-on-minio-alias" | "request-and-response-on-minio-alias" => true,
             other => return Err(format!("{at}: unknown caller-secret class {other:?}")),
         };
+        if caller_secret && !route.minio_admin_alias {
+            return Err(format!("{at}: body sealing requires a MinIO alias to request the caller secret"));
+        }
+        let commit = route.gateway_pin.as_deref().unwrap_or(&inventory.source.commit);
         for (query, query_decoded, rule, ruled) in forms {
             if let Some(Bound::Query(param)) = &bucket {
                 if query.is_some_and(|(key, _)| key == *param) {
@@ -518,8 +516,8 @@ fn plan_through(
                 note,
                 retained: None,
                 handler: route.handler.clone(),
-                handler_url: format!("https://github.com/rustfs/rustfs/blob/{}/{}", inventory.source.commit, route.handler_file),
-                router_url: format!("https://github.com/rustfs/rustfs/blob/{}/{RUSTFS_ROUTER}", inventory.source.commit),
+                handler_url: format!("https://github.com/rustfs/rustfs/blob/{commit}/{}", route.handler_file),
+                router_url: format!("https://github.com/rustfs/rustfs/blob/{commit}/{RUSTFS_ROUTER}"),
                 caller_secret,
                 request_body: body_kind(&route.request_body, route)?,
                 response_body: body_kind(&route.response_body, route)?,

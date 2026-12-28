@@ -442,3 +442,152 @@ fn native_tables_preserve_independent_precedence_and_require_the_expected_host()
     duplicate["extension_tables"]["s3"].as_array_mut().unwrap().push(listing);
     assert!(parse(&duplicate, RUSTFS_SOURCE_COMMIT).is_err());
 }
+
+#[test]
+fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
+    let document = include_str!("../rustfs_admin_routes_native.json");
+    let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
+    let inventory = super::RustfsAdminRouteInventory::parse_native_at(document, pin).unwrap();
+    for (path, action, params) in [
+        ("/rustfs/admin/v5/kms", "kms:ServiceControl", &[][..]),
+        ("/rustfs/admin/v5/kms/status", "kms:ServiceControl", &[][..]),
+        ("/rustfs/admin/v5/kms/config", "kms:Configure", &[][..]),
+        ("/rustfs/admin/v5/kms/backupStatus", "kms:Backup", &[][..]),
+        ("/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus", &[][..]),
+        ("/rustfs/admin/v5/healSummary", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/replacementRecovery", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/objectDataCache", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/profilingStatus", "admin:Profiling", &[][..]),
+        ("/rustfs/admin/v5/tlsDiagnostics", "admin:Profiling", &[][..]),
+        ("/rustfs/admin/v5/scanner", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/expiryStatus", "admin:ServerInfo", &[][..]),
+        ("/rustfs/admin/v5/usageRecoveryIntents/{intent}", "admin:ConfigUpdate", &["intent"][..]),
+        ("/rustfs/admin/v5/backgroundHeal", "admin:Heal", &[][..]),
+        ("/rustfs/admin/v5/siteResyncs/{resync}", "admin:SiteReplicationResync", &["resync"][..]),
+    ] {
+        let route = inventory
+            .routes()
+            .iter()
+            .find(|row| row.method == RouteMethod::Get && row.path == path)
+            .expect("native service read");
+        assert_eq!(route.auth_mode, AdminAuthMode::Sigv4Admin);
+        let risk = if matches!(action, "admin:ConfigUpdate" | "admin:Profiling") {
+            super::RouteRisk::High
+        } else {
+            super::RouteRisk::Sensitive
+        };
+        assert_eq!(route.risk, Some(risk));
+        assert_eq!(route.iam_action_wire.as_deref(), Some(action));
+        assert!(!route.router_admits_anonymous && !route.minio_admin_alias);
+        assert_eq!(route.path_params, params);
+        assert!(route.query_discriminators.is_empty());
+    }
+}
+
+#[test]
+fn native_v5_routes_never_have_a_minio_alias() {
+    let document = include_str!("../rustfs_admin_routes_native.json");
+    let mut value: Value = serde_json::from_str(document).unwrap();
+    let pin = rustfs_gateway_dialect_rustfs_admin::native::RUSTFS_SOURCE_COMMIT;
+    let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
+    let inventory = parse(&value).expect("the recorded native inventory validates");
+    let census = inventory.census();
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&321));
+    assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
+    assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
+    assert_eq!(census.with_minio_admin_alias, 310);
+    let index = value["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["path"] == "/rustfs/admin/v5/account")
+        .unwrap();
+    assert_eq!(value["routes"][index]["caller_secret_body"], "none");
+    value["routes"][index]["caller_secret_body"] = "response-on-minio-alias".into();
+    assert!(matches!(
+        parse(&value),
+        Err(RouteInventoryError::Row {
+            reason: "only a MinIO alias can use caller-secret body sealing",
+            ..
+        })
+    ));
+    value["routes"][index]["caller_secret_body"] = "none".into();
+    value["routes"][index]["minio_admin_alias"] = true.into();
+    assert!(matches!(
+        parse(&value),
+        Err(RouteInventoryError::Row {
+            reason: "the MinIO alias flag disagrees with the path prefix",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
+    use rustfs_gateway_dialect_rustfs_admin::{RouteRecord, native};
+    use std::collections::BTreeSet;
+
+    let host = super::RustfsAdminRouteInventory::parse_native_at(
+        include_str!("../rustfs_admin_routes_native.json"),
+        native::RUSTFS_SOURCE_COMMIT,
+    )
+    .expect("the collected host inventory");
+    let registered: BTreeSet<_> = host
+        .routes()
+        .iter()
+        .filter(|row| !row.path.starts_with('?'))
+        .map(|row| (row.method.as_str(), row.path.as_str()))
+        .collect();
+    let mut declared = BTreeSet::new();
+    let mut operations = BTreeSet::new();
+    for row in native::host_routes() {
+        assert!(operations.insert(row.operation), "duplicate host claim {}", row.operation);
+        declared.insert((row.method, row.path));
+        if let Some(alias) = row.alias.filter(|alias| alias.starts_with("/iceberg/v1/")) {
+            declared.insert((row.method, alias));
+        }
+    }
+    declared.extend(native::STAYING.iter().map(|row| (row.method, row.path)));
+    declared.extend(native::FORM_ROUTES.iter().map(|row| (row.method, row.path)));
+    assert_eq!(declared, registered);
+
+    // A single registration may select multiple operations. Check each form in overlay order.
+    let (host_claims, gateway_claims): (Vec<&RouteRecord>, _) = native::ROUTES
+        .iter()
+        .partition(|row| registered.contains(&(row.method, row.path)));
+    assert!(native::host_routes().eq(host_claims));
+    let mut extra: Vec<_> = gateway_claims.iter().map(|row| (row.method, row.path)).collect();
+    extra.sort_unstable();
+    assert_eq!(
+        extra,
+        [
+            ("GET", "/rustfs/admin/v3/scanner/config"),
+            ("GET", "/rustfs/admin/v3/scanner/progress"),
+            ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
+            ("PUT", "/rustfs/admin/v3/scanner/config"),
+        ]
+    );
+}
+
+#[test]
+fn gateway_only_operations_keep_their_original_handler_evidence() {
+    use rustfs_gateway_dialect_rustfs_admin::native;
+
+    let record: Value = serde_json::from_str(include_str!("../rustfs_admin_routes_gateway.json")).unwrap();
+    assert_eq!(record["gateway_commit"], "e7c829c83ff76d814e575975761001858c46a214");
+    let pin = "b4e48a6e99152d625255a28a696a300d2004d5d4";
+    assert_eq!(record["rustfs_commit"], pin);
+    let routes: Vec<super::AdminRoute> = serde_json::from_value(record["routes"].clone()).unwrap();
+    assert_eq!(routes.len(), 4);
+    for route in routes {
+        super::check_route(&route, false).unwrap();
+        let row = native::ROUTES
+            .iter()
+            .find(|row| row.method == route.method.as_str() && row.path == route.path)
+            .expect("Gateway operation");
+        assert_eq!(row.rustfs_handler, route.handler);
+        let overlay = native::OVERLAY.operations.iter().find(|op| op.name == row.operation).unwrap();
+        let evidence = format!("https://github.com/rustfs/rustfs/blob/{pin}/{}", route.handler_file);
+        assert!(overlay.evidence.contains(&evidence.as_str()), "{}", row.operation);
+    }
+}

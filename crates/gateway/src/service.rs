@@ -110,7 +110,7 @@ use bytes::Bytes;
 use http::{Method, Request, Response};
 use rustfs_gateway_core::cors::CorsPolicy;
 use rustfs_gateway_core::{
-    Decision, ErrorContext, HandlerError, HostClass, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
+    Decision, ErrorContext, HandlerError, OwnedResource, RedirectTarget, RegionLabel, RequestBodyMode, ResponseKind,
     RouteRequestParts, SseConfig, TransportSecurity,
     dispatch::{NO_ROUTE_MESSAGE, NOT_REGISTERED_MESSAGE, SERVICE_NOT_REGISTERED_MESSAGE},
 };
@@ -554,10 +554,7 @@ impl S3Service {
             }
         };
         let operation = dispatched.spec.name;
-        // Service-level addressing, the operation's own secret opt-in, and a claimed row's typed
-        // values, decided once from the routed row and before anything is authenticated (ADR-0024).
-        // A bound bucket and a named subject are decided here too, before authentication (ADR-0025).
-        let facts = match RoutedFacts::of(&dispatched, wire.raw_path().as_str(), wire.query().as_str(), &self.inner.names) {
+        let facts = match RoutedFacts::of(&dispatched, &wire, &self.inner.names) {
             Ok(facts) => facts,
             Err(refusal) => return outcome.refuse_at(Refused::Decode, from_codec(refusal, response_kind)),
         };
@@ -708,7 +705,7 @@ impl S3Service {
             head_presence
         };
         // Presenting nothing leaves no signature to verify first: legacy RustFS's claimed-route ceiling precedes the floor.
-        let claimed_ceiling = self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service);
+        let claimed_ceiling = self.claimed_ceiling(config.config(), claimed, operation, signing_service);
         let aws_credential_marker = self.inner.floor.credential_marker(&view);
         let presented = presence.any()
             || aws_credential_marker.is_some()
@@ -719,12 +716,7 @@ impl S3Service {
         {
             return outcome.refuse(refusal);
         }
-        // S3 Express endpoints refuse SigV2 under every policy, including across all shared S3 ops.
-        let effective_floor = if resolved.host_class == HostClass::S3Express {
-            M::floor(&op).refuse_sigv2_under_every_policy()
-        } else {
-            *M::floor(&op)
-        };
+        let effective_floor = authenticate::effective_floor(resolved.host_class, M::floor(&op));
         let (admission, prepared_sealed, replacement_verdict) = match self.inner.floor.admit(view, &effective_floor, now) {
             Ok(Admission::Sealed(sealed)) => {
                 let prepared = match self
@@ -857,10 +849,13 @@ impl S3Service {
             .and_then(|plan| defer_post_success_check.then(|| plan.success_check()));
         let config = config.meta_auth();
         outcome.identity = verdict.identity().cloned();
-        let Some(requirement) = M::auth(&op) else {
+        let Some(mut requirement) = M::auth(&op) else {
             // Registration requires an action. Fail closed if that invariant breaks (rustfs/rustfs#4845).
             return outcome.refuse_handler(HandlerError::internal_error("this operation declares no authorisation action"));
         };
+        if facts.all_buckets {
+            requirement.resource = rustfs_gateway_core::ResourceShape::Service;
+        }
         // A named version selects the version action unless the RustFS profile keeps the legacy one (GHSA-3ppv).
         let (requirement, named_version) = match self.resolve_version_requirement(operation, requirement, &meta) {
             Ok(resolved) => resolved,

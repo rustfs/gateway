@@ -14,7 +14,7 @@
 //! Publish the native inventory as a sibling module of the frozen v1 dialect.
 //!
 //! Responsible for: comparing native route declarations against legacy v1 operations, sharing
-//! unchanged operation types, and assembling the generated `native/{ops,rows,fold,extensions}.rs`
+//! unchanged operation types, and assembling the generated `native/{ops,inventory,rows,fold,extensions,evidence}.rs`
 //! and `native/ops/*.rs` file map.
 //! NOT responsible for: parsing the v2 inventory (`super::native`) or formatting and writing files
 //! to disk (`super`).
@@ -28,6 +28,8 @@ use super::{Declared, OUTPUT, Plan, extension::Extended, render};
 
 pub(super) const INVENTORY: &str = "crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json";
 
+pub(super) const GATEWAY: &str = "crates/goldens/src/migration_inventory/rustfs_admin_routes_gateway.json";
+
 fn header(doc: &str, responsible: &str, not_responsible: &str, downstream: &str) -> String {
     let license = render::LICENSE.split("// @generated").next().unwrap_or(render::LICENSE);
     format!(
@@ -35,9 +37,42 @@ fn header(doc: &str, responsible: &str, not_responsible: &str, downstream: &str)
          //! {doc}\n//!\n\
          //! Responsible for: {responsible}\n\
          //! NOT responsible for: {not_responsible}\n\
-         //! Upstream: `{INVENTORY}` and `cargo xtask rustfs-admin-dialect`.\n\
+         //! Upstream: `{INVENTORY}` and `{GATEWAY}`.\n\
          //! Downstream: {downstream}\n\n"
     )
+}
+
+/// These native operations require proof of an empty payload before dispatch.
+pub(super) fn empty_body_doc(d: &Declared) -> Option<&'static str> {
+    match (d.method.as_str(), d.path.as_str()) {
+        ("POST", "/rustfs/admin/v5/tiers/{tier}:verify") => {
+            Some("Tier verification rejects a nonempty request before contacting the remote tier.")
+        }
+        ("DELETE", "/rustfs/admin/v5/groups/{group}") => {
+            Some("Group deletion rejects a nonempty request before removing the group.")
+        }
+        ("DELETE", "/rustfs/admin/v5/policies/{policy}") => {
+            Some("Policy deletion rejects a nonempty request before checking bindings.")
+        }
+        ("DELETE", "/rustfs/admin/v5/pluginInstances/{instance}") => {
+            Some("Plugin deletion checks the instance revision and accepts no body.")
+        }
+        ("DELETE", "/rustfs/admin/v5/identityProviders/{provider}") => {
+            Some("Identity provider deletion checks the provider revision and accepts no body.")
+        }
+        ("DELETE", "/rustfs/admin/v5/auditTargets/{target}") => {
+            Some("DeleteAuditTarget checks the revision and accepts no body.")
+        }
+        ("DELETE", "/rustfs/admin/v5/notificationTargets/{target}") => {
+            Some("DeleteNotificationTarget checks the revision and accepts no body.")
+        }
+        ("DELETE", "/rustfs/admin/v5/users/{user}") => Some("DeleteUser checks the revision and accepts no body."),
+        ("DELETE", "/rustfs/admin/v5/serviceAccounts/{service_account}") => {
+            Some("DeleteServiceAccount checks the revision and accepts no body.")
+        }
+        ("DELETE", "/rustfs/admin/v5/tiers/{tier}") => Some("Tier deletion rejects a nonempty request before removing the tier."),
+        _ => None,
+    }
 }
 
 /// These handlers ignore the payload, but the native control-plane listener has always read it
@@ -85,24 +120,31 @@ pub(super) fn files(
     let mut previous: BTreeMap<_, _> = legacy.declared.into_iter().map(|d| (d.stem.clone(), d)).collect();
     let mut ops = header(
         "New and changed native operation types. Other operations retain their original types in `crate::ops`.",
-        "mounting new or changed native operation modules, re-exporting shared `crate::ops` modules, and holding native evidence lists.",
+        "mounting new or changed native operation modules and re-exporting shared `crate::ops` modules.",
         "declaring route placement (`super::rows`, `super::fold`) or backend execution.",
         "`super::rows`, `super::fold`, and RustFS native control-plane route registration.",
     );
     ops.push_str("pub(super) use crate::ops::*;\nuse crate::record;\n");
+    let mut inventory = header(
+        "The native host revision and registrations outside the path table.",
+        "exposing `RUSTFS_SOURCE_COMMIT`, `PENDING`, `STAYING` and `FORM_ROUTES`.",
+        "declaring path operations or routing their requests.",
+        "`super` and host inventory parity tests.",
+    );
+    inventory.push_str("use super::ops;\nuse crate::record::{FormRouteRecord, PendingGroup, StayingRoute};\n");
+    let _ = writeln!(
+        inventory,
+        "/// The RustFS revision of the native inventory.\npub const RUSTFS_SOURCE_COMMIT: &str = {commit:?};"
+    );
+    render::render_inventory_lists(&mut inventory, plan);
     let mut rows = header(
         "The native inventory's route records and overlay rows.",
-        "exposing the native inventory's `ROUTES`, `PENDING`, `STAYING`, `FORM_ROUTES`, `RUSTFS_SOURCE_COMMIT`, and `OVERLAY_ROWS`.",
+        "exposing the native dialect's `ROUTES`, `STS_ROUTE` and `OVERLAY_ROWS`.",
         "defining operation codecs (`super::ops`) or assembling the dialect (`super`).",
         "`super::OVERLAY`, `super::dialect`, and host inventory parity tests.",
     );
-    rows.push_str("use super::ops;\nuse crate::record::{FormRouteRecord, PendingGroup, RouteRecord, StayingRoute};\n");
+    rows.push_str("use super::ops;\nuse crate::record::RouteRecord;\n");
     rows.push_str("use rustfs_gateway_core::dialect::{FormRoute, OverlayRow};\nuse rustfs_gateway_core::route::FormClaim;\n");
-    let _ = writeln!(
-        rows,
-        "/// The RustFS revision of the native inventory.\npub const RUSTFS_SOURCE_COMMIT: &str = {commit:?};"
-    );
-    render::render_inventory_lists(&mut rows, plan);
     let [form] = plan.forms.as_slice() else {
         return Err("native dialect requires one STS form".to_owned());
     };
@@ -127,6 +169,7 @@ pub(super) fn files(
     );
 
     let mut registrations = String::new();
+    let mut gateway_operations = String::new();
     let mut fold = header(
         "The typed walk over the native inventory's claimed operations.",
         "providing `fold_every_operation` over every claimed native admin route in recorded precedence order.",
@@ -202,23 +245,28 @@ pub(super) fn files(
             ops.push_str("];\n");
             shadows = format!(", {name}");
         }
+        let gateway_only = super::native::gateway_only(&d.method, &d.path);
+        if gateway_only {
+            let _ = writeln!(gateway_operations, "ops::{stem}::NAME,");
+        }
         if !share {
             let _ = writeln!(ops, "pub mod {stem};");
             let source = rendered
                 .strip_prefix(render::LICENSE)
                 .ok_or("missing generated operation header")?;
             let license = render::LICENSE.split("// @generated").next().unwrap_or(render::LICENSE);
+            let inventory = if gateway_only { GATEWAY } else { INVENTORY };
             files.insert(
                 dir.join("ops").join(format!("{stem}.rs")),
-                format!("{license}// @generated by `cargo xtask rustfs-admin-dialect` from {INVENTORY}.\n\n{source}"),
+                format!("{license}// @generated by `cargo xtask rustfs-admin-dialect` from {inventory}.\n\n{source}"),
             );
         }
-        let sources = render::evidence(d);
+        let sources = render::citations(d);
         let index = evidence_ids.len();
         let id = match evidence_ids.entry(sources) {
             Entry::Occupied(found) => *found.get(),
             Entry::Vacant(slot) => {
-                let _ = writeln!(evidence, "{},", slot.key());
+                let _ = writeln!(evidence, "({}),", slot.key());
                 slot.insert(index);
                 index
             }
@@ -227,22 +275,38 @@ pub(super) fn files(
         let _ = writeln!(fold, "({stem}, {ty}, {}{shadows}),", d.precedence);
     }
     fold.push_str("}\n");
-    let _ = writeln!(ops, "pub(super) static EVIDENCE: &[&[&str]] = &[\n{evidence}];");
+    let mut evidence_file = header(
+        "Source records for native route claims.",
+        "holding the deduplicated provenance cited by the native overlay.",
+        "declaring route placement or operation types.",
+        "`super::rows`.",
+    );
+    evidence_file.push_str(
+        "use crate::record;\n\
+        macro_rules! sources { ($(($url:literal $(, $adr:path)*)),* $(,)?) => {\n\
+        pub(super) static EVIDENCE: &[&[&str]] = &[$(&[$url, $($adr,)* record::ISSUE]),*];\n\
+        }; }\nsources! {\n",
+    );
+    evidence_file.push_str(&evidence);
+    evidence_file.push_str("}\n");
+    let _ = writeln!(rows, "pub(super) const GATEWAY_ONLY: &[&str] = &[\n{gateway_operations}];");
     rows.push_str(
         "macro_rules! registrations { ($(($op:ident, $precedence:literal, $evidence:literal, $record:expr)),* $(,)?) => {\n\
-        /// Every claimed route as recorded in the native inventory.\n\
+        /// All claimed routes, including operations retained for other Gateway hosts.\n\
         pub static ROUTES: &[RouteRecord] = &[$($record),*];\n\
         pub(super) static OVERLAY_ROWS: &[OverlayRow] = &[\n\
-        $(OverlayRow { precedence: $precedence, evidence: ops::EVIDENCE[$evidence], ..ops::$op::OVERLAY_ROW },)*\n\
+        $(OverlayRow { precedence: $precedence, evidence: super::evidence::EVIDENCE[$evidence], ..ops::$op::OVERLAY_ROW },)*\n\
         ops::admin_v4_fallback::OVERLAY_ROW, ops::admin_fallback::OVERLAY_ROW, STS_ROW,\n\
         ];\n }; }\nregistrations! {\n",
     );
     rows.push_str(&registrations);
     rows.push_str("}\n");
     for (path, text) in [
+        ("inventory.rs", inventory),
         ("rows.rs", rows),
         ("fold.rs", fold),
         ("ops.rs", ops),
+        ("evidence.rs", evidence_file),
         ("extensions.rs", render::render_native_extensions(s3, control, commit)),
     ] {
         files.insert(dir.join(path), text);
@@ -252,8 +316,106 @@ pub(super) fn files(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::recorded_plan;
+    use super::super::{drift, generate, repo_root, tests::recorded_plan};
     use super::*;
+
+    /// Both pinned inventories reproduce their committed files and reject extra generated modules.
+    #[test]
+    fn the_committed_dialect_is_what_the_inventory_generates() {
+        let root = repo_root();
+        let files = generate(&root).expect("the recorded inventory generates");
+        assert_eq!(drift(&root, &files), Vec::<String>::new());
+        let native_dir = std::path::Path::new(OUTPUT).join("native");
+        let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
+        assert_eq!(native, 375);
+        for op in [
+            "get_v3_scanner_config.rs",
+            "get_v3_scanner_progress.rs",
+            "put_v3_scanner_config.rs",
+            "post_v3_oidc_backchannel_logout_by_provider_id.rs",
+            "put_v3_set_user_status_enabled.rs",
+            "put_v3_set_user_status_disabled.rs",
+            "get_v3_decommission_status.rs",
+            "put_v3_site_replication_peer_edit.rs",
+            "put_v3_set_group_status_enabled.rs",
+            "put_v3_set_group_status_disabled.rs",
+            "get_v3_storage_units.rs",
+            "put_v3_storage_units.rs",
+            "get_v3_tier_by_tier_mutation.rs",
+            "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
+            "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",
+            "get_v4_heal_delete_residue.rs",
+            "get_v4_heal_delete_residue_inspect.rs",
+            "post_v4_heal_delete_residue_discard.rs",
+            "get_v5_temporary_accounts_by_temporary_account.rs",
+            "get_v5_access_keys.rs",
+            "get_v5_access_keys_by_key.rs",
+            "post_v5_access_keys_search.rs",
+            "post_v5_account_begin_mfa_challenge.rs",
+            "patch_v5_buckets_by_bucket_quota.rs",
+            "post_v5_buckets_by_bucket_quota_clear.rs",
+            "delete_v5_buckets_by_bucket.rs",
+            "post_v5_buckets_by_bucket_objects_modify_tags.rs",
+            "post_v5_object_zip_downloads.rs",
+            "post_v5_buckets_by_bucket_object_deletions.rs",
+            "post_v5_object_transfers.rs",
+            "patch_v5_buckets_by_bucket_migration.rs",
+            "post_v5_buckets_by_bucket_migration_reset.rs",
+            "post_v5_buckets_by_bucket_backfill_start.rs",
+            "post_v5_buckets_provision.rs",
+            "post_v5_bucket_setups_by_setup_resume.rs",
+            "patch_v5_buckets_by_bucket_settings.rs",
+            "post_v5_buckets_by_bucket_settings_clear.rs",
+            "get_v5_buckets_by_bucket_lifecycle.rs",
+            "post_v5_buckets_by_bucket_lifecycle_remove_rule.rs",
+            "post_v5_buckets_by_bucket_lifecycle_save_rule.rs",
+            "post_v5_buckets_by_bucket_notifications_remove_rule.rs",
+            "post_v5_buckets_by_bucket_notifications_save_rule.rs",
+            "get_v5_buckets_by_bucket_replication.rs",
+            "get_v5_buckets_by_bucket_replication_targets.rs",
+            "get_v5_heal_summary.rs",
+            "get_v5_replacement_recovery.rs",
+            "get_v5_object_data_cache.rs",
+            "get_v5_profiling_status.rs",
+            "get_v5_tls_diagnostics.rs",
+            "get_v5_scanner.rs",
+            "get_v5_expiry_status.rs",
+            "get_v5_usage_recovery_intents_by_intent.rs",
+            "get_v5_background_heal.rs",
+            "get_v5_site_replication.rs",
+            "get_v5_site_replication_status.rs",
+            "get_v5_site_resyncs_by_resync.rs",
+            "get_v5_kms.rs",
+            "get_v5_kms_config.rs",
+            "get_v5_kms_backup_status.rs",
+            "get_v5_tls_certificate.rs",
+            "get_v5_kms_rekey_status.rs",
+            "get_v5_kms_status.rs",
+            "get_v5_operations.rs",
+            "get_v5_operations_by_operation_results.rs",
+            "post_v5_operations_by_operation_cancel.rs",
+            "post_v5_uploads.rs",
+            "get_v5_uploads_by_upload.rs",
+            "delete_v5_uploads_by_upload.rs",
+            "put_media_v5_uploads_by_upload.rs",
+            "post_v5_iam_exports.rs",
+            "post_v5_groups.rs",
+            "post_v5_groups_batch_modify_members.rs",
+            "post_v5_groups_by_group_add_members.rs",
+            "post_v5_groups_by_group_remove_members.rs",
+            "post_v5_groups_by_group_enable.rs",
+            "post_v5_groups_by_group_disable.rs",
+            "get_v5_artifacts_by_artifact.rs",
+            "get_media_v5_artifacts_by_artifact.rs",
+            "delete_v5_buckets_by_bucket_replication_targets_by_target.rs",
+            "post_v5_buckets_by_bucket_replication_remove_rule.rs",
+            "get_v5_tiers.rs",
+            "get_v5_tiers_by_tier_deletion_check.rs",
+        ] {
+            assert!(files.contains_key(&native_dir.join("ops").join(op)), "missing native operation {op}");
+        }
+        assert_eq!(files.len() - native, 354, "legacy dialect, STS and extension outputs are unchanged");
+    }
 
     fn password() -> Declared {
         recorded_plan()

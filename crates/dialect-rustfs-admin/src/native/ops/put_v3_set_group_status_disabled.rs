@@ -23,6 +23,9 @@
 //! and a deployment that registers a handler for [`PutV3SetGroupStatusDisabled`].
 //!
 //! The inventory records custom authentication (`MultipleActions`); its route action follows ADR-0025's rules.
+//!
+//! The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before
+//! changing the group.
 
 use rustfs_gateway_core::codec::{CodecError, EncodedResponse, MetaView, OperationCodec, RequestBody, RequestBodyMode};
 use rustfs_gateway_core::dialect::{ClaimedRow, OverlayRow};
@@ -126,14 +129,14 @@ impl AdminOperation for PutV3SetGroupStatusDisabled {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 446,
+    precedence: 767,
     selector: "PathTemplate(\"/rustfs/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryDecodedEquals(\"status\", \"disabled\") ∨ PathTemplate(\"/minio/admin/v3/set-group-status\") ∧ Method(PUT) ∧ QueryDecodedEquals(\"status\", \"disabled\")",
     action: "admin:DisableGroup",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/group.rs",
+        "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/handlers/group.rs",
         record::ADR_0025,
         record::ISSUE,
     ],
@@ -157,5 +160,5 @@ pub const RECORD: RouteRecord = RouteRecord {
     request_body: BodyKind::NotRead,
     response_body: BodyKind::Buffered,
     caller_secret: false,
-    retained: &[],
+    retained: &["group-status-action"],
 };

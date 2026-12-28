@@ -47,7 +47,7 @@ use crate::registry::OperationSpec;
 
 /// Action namespaces an IAM policy is written in, which an own-account or anonymous operation's
 /// label may not borrow.
-const IAM_SERVICES: &[&str] = &["admin", "iam", "kms", "s3", "s3express", "sts"];
+const IAM_SERVICES: &[&str] = &["admin", "iam", "kms", "s3", "s3express", "s3vectors", "sts"];
 
 /// Why an operation could not be registered.
 #[derive(Clone, Debug, PartialEq, Eq)]

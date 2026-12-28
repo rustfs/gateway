@@ -269,6 +269,18 @@ pub(crate) fn routed(router: &Router, request: &RouteReq) -> Option<&'static str
 
 /// Positive — an operation's canonical row and its alias under a second claim reach it.
 #[test]
+fn v5_action_binds_the_resource_without_its_literal_suffix() {
+    let template = PathTemplate::parse("/rustfs/admin/v5/operations/{operation}:cancel").expect("a v5 action template");
+    let path = "/rustfs/admin/v5/operations/rekey%2D1:cancel";
+    assert_eq!(template.raw_value(path, "operation"), Some("rekey%2D1"));
+    assert_eq!(template.extract(path).expect("one resource").get("operation"), Some("rekey-1"));
+    for segment in ["rekey-1", "rekey-1%3Acancel", ":cancel", "%2e%2e:cancel", "one%2ftwo:cancel"] {
+        assert!(!template.matches(&format!("/rustfs/admin/v5/operations/{segment}")));
+    }
+    assert!(PathTemplate::parse("/rustfs/admin/v5/operations/{operation}:cancel/status").is_err());
+}
+
+#[test]
 fn a_claimed_row_and_its_alias_reach_one_operation() {
     let router = router(&[&acme()]);
     assert_eq!(routed(&router, &RouteReq::new("GET /acme/admin/v1/info")), Some("acme:Info"));

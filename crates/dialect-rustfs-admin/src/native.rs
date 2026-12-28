@@ -24,13 +24,22 @@
 
 use rustfs_gateway_core::dialect::{ClaimedRoute, Dialect, DialectBuilder, DialectError, DialectOverlay};
 
+mod evidence;
 pub mod extensions;
 mod fold;
+mod inventory;
 pub mod ops;
 mod rows;
 
 pub use fold::fold_every_operation;
-pub use rows::{FORM_ROUTES, PENDING, ROUTES, RUSTFS_SOURCE_COMMIT, STAYING};
+pub use inventory::{FORM_ROUTES, PENDING, RUSTFS_SOURCE_COMMIT, STAYING};
+pub use rows::ROUTES;
+
+/// Claims from the pinned RustFS host inventory in overlay order.
+/// [`ROUTES`] also includes operations retained for other Gateway hosts.
+pub fn host_routes() -> impl Iterator<Item = &'static crate::RouteRecord> {
+    ROUTES.iter().filter(|row| !rows::GATEWAY_ONLY.contains(&row.operation))
+}
 
 /// The claimed operations, fallbacks and STS row for this host inventory.
 pub static OVERLAY: DialectOverlay = DialectOverlay {

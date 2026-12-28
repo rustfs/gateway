@@ -16,6 +16,7 @@ import re
 import subprocess
 import tomllib
 
+import rustfs_admin_v5_authority as admin_v5
 import rustfs_listing_handler as listing_handler
 import rustfs_storage_units_authority as storage_units
 
@@ -265,6 +266,45 @@ def top_block(text, pattern, label, close, fail):
     return " ".join(text[opening + 1:close(text, opening, "{", "}")].split())
 
 
+def native_read_branch(mounted, authorize, authority, close, fail):
+    """Accept service authorization only for the literal cross-bucket replication target read."""
+    if "check_native_target" not in authorize:
+        return admin_v5.auth_read_branch(mounted)
+    if "get_v5_buckets_by_bucket_replication_targets" not in mounted:
+        fail("native authority: missing replication target listing")
+    selector = direct_item(authority, r"\bconst CROSS_BUCKET_TARGETS: &str = \s*;",
+                           "native_authority::CROSS_BUCKET_TARGETS", close, fail)
+    if authority[selector.start():selector.end()] != 'const CROSS_BUCKET_TARGETS: &str = "/rustfs/admin/v5/buckets/-/replicationTargets";':
+        fail("native authority: unexpected replication target collection selector")
+    target = top_block(
+        authority,
+        r"\bfn check_native_target\(request: &AuthzRequest<'_>, method: &http::Method, path: &str\) -> S3Result<\(\)>\s*\{",
+        "native_authority::check_native_target", close, fail,
+    )
+    if target != " ".join("""
+        if path == CROSS_BUCKET_TARGETS {
+            if method == http::Method::GET
+                && request.operation == ops::get_v5_buckets_by_bucket_replication_targets::NAME
+                && request.action == "admin:GetBucketTarget"
+                && request.route_action == request.action
+                && request.resource == ResourceShape::Service
+                && request.target_origin == rustfs_gateway::TargetOrigin::Path
+                && request.subject.is_none()
+                && request.bucket.is_none()
+                && request.route_bucket.is_none()
+                && request.key.is_none()
+                && request.route_key.is_none()
+                && request.version_id.is_none()
+                && request.copy_source_identity.is_none()
+            { return Ok(()); }
+            return Err(s3_error!(AccessDenied, "unexpected cross-bucket target listing requirement"));
+        }
+        permission(request).map(|_| ())
+    """.split()):
+        fail("native authority: unsupported cross-bucket target listing requirement")
+    return admin_v5.auth_read_branch(mounted, check_target=True)
+
+
 def native_hourly_permissions(permissions, op_specs, fail):
     operations = {
         "get_v4_buckets_by_bucket_lifecycle_hourly": "s3:GetLifecycleConfiguration",
@@ -408,6 +448,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         rec_method = one(r'\bmethod:\s*"([A-Z]+)",', op_src, f"{kind} record method", fail)[1]
         if sel_method != rec_method:
             fail(f"{kind}: selector method {sel_method} disagrees with record method {rec_method}")
+        if module in admin_v5.OPS:
+            admin_v5.check_route(sel_method, op_src, fail)
         if sel_method == "GET" and not has_lambda_fallback:
             fail(f"{kind}: GET native route requires GatewayStack Object Lambda fallback")
         auth_single = list(re.finditer(
@@ -417,7 +459,7 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             re.S,
         ))
         auth_any = list(re.finditer(
-            r'pub const AUTH: AuthRequirement =\s*AuthRequirement::any_of\(&\[([^\]]+)\],\s*ResourceShape::(\w+)\);',
+            r'pub const AUTH: AuthRequirement =\s*AuthRequirement::any_of\(\s*&\[([^\]]+)\],\s*ResourceShape::(\w+),?\s*\);',
             op_src,
             re.S,
         ))
@@ -445,6 +487,9 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
     scoped = storage_units.enabled(op_specs, fail)
+    v5 = admin_v5.enabled(op_specs, fail)
+    if v5 and not scoped:
+        fail("native authority: v5 reads require the scoped storage units host")
     if scoped:
         storage_units.dialect_contract(op_specs, admin_actions, fail)
     slot_arg = r",\s*server_ctx: &Arc<ServerContextSlot>,?" if scoped else ""
@@ -462,11 +507,12 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         if "put_v3_site_replication_remove_v2" in op_specs
         else r""
     )
+    reads = native_read_branch(v5, auth_fn, authority_src, close, fail) if v5 else storage_units.auth_read_branch()
     auth_pattern = (
         r'let identity = request \.identity \.filter\(\|identity\| context\.auth_scheme\(\) == AuthSchemeRef::SigV4Header '
         r'&& identity\.origin\(\) == IdentityOrigin::AccessKey\) '
         r'\.ok_or_else\(\|\| s3_error!\(AccessDenied, "[^"]+"\)\)\?; '
-        + (storage_units.auth_read_branch() if scoped else "")
+        + (reads if scoped else "")
         + r'let accepted = context \.headers\(\) \.ok_or_else\(\|\| s3_error!\(InternalError, "[^"]+"\)\)\?; '
         r"let mut headers = HeaderMap::new\(\); "
         r"for \(name, value\) in accepted\.iter_raw\(\) \{ headers\.append\(name\.clone\(\), value\.clone\(\)\); \} "
@@ -516,6 +562,26 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
             fail("native authority: missing caller-subject check for post_v4_account_permissions")
         perm_fn = perm_fn[caller_match.end():]
         covered.add("post_v4_account_permissions")
+    legacy_mfa = []
+    for method, vendor_action in (
+        ("activate", "Activate"),
+        ("disable", "Disable"),
+        ("enroll", "Enroll"),
+        ("recovery_codes", "RecoveryCodes"),
+    ):
+        module = f"post_v3_account_mfa_{method}"
+        if module not in op_specs:
+            continue
+        expected = (f"PostV3AccountMfa{vendor_action}", (f"rustfs:AccountMfa{vendor_action}",), "Service", True)
+        if op_specs[module] != expected:
+            fail(f"native authority: {module} requires the caller subject and its registered action")
+        legacy_mfa.append(module)
+    if v5 or legacy_mfa:
+        perm_fn = admin_v5.caller_permissions_prefix(perm_fn, v5, legacy_mfa, fail)
+        covered.update(legacy_mfa)
+    if v5:
+        perm_fn, v5_covered = admin_v5.permissions_prefix(perm_fn, v5, admin_actions, fail)
+        covered.update(v5_covered)
     perm_fn, hourly_covered = native_hourly_permissions(perm_fn, op_specs, fail)
     covered.update(hourly_covered)
     perm_fn, replica_covered = native_replica_repair_permissions(perm_fn, op_specs, fail)
@@ -1308,8 +1374,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 "record": function(control, "record_storage_units_update"),
                 "take": function(control, "take_storage_units_update"),
                 "dispatch": function(control, "call"),
-                "read": top_block(storage_handler, r"#\[async_trait::async_trait\]\s*impl Operation for GetStorageUnitsHandler\s*\{",
-                                  "storage units read handler", close, fail),
+                "read": storage_units.read_authority(storage_handler, top_block, close, fail),
                 "write": function(storage_handler, "authorize"),
             }, fail)
         if "delete_v3_target_by_target_type_by_target_name" in mounted_modules:
@@ -1335,6 +1400,19 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 if "delete_v3_target_by_target_type_by_target_name" in mounted_modules
                 else r""
             )
+            upload_error = ""
+            if "put_media_v5_uploads_by_upload" in mounted_modules:
+                direct_item(
+                    control,
+                    r"\buse rustfs_gateway_dialect_rustfs_admin::native::ops::put_media_v5_uploads_by_upload as write_upload;",
+                    "upload operation import",
+                    close,
+                    fail,
+                )
+                upload_error = (
+                    r"if request\.operation == write_upload::NAME \{ "
+                    r"return Err\(upload_handler_error\(error\)\); \} "
+                )
             shapes(
                 r"if !served\(request\.operation\) \{ return Ok\(routed\(request\)\); \} "
                 r"let head = context \.server_extensions\(\) \.get::<ClaimedHead>\(\) "
@@ -1348,7 +1426,8 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
                 + r"if let Err\(error\) = native_authority::authorize\(context, request, head"
                 + (r", &self\.server_ctx" if scoped else "")
                 + r"\)\.await \{ "
-                r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
+                + upload_error
+                + r"if error\.code\(\) == &rustfs_s3_types::S3ErrorCode::AccessDenied \{ return Ok\(Decision::Deny\); \} "
                 r"return Err\(handler_error\(error\)\); \} \} "
                 r"Ok\(Decision::Allow\)",
                 function(control, "route"),

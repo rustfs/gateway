@@ -137,6 +137,11 @@ fn n_a_template_outside_the_rule_is_refused() {
             "an affixed parameter cannot bind a bucket",
         ),
         (
+            "/rustfs/admin/v5/buckets/{bucket}:recover",
+            &["bucket"][..],
+            "an affixed parameter cannot bind a bucket",
+        ),
+        (
             "/rustfs/admin/v3/zip/{Id}.zip",
             &["Id"][..],
             "an affixed parameter is one lowercase identifier",
@@ -552,4 +557,53 @@ fn n_a_staying_route_is_recorded_and_never_declared() {
             "rustfs:GetV3OidcProviders",
         ]
     );
+}
+
+#[test]
+fn v5_object_actions_name_the_literal_post_only() {
+    let admin = &super::SURFACES[0];
+    for (path, name) in [
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search",
+            "PostV5BucketsByBucketObjectVersionsSearch",
+        ),
+        ("/rustfs/admin/v5/buckets/{bucket}/objects:inspect", "PostV5BucketsByBucketObjectsInspect"),
+    ] {
+        assert_eq!(super::type_name("POST", admin, path, None).as_deref(), Some(name));
+        for method in ["GET", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(super::type_name(method, admin, path, None), None);
+        }
+    }
+    for path in [
+        "/rustfs/admin/v4/buckets/{bucket}/objects:inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/:inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:",
+        "/rustfs/admin/v5/buckets/{bucket}/objects::inspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects%3Ainspect",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:inspect:extra",
+        "/rustfs/admin/v5/buckets/{bucket}/objects:inspect/other",
+        "/rustfs/admin/v5/objects:inspect/objects:inspect",
+        "/minio/admin/v5/buckets/{bucket}/objects:inspect",
+    ] {
+        assert_eq!(super::type_name("POST", admin, path, None), None, "{path}");
+    }
+}
+
+/// The literal action is outside the authorization bucket and must not broaden other paths.
+#[test]
+fn replica_repair_binds_only_the_explicit_v5_bucket_actions() {
+    for action in ["repairReplicaMetadata", "repairReplicaTags"] {
+        let path = format!("/rustfs/admin/v5/buckets/{{bucket}}:{action}");
+        let request = templated("POST", &path, &["bucket"]);
+        let template = super::template_params(&request, &path).expect("reviewed v5 bucket action");
+        assert_eq!(template.bucket.as_deref(), Some("bucket"));
+        for (method, other) in [
+            ("GET", path.clone()),
+            ("POST", path.replace("/v5/", "/v3/")),
+            ("POST", format!("{path}Extra")),
+        ] {
+            let request = templated(method, &other, &["bucket"]);
+            assert!(super::template_params(&request, &other).is_err(), "{method} {other}");
+        }
+    }
 }

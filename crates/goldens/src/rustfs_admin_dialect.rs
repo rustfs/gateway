@@ -101,6 +101,9 @@ fn capture_or_push<T>(item: T, select: fn(&mut ExchangeRecords) -> &mut Vec<T>, 
 pub(crate) struct Asked {
     /// `route`, `input` or `resource`.
     pub(crate) stage: &'static str,
+    pub(crate) resource: rustfs_gateway_core::ResourceShape,
+    pub(crate) target_origin: rustfs_gateway::TargetOrigin,
+    pub(crate) route_bucket: Option<String>,
     pub(crate) operation: String,
     pub(crate) action: String,
     pub(crate) caller: Option<String>,
@@ -129,6 +132,9 @@ impl RecordingAuthorizer {
             query: context.raw_query().map(str::to_owned),
             scheme: format!("{:?}", context.auth_scheme()),
             stage,
+            resource: request.resource,
+            target_origin: request.target_origin,
+            route_bucket: request.route_bucket.map(|bucket| bucket.as_str().to_owned()),
             operation: request.operation.to_owned(),
             action: request.action.to_owned(),
             caller: request.identity.map(|identity| identity.access_key_id().to_owned()),
@@ -780,6 +786,7 @@ mod fallback_wire_tests;
 mod header_token_tests;
 mod lambda_tests;
 mod metadata_listing_tests;
+mod native_v5_tests;
 mod sigv2_census_tests;
 mod subject_tests;
 mod tests;

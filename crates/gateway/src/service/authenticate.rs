@@ -93,7 +93,34 @@ pub(super) struct AuthStageOutput {
     pub(super) signed_bearer: Option<rustfs_gateway_sig::BearerReceipt>,
 }
 
+/// S3 Express endpoints refuse SigV2 even for operations shared with ordinary S3 hosts.
+pub(super) fn effective_floor(host: HostClass, floor: &OperationFloor) -> OperationFloor {
+    if host == HostClass::S3Express {
+        floor.refuse_sigv2_under_every_policy()
+    } else {
+        *floor
+    }
+}
+
 impl S3Service {
+    /// Signed admin JSON uses its operation limit at body handoff; v5 media uploads stream under
+    /// the handler's reserved upload ceiling instead of legacy RustFS's 1 MiB claimed-route cap.
+    pub(super) fn claimed_ceiling(
+        &self,
+        config: &ConfigSnapshot,
+        claimed: bool,
+        operation: &str,
+        signing_service: Option<SigService>,
+    ) -> Option<u64> {
+        if config.signed_admin_json_body_override(claimed, operation).is_some()
+            || (claimed && operation == "rustfs:PutMediaV5UploadsByUpload")
+        {
+            None
+        } else {
+            self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service)
+        }
+    }
+
     /// Builds the pre-lookup [`SignedHead`] view for legacy header-signature and presigned checks.
     pub(super) fn signed_head<'a>(
         &self,

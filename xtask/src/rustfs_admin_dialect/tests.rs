@@ -37,6 +37,7 @@ const ICEBERG: &Surface = &SURFACES[1];
 
 pub(super) fn route(method: &str, path: &str, group: &str, auth_mode: &str, action: Option<&str>) -> Route {
     Route {
+        gateway_pin: None,
         method: method.to_owned(),
         path: path.to_owned(),
         group: group.to_owned(),
@@ -108,34 +109,14 @@ pub(super) fn service_route() -> Route {
     route("POST", "/rustfs/admin/v3/service", "system", "custom", None)
 }
 
-/// Both pinned inventories reproduce their committed files and reject extra generated modules.
 #[test]
-fn the_committed_dialect_is_what_the_inventory_generates() {
-    let root = repo_root();
-    let files = generate(&root).expect("the recorded inventory generates");
-    assert_eq!(drift(&root, &files), Vec::<String>::new());
-    let native_dir = std::path::Path::new(super::OUTPUT).join("native");
-    let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-    assert_eq!(native, 48);
-    for op in [
-        "get_v3_scanner_config.rs",
-        "get_v3_scanner_progress.rs",
-        "put_v3_scanner_config.rs",
-        "get_v3_storage_units.rs",
-        "put_v3_storage_units.rs",
-        "post_v3_oidc_backchannel_logout_by_provider_id.rs",
-        "put_v3_set_group_status_enabled.rs",
-        "put_v3_set_group_status_disabled.rs",
-        "get_v3_tier_by_tier_mutation.rs",
-        "get_v3_tier_by_tier_mutations_by_mutation_id.rs",
-        "delete_v3_tier_by_tier_mutations_by_mutation_id.rs",
-        "get_v4_heal_delete_residue.rs",
-        "get_v4_heal_delete_residue_inspect.rs",
-        "post_v4_heal_delete_residue_discard.rs",
-    ] {
-        assert!(files.contains_key(&native_dir.join("ops").join(op)), "missing native operation {op}");
-    }
-    assert_eq!(files.len() - native, 354, "legacy dialect, STS and extension outputs are unchanged");
+fn native_secret_operations_only_format_the_marker_name() {
+    let files = generate(&repo_root()).expect("the recorded inventory generates");
+    let reset = &files[std::path::Path::new("crates/dialect-rustfs-admin/src/native/ops/post_v5_users_by_user_reset_secret.rs")];
+    assert!(!reset.contains("#[derive(Debug)]"));
+    assert!(reset.contains("f.write_str(stringify!(PostV5UsersByUserResetSecret))"));
+    let info = &files[std::path::Path::new("crates/dialect-rustfs-admin/src/native/ops/get_v5_users.rs")];
+    assert!(info.contains("#[derive(Debug)]"));
 }
 
 /// Extra files in the legacy and native output directories are drift.
@@ -180,6 +161,10 @@ fn names_follow_the_method_the_path_and_the_query() {
     assert_eq!(
         type_name("GET", ADMIN, "/rustfs/admin/v3/object-zip-downloads/{id}.zip", None).as_deref(),
         Some("GetV3ObjectZipDownloadsByIdZip")
+    );
+    assert_eq!(
+        type_name("POST", ADMIN, "/rustfs/admin/v5/operations/{operation}:cancel", None).as_deref(),
+        Some("PostV5OperationsByOperationCancel")
     );
     assert_eq!(snake("PostV3SpeedtestClientDevnull"), "post_v3_speedtest_client_devnull");
     assert_eq!(

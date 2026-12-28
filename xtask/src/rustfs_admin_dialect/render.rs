@@ -50,27 +50,29 @@ pub(super) const LICENSE: &str = "// Copyright 2026 RustFS Team
 
 ";
 
+fn query_predicate(declared: &Declared) -> Option<String> {
+    let (key, value) = declared.query?;
+    let decoded = if declared.query_decoded { "Decoded" } else { "" };
+    Some(format!("Query{decoded}Equals({key:?}, {value:?})"))
+}
+
 fn selector(declared: &Declared) -> String {
     let mut predicates = format!("Predicate::Method(http::Method::{})", declared.method);
-    if let Some((key, value)) = declared.query {
-        let predicate = if declared.query_decoded {
-            "QueryDecodedEquals"
-        } else {
-            "QueryEquals"
-        };
-        let _ = write!(predicates, ", Predicate::{predicate}({key:?}, {value:?})");
+    if let Some(predicate) = query_predicate(declared) {
+        let _ = write!(predicates, ", Predicate::{predicate}");
     }
     predicates
 }
 
-/// Native RustFS routing matches raw segments before interpreting their data (ADR-0040): its admin
-/// routes and its table catalog alike hand the handler the raw segment, so an Iceberg namespace
-/// whose levels are joined by `%1F` reaches the catalog (rustfs/gateway#1232). Inventory paths are
-/// kept untouched; only the rendered templates capture opaquely. An affixed parameter (`{id}.zip`)
-/// is one opaque capture of its whole segment, suffix included.
+/// Opaque captures preserve raw segments such as Iceberg's `%1F` (ADR-0040). Capture a suffix
+/// like `.zip` with its parameter, but keep a terminal v5 action literal.
 fn claimed_template(path: &str) -> String {
+    let action = path
+        .strip_prefix("/rustfs/admin/v5/")
+        .and_then(|rest| rest.rsplit('/').next());
     path.split('/')
         .map(|segment| match segment.strip_prefix('{').and_then(|inner| inner.split_once('}')) {
+            Some((_, suffix)) if action == Some(segment) && suffix.starts_with(':') => segment.to_owned(),
             Some((name, _)) if !name.starts_with('*') => format!("{{+{name}}}"),
             _ => segment.to_owned(),
         })
@@ -83,13 +85,8 @@ fn rendered_selector(declared: &Declared) -> String {
     let row = |template: &str| {
         let template = claimed_template(template);
         let mut rendered = format!("PathTemplate({template:?}) ∧ Method({})", declared.method);
-        if let Some((key, value)) = declared.query {
-            let predicate = if declared.query_decoded {
-                "QueryDecodedEquals"
-            } else {
-                "QueryEquals"
-            };
-            let _ = write!(rendered, " ∧ {predicate}({key:?}, {value:?})");
+        if let Some(predicate) = query_predicate(declared) {
+            let _ = write!(rendered, " ∧ {predicate}");
         }
         rendered
     };
@@ -174,7 +171,8 @@ fn core_root_imports(about: Option<About>) -> &'static str {
     }
 }
 
-pub(super) fn evidence(d: &Declared) -> String {
+/// Handler URL and route-specific ADRs. Both overlays append the common issue.
+pub(super) fn citations(d: &Declared) -> String {
     let mut cited = vec![format!("{:?}", d.handler_url)];
     if d.ruled.is_some() {
         cited.push("record::ADR_0025".to_owned());
@@ -197,8 +195,7 @@ pub(super) fn evidence(d: &Declared) -> String {
     if d.rule.anonymous || d.path.starts_with("/profile/") {
         cited.push("record::ADR_0032".to_owned());
     }
-    cited.push("record::ISSUE".to_owned());
-    format!("&[{}]", cited.join(", "))
+    cited.join(", ")
 }
 
 /// The one route whose floor carries the zip-download `token` bearer claim (ADR-0042,
@@ -353,27 +350,28 @@ fn operation(declared: &Declared, native: bool) -> String {
     }
     out.push('\n');
     let handed_on = d.retained.is_some_and(|retained| retained.hand_on_body);
-    let (input, mode, decode, input_doc) = match d.request_body {
-        "Buffered" if handed_on => (
+    let (input, mode, decode, input_doc) = match (d.request_body, super::native_pack::empty_body_doc(d)) {
+        ("Buffered", _) if handed_on => (
             "ByteStream",
             "Streaming",
             "admin::streamed(body)",
             "The live body, handed on unread: RustFS buffers it, but only after a check the handler keeps.",
         ),
-        "NotRead" if native && super::native_pack::buffers_unused_control_plane_body(d) => (
+        ("NotRead", Some(doc)) if native => ("()", "Full", "admin::require_empty(body)", doc),
+        ("NotRead", _) if native && super::native_pack::buffers_unused_control_plane_body(d) => (
             "()",
             "Full",
             "admin::buffered(body).map(drop)",
             "The native listener checks the buffered payload before this handler discards it.",
         ),
-        "NotRead" => ("()", "None", "Ok(())", "RustFS reads no request body."),
-        "Buffered" => (
+        ("NotRead", _) => ("()", "None", "Ok(())", "RustFS reads no request body."),
+        ("Buffered", _) => (
             "Bytes",
             "Full",
             "admin::buffered(body)",
             "The body as it arrived, which RustFS buffers and parses.",
         ),
-        "HandedOn" => (
+        ("HandedOn", _) => (
             "ByteStream",
             "Streaming",
             "admin::streamed(body)",
@@ -469,8 +467,13 @@ fn operation(declared: &Declared, native: bool) -> String {
         }
         out.push_str("];\n\n");
     }
-    let _ = writeln!(out, "/// `{request}`.\n#[derive(Debug)]\npub struct {};\n", d.type_name);
-    let _ = writeln!(out, "static SPEC: OperationSpec = admin::spec(NAME, AUTH, {});\n", d.caller_secret);
+    let _ = writeln!(out, "/// `{request}`.");
+    if native && d.type_name.contains("Secret") {
+        native_render::write_secret_marker(&mut out, &d.type_name);
+    } else {
+        let _ = writeln!(out, "#[derive(Debug)]\npub struct {};\n", d.type_name);
+    }
+    let success_status = native_render::write_spec(&mut out, d, native);
     if d.rule.anonymous {
         out.push_str(
             "/// Header-signed or anonymous, never presigned: the floor opts in to anonymous requests, which the\n\
@@ -540,9 +543,9 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {{
     selector: {selector:?},
     action: {action:?},
     resource: {resource},
-    success_status: 200,
+    success_status: {success_status},
     anonymous: {anonymous},
-    evidence: {evidence},
+    evidence: &[{citations}, record::ISSUE],
 }};
 
 /// The inventory row this operation was generated from.
@@ -585,7 +588,7 @@ pub const RECORD: RouteRecord = RouteRecord {{
         } else {
             "\n    fn shadows() -> &'static [ShadowingDecl] {\n        SHADOWS\n    }\n"
         },
-        evidence = evidence(d),
+        citations = citations(d),
         order = d.order,
         method = d.method,
         path = d.path,

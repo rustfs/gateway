@@ -16,9 +16,9 @@
 
 //! New and changed native operation types. Other operations retain their original types in `crate::ops`.
 //!
-//! Responsible for: mounting new or changed native operation modules, re-exporting shared `crate::ops` modules, and holding native evidence lists.
+//! Responsible for: mounting new or changed native operation modules and re-exporting shared `crate::ops` modules.
 //! NOT responsible for: declaring route placement (`super::rows`, `super::fold`) or backend execution.
-//! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `cargo xtask rustfs-admin-dialect`.
+//! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `crates/goldens/src/migration_inventory/rustfs_admin_routes_gateway.json`.
 //! Downstream: `super::rows`, `super::fold`, and RustFS native control-plane route registration.
 
 pub(super) use crate::ops::*;
@@ -26,16 +26,30 @@ use crate::record;
 pub mod delete_v3_bucket_etag_by_bucket;
 pub mod delete_v3_target_by_target_type_by_target_name;
 pub mod delete_v3_tier_by_tier_mutations_by_mutation_id;
+pub mod delete_v5_audit_targets_by_target;
+pub mod delete_v5_buckets_by_bucket;
+pub mod delete_v5_buckets_by_bucket_replication_targets_by_target;
+pub mod delete_v5_groups_by_group;
+pub mod delete_v5_identity_providers_by_provider;
+pub mod delete_v5_notification_targets_by_target;
+pub mod delete_v5_plugin_instances_by_instance;
+pub mod delete_v5_policies_by_policy;
+pub mod delete_v5_service_accounts_by_service_account;
+pub mod delete_v5_tiers_by_tier;
+pub mod delete_v5_uploads_by_upload;
+pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
         ..get_iceberg_buckets_by_warehouse::SHADOWS[0]
     }];
+pub mod get_media_v5_artifacts_by_artifact;
 pub mod get_v3_bucket_etag_by_bucket;
+pub mod get_v3_decommission_status;
 pub mod get_v3_pools_maintenance_status;
 pub mod get_v3_replication_legacy_metadata;
 pub mod get_v3_scanner_config;
@@ -51,6 +65,152 @@ pub mod get_v4_heal_delete_residue_inspect;
 pub mod get_v4_heal_mrf_cluster;
 pub mod get_v4_heal_mrf_cluster_responsibilities;
 pub mod get_v4_heal_mrf_cluster_responsibilities_by_node_id_by_id;
+pub mod get_v5_access_keys;
+pub mod get_v5_access_keys_by_key;
+pub mod get_v5_account;
+pub mod get_v5_account_admin_status;
+pub mod get_v5_account_mfa;
+pub mod get_v5_account_usage;
+pub mod get_v5_api_capabilities;
+pub mod get_v5_artifacts_by_artifact;
+pub mod get_v5_audit_targets;
+pub mod get_v5_background_heal;
+pub mod get_v5_batch_jobs;
+pub mod get_v5_batch_jobs_by_job;
+pub mod get_v5_batch_jobs_by_job_status;
+pub mod get_v5_bucket_summaries;
+pub mod get_v5_buckets_by_bucket_backfill;
+pub mod get_v5_buckets_by_bucket_durability;
+pub mod get_v5_buckets_by_bucket_etag_config;
+pub mod get_v5_buckets_by_bucket_hourly_lifecycle;
+pub mod get_v5_buckets_by_bucket_integrity_inventory;
+pub mod get_v5_buckets_by_bucket_integrity_jobs_by_job;
+pub mod get_v5_buckets_by_bucket_kv_overview;
+pub mod get_v5_buckets_by_bucket_lifecycle;
+pub mod get_v5_buckets_by_bucket_migration;
+pub mod get_v5_buckets_by_bucket_migration_status;
+pub mod get_v5_buckets_by_bucket_notifications;
+pub mod get_v5_buckets_by_bucket_object_entries;
+pub mod get_v5_buckets_by_bucket_quota;
+pub mod get_v5_buckets_by_bucket_quota_stats;
+pub mod get_v5_buckets_by_bucket_replication;
+pub mod get_v5_buckets_by_bucket_replication_targets;
+pub mod get_v5_buckets_by_bucket_settings;
+pub mod get_v5_buckets_by_bucket_usage;
+pub mod get_v5_cluster;
+pub mod get_v5_cluster_snapshot;
+pub mod get_v5_config_revisions;
+pub mod get_v5_config_schemas_by_schema;
+pub mod get_v5_config_sections_by_section;
+pub mod get_v5_configuration;
+pub mod get_v5_data_usage;
+pub mod get_v5_decommissions;
+pub mod get_v5_delete_residues;
+pub mod get_v5_delete_residues_by_residue;
+pub mod get_v5_expiry_status;
+pub mod get_v5_extension_instances;
+pub mod get_v5_extensions;
+pub mod get_v5_gateway_key_inventory;
+pub mod get_v5_groups;
+pub mod get_v5_groups_by_group;
+pub mod get_v5_heal_jobs_by_job;
+pub mod get_v5_heal_responsibilities;
+pub mod get_v5_heal_summary;
+pub mod get_v5_health_report;
+pub mod get_v5_identity_providers;
+pub mod get_v5_identity_providers_by_provider;
+pub mod get_v5_integrity_readiness;
+pub mod get_v5_kms;
+pub mod get_v5_kms_backup_status;
+pub mod get_v5_kms_config;
+pub mod get_v5_kms_keys;
+pub mod get_v5_kms_keys_by_key;
+pub mod get_v5_kms_rekey_status;
+pub mod get_v5_kms_status;
+pub mod get_v5_legacy_replica_metadata;
+pub mod get_v5_locks;
+pub mod get_v5_log_entries;
+pub mod get_v5_metric_samples;
+pub mod get_v5_module_switches;
+pub mod get_v5_nodes_by_node_heal_responsibilities;
+pub mod get_v5_nodes_by_node_heal_responsibilities_by_responsibility;
+pub mod get_v5_notification_targets;
+pub mod get_v5_notification_targets_by_target_subscriptions;
+pub mod get_v5_object_data_cache;
+pub mod get_v5_operations;
+pub mod get_v5_operations_by_operation;
+pub mod get_v5_operations_by_operation_results;
+pub mod get_v5_plugin_delegations_by_delegation;
+pub mod get_v5_plugin_delegations_by_delegation_runs;
+pub mod get_v5_plugin_delegations_by_delegation_runs_by_run;
+pub mod get_v5_plugin_delegations_by_delegation_runs_by_run_events;
+pub mod get_v5_plugin_instances;
+pub mod get_v5_plugin_instances_by_instance;
+pub mod get_v5_plugins;
+pub mod get_v5_policies;
+pub mod get_v5_policies_by_policy;
+pub mod get_v5_pool_maintenance;
+pub mod get_v5_pools;
+pub mod get_v5_pools_by_pool;
+pub mod get_v5_profiling_status;
+pub mod get_v5_rebalance;
+pub mod get_v5_recovery_records;
+pub mod get_v5_recovery_records_by_record;
+pub mod get_v5_release_info;
+pub mod get_v5_replacement_recovery;
+pub mod get_v5_replication_failures;
+pub mod get_v5_replication_metrics;
+pub mod get_v5_runtime_capabilities;
+pub mod get_v5_scanner;
+pub mod get_v5_service_accounts;
+pub mod get_v5_service_accounts_by_service_account;
+pub mod get_v5_site_replication;
+pub mod get_v5_site_replication_metadata;
+pub mod get_v5_site_replication_removal_capabilities;
+pub mod get_v5_site_replication_repair_status;
+pub mod get_v5_site_replication_status;
+pub mod get_v5_site_resyncs_by_resync;
+pub mod get_v5_storage;
+pub mod get_v5_storage_units;
+pub mod get_v5_temporary_accounts_by_temporary_account;
+pub mod get_v5_tier_stats;
+pub mod get_v5_tiers;
+pub mod get_v5_tiers_by_tier_deletion_check;
+pub mod get_v5_tiers_by_tier_latest_mutation;
+pub mod get_v5_tiers_by_tier_mutations_by_mutation;
+pub mod get_v5_tls_certificate;
+pub mod get_v5_tls_diagnostics;
+pub mod get_v5_trace_entries;
+pub mod get_v5_transition_jobs_by_job;
+pub mod get_v5_transition_state;
+pub mod get_v5_transition_transactions_by_transaction;
+pub mod get_v5_uploads_by_upload;
+pub mod get_v5_usage_recovery_intents_by_intent;
+pub mod get_v5_users;
+pub mod get_v5_users_by_user;
+pub mod get_v5_users_by_user_mfa;
+pub mod patch_v5_audit_targets_by_target;
+pub mod patch_v5_buckets_by_bucket_durability;
+pub mod patch_v5_buckets_by_bucket_etag_config;
+pub mod patch_v5_buckets_by_bucket_hourly_lifecycle;
+pub mod patch_v5_buckets_by_bucket_migration;
+pub mod patch_v5_buckets_by_bucket_quota;
+pub mod patch_v5_buckets_by_bucket_replication_targets_by_target;
+pub mod patch_v5_buckets_by_bucket_settings;
+pub mod patch_v5_config_sections_by_section;
+pub mod patch_v5_configuration;
+pub mod patch_v5_identity_providers_by_provider;
+pub mod patch_v5_kms_config;
+pub mod patch_v5_kms_keys_by_key;
+pub mod patch_v5_module_switches;
+pub mod patch_v5_notification_targets_by_target;
+pub mod patch_v5_plugin_instances_by_instance;
+pub mod patch_v5_policies_by_policy;
+pub mod patch_v5_replication_sites_by_site;
+pub mod patch_v5_service_accounts_by_service_account;
+pub mod patch_v5_site_replication;
+pub mod patch_v5_storage_units;
+pub mod patch_v5_tiers_by_tier;
 pub mod post_v3_account_mfa_activate;
 pub mod post_v3_account_mfa_disable;
 pub mod post_v3_account_mfa_enroll;
@@ -68,7 +228,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/9094e465f8541ff61340e3680192aeffd7c531d2/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -78,546 +238,176 @@ pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::Shado
 pub mod post_v4_account_permissions;
 pub mod post_v4_heal_delete_residue_discard;
 pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
+pub mod post_v5_access_keys_search;
+pub mod post_v5_account_begin_mfa_challenge;
+pub mod post_v5_account_change_password;
+pub mod post_v5_account_check_permissions;
+pub mod post_v5_account_mfa_activate;
+pub mod post_v5_account_mfa_disable;
+pub mod post_v5_account_mfa_enroll;
+pub mod post_v5_account_mfa_regenerate_recovery_codes;
+pub mod post_v5_audit_targets;
+pub mod post_v5_batch_jobs;
+pub mod post_v5_batch_jobs_by_job_cancel;
+pub mod post_v5_bucket_metadata_exports;
+pub mod post_v5_bucket_metadata_imports;
+pub mod post_v5_bucket_setups_by_setup_resume;
+pub mod post_v5_buckets_by_bucket_backfill_cancel;
+pub mod post_v5_buckets_by_bucket_backfill_start;
+pub mod post_v5_buckets_by_bucket_durability_reset;
+pub mod post_v5_buckets_by_bucket_etag_config_reset;
+pub mod post_v5_buckets_by_bucket_integrity_jobs;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_cancel;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_pause;
+pub mod post_v5_buckets_by_bucket_integrity_jobs_by_job_resume;
+pub mod post_v5_buckets_by_bucket_kv_entries_verify_read;
+pub mod post_v5_buckets_by_bucket_lifecycle_remove_rule;
+pub mod post_v5_buckets_by_bucket_lifecycle_save_rule;
+pub mod post_v5_buckets_by_bucket_migration_reset;
+pub mod post_v5_buckets_by_bucket_notifications_remove_rule;
+pub mod post_v5_buckets_by_bucket_notifications_save_rule;
+pub mod post_v5_buckets_by_bucket_object_deletions;
+pub mod post_v5_buckets_by_bucket_object_versions_search;
+pub mod post_v5_buckets_by_bucket_objects_inspect;
+pub mod post_v5_buckets_by_bucket_objects_modify_tags;
+pub mod post_v5_buckets_by_bucket_quota_check;
+pub mod post_v5_buckets_by_bucket_quota_clear;
+pub mod post_v5_buckets_by_bucket_recover;
+pub mod post_v5_buckets_by_bucket_repair_replica_metadata;
+pub mod post_v5_buckets_by_bucket_repair_replica_tags;
+pub mod post_v5_buckets_by_bucket_replication_remove_rule;
+pub mod post_v5_buckets_by_bucket_replication_save_rule;
+pub mod post_v5_buckets_by_bucket_replication_targets;
+pub mod post_v5_buckets_by_bucket_settings_clear;
+pub mod post_v5_buckets_migrate_quota_protocol;
+pub mod post_v5_buckets_provision;
+pub mod post_v5_cluster_start_rebalance;
+pub mod post_v5_config_revisions_by_revision_restore;
+pub mod post_v5_config_revisions_purge;
+pub mod post_v5_config_sections_by_section_reset;
+pub mod post_v5_decommissions;
+pub mod post_v5_decommissions_by_decommission_cancel;
+pub mod post_v5_decommissions_by_decommission_clear;
+pub mod post_v5_delete_residues_by_residue_discard;
+pub mod post_v5_diagnostic_reports;
+pub mod post_v5_groups;
+pub mod post_v5_groups_batch_modify_members;
+pub mod post_v5_groups_by_group_add_members;
+pub mod post_v5_groups_by_group_disable;
+pub mod post_v5_groups_by_group_enable;
+pub mod post_v5_groups_by_group_remove_members;
+pub mod post_v5_heal_jobs;
+pub mod post_v5_heal_jobs_by_job_cancel;
+pub mod post_v5_heal_responsibilities_by_responsibility_accept_unverified_risk;
+pub mod post_v5_heal_responsibilities_by_responsibility_recheck;
+pub mod post_v5_heal_responsibilities_by_responsibility_refresh;
+pub mod post_v5_iam_exports;
+pub mod post_v5_iam_imports;
+pub mod post_v5_identity_providers;
+pub mod post_v5_identity_providers_by_provider_revoke_tokens;
+pub mod post_v5_identity_providers_validate;
+pub mod post_v5_inspection_archives;
+pub mod post_v5_kms_backups;
+pub mod post_v5_kms_clear_cache;
+pub mod post_v5_kms_keys;
+pub mod post_v5_kms_keys_by_key_add_tags;
+pub mod post_v5_kms_keys_by_key_cancel_deletion;
+pub mod post_v5_kms_keys_by_key_destroy;
+pub mod post_v5_kms_keys_by_key_disable;
+pub mod post_v5_kms_keys_by_key_enable;
+pub mod post_v5_kms_keys_by_key_generate_data_key;
+pub mod post_v5_kms_keys_by_key_remove_tags;
+pub mod post_v5_kms_keys_by_key_rotate;
+pub mod post_v5_kms_keys_by_key_schedule_deletion;
+pub mod post_v5_kms_rekey;
+pub mod post_v5_kms_reload;
+pub mod post_v5_kms_restores;
+pub mod post_v5_kms_restores_by_restore_abort;
+pub mod post_v5_kms_restores_validate;
+pub mod post_v5_kms_start;
+pub mod post_v5_kms_stop;
+pub mod post_v5_legacy_replica_metadata_repair;
+pub mod post_v5_locks_by_lock_force_unlock;
+pub mod post_v5_nodes_by_node_freeze;
+pub mod post_v5_nodes_by_node_heal_responsibilities_by_responsibility_accept_unverified_risk;
+pub mod post_v5_nodes_by_node_heal_responsibilities_by_responsibility_recheck;
+pub mod post_v5_nodes_by_node_heal_responsibilities_by_responsibility_refresh;
+pub mod post_v5_nodes_by_node_restart;
+pub mod post_v5_nodes_by_node_stop;
+pub mod post_v5_nodes_by_node_unfreeze;
+pub mod post_v5_notification_targets;
+pub mod post_v5_object_data_cache_flush;
+pub mod post_v5_object_transfers;
+pub mod post_v5_object_zip_downloads;
+pub mod post_v5_operations_by_operation_cancel;
+pub mod post_v5_plugin_delegations;
+pub mod post_v5_plugin_delegations_by_delegation_issue_attempt;
+pub mod post_v5_plugin_delegations_by_delegation_revoke;
+pub mod post_v5_plugin_delegations_by_delegation_runs;
+pub mod post_v5_plugin_delegations_by_delegation_runs_by_run_cancel;
+pub mod post_v5_plugin_delegations_by_delegation_runs_by_run_replay;
+pub mod post_v5_plugin_instances;
+pub mod post_v5_policies;
+pub mod post_v5_policy_bindings_attach;
+pub mod post_v5_policy_bindings_batch_replace;
+pub mod post_v5_policy_bindings_detach;
+pub mod post_v5_policy_bindings_replace;
+pub mod post_v5_policy_bindings_search;
+pub mod post_v5_pools_check_config;
+pub mod post_v5_pools_enter_maintenance;
+pub mod post_v5_pools_exit_maintenance;
+pub mod post_v5_pools_preflight_reload;
+pub mod post_v5_pools_reload;
+pub mod post_v5_profiles;
+pub mod post_v5_profiles_by_profile_stop;
+pub mod post_v5_recovery_records_by_record_abandon_remote_cleanup;
+pub mod post_v5_recovery_records_by_record_export;
+pub mod post_v5_recovery_records_by_record_retry_transition;
+pub mod post_v5_replication_diffs;
+pub mod post_v5_scanner_reset_cycle;
+pub mod post_v5_scanner_reset_usage;
+pub mod post_v5_service_accounts;
+pub mod post_v5_service_accounts_batch_delete;
+pub mod post_v5_service_accounts_by_service_account_rotate_secret;
+pub mod post_v5_service_accounts_issue;
+pub mod post_v5_site_replication_add_sites;
+pub mod post_v5_site_replication_edit_state;
+pub mod post_v5_site_replication_remove_sites;
+pub mod post_v5_site_replication_repair;
+pub mod post_v5_site_replication_rotate_service_account;
+pub mod post_v5_site_replication_test_network;
+pub mod post_v5_site_resyncs;
+pub mod post_v5_site_resyncs_by_resync_cancel;
+pub mod post_v5_speed_tests;
+pub mod post_v5_tiers;
+pub mod post_v5_tiers_by_tier_mutations_by_mutation_cancel;
+pub mod post_v5_tiers_by_tier_retry_cleanup;
+pub mod post_v5_tiers_by_tier_verify;
+pub mod post_v5_tiers_clear;
+pub mod post_v5_tls_certificate_publish;
+pub mod post_v5_transition_jobs;
+pub mod post_v5_transition_jobs_by_job_cancel;
+pub mod post_v5_transition_state_reconcile;
+pub mod post_v5_transition_transactions_by_transaction_reconcile;
+pub mod post_v5_uploads;
+pub mod post_v5_users;
+pub mod post_v5_users_batch_delete;
+pub mod post_v5_users_by_user_disable;
+pub mod post_v5_users_by_user_enable;
+pub mod post_v5_users_by_user_reset_mfa;
+pub mod post_v5_users_by_user_reset_secret;
+pub mod post_v5_users_by_user_set_access;
+pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_keys;
+pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
+pub mod put_media_v5_uploads_by_upload;
 pub mod put_v3_bucket_etag_by_bucket;
 pub mod put_v3_scanner_config;
 pub mod put_v3_set_group_status_disabled;
 pub mod put_v3_set_group_status_enabled;
+pub mod put_v3_set_user_status_disabled;
+pub mod put_v3_set_user_status_enabled;
+pub mod put_v3_site_replication_peer_edit;
 pub mod put_v3_site_replication_peer_remove_v2;
 pub mod put_v3_site_replication_remove_v2;
 pub mod put_v3_storage_units;
 pub mod put_v4_buckets_by_bucket_lifecycle_hourly;
-pub(super) static EVIDENCE: &[&[&str]] = &[
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/config.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/namespace.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/table.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/refs.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/view.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/audit.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/durability.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/etag.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/batch_job.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/config_admin.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/service_account.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/group.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/idp_compat.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/ilm_transition.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_keys.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/oidc.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/on_demand_migration.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/quota.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/policies.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/replication.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/user.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/event.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/tier.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/mfa.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugins_instances.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/config.rs",
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/credentials.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/table_catalog/maintenance.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ADR_0031,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/profile.rs",
-        record::ADR_0032,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/profile_admin.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/tls_debug.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/bucket_meta.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/account.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/mfa.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/account_info.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/audit.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/system.rs",
-        record::ADR_0025,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/pools.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/gateway_key_inventory.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/quota.rs",
-        record::ADR_0025,
-        record::ADR_0026,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/group.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/diagnostics.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/policies.rs",
-        record::ADR_0025,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/idp_compat.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/idp_compat.rs",
-        record::ADR_0025,
-        record::ADR_0026,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/scanner.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/ilm_transition.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/system.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/integrity.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/integrity.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/is_admin.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_backup.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_management.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_rekey.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_keys.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_dynamic.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/service_account.rs",
-        record::ADR_0025,
-        record::ADR_0026,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/replication.rs",
-        record::ADR_0025,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/module_switch.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/object_data_cache.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/object_zip_download.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/oidc.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0032,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/oidc.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/oidc.rs",
-        record::ADR_0025,
-        record::ADR_0032,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugin_delegation.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/pools.rs",
-        record::ADR_0025,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/quota.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/realtime.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/rebalance.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/replication/metadata_repair.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/scanner.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/site_replication.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/site_replication/removal.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/storage_units.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/event.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/service_account.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/tier.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/tls_certificate.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/usage_prefix.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/user.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/version_check.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/hourly_lifecycle.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/cluster_snapshot.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/extensions.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal/delete_residue.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal/mrf_management.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal/mrf_management.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugins_catalog.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugins_instances.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal.rs",
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/heal.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_key_lifecycle.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/kms_key_metadata.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/object_zip_download.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugin_delegation.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/plugin_attempt.rs",
-        record::ADR_0027,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/quota.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/bucket_recovery.rs",
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/replication/metadata_repair.rs",
-        record::ADR_0025,
-        record::ADR_0027,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/account_permissions.rs",
-        record::ADR_0025,
-        record::ADR_0028,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/inspect_archive.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/idp_compat.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/quota.rs",
-        record::ADR_0026,
-        record::ADR_0030,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/group.rs",
-        record::ADR_0025,
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/account.rs",
-        record::ISSUE,
-    ],
-    &[
-        "https://github.com/rustfs/rustfs/blob/b4e48a6e99152d625255a28a696a300d2004d5d4/rustfs/src/admin/handlers/storage_units.rs",
-        record::ISSUE,
-    ],
-];

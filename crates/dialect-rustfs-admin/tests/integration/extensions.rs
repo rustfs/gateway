@@ -45,7 +45,7 @@ use rustfs_gateway_dialect_rustfs_admin::{EXTENSION_ROUTES, ExtensionOperation, 
 use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_sig::{SecurityFloor, SigService};
 
-use super::{dialect, path_style_target};
+use super::{dialect, path_style_target, resolver_with_selection};
 
 const RESET: &str = "rustfs:ResetBucketReplication";
 const RESET_STATUS: &str = "rustfs:GetReplicationResetStatus";
@@ -435,18 +435,20 @@ fn n_the_two_selections_never_disagree_on_an_extension_request() {
         "acl&events",
         "replication-check&events",
     ];
-    for method in ["GET", "PUT", "HEAD", "DELETE"] {
-        for path in ["/", "/bkt", "/bkt/obj"] {
-            for key in keys {
-                let target = format!("{path}?{key}");
-                for installed in [true, false] {
-                    let table = reach(installed, Selection::Table, method, &target);
-                    let legacy = reach(installed, Selection::RustfsLegacy, method, &target);
-                    if installed || table.is_none() || legacy.is_some() {
-                        assert_eq!(table, legacy, "{installed} {method} {target}");
+    let dialect = dialect();
+    for dialect in [Some(&dialect), None] {
+        let select_table = resolver_with_selection(dialect, Selection::Table);
+        let select_legacy = resolver_with_selection(dialect, Selection::RustfsLegacy);
+        for method in ["GET", "PUT", "HEAD", "DELETE"] {
+            for path in ["/", "/bkt", "/bkt/obj"] {
+                for key in keys {
+                    let target = format!("{path}?{key}");
+                    let table = select_table(method, &target);
+                    let legacy = select_legacy(method, &target);
+                    if dialect.is_some() || table.is_none() || legacy.is_some() {
+                        assert_eq!(table, legacy, "{method} {target}, dialect installed: {}", dialect.is_some());
                     } else {
-                        // Without the dialect, legacy RustFS names the missing extension operation
-                        // and the table serves the standard one: the one disagreement, by design.
+                        // Only the table can serve the standard operation when legacy names a missing extension.
                         assert!(table.is_some_and(|op| !op.starts_with("rustfs:")), "{method} {target}");
                     }
                 }

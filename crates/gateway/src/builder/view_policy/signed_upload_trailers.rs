@@ -44,6 +44,9 @@ impl ViewPolicy {
         location: SigLocation,
         refusal: &mut Option<S3Error>,
     ) -> Result<(PayloadMode, BodyDigestObligation), PayloadRefusal> {
+        if crate::gate::signed_admin_json_limit(operation).is_some() {
+            return payload_header::signed_json_payload(head.headers, location);
+        }
         if location == SigLocation::Query
             && self.presigned_payload_unsigned()
             && let Some(payload) = presigned_query_payload(head, self.require_hex_payload)?
@@ -93,4 +96,238 @@ fn presigned_query_payload(
     }
     let value = query.decoded_value(&name).map_err(|_| invalid())?.ok_or_else(invalid)?;
     payload_header::presigned_declaration(&value, require_hex).map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn v5_signed_json_requires_a_single_header_digest() {
+    use rustfs_gateway_sig::{RequestNow, SkewWindow};
+    const HEX: &str = "0404040404040404040404040404040404040404040404040404040404040404";
+    let check = |operation, values: &[&'static str], location| {
+        let mut headers = http::HeaderMap::new();
+        for value in values {
+            headers.append("x-amz-content-sha256", http::HeaderValue::from_static(value));
+        }
+        let head = SignedHead {
+            validate_scope: true,
+            implicit_payload_services: &[],
+            method: &http::Method::POST,
+            headers: &headers,
+            query: "",
+            now: RequestNow::capture(),
+            window: SkewWindow::DEFAULT,
+        };
+        ViewPolicy::default()
+            .signed_payload(&head, operation, location, &mut None)
+            .ok()
+    };
+    let ops = [
+        "rustfs:PostV5BucketsByBucketObjectVersionsSearch",
+        "rustfs:PostV5BucketsByBucketObjectsInspect",
+        "rustfs:PostV5BucketsProvision",
+        "rustfs:PostV5BucketsByBucketObjectDeletions",
+        "rustfs:PostV5ServiceAccounts",
+        "rustfs:PostV5ServiceAccountsIssue",
+        "rustfs:PatchV5ServiceAccountsByServiceAccount",
+        "rustfs:PostV5IdentityProviders",
+        "rustfs:PatchV5IdentityProvidersByProvider",
+        "rustfs:PostV5IdentityProvidersValidate",
+        "rustfs:PostV5UsersByUserSetAccess",
+        "rustfs:PostV5InspectionArchives",
+        "rustfs:PostV5ObjectTransfers",
+        "rustfs:PatchV5BucketsByBucketDurability",
+        "rustfs:PostV5BucketsByBucketDurabilityReset",
+        "rustfs:PatchV5BucketsByBucketEtagConfig",
+        "rustfs:PostV5BucketsByBucketEtagConfigReset",
+        "rustfs:PatchV5BucketsByBucketHourlyLifecycle",
+        "rustfs:PostV5BucketsByBucketIntegrityJobs",
+        "rustfs:PostV5BucketsByBucketIntegrityJobsByJobPause",
+        "rustfs:PostV5BucketsByBucketIntegrityJobsByJobResume",
+        "rustfs:PostV5BucketsByBucketIntegrityJobsByJobCancel",
+        "rustfs:PostV5BucketsByBucketQuotaCheck",
+        "rustfs:PostV5BucketsMigrateQuotaProtocol",
+        "rustfs:PostV5SiteReplicationTestNetwork",
+        "rustfs:PostV5BucketsByBucketRecover",
+        "rustfs:PostV5BucketMetadataExports",
+        "rustfs:PostV5SiteReplicationRepair",
+        "rustfs:PostV5SiteReplicationAddSites",
+        "rustfs:PostV5SiteReplicationRemoveSites",
+        "rustfs:PostV5TransitionTransactionsByTransactionReconcile",
+        "rustfs:PostV5TransitionStateReconcile",
+        "rustfs:PostV5RecoveryRecordsByRecordAbandonRemoteCleanup",
+        "rustfs:PostV5RecoveryRecordsByRecordRetryTransition",
+        "rustfs:PostV5Decommissions",
+        "rustfs:PostV5DecommissionsByDecommissionCancel",
+        "rustfs:PostV5DecommissionsByDecommissionClear",
+        "rustfs:PostV5ClusterStartRebalance",
+        "rustfs:PostV5DiagnosticReports",
+        "rustfs:PostV5LocksByLockForceUnlock",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityRefresh",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityRecheck",
+        "rustfs:PostV5HealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRefresh",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityRecheck",
+        "rustfs:PostV5NodesByNodeHealResponsibilitiesByResponsibilityAcceptUnverifiedRisk",
+        "rustfs:PostV5KmsKeys",
+        "rustfs:PatchV5KmsConfig",
+        "rustfs:PostV5NodesByNodeFreeze",
+        "rustfs:PostV5NodesByNodeUnfreeze",
+        "rustfs:PostV5ObjectDataCacheFlush",
+        "rustfs:PostV5IdentityProvidersByProviderRevokeTokens",
+        "rustfs:PatchV5StorageUnits",
+        "rustfs:PatchV5ModuleSwitches",
+        "rustfs:PostV5SpeedTests",
+        "rustfs:PostV5PolicyBindingsAttach",
+        "rustfs:PostV5PolicyBindingsDetach",
+        "rustfs:PostV5PolicyBindingsReplace",
+        "rustfs:PostV5PolicyBindingsSearch",
+        "rustfs:PostV5PoolsReload",
+        "rustfs:PostV5NodesByNodeRestart",
+        "rustfs:PostV5NodesByNodeStop",
+        "rustfs:PostV5ScannerResetCycle",
+        "rustfs:PostV5ScannerResetUsage",
+        "rustfs:PostV5PoolsCheckConfig",
+        "rustfs:PostV5PoolsEnterMaintenance",
+        "rustfs:PostV5PoolsExitMaintenance",
+        "rustfs:PostV5PoolsPreflightReload",
+        "rustfs:PostV5HealJobs",
+        "rustfs:PostV5HealJobsByJobCancel",
+        "rustfs:PostV5DeleteResiduesByResidueDiscard",
+        "rustfs:PostV5BucketMetadataImports",
+        "rustfs:PostV5BucketsByBucketReplicationTargets",
+        "rustfs:PatchV5BucketsByBucketReplicationTargetsByTarget",
+        "rustfs:PostV5SiteResyncs",
+        "rustfs:PostV5SiteResyncsByResyncCancel",
+        "rustfs:PatchV5SiteReplication",
+        "rustfs:PostV5SiteReplicationEditState",
+        "rustfs:PostV5SiteReplicationRotateServiceAccount",
+        "rustfs:PatchV5ReplicationSitesBySite",
+        "rustfs:PostV5ReplicationDiffs",
+        "rustfs:PostV5LegacyReplicaMetadataRepair",
+        "rustfs:PostV5BucketsByBucketRepairReplicaMetadata",
+        "rustfs:PostV5BucketsByBucketRepairReplicaTags",
+        "rustfs:PostV5Tiers",
+        "rustfs:PatchV5TiersByTier",
+        "rustfs:PostV5TiersClear",
+        "rustfs:PostV5TiersByTierRetryCleanup",
+        "rustfs:PostV5TiersByTierMutationsByMutationCancel",
+        "rustfs:PostV5RecoveryRecordsByRecordExport",
+        "rustfs:PostV5Profiles",
+        "rustfs:PostV5ProfilesByProfileStop",
+        "rustfs:PostV5UsersByUserEnable",
+        "rustfs:PostV5UsersByUserDisable",
+        "rustfs:PostV5Users",
+        "rustfs:PostV5UsersByUserResetSecret",
+        "rustfs:PostV5BatchJobs",
+        "rustfs:PostV5BatchJobsByJobCancel",
+        "rustfs:PostV5AccountChangePassword",
+        "rustfs:PostV5AccountMfaEnroll",
+        "rustfs:PostV5AccountMfaActivate",
+        "rustfs:PostV5AccountMfaDisable",
+        "rustfs:PostV5AccountMfaRegenerateRecoveryCodes",
+        "rustfs:PostV5UsersByUserResetMfa",
+        "rustfs:PatchV5KmsKeysByKey",
+        "rustfs:PostV5KmsKeysByKeyAddTags",
+        "rustfs:PostV5KmsKeysByKeyRemoveTags",
+        "rustfs:PostV5KmsKeysByKeyEnable",
+        "rustfs:PostV5KmsKeysByKeyDisable",
+        "rustfs:PostV5KmsKeysByKeyScheduleDeletion",
+        "rustfs:PostV5KmsKeysByKeyCancelDeletion",
+        "rustfs:PostV5KmsKeysByKeyRotate",
+        "rustfs:PostV5ServiceAccountsByServiceAccountRotateSecret",
+        "rustfs:PostV5KmsStart",
+        "rustfs:PostV5KmsStop",
+        "rustfs:PostV5KmsReload",
+        "rustfs:PostV5KmsClearCache",
+        "rustfs:PostV5KmsKeysByKeyDestroy",
+        "rustfs:PostV5KmsKeysByKeyGenerateDataKey",
+        "rustfs:PostV5KmsRekey",
+        "rustfs:PostV5KmsBackups",
+        "rustfs:PostV5KmsRestoresValidate",
+        "rustfs:PostV5KmsRestores",
+        "rustfs:PostV5KmsRestoresByRestoreAbort",
+        "rustfs:PostV5PluginDelegations",
+        "rustfs:PostV5PluginDelegationsByDelegationIssueAttempt",
+        "rustfs:PostV5PluginDelegationsByDelegationRevoke",
+        "rustfs:PostV5IamImports",
+        "rustfs:PostV5TlsCertificatePublish",
+        "rustfs:PostV5PluginDelegationsByDelegationRuns",
+        "rustfs:PostV5PluginDelegationsByDelegationRunsByRunCancel",
+        "rustfs:PostV5PluginDelegationsByDelegationRunsByRunReplay",
+        "rustfs:PostV5TransitionJobs",
+        "rustfs:PostV5TransitionJobsByJobCancel",
+        "rustfs:PatchV5BucketsByBucketMigration",
+        "rustfs:PostV5BucketsByBucketMigrationReset",
+        "rustfs:PostV5BucketsByBucketBackfillStart",
+        "rustfs:PostV5BucketsByBucketObjectsModifyTags",
+        "rustfs:PostV5ObjectZipDownloads",
+        "rustfs:PostV5BucketSetupsBySetupResume",
+        "rustfs:PostV5AccountCheckPermissions",
+        "rustfs:PostV5PluginInstances",
+        "rustfs:PatchV5PluginInstancesByInstance",
+        "rustfs:PostV5AuditTargets",
+        "rustfs:PatchV5AuditTargetsByTarget",
+        "rustfs:PostV5NotificationTargets",
+        "rustfs:PatchV5NotificationTargetsByTarget",
+        "rustfs:PatchV5ConfigSectionsBySection",
+        "rustfs:PostV5ConfigSectionsBySectionReset",
+        "rustfs:PostV5Policies",
+        "rustfs:PatchV5PoliciesByPolicy",
+        "rustfs:PostV5Groups",
+        "rustfs:PostV5PolicyBindingsBatchReplace",
+        "rustfs:PostV5UsersBatchDelete",
+        "rustfs:PostV5ServiceAccountsBatchDelete",
+        "rustfs:PatchV5Configuration",
+        "rustfs:PostV5ConfigRevisionsByRevisionRestore",
+        "rustfs:PostV5ConfigRevisionsPurge",
+        "rustfs:PostV5GroupsBatchModifyMembers",
+        "rustfs:PostV5GroupsByGroupAddMembers",
+        "rustfs:PostV5GroupsByGroupRemoveMembers",
+        "rustfs:PostV5GroupsByGroupEnable",
+        "rustfs:PostV5GroupsByGroupDisable",
+        "rustfs:PostV5BucketsByBucketKvEntriesVerifyRead",
+        "rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys",
+        "rustfs:PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey",
+        "rustfs:PatchV5BucketsByBucketSettings",
+        "rustfs:PostV5BucketsByBucketSettingsClear",
+        "rustfs:PatchV5BucketsByBucketQuota",
+        "rustfs:PostV5BucketsByBucketQuotaClear",
+        "rustfs:PostV5BucketsByBucketLifecycleSaveRule",
+        "rustfs:PostV5BucketsByBucketLifecycleRemoveRule",
+        "rustfs:PostV5BucketsByBucketNotificationsSaveRule",
+        "rustfs:PostV5BucketsByBucketNotificationsRemoveRule",
+        "rustfs:PostV5BucketsByBucketReplicationSaveRule",
+        "rustfs:PostV5BucketsByBucketReplicationRemoveRule",
+        "rustfs:PostV5BucketsByBucketBackfillCancel",
+        "rustfs:PostV5Uploads",
+        "rustfs:PostV5OperationsByOperationCancel",
+        "rustfs:PostV5AccessKeysSearch",
+        "rustfs:PostV5IamExports",
+        "rustfs:PostV5AccountBeginMfaChallenge",
+    ];
+    let unique: std::collections::BTreeSet<&str> = ops.iter().copied().collect();
+    assert_eq!(unique.len(), 182);
+    assert_eq!(ops.len(), 182);
+    for op in ops {
+        assert_eq!(
+            check(op, &[HEX], SigLocation::Header),
+            Some((PayloadMode::ExactSha256([4; 32]), BodyDigestObligation::Sha256([4; 32])))
+        );
+        for invalid in [
+            &[] as &[&str],
+            &["UNSIGNED-PAYLOAD"],
+            &[HEX, HEX],
+            &["BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ="],
+            &["NOT-A-DIGEST"],
+            &["STREAMING-AWS4-HMAC-SHA256-PAYLOAD"],
+            &["STREAMING-UNSIGNED-PAYLOAD-TRAILER"],
+        ] {
+            assert_eq!(check(op, invalid, SigLocation::Header), None, "{op} {invalid:?}");
+        }
+        assert_eq!(check(op, &[HEX], SigLocation::Query), None);
+    }
+    assert_eq!(
+        check("rustfs:PostV4AccountPermissions", &["UNSIGNED-PAYLOAD"], SigLocation::Header),
+        Some((PayloadMode::Unsigned, BodyDigestObligation::None))
+    );
 }

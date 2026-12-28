@@ -44,7 +44,7 @@ use rustfs_gateway_http::{Limits, WireRequest};
 use rustfs_gateway_sig::{OperationFloor, SecurityFloor};
 use rustfs_gateway_types::dto::{ListObjectVersions, ListObjectsV2};
 
-use super::{dialect, path_style_target};
+use super::{dialect, path_style_target, resolver_with_selection};
 
 use list_object_versions_with_metadata::ListObjectVersionsWithMetadata;
 use list_objects_v2_with_metadata::ListObjectsV2WithMetadata;
@@ -361,15 +361,14 @@ fn n_the_two_selections_never_disagree_on_a_metadata_request() {
         "acl&list-type=2&metadata=true",
         "events&versions&metadata=true",
     ];
+    let dialect = dialect();
+    let select_table = resolver_with_selection(Some(&dialect), Selection::Table);
+    let select_legacy = resolver_with_selection(Some(&dialect), Selection::RustfsLegacy);
     for method in ["GET", "PUT", "HEAD", "DELETE"] {
         for path in ["/", "/bkt", "/bkt/obj"] {
             for query in queries {
                 let target = format!("{path}?{query}");
-                assert_eq!(
-                    reach(true, Selection::Table, method, &target),
-                    reach(true, Selection::RustfsLegacy, method, &target),
-                    "{method} {target}"
-                );
+                assert_eq!(select_table(method, &target), select_legacy(method, &target), "{method} {target}");
             }
         }
     }

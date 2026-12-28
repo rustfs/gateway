@@ -114,7 +114,10 @@ pub(super) fn prepare_ordinary_handoff(
     declared_length: Option<u64>,
     transport_length: Option<u64>,
 ) -> Result<OrdinaryHandoffPlan, S3Error> {
-    let model = BodyCeilings::for_mode(request_body_mode, operation, config.max_buffered_body_bytes());
+    let buffered = config
+        .signed_admin_json_body_override(claimed, operation)
+        .unwrap_or_else(|| config.max_buffered_body_bytes());
+    let model = BodyCeilings::for_mode(request_body_mode, operation, buffered);
     let ceilings = view_policy
         .buffered_ceiling
         .ceilings(request_body_mode, claimed, signing_service, model);

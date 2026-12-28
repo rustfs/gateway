@@ -35,29 +35,25 @@ use rustfs_gateway_core::codec::ResponseBody;
 use rustfs_gateway_core::dialect::{BucketParam, ClaimedRow, Dialect};
 use rustfs_gateway_core::op::ResourceShape;
 use rustfs_gateway_core::registry::{HandlerDeadlineClass, RouterBuilder};
-use rustfs_gateway_core::route::{HostClass, Predicate, RouteRequestParts, ShadowingDecl, TargetKind};
+use rustfs_gateway_core::route::{HostClass, Predicate, RouteRequestParts, Selection, ShadowingDecl, TargetKind};
 use rustfs_gateway_core::{Everyone, SubjectRule, WhenAbsent};
 use rustfs_gateway_dialect_rustfs_admin::admin::{self, AdminResponse};
 use rustfs_gateway_dialect_rustfs_admin::{
     AdminOperation, BodyKind, OVERLAY, OperationFold, ROUTES, RouteRecord, fold_every_operation, rustfs_admin_dialect,
 };
 use rustfs_gateway_http::{Limits, WireRequest};
-
+#[path = "integration/admin_v5.rs"]
+mod admin_v5;
 #[path = "integration/census.rs"]
 mod census;
-
 #[path = "integration/extensions.rs"]
 mod extensions;
-
 #[path = "integration/metadata_listing.rs"]
 mod metadata_listing;
-
 #[path = "integration/native_group_status.rs"]
 mod native_group_status;
-
 #[path = "integration/scanner_controls.rs"]
 mod scanner_controls;
-
 #[path = "integration/sts_form.rs"]
 mod sts_form;
 
@@ -78,7 +74,11 @@ fn path_style_target(path: &str) -> TargetKind {
 /// A router with `dialect` installed or none, as a function from `method target` to the
 /// operation it reaches.
 fn resolver(dialect: Option<&Dialect>) -> impl Fn(&str, &str) -> Option<&'static str> + '_ {
-    let mut builder = RouterBuilder::new();
+    resolver_with_selection(dialect, Selection::Table)
+}
+
+fn resolver_with_selection(dialect: Option<&Dialect>, selection: Selection) -> impl Fn(&str, &str) -> Option<&'static str> + '_ {
+    let mut builder = RouterBuilder::new().selecting(selection);
     if let Some(dialect) = dialect {
         builder = builder.dialect(dialect);
     }

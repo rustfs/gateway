@@ -174,6 +174,19 @@ pub fn buffered(body: RequestBody) -> Result<Bytes, CodecError> {
     body.into_buffered()
 }
 
+/// Reject a request document on a bodyless operation before calling the handler.
+///
+/// # Errors
+///
+/// Reject any bytes, including whitespace, or a body the pipeline did not buffer.
+pub fn require_empty(body: RequestBody) -> Result<(), CodecError> {
+    if buffered(body)?.is_empty() {
+        Ok(())
+    } else {
+        Err(CodecError::invalid_request("This operation accepts no request body"))
+    }
+}
+
 /// The body RustFS streams, as a live producer; an absent body is an empty stream.
 ///
 /// # Errors
@@ -188,12 +201,21 @@ pub fn streamed(body: RequestBody) -> Result<ByteStream, CodecError> {
     }
 }
 
-/// The specification every admin operation has: success `200`, no required parameter, the
+/// The default admin operation specification: success `200`, no required parameter, the
 /// `Standard` handler deadline, `auth`, and the caller's secret only when `caller_secret` is set
 /// (ADR-0024), which a claimed row's generator sets when RustFS seals a body with it.
 #[must_use]
 pub const fn spec(name: &'static str, auth: AuthRequirement, caller_secret: bool) -> OperationSpec {
-    let builder = OperationSpec::builder(name, 200, None)
+    spec_with_status(name, auth, caller_secret, 200)
+}
+
+pub(crate) const fn spec_with_status(
+    name: &'static str,
+    auth: AuthRequirement,
+    caller_secret: bool,
+    status: u16,
+) -> OperationSpec {
+    let builder = OperationSpec::builder(name, status, None)
         .handler_deadline_class(HandlerDeadlineClass::Standard)
         .required_params(&[])
         .auth(auth);
@@ -377,5 +399,12 @@ mod tests {
         assert_eq!(cookies, vec!["session=abc; Path=/; HttpOnly", "csrf=xyz; Path=/; SameSite=Lax"]);
         assert!(encoded.headers.get("content-length").is_none());
         assert!(encoded.headers.get("transfer-encoding").is_none());
+    }
+
+    #[test]
+    fn n_require_empty_accepts_empty_and_rejects_nonempty_with_generic_message() {
+        assert!(require_empty(RequestBody::Buffered(Bytes::new())).is_ok());
+        let error = require_empty(RequestBody::Buffered(Bytes::from_static(b"{}"))).expect_err("non-empty body rejected");
+        assert_eq!(error.message(), "This operation accepts no request body");
     }
 }

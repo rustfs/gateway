@@ -68,6 +68,8 @@ pub enum RouteMethod {
     Get,
     /// `HEAD`.
     Head,
+    /// `PATCH`.
+    Patch,
     /// `POST`.
     Post,
     /// `PUT`.
@@ -82,6 +84,7 @@ impl RouteMethod {
             Self::Delete => "DELETE",
             Self::Get => "GET",
             Self::Head => "HEAD",
+            Self::Patch => "PATCH",
             Self::Post => "POST",
             Self::Put => "PUT",
         }
@@ -196,6 +199,8 @@ pub enum RouteSurface {
     AdminV3,
     /// `/rustfs/admin/v4/...`.
     AdminV4,
+    /// RustFS-only JSON and file transport routes.
+    AdminV5,
     /// `/iceberg/v1/...`.
     TableCatalog,
     /// `/_iceberg/v1/...`.
@@ -209,6 +214,7 @@ impl RouteSurface {
         match self {
             Self::AdminV3 => "admin-v3",
             Self::AdminV4 => "admin-v4",
+            Self::AdminV5 => "admin-v5",
             Self::TableCatalog => "table-catalog",
             Self::TableCatalogCompat => "table-catalog-compat",
             Self::Root => "root",
@@ -220,6 +226,11 @@ impl RouteSurface {
             Self::TableCatalogCompat
         } else if path.starts_with("/iceberg/v1/") {
             Self::TableCatalog
+        } else if matches!(path, "/rustfs/admin/v5" | "/rustfs/admin/media/v5")
+            || path.starts_with("/rustfs/admin/v5/")
+            || path.starts_with("/rustfs/admin/media/v5/")
+        {
+            Self::AdminV5
         } else if path.starts_with("/rustfs/admin/v4/") {
             Self::AdminV4
         } else if path.starts_with(ADMIN_PREFIX) {
@@ -597,10 +608,14 @@ fn check_route(route: &AdminRoute, registered_query: bool) -> Result<(), RouteIn
     if params != route.path_params {
         return refuse("the path parameters are not the ones the path names");
     }
-    if route.minio_admin_alias != route.path.starts_with(ADMIN_PREFIX) {
+    let surface = RouteSurface::of(&route.path);
+    if route.minio_admin_alias != matches!(surface, RouteSurface::AdminV3 | RouteSurface::AdminV4) {
         return refuse("the MinIO alias flag disagrees with the path prefix");
     }
-    if route.surface != RouteSurface::of(&route.path) {
+    if !route.minio_admin_alias && route.caller_secret_body.needs_caller_secret() {
+        return refuse("only a MinIO alias can use caller-secret body sealing");
+    }
+    if route.surface != surface {
         return refuse("the surface disagrees with the path prefix");
     }
     if !route.query_discriminators.is_empty() {

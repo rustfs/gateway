@@ -29,6 +29,13 @@
 //! Upstream: the ADRs, read against RustFS's handlers at the inventory's commit. Downstream:
 //! `super::plan`.
 
+mod v5;
+mod v5_account_and_key_writes;
+mod v5_bucket_actions;
+mod v5_configuration_and_execution;
+mod v5_identity_and_recovery;
+mod v5_operations;
+
 /// An action rule a ruling decides.
 #[derive(Clone, Copy)]
 pub(super) enum Ruled {
@@ -429,6 +436,26 @@ const NATIVE_MUTATIONS: &[Retained] = &[
     mfa_mutation("/rustfs/admin/v3/account/mfa/recovery-codes", true),
 ];
 
+const GROUP_STATUS_PATH: &str = "/rustfs/admin/v3/set-group-status";
+const USER_STATUS_PATH: &str = "/rustfs/admin/v3/set-user-status";
+
+const RESOURCE_CHECKS: &[Retained] = &[
+    Retained {
+        method: "PUT",
+        path: USER_STATUS_PATH,
+        checks: &["user-status-action", "self-or-parent"],
+        hand_on_body: false,
+        note: "The handler checks the requested user status action and rejects changes to the caller or its parent identity.",
+    },
+    Retained {
+        method: "PUT",
+        path: GROUP_STATUS_PATH,
+        checks: &["group-status-action"],
+        hand_on_body: false,
+        note: "The handler checks admin:EnableGroup for enabled and admin:DisableGroup for disabled before changing the group.",
+    },
+];
+
 const HOURLY_LIFECYCLE: &[Ruling] = &[
     ruling(
         "GET",
@@ -491,9 +518,18 @@ const BACKCHANNEL_LOGOUT: Ruling = ruling(
 );
 
 // RustFS decodes the status query value before selecting the permission.
+const USER_STATUS: Ruling = ruling(
+    "PUT",
+    USER_STATUS_PATH,
+    "MultipleActions",
+    &[
+        decoded_query("status", "enabled", "admin:EnableUser"),
+        decoded_query("status", "disabled", "admin:DisableUser"),
+    ],
+);
 const GROUP_STATUS: Ruling = ruling(
     "PUT",
-    "/rustfs/admin/v3/set-group-status",
+    GROUP_STATUS_PATH,
     "MultipleActions",
     &[
         decoded_query("status", "enabled", "admin:EnableGroup"),
@@ -504,7 +540,17 @@ const GROUP_STATUS: Ruling = ruling(
 /// The native inventory distinguishes self-service mutations that retain contextual checks.
 pub(super) fn native_rulings() -> Vec<Ruling> {
     let mut rulings = RULINGS.to_vec();
+    // The native router now supplies these IAM actions directly.
+    rulings.retain(|r| {
+        !matches!(
+            (r.method, r.path),
+            ("GET" | "POST", "/rustfs/admin/v3/inspect-data") | ("GET", "/rustfs/admin/v3/list-remote-targets")
+        )
+    });
     for rule in &mut rulings {
+        if rule.method == "POST" && rule.path == "/rustfs/admin/v3/service" {
+            rule.auth_detail = "MultipleActions";
+        }
         if NATIVE_MUTATIONS
             .iter()
             .any(|entry| entry.method == rule.method && entry.path == rule.path)
@@ -512,8 +558,19 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
             rule.auth_detail = "ContextualAuthorization";
         }
     }
+    rulings.push(USER_STATUS);
+    rulings.push(Ruling {
+        path: "/rustfs/admin/v3/decommission/status",
+        ..POOLS_MAINTENANCE_STATUS
+    });
     rulings.push(GROUP_STATUS);
     rulings.push(BACKCHANNEL_LOGOUT);
+    rulings.extend_from_slice(v5::READS);
+    rulings.extend_from_slice(v5_bucket_actions::ACTIONS);
+    rulings.extend_from_slice(v5_account_and_key_writes::ACTIONS);
+    rulings.extend_from_slice(v5_identity_and_recovery::ACTIONS);
+    rulings.extend_from_slice(v5_configuration_and_execution::ACTIONS);
+    rulings.extend_from_slice(v5_operations::ACTIONS);
     rulings.push(ACCOUNT_PERMISSIONS);
     rulings.push(STORAGE_UNITS_READ);
     rulings.push(POOLS_MAINTENANCE_STATUS);
@@ -524,7 +581,19 @@ pub(super) fn native_rulings() -> Vec<Ruling> {
 
 /// Checks enforced by the handlers in the native inventory.
 pub(super) fn native_retained() -> Vec<Retained> {
-    [RETAINED, NATIVE_MUTATIONS, NATIVE_REPLICA_REPAIR_CHECKS].concat()
+    [
+        RETAINED,
+        NATIVE_MUTATIONS,
+        NATIVE_REPLICA_REPAIR_CHECKS,
+        v5::CHECKS,
+        v5_bucket_actions::CHECKS,
+        v5_account_and_key_writes::CHECKS,
+        v5_identity_and_recovery::CHECKS,
+        v5_configuration_and_execution::CHECKS,
+        v5_operations::CHECKS,
+        RESOURCE_CHECKS,
+    ]
+    .concat()
 }
 
 /// The rulings for the migrated groups' custom-auth routes, in the inventory's order within each
