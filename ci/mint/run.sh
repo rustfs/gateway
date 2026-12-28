@@ -62,6 +62,12 @@
 #   (empty) runs every SDK over plaintext, as before the pass existed. ci/mint/report.py reads
 #   each pass's console against the SDKs that pass was given.
 #
+# CHECKSUM OMISSIONS (rustfs/gateway#1971)
+#   The pinned MinIO SDKs omit the body checksum on PutBucketPolicy and PutBucketVersioning.
+#   The launcher enables `compat-sut --accept-minio-client-checksum-omissions` for its filesystem
+#   backend so those writes are measured against the recorded baseline; the waiver is Mint-only
+#   and is never applied to an `--external` endpoint, which forwards every request unchanged.
+#
 # THE SUITE IS NEVER VENDORED
 #   The suite runs inside an image. Component licences and reviewed provenance are in
 #   THIRD-PARTY-NOTICES.md; `scripts/check_no_vendored_suites.sh` asserts that no suite
@@ -134,7 +140,7 @@ while [[ "$#" -gt 0 ]]; do
         shift 2
         ;;
     -h | --help)
-        sed -n '17,92p' "${BASH_SOURCE[0]}"
+        sed -n '17,98p' "${BASH_SOURCE[0]}"
         exit 0
         ;;
     *)
@@ -280,6 +286,7 @@ fi
     --host \"\$MINT_SUT_HOST\" \
     --port \"\$MINT_SUT_PORT\" \
     --region \"\$MINT_REGION\" \
+    --accept-minio-client-checksum-omissions \
     --access-key \"\$MINT_ACCESS_KEY\" \
     --secret-key \"\$MINT_SECRET_KEY\"${MINT_TLS_FLAGS}}"
 # shellcheck disable=SC2090 # the child `bash -c` in ci/lib/sut.sh is the shell that reads it.

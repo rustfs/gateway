@@ -306,3 +306,53 @@ async fn n_delete_objects_with_a_claim_that_does_not_match_deletes_nothing() {
         assert_eq!(body_of(&survivor), "doomed");
     }
 }
+
+/// The launcher's explicit MinIO option waives only policy and versioning omissions; a supplied
+/// wrong digest is still verified and a lifecycle omission is still refused (`rustfs/gateway#1971`).
+#[tokio::test]
+async fn the_minio_launcher_option_waives_only_policy_and_versioning_omissions() {
+    let root = TestRoot::new();
+    let options = two_identity_options(&root, &["--accept-minio-client-checksum-omissions"]);
+    let (_backend, service) = assembled(&options);
+    let made = exchange(&service, as_main(http::Method::PUT, "/minio", Bytes::new())).await;
+    assert_eq!(made.status(), 200, "{}", body_of(&made));
+
+    let policy = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::minio/*"}]}"#;
+    let versioning = format!("<VersioningConfiguration {XMLNS}><Status>Enabled</Status></VersioningConfiguration>");
+    for (target, body, stored) in [
+        ("/minio?policy", policy.to_owned(), "arn:aws:s3:::minio/*"),
+        ("/minio?versioning", versioning, "<Status>Enabled</Status>"),
+    ] {
+        let written = send(&service, http::Method::PUT, target, body.clone(), &[]).await;
+        assert!(written.status().is_success(), "{target}: {}", body_of(&written));
+        let read = read(&service, target).await;
+        assert_eq!(read.status(), 200, "{target}: {}", body_of(&read));
+        assert!(body_of(&read).contains(stored), "{target}: {}", body_of(&read));
+    }
+
+    let lifecycle = format!(
+        "<LifecycleConfiguration {XMLNS}><Rule><ID>r</ID><Filter><Prefix></Prefix></Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
+    );
+    let refused = send(&service, http::Method::PUT, "/minio?lifecycle", lifecycle, &[]).await;
+    assert_eq!(
+        (refused.status().as_u16(), code_of(&refused).as_deref()),
+        (400, Some("InvalidRequest")),
+        "{}",
+        body_of(&refused)
+    );
+
+    let wrong = send(
+        &service,
+        http::Method::PUT,
+        "/minio?policy",
+        policy.to_owned(),
+        &[("content-md5", WRONG_MD5)],
+    )
+    .await;
+    assert_eq!(
+        (wrong.status().as_u16(), code_of(&wrong).as_deref()),
+        (400, Some("BadDigest")),
+        "{}",
+        body_of(&wrong)
+    );
+}

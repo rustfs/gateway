@@ -29,6 +29,7 @@
 //!
 //! ```text
 //! compat-sut --data <dir> --port 9100 --probe-log <path>
+//! compat-sut --data <dir> --port 9100 --accept-minio-client-checksum-omissions
 //! compat-sut --data <dir> --access-key MAIN --secret-key ... --owner-id s3gate-main \
 //!            --alt-access-key ALT --alt-secret-key ... --alt-owner-id s3gate-alt \
 //!            --tenant-access-key TENANT --tenant-secret-key ... --tenant-owner-id s3gate-tenant \
@@ -112,6 +113,9 @@ pub(crate) struct Options {
     pub(crate) external: Option<Upstream>,
     /// `--register-only <names>`: register exactly these operations of the reference backend.
     pub(crate) register_only: Option<Vec<String>>,
+    /// `--accept-minio-client-checksum-omissions`: let the MinIO client waiver skip a required body
+    /// checksum on policy and versioning writes (rustfs/gateway#1971). Off unless asked for.
+    pub(crate) accept_minio_client_checksum_omissions: bool,
 }
 
 /// The flags that configure the backend, which `--external` does not start. Given beside it, each
@@ -137,6 +141,7 @@ const BACKEND_FLAGS: &[&str] = &[
     "--server-domains",
     "--register-only",
     "--fixed-time",
+    "--accept-minio-client-checksum-omissions",
 ];
 
 /// Parses `--register-only`'s comma-separated list against the reference backend's registry.
@@ -184,6 +189,7 @@ where
     let mut external = None;
     let mut register_only = None;
     let mut fixed_time = None;
+    let mut accept_minio_client_checksum_omissions = false;
     let mut backend_flags_given: Vec<&'static str> = Vec::new();
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -260,6 +266,7 @@ where
             "--external" => external = Some(Upstream::parse(&value()?)?),
             "--register-only" => register_only = Some(register_only_names(&value()?)?),
             "--fixed-time" => fixed_time = Some(clock::parse_option(fixed_time, &value()?)?),
+            "--accept-minio-client-checksum-omissions" => accept_minio_client_checksum_omissions = true,
             unknown => {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument: {unknown}")));
             }
@@ -308,6 +315,7 @@ where
         external,
         register_only,
         fixed_time,
+        accept_minio_client_checksum_omissions,
     })
 }
 
@@ -749,6 +757,28 @@ mod tests {
                 .unwrap_or_else(|| panic!("{flag} was accepted beside --external"));
             assert!(error.to_string().contains(flag), "{flag}: {error}");
         }
+    }
+
+    /// The MinIO checksum waiver is off unless the launcher asks for it, and an observer has no
+    /// backend whose checksum requirement it could waive.
+    #[test]
+    fn the_minio_checksum_waiver_is_opt_in_and_refused_by_external() {
+        assert!(
+            !parse_options(["--data", "."])
+                .expect("a launcher line")
+                .accept_minio_client_checksum_omissions
+        );
+        assert!(
+            parse_options(["--data", ".", "--accept-minio-client-checksum-omissions"])
+                .expect("the launcher option")
+                .accept_minio_client_checksum_omissions
+        );
+        let refused = parse_options([
+            "--external",
+            "http://127.0.0.1:9000",
+            "--accept-minio-client-checksum-omissions",
+        ]);
+        assert!(refused.is_err(), "an observer cannot apply the launcher's checksum waiver");
     }
 
     /// Negative — an endpoint the observer cannot forward to as given is refused before anything
