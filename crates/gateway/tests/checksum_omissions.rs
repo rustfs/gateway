@@ -387,19 +387,14 @@ async fn n_rustfs_requires_configuration_checksums_before_decoding_or_dispatch()
             (document.as_str(), &[("x-amz-checksum-mode", "ENABLED")][..]),
             (document.as_str(), &[("x-amz-checksum-unknown", "unknown")][..]),
         ] {
+            let code = match headers {
+                [("content-md5", "")] => "InvalidDigest",
+                [("x-amz-checksum-crc32", "")] => "BadDigest",
+                _ => "InvalidRequest",
+            };
             assert_eq!(
                 config_write(&service, target, body, headers).await,
-                (
-                    400,
-                    Some(
-                        if matches!(headers, [("content-md5" | "x-amz-checksum-crc32", "")]) {
-                            "InvalidDigest"
-                        } else {
-                            "InvalidRequest"
-                        }
-                        .into()
-                    )
-                ),
+                (400, Some(code.into())),
                 "{operation} {headers:?}"
             );
         }

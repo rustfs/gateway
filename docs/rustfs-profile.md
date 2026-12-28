@@ -203,7 +203,7 @@ The S3 preset keeps the host's ID in `x-amz-request-id` and `x-request-id` and s
 
 SigV4 scopes follow the route's configured service. Only header-signed catalog requests configured for both services may use either `s3` or `s3tables`. Existing clients may still use an empty region. Nonempty regions must meet the configured name grammar and the 64-byte limit. The profile preserves the existing path mapping to keep stored keys reachable.
 
-Unsigned payloads are supported. A concrete SHA-256 declaration must match the body, including an empty body. Anonymous chunked uploads still require policy authorization. Checksum errors distinguish missing or unsupported declarations (`InvalidRequest`), malformed digests (`InvalidDigest`) and mismatches (`BadDigest`).
+Unsigned payloads are supported. A concrete SHA-256 declaration must match the body, including an empty body. Anonymous chunked uploads still require policy authorization. Checksum errors distinguish missing or unsupported declarations (`InvalidRequest`) and malformed `Content-MD5` (`InvalidDigest`) from malformed or mismatched `x-amz-checksum-*` values (`BadDigest`).
 
 POST uploads count the entire envelope excluding file bytes against 20 KiB. The file comes last. Duplicate fields and incomplete authentication are rejected. A policy may allow an empty file. The filename variable uses the final path component.
 

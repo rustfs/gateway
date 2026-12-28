@@ -62,8 +62,19 @@ fn remove(pairs: &mut Vec<(&'static str, String)>, name: &str) {
 }
 
 fn refusal_at(query: &str, headers: &HeaderMap, method: &Method, now: i64, mode: PresignedRefusals) -> Refusal {
+    refusal_at_scope(query, headers, method, now, mode, false)
+}
+
+fn refusal_at_scope(
+    query: &str,
+    headers: &HeaderMap,
+    method: &Method,
+    now: i64,
+    mode: PresignedRefusals,
+    validate_scope: bool,
+) -> Refusal {
     let head = SignedHead {
-        validate_scope: false,
+        validate_scope,
         implicit_payload_services: &[],
         method,
         headers,
@@ -272,6 +283,22 @@ fn n_what_is_not_a_presigned_url_is_left_alone() {
         None
     );
     assert_eq!(PresignedRefusals::default(), PresignedRefusals::Gateway);
+}
+
+/// The scoped RustFS reading treats a zero lifetime as an expired URL (`403 AccessDenied`), not
+/// as an unreadable parameter; a zero lifetime dated ahead is left to the floor.
+#[test]
+fn the_scoped_reading_treats_a_zero_lifetime_as_expired() {
+    let zero = url(|pairs| set(pairs, "X-Amz-Expires", "0"));
+    assert_eq!(
+        refusal_at_scope(&zero, &HeaderMap::new(), &Method::GET, NOW, PresignedRefusals::LegacyRustfs, true),
+        answer(403, "AccessDenied", "Request has expired")
+    );
+    assert_eq!(
+        refusal_at_scope(&zero, &HeaderMap::new(), &Method::GET, NOW - 60, PresignedRefusals::LegacyRustfs, true),
+        None,
+        "a URL dated ahead is left to the floor"
+    );
 }
 
 /// Positive — the instant a stamp names, against known epochs.

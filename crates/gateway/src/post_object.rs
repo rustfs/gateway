@@ -290,8 +290,12 @@ where
                 PostPolicy::parse_with(&fields, filename, policy_limits, now, rule).map_err(policy_refusal)?,
             ))
         } else if fields.iter().any(|(name, _)| *name == "awsaccesskeyid") {
+            // The bounded RustFS form keeps legacy RustFS's case-insensitive policy operators;
+            // the generic gateway form remains strict.
             let parse = if legacy_store {
                 SigV2PostPolicy::parse_as_legacy_rustfs
+            } else if rustfs_fields {
+                SigV2PostPolicy::parse_with_case_insensitive_operators
             } else {
                 SigV2PostPolicy::parse
             };
@@ -485,7 +489,8 @@ where
             frames: self.frames,
             first: self.first_file_bytes,
             initial: true,
-            legacy_policy_errors: self.legacy_grammar,
+            answer_policy_errors: self.legacy_grammar || self.rustfs_fields,
+            legacy_empty_file: self.legacy_grammar,
             file: self.file,
             policy: self.policy,
             bucket: self.bucket.as_str().to_owned(),
@@ -539,8 +544,10 @@ struct PostFileBody<B: Body> {
     frames: WireFrames<B>,
     first: Option<Bytes>,
     initial: bool,
-    /// The RustFS profile: a policy refusal in legacy RustFS's words, and an empty file refused.
-    legacy_policy_errors: bool,
+    /// The RustFS profile answers a policy refusal as its file body reports it.
+    answer_policy_errors: bool,
+    /// The legacy grammar refuses an empty file as legacy RustFS does.
+    legacy_empty_file: bool,
     file: FileReader,
     policy: AcceptedPolicy,
     bucket: String,
@@ -563,7 +570,7 @@ fn retain_file_bytes(frame: &Bytes, bytes: &[u8]) -> Bytes {
 
 impl<B: Body> PostFileBody<B> {
     fn policy_error(&self, message: &'static str, error: PostPolicyError) -> PostBodyError {
-        let answered = self.legacy_policy_errors || matches!(self.policy, AcceptedPolicy::Unsigned(_));
+        let answered = self.answer_policy_errors || matches!(self.policy, AcceptedPolicy::Unsigned(_));
         let refusal = answered.then(|| {
             let refusal = self.policy.file_refusal(error, &self.key);
             Box::new(self.frames.mark_refusal_if_unfinished(refusal))
@@ -583,7 +590,7 @@ impl<B: Body> PostFileBody<B> {
         // (`rustfs/src/app/object/put.rs:91-116` at rustfs/rustfs@95268a3b9), after the policy's
         // own checks. An empty upload is a valid object everywhere else; the intended future
         // behaviour is to store it, as `PutObject` does (rustfs/gateway#1167).
-        if self.legacy_policy_errors && file_bytes == 0 {
+        if self.legacy_empty_file && file_bytes == 0 {
             self.pending.clear();
             let refusal = Box::new(self.frames.mark_refusal_if_unfinished(legacy_empty_file_refusal()));
             return Poll::Ready(Some(Err(PostBodyError("the POST file was empty", Some(refusal)))));
@@ -742,7 +749,8 @@ mod tests {
             frames: resolved.frames,
             first: resolved.first_file_bytes,
             initial: true,
-            legacy_policy_errors: resolved.legacy_grammar,
+            answer_policy_errors: resolved.legacy_grammar || resolved.rustfs_fields,
+            legacy_empty_file: resolved.legacy_grammar,
             file: resolved.file,
             policy: resolved.policy,
             bucket: resolved.bucket.as_str().to_owned(),

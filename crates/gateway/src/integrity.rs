@@ -62,7 +62,8 @@ pub(crate) enum IntegrityCodes {
     /// The AWS model's codes, which the core answers by default.
     #[default]
     Model,
-    /// The RustFS S3 profile distinguishes malformed, missing and mismatched values.
+    /// The RustFS S3 profile keeps declaration conflicts distinct and answers malformed or
+    /// mismatched `x-amz-checksum-*` values with `BadDigest`, as RustFS does.
     Classified(Option<ChecksumAlgorithm>),
     /// Legacy RustFS's: `BadDigest` for every refusal it reports as a checksum mismatch.
     RustFs,
@@ -104,13 +105,12 @@ impl IntegrityCodes {
                 )
             }
             (Self::Classified(_), ChecksumReject::InvalidChecksumValue | ChecksumReject::ChecksumMismatch) => {
-                let code = if matches!(reject, ChecksumReject::InvalidChecksumValue) {
-                    ErrorCode::INVALID_DIGEST
-                } else {
-                    ErrorCode::BAD_DIGEST
-                };
+                // `x-amz-checksum-*` values that are malformed or do not match are both checksum
+                // failures in RustFS's storage reader and answer `BadDigest`, as legacy RustFS and
+                // its current stack do. `Content-MD5` keeps `InvalidDigest` for its own malformed
+                // value through the default arm.
                 from_transport_limit(
-                    HandlerError::new(code, reject.message()),
+                    HandlerError::new(ErrorCode::BAD_DIGEST, reject.message()),
                     reject.to_status(),
                     ConnectionIntent::MayKeepAlive,
                 )
@@ -386,6 +386,25 @@ mod tests {
             assert_eq!(IntegrityCodes::Model.refusal(reject), checksum_refusal(reject), "{reject:?}");
         }
         assert_eq!(IntegrityCodes::default(), IntegrityCodes::Model);
+    }
+
+    /// The RustFS profile keeps `Content-MD5` malformed as `InvalidDigest` and answers malformed
+    /// or mismatched `x-amz-checksum-*` values with `BadDigest`.
+    #[test]
+    fn the_classified_codes_answer_checksum_values_with_bad_digest() {
+        for (codes, reject, expected) in [
+            (IntegrityCodes::Classified(None), ChecksumReject::InvalidChecksumValue, "BadDigest"),
+            (IntegrityCodes::Classified(None), ChecksumReject::ChecksumMismatch, "BadDigest"),
+            (
+                IntegrityCodes::Classified(Some(ChecksumAlgorithm::Crc32)),
+                ChecksumReject::InvalidChecksumValue,
+                "BadDigest",
+            ),
+            (IntegrityCodes::Classified(None), ChecksumReject::InvalidDigest, "InvalidDigest"),
+            (IntegrityCodes::Classified(None), ChecksumReject::BadDigest, "BadDigest"),
+        ] {
+            assert_eq!(code_of(&codes.refusal(reject)), expected, "{codes:?} {reject:?}");
+        }
     }
 
     /// Negative — every other refusal keeps its own code under the RustFS codes too: the

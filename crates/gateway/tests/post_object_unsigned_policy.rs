@@ -228,7 +228,7 @@ async fn the_profile_stores_an_anonymous_form_its_unsigned_policy_admits() {
     assert_anonymous(&outcome.authenticated);
 }
 
-/// An incomplete credential must not dispatch as an anonymous upload. Keep the
+/// An incomplete credential is `400 InvalidArgument`, not an anonymous upload. Keep the
 /// request timestamp inside the clock window so expiry cannot mask that decision.
 #[tokio::test]
 async fn n_credential_fields_without_a_signature_do_not_become_anonymous_uploads() {
@@ -252,7 +252,7 @@ async fn n_credential_fields_without_a_signature_do_not_become_anonymous_uploads
     ];
     for (case, fields) in cases {
         let outcome = post(Assembly::Profile, &fields, "hello").await;
-        assert_refused(&outcome, StatusCode::FORBIDDEN, "AccessDenied", "<Message>");
+        assert_refused(&outcome, StatusCode::BAD_REQUEST, "InvalidArgument", "<Message>");
         assert!(outcome.authenticated.is_empty(), "{case}");
     }
 }

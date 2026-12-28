@@ -159,7 +159,7 @@ async fn n_invalid_sigv4_lifetimes_are_refused() {
         ("past the ceiling", at, "604801", 400, "AuthorizationQueryParametersError"),
         ("a literal plus", at, "+300", 400, "AuthorizationQueryParametersError"),
         ("a sign", at, "-300", 400, "AuthorizationQueryParametersError"),
-        ("zero, dated now", at, "0", 400, "AuthorizationQueryParametersError"),
+        ("zero, dated now", at, "0", 403, "AccessDenied"),
         ("zero, dated ahead", at + 60, "0", 400, "AuthorizationQueryParametersError"),
         ("an escaped plus", at, "%2B300", 400, "AuthorizationQueryParametersError"),
         ("an ended lifetime", at - 120, "60", 403, "AccessDenied"),

@@ -188,8 +188,17 @@ pub(super) fn validate_declarations(fields: &[FormField]) -> Result<(), HandlerE
             name => invalid_checksum |= rustfs_gateway_types::names_unknown_checksum_algorithm(name, field.value()),
         }
     }
-    if (needs_v4 && !has_v4_signature) || (needs_v2 && !has_v2_signature) {
-        return Err(HandlerError::new(ErrorCode::ACCESS_DENIED, "Missing POST signature"));
+    if needs_v4 && !has_v4_signature {
+        return Err(HandlerError::new(
+            ErrorCode::INVALID_ARGUMENT,
+            "Bucket POST must contain a field named 'X-Amz-Signature'. If it is specified, please check the order of the fields.",
+        ));
+    }
+    if needs_v2 && !has_v2_signature {
+        return Err(HandlerError::new(
+            ErrorCode::INVALID_ARGUMENT,
+            "Bucket POST must contain a field named 'Signature'. If it is specified, please check the order of the fields.",
+        ));
     }
     if invalid_checksum || (algorithm && sdk_algorithm) {
         return Err(HandlerError::new(ErrorCode::INVALID_REQUEST, "Invalid POST checksum declaration"));
