@@ -35,6 +35,9 @@ CLIENT_OPS = {
 }
 
 ROUTES = {
+    "GetV5ScannerConfig": ("GET", "/rustfs/admin/v5/scanner/config"),
+    "GetV5ScannerProgress": ("GET", "/rustfs/admin/v5/scanner/progress"),
+    "PutV5ScannerConfig": ("PUT", "/rustfs/admin/v5/scanner/config"),
     **CONFIG_ROUTES,
     **RECOVERY_ROUTES,
     **{name: (method, "/rustfs/admin/v5/" + path) for name, method, path, _scope, _action in _CLIENTS.values()},

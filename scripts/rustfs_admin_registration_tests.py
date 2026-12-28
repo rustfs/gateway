@@ -183,20 +183,20 @@ class ClientRegistrationTests(unittest.TestCase):
                 "PostV5BucketsByBucketIntegrityJobsCreateFromManifest", "admin:StartBatchJob",
             ),
         }
-        previous = {key: spec for key, spec in v5.OPS.items() if key not in clients}
+        previous = {key: spec for key, spec in v5.CLIENT_ROUTE_OPS.items() if key not in clients}
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
-        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(previous) | clients.keys())
+        self.assertEqual(v5.enabled(v5.CLIENT_ROUTE_OPS, inventory.fail), frozenset(previous) | clients.keys())
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (name, action) in clients.items():
             with self.subTest(module=module):
                 scope, other = ("Bucket", "Service") if "by_bucket" in module else ("Service", "Bucket")
-                self.assertEqual(v5.OPS[module], (name, (action,), scope, False))
+                self.assertEqual(v5.CLIENT_ROUTE_OPS[module], (name, (action,), scope, False))
                 with self.assertRaises(inventory.InventoryError):
-                    v5.enabled({k: v for k, v in v5.OPS.items() if k != module}, inventory.fail)
+                    v5.enabled({k: v for k, v in v5.CLIENT_ROUTE_OPS.items() if k != module}, inventory.fail)
                 for wrong in [(name, ("admin:Other",), scope, False), (name, (action,), other, False),
                               (name, (action,), scope, True)]:
                     with self.assertRaises(inventory.InventoryError):
-                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                        v5.enabled({**v5.CLIENT_ROUTE_OPS, module: wrong}, inventory.fail)
                 body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
                 method = module.split("_")[0].upper()
                 v5.check_route(method, body, inventory.fail)
@@ -208,7 +208,7 @@ class ClientRegistrationTests(unittest.TestCase):
     def test_client_puts_require_buffered_json(self):
         metadata = inventory.metadata_listing
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
-        for module in ("put_v5_configuration_directives", "put_v5_site_replication_admin_endpoint"):
+        for module in ("put_v5_configuration_directives", "put_v5_site_replication_admin_endpoint", "put_v5_scanner_config"):
             with self.subTest(module=module):
                 body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
                 check = metadata.admin_v5.check_route
@@ -219,3 +219,28 @@ class ClientRegistrationTests(unittest.TestCase):
                     self.assertIn(old, body)
                     with self.assertRaises(inventory.InventoryError):
                         check("PUT", body.replace(old, new), inventory.fail)
+
+    def test_scanner_controls_require_both_reads_and_the_scoped_write(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        scanner = {
+            "get_v5_scanner_config": ("GetV5ScannerConfig", ("admin:ServerInfo",), "Service", False),
+            "get_v5_scanner_progress": ("GetV5ScannerProgress", ("admin:ServerInfo",), "Service", False),
+            "put_v5_scanner_config": ("PutV5ScannerConfig", ("admin:ConfigUpdate",), "Service", False),
+        }
+        previous = {key: spec for key, spec in v5.OPS.items() if key not in scanner}
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        self.assertEqual(v5.enabled({**previous, **scanner}, inventory.fail), frozenset(v5.OPS))
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        for module, (name, actions, scope, caller) in scanner.items():
+            with self.subTest(module=module):
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({k: v for k, v in v5.OPS.items() if k != module}, inventory.fail)
+                wrong = ("admin:ServerInfo",) if module.startswith("put_") else ("admin:ConfigUpdate",)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (name, wrong, scope, caller)}, inventory.fail)
+                body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+                method = module.split("_")[0].upper()
+                v5.check_route(method, body, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route(method, body.replace("/scanner/", "/other/"), inventory.fail)
