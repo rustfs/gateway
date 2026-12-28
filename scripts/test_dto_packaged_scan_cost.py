@@ -74,6 +74,11 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         ('include // why\n!("../../../outside.rs");', outside),
         ('include /* why */ !("../../../outside.rs");', outside),
         ('include /* a /* nested */ b */ ! /* c */ ("../../../outside.rs");', outside),
+        # rustc reads five characters beyond ASCII as white space; so does the scanner.
+        ('include\u200e!("../../../outside.rs");', outside),
+        ('include!\u2028("../../../outside.rs");', outside),
+        ('include\u0085!\u200f(\u2029"../../../outside.rs");', outside),
+        ('include\x0b!\x0c("../../../outside.rs");', outside),
         # The name in a string takes nothing after it out of the scan.
         ('const NOTE: &str = "include // "; include!("../../../outside.rs");', outside),
         # An argument the scanner cannot resolve fails; it never passes unread.
@@ -85,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         # rustc takes an absolute path as it stands.
         ('include!("/tmp/outside.rs");', absolute),
     ):
-        source.write_text("mod inline {\n" + spelling + "\n}\n")
+        source.write_text("mod inline {\n" + spelling + "\n}\n", encoding="utf-8")
         check(diagnostic)
     source.write_text('#[path = "/tmp/outside.rs"]\nmod dto;\n')
     check('crates/types/src/lib.rs: #[path = "/tmp/outside.rs"] is an absolute path')

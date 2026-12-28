@@ -42,8 +42,9 @@ set -euo pipefail
 #   check 3 guards every such link.
 #
 #   `include!` is read from the text, with no parser, so the scanner takes
-#   every spelling rustc accepts: blanks, line breaks and comments between
-#   `include`, `!` and the delimiter, and any of the three delimiters. The
+#   every spelling rustc accepts: white space and comments between `include`,
+#   `!` and the delimiter, and any of the three delimiters. White space is
+#   what rustc reads as such, which includes five characters beyond ASCII. The
 #   argument has to be one plain string literal directly after the delimiter.
 #   An argument the scanner cannot resolve — a comment before the literal, a
 #   raw string, an escape, a nested macro such as `concat!` — FAILS: letting
@@ -293,24 +294,47 @@ done < <(path_candidates)
 # invocation whose argument cannot be resolved here, and has no target.
 #
 # A source is matched as one text, not line by line: `include`, `!`, the delimiter and the
-# literal may each stand on a line of their own, with blanks and comments between the first
-# three. grep keeps every source in which `include` is followed, after optional blanks, by `!`,
-# by a `/` that may open a comment, or by the end of its line, which is how every such
-# invocation begins. One awk reads the names grep prints, so grep is never run without operands
-# and awk never waits on a terminal.
+# literal may each stand on a line of their own, with white space and comments between the first
+# three. grep keeps every source that holds the word at all, and awk alone decides which
+# occurrences are invocations: a narrower pattern here would have to repeat what awk knows about
+# white space. One awk reads the names grep prints, so grep is never run without operands and awk
+# never waits on a terminal.
 include_findings() {
     if [[ "${#sources[@]}" -gt 0 ]]; then
-        { grep -lE -- 'include[[:space:]]*(!|/|$)' "${sources[@]}" || true; } | awk '
+        { grep -lF -- 'include' "${sources[@]}" || true; } | awk '
+            # The characters beyond ASCII that rustc reads as white space: U+0085, U+200E, U+200F,
+            # U+2028 and U+2029. They are spelled as UTF-8 bytes, and compared by their own
+            # length, so that every awk reads them alike in every locale.
+            BEGIN {
+                wide[1] = "\302\205"
+                wide[2] = "\342\200\216"
+                wide[3] = "\342\200\217"
+                wide[4] = "\342\200\250"
+                wide[5] = "\342\200\251"
+            }
             # Drops the first `count` characters of the text and keeps the line number current.
             function take(count,    head) {
                 head = substr(text, 1, count)
                 line += gsub(/\n/, "", head)
                 text = substr(text, count + 1)
             }
-            # Drops the blanks and comments the text starts with. A block comment nests.
+            # Drops the white space the text starts with.
+            function skip_blanks(    again, i) {
+                do {
+                    again = 0
+                    if (match(text, /^[ \t\n\r\v\f]+/)) take(RLENGTH)
+                    for (i = 1; i <= 5; i++) {
+                        if (substr(text, 1, length(wide[i])) == wide[i]) {
+                            take(length(wide[i]))
+                            again = 1
+                        }
+                    }
+                } while (again)
+            }
+            # Drops the white space and comments the text starts with. A block comment nests.
             function skip_blanks_and_comments(    depth, opener, closer) {
                 while (1) {
-                    if (match(text, /^[[:space:]]+/)) take(RLENGTH)
+                    skip_blanks()
                     if (substr(text, 1, 2) == "//") {
                         closer = index(text, "\n")
                         take(closer > 0 ? closer : length(text))
@@ -366,7 +390,7 @@ include_findings() {
                         continue
                     }
                     take(1)
-                    if (match(text, /^[[:space:]]+/)) take(RLENGTH)
+                    skip_blanks()
                     if (match(text, /^"[^"\\\n]*"/)) {
                         print "literal\t" at "\t" source "\t" substr(text, 2, RLENGTH - 2)
                         take(RLENGTH)

@@ -12973,6 +12973,25 @@ expect_fail check_generated_dto_packaged.sh \
     mut_path_leaving_and_reentering_the_crate \
     'crates/http/src/query_view.rs: #[path = "../../http/src/host.rs"] steps above the crate directory crates/http'
 
+# rustc reads five characters beyond ASCII as white space. U+200E between the name and the bang
+# made the invocation invisible to a scanner that knew only the ASCII blanks. The mutation writes
+# bytes, so it does not depend on the locale of the run.
+mut_escaping_generated_include_behind_a_unicode_blank() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/http/src/query_view.rs")
+data = path.read_bytes()
+old = b'include!("../generated/subresource_bits.rs");'
+if data.count(old) != 1:
+    raise SystemExit("the subresource table must be included exactly once")
+path.write_bytes(data.replace(old, b'include\xe2\x80\x8e!("../../../generated/subresource_bits.rs");'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an escaping include! with U+200E between the name and the bang' \
+    mut_escaping_generated_include_behind_a_unicode_blank \
+    'include!("../../../generated/subresource_bits.rs") resolves to generated/subresource_bits.rs, outside the crate directory crates/http'
+
 mut_include_mount_copy_instead_of_symlink() {
     rm -f crates/http/generated
     mkdir crates/http/generated
