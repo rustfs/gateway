@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 import gen_rustfs_admin_route_inventory as inventory
-from rustfs_admin_registration_tests import BucketProvisionRegistrationTests, GroupRegistrationTests
+from rustfs_admin_registration_tests import BucketProvisionRegistrationTests, ClientRegistrationTests, GroupRegistrationTests
 
 
 FILE = "rustfs/src/admin/handlers/example.rs"

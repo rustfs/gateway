@@ -4,8 +4,9 @@
 """Verify the native v5 operations that defer serving-instance authorization to the handler."""
 
 import re
-from rustfs_admin_recovery_routes import RECOVERY_OPS, RECOVERY_ROUTES
-from rustfs_admin_config_routes import CONFIG_ROUTES, CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations, settings_and_group_operations, policy_and_catalog_operations, binding_plugin_and_profile_operations, user_and_target_operations, configuration_section_operations, user_credential_operations, batch_job_operations, account_and_key_operations, service_account_and_kms_operations, identity_and_recovery_operations, configuration_and_execution_operations, profile_read_operations
+from rustfs_admin_recovery_routes import RECOVERY_OPS
+from rustfs_admin_v5_routes import CLIENT_OPS, ROUTES
+from rustfs_admin_config_routes import CONTROL_VARIANTS, CONTEXTUAL_WRITES, config_operations, workflow_operations, maintenance_operations, control_operations, lifecycle_operations, recovery_action_operations, directory_and_speed_operations, settings_and_group_operations, policy_and_catalog_operations, binding_plugin_and_profile_operations, user_and_target_operations, configuration_section_operations, user_credential_operations, batch_job_operations, account_and_key_operations, service_account_and_kms_operations, identity_and_recovery_operations, configuration_and_execution_operations, profile_read_operations
 
 INITIAL_READS = {
     "get_v5_account": ("GetV5Account", ("rustfs:GetAccountV5",), "Service", True),
@@ -484,128 +485,8 @@ ACCOUNT_AND_KEY_OPS = account_and_key_operations(BATCH_JOB_OPS)
 SERVICE_ACCOUNT_AND_KMS_OPS = service_account_and_kms_operations(ACCOUNT_AND_KEY_OPS)
 IDENTITY_AND_RECOVERY_OPS = identity_and_recovery_operations(SERVICE_ACCOUNT_AND_KMS_OPS)
 CONFIGURATION_AND_EXECUTION_OPS = configuration_and_execution_operations(IDENTITY_AND_RECOVERY_OPS)
-OPS = profile_read_operations(CONFIGURATION_AND_EXECUTION_OPS)
-ROUTES = {
-    **CONFIG_ROUTES,
-    **RECOVERY_ROUTES,
-    "GetV5BucketsByBucketDurability": ("GET", "/rustfs/admin/v5/buckets/{bucket}/durability"),
-    "PatchV5BucketsByBucketDurability": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/durability"),
-    "PostV5BucketsByBucketDurabilityReset": ("POST", "/rustfs/admin/v5/buckets/{bucket}/durability:reset"),
-    "GetV5BucketsByBucketEtagConfig": ("GET", "/rustfs/admin/v5/buckets/{bucket}/etagConfig"),
-    "PatchV5BucketsByBucketEtagConfig": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/etagConfig"),
-    "PostV5BucketsByBucketEtagConfigReset": ("POST", "/rustfs/admin/v5/buckets/{bucket}/etagConfig:reset"),
-    "GetV5IntegrityReadiness": ("GET", "/rustfs/admin/v5/integrityReadiness"),
-    "GetV5BucketsByBucketIntegrityInventory": ("GET", "/rustfs/admin/v5/buckets/{bucket}/integrityInventory"),
-    "GetV5BucketsByBucketIntegrityJobsByJob": ("GET", "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}"),
-    "GetV5SiteReplicationMetadata": ("GET", "/rustfs/admin/v5/siteReplication/metadata"),
-    "GetV5SiteReplicationRepairStatus": ("GET", "/rustfs/admin/v5/siteReplication/repairStatus"),
-    "GetV5SiteReplicationRemovalCapabilities": ("GET", "/rustfs/admin/v5/siteReplication/removalCapabilities"),
-    "GetV5BucketsByBucketHourlyLifecycle": ("GET", "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle"),
-    "PatchV5BucketsByBucketHourlyLifecycle": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle"),
-    "GetV5BucketsByBucketUsage": ("GET", "/rustfs/admin/v5/buckets/{bucket}/usage"),
-    "PostV5BucketsByBucketObjectDeletions": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectDeletions"),
-    "PostV5ObjectTransfers": ("POST", "/rustfs/admin/v5/objectTransfers"),
-    "PatchV5BucketsByBucketMigration": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/migration"),
-    "PostV5BucketsByBucketMigrationReset": ("POST", "/rustfs/admin/v5/buckets/{bucket}/migration:reset"),
-    "PostV5BucketsByBucketBackfillStart": ("POST", "/rustfs/admin/v5/buckets/{bucket}/backfill:start"),
-    "GetV5SiteReplication": ("GET", "/rustfs/admin/v5/siteReplication"),
-    "GetV5SiteReplicationStatus": ("GET", "/rustfs/admin/v5/siteReplication/status"),
-    "DeleteV5BucketsByBucket": ("DELETE", "/rustfs/admin/v5/buckets/{bucket}"),
-    "PostV5BucketsByBucketObjectsModifyTags": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:modifyTags"),
-    "PostV5ObjectZipDownloads": ("POST", "/rustfs/admin/v5/objectZipDownloads"),
-    "PostV5BucketsProvision": ("POST", "/rustfs/admin/v5/buckets:provision"),
-    "PostV5BucketSetupsBySetupResume": ("POST", "/rustfs/admin/v5/bucketSetups/{setup}:resume"),
-    "GetV5HealSummary": ("GET", "/rustfs/admin/v5/healSummary"),
-    "GetV5ObjectDataCache": ("GET", "/rustfs/admin/v5/objectDataCache"),
-    "GetV5ProfilingStatus": ("GET", "/rustfs/admin/v5/profilingStatus"),
-    "GetV5ReplacementRecovery": ("GET", "/rustfs/admin/v5/replacementRecovery"),
-    "GetV5TlsDiagnostics": ("GET", "/rustfs/admin/v5/tlsDiagnostics"),
-    "GetV5ExpiryStatus": ("GET", "/rustfs/admin/v5/expiryStatus"),
-    "GetV5Scanner": ("GET", "/rustfs/admin/v5/scanner"),
-    "GetV5UsageRecoveryIntentsByIntent": ("GET", "/rustfs/admin/v5/usageRecoveryIntents/{intent}"),
-    "GetV5KmsBackupStatus": ("GET", "/rustfs/admin/v5/kms/backupStatus"),
-    "GetV5KmsConfig": ("GET", "/rustfs/admin/v5/kms/config"),
-    "GetV5TlsCertificate": ("GET", "/rustfs/admin/v5/tlsCertificate"),
-    "GetV5BackgroundHeal": ("GET", "/rustfs/admin/v5/backgroundHeal"),
-    "GetV5SiteResyncsByResync": ("GET", "/rustfs/admin/v5/siteResyncs/{resync}"),
-    "PostV5Uploads": ("POST", "/rustfs/admin/v5/uploads"),
-    "GetV5UploadsByUpload": ("GET", "/rustfs/admin/v5/uploads/{upload}"),
-    "DeleteV5UploadsByUpload": ("DELETE", "/rustfs/admin/v5/uploads/{upload}"),
-    "PutMediaV5UploadsByUpload": ("PUT", "/rustfs/admin/media/v5/uploads/{upload}"),
-    "PostV5IamExports": ("POST", "/rustfs/admin/v5/iamExports"),
-    "GetV5ArtifactsByArtifact": ("GET", "/rustfs/admin/v5/artifacts/{artifact}"),
-    "GetMediaV5ArtifactsByArtifact": ("GET", "/rustfs/admin/media/v5/artifacts/{artifact}"),
-    "GetV5Operations": ("GET", "/rustfs/admin/v5/operations"),
-    "GetV5OperationsByOperation": ("GET", "/rustfs/admin/v5/operations/{operation}"),
-    "GetV5OperationsByOperationResults": ("GET", "/rustfs/admin/v5/operations/{operation}/results"),
-    "GetV5Kms": ("GET", "/rustfs/admin/v5/kms"),
-    "GetV5KmsStatus": ("GET", "/rustfs/admin/v5/kms/status"),
-    "GetV5KmsRekeyStatus": ("GET", "/rustfs/admin/v5/kms/rekeyStatus"),
-    "PostV5OperationsByOperationCancel": ("POST", "/rustfs/admin/v5/operations/{operation}:cancel"),
-    "PostV5BucketsByBucketReplicationSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule"),
-    "PostV5BucketsByBucketBackfillCancel": ("POST", "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel"),
-    "GetV5BucketsByBucketBackfill": ("GET", "/rustfs/admin/v5/buckets/{bucket}/backfill"),
-    "GetV5BucketsByBucketMigration": ("GET", "/rustfs/admin/v5/buckets/{bucket}/migration"),
-    "GetV5BucketsByBucketMigrationStatus": ("GET", "/rustfs/admin/v5/buckets/{bucket}/migrationStatus"),
-    "DeleteV5BucketsByBucketReplicationTargetsByTarget": (
-        "DELETE", "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}",
-    ),
-    "PostV5BucketsByBucketReplicationRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule"),
-    "GetV5BucketsByBucketReplication": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replication"),
-    "GetV5BucketsByBucketReplicationTargets": ("GET", "/rustfs/admin/v5/buckets/{bucket}/replicationTargets"),
-    "PostV5BucketsByBucketNotificationsRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule"),
-    "PostV5BucketsByBucketNotificationsSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule"),
-    "PostV5BucketsByBucketLifecycleRemoveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule"),
-    "PostV5BucketsByBucketLifecycleSaveRule": ("POST", "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule"),
-    "GetV5BucketsByBucketLifecycle": ("GET", "/rustfs/admin/v5/buckets/{bucket}/lifecycle"),
-    "GetV5Tiers": ("GET", "/rustfs/admin/v5/tiers"),
-    "GetV5TiersByTierDeletionCheck": ("GET", "/rustfs/admin/v5/tiers/{tier}/deletionCheck"),
-    "PatchV5BucketsByBucketSettings": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/settings"),
-    "PostV5BucketsByBucketSettingsClear": ("POST", "/rustfs/admin/v5/buckets/{bucket}/settings:clear"),
-    "PatchV5BucketsByBucketQuota": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota"),
-    "PostV5BucketsByBucketQuotaClear": ("POST", "/rustfs/admin/v5/buckets/{bucket}/quota:clear"),
-    "PostV5AccountBeginMfaChallenge": ("POST", "/rustfs/admin/v5/account:beginMfaChallenge"),
-    "PostV5AccessKeysSearch": ("POST", "/rustfs/admin/v5/accessKeys:search"),
-    "GetV5AccessKeys": ("GET", "/rustfs/admin/v5/accessKeys"),
-    "GetV5AccessKeysByKey": ("GET", "/rustfs/admin/v5/accessKeys/{key}"),
-    "GetV5BucketsByBucketNotifications": ("GET", "/rustfs/admin/v5/buckets/{bucket}/notifications"),
-    "GetV5Decommissions": ("GET", "/rustfs/admin/v5/decommissions"),
-    "GetV5PoolMaintenance": ("GET", "/rustfs/admin/v5/poolMaintenance"),
-    "GetV5Pools": ("GET", "/rustfs/admin/v5/pools"),
-    "GetV5PoolsByPool": ("GET", "/rustfs/admin/v5/pools/{pool}"),
-    "GetV5Rebalance": ("GET", "/rustfs/admin/v5/rebalance"),
-    "PostV5BucketsByBucketKvEntriesVerifyRead": ("POST", "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead"),
-    "PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCheckKeys": ("POST", "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:checkKeys"),
-    "PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsQueryByKey": ("POST", "/rustfs/admin/v5/vectorBuckets/{vector_bucket}/indexes/{index}/vectors:queryByKey"),
-    "GetV5AccountAdminStatus": ("GET", "/rustfs/admin/v5/account/adminStatus"),
-    "GetV5AccountMfa": ("GET", "/rustfs/admin/v5/account/mfa"),
-    "GetV5AccountUsage": ("GET", "/rustfs/admin/v5/account/usage"),
-    "PostV5AccountCheckPermissions": ("POST", "/rustfs/admin/v5/account:checkPermissions"),
-    "GetV5ModuleSwitches": ("GET", "/rustfs/admin/v5/moduleSwitches"),
-    "GetV5BucketsByBucketSettings": ("GET", "/rustfs/admin/v5/buckets/{bucket}/settings"),
-    "PostV5BucketsByBucketObjectVersionsSearch": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search"),
-    "PostV5BucketsByBucketObjectsInspect": ("POST", "/rustfs/admin/v5/buckets/{bucket}/objects:inspect"),
-    "GetV5AuditTargets": ("GET", "/rustfs/admin/v5/auditTargets"),
-    "GetV5Groups": ("GET", "/rustfs/admin/v5/groups"),
-    "PostV5Groups": ("POST", "/rustfs/admin/v5/groups"),
-    "PostV5GroupsBatchModifyMembers": ("POST", "/rustfs/admin/v5/groups:batchModifyMembers"),
-    "PostV5GroupsByGroupAddMembers": ("POST", "/rustfs/admin/v5/groups/{group}:addMembers"),
-    "PostV5GroupsByGroupRemoveMembers": ("POST", "/rustfs/admin/v5/groups/{group}:removeMembers"),
-    "PostV5GroupsByGroupEnable": ("POST", "/rustfs/admin/v5/groups/{group}:enable"),
-    "PostV5GroupsByGroupDisable": ("POST", "/rustfs/admin/v5/groups/{group}:disable"),
-    "GetV5GroupsByGroup": ("GET", "/rustfs/admin/v5/groups/{group}"),
-    "GetV5IdentityProviders": ("GET", "/rustfs/admin/v5/identityProviders"),
-    "GetV5IdentityProvidersByProvider": ("GET", "/rustfs/admin/v5/identityProviders/{provider}"),
-    "GetV5NotificationTargets": ("GET", "/rustfs/admin/v5/notificationTargets"),
-    "GetV5Policies": ("GET", "/rustfs/admin/v5/policies"),
-    "GetV5PoliciesByPolicy": ("GET", "/rustfs/admin/v5/policies/{policy}"),
-    "GetV5ServiceAccounts": ("GET", "/rustfs/admin/v5/serviceAccounts"),
-    "GetV5ServiceAccountsByServiceAccount": ("GET", "/rustfs/admin/v5/serviceAccounts/{service_account}"),
-    "GetV5TemporaryAccountsByTemporaryAccount": ("GET", "/rustfs/admin/v5/temporaryAccounts/{temporary_account}"),
-    "GetV5Users": ("GET", "/rustfs/admin/v5/users"),
-    "GetV5UsersByUser": ("GET", "/rustfs/admin/v5/users/{user}"),
-    "GetV5UsersByUserMfa": ("GET", "/rustfs/admin/v5/users/{user}/mfa"),
-}
+PROFILE_READ_OPS = profile_read_operations(CONFIGURATION_AND_EXECUTION_OPS)
+OPS = {**PROFILE_READ_OPS, **CLIENT_OPS}
 
 
 def check_route(method, source, fail):
@@ -644,7 +525,7 @@ def check_route(method, source, fail):
             "request_body: BodyKind::NotRead,", "type Input = ();", "admin::require_empty(body)",
         )):
             fail("native authority: tier verification and conditional deletion must reject nonempty bodies")
-    elif method in ("PATCH", "POST"):
+    elif method in ("PATCH", "POST", "PUT"):
         if not all(part in normalized for part in (
             "const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Full;",
             "request_body: BodyKind::Buffered,", "type Input = Bytes;", "admin::buffered(body)",
@@ -667,7 +548,8 @@ def enabled(op_specs, fail):
     mounted = {module: spec for module, spec in op_specs.items() if re.match(r"[a-z]+_(?:media_)?v5_", module)}
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
-        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, SETTINGS_AND_GROUP_OPS, POLICY_AND_CATALOG_OPS, BINDING_PLUGIN_AND_PROFILE_OPS, USER_AND_TARGET_OPS, CONFIGURATION_SECTION_OPS, USER_CREDENTIAL_OPS, BATCH_JOB_OPS, ACCOUNT_AND_KEY_OPS, SERVICE_ACCOUNT_AND_KMS_OPS, IDENTITY_AND_RECOVERY_OPS, CONFIGURATION_AND_EXECUTION_OPS, OPS,
+        OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, SETTINGS_AND_GROUP_OPS, POLICY_AND_CATALOG_OPS, BINDING_PLUGIN_AND_PROFILE_OPS, USER_AND_TARGET_OPS, CONFIGURATION_SECTION_OPS, USER_CREDENTIAL_OPS, BATCH_JOB_OPS, ACCOUNT_AND_KEY_OPS, SERVICE_ACCOUNT_AND_KMS_OPS, IDENTITY_AND_RECOVERY_OPS, CONFIGURATION_AND_EXECUTION_OPS,
+        PROFILE_READ_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)

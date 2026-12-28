@@ -404,16 +404,16 @@ class NativeV5PermissionTests(unittest.TestCase):
         v5 = metadata.admin_v5
         previous = v5.CONFIGURATION_AND_EXECUTION_OPS
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
-        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(previous))
+        self.assertEqual(v5.enabled(v5.PROFILE_READ_OPS, inventory.fail), frozenset(previous))
         modules = {"get_v5_operations", "get_v5_operations_by_operation",
                    "get_v5_artifacts_by_artifact", "get_media_v5_artifacts_by_artifact"}
-        self.assertEqual({m for m in previous if previous[m] != v5.OPS[m]}, modules)
+        self.assertEqual({m for m in previous if previous[m] != v5.PROFILE_READ_OPS[m]}, modules)
         for module in modules:
-            name, actions, scope, caller = v5.OPS[module]
+            name, actions, scope, caller = v5.PROFILE_READ_OPS[module]
             self.assertEqual(actions[actions.index("admin:OBDInfo") + 1], "admin:Profiling")
             self.assertEqual((name, tuple(a for a in actions if a != "admin:Profiling"), scope, caller),
                              previous[module])
-            for old, new in [(previous, v5.OPS), (v5.OPS, previous)]:
+            for old, new in [(previous, v5.PROFILE_READ_OPS), (v5.PROFILE_READ_OPS, previous)]:
                 with self.subTest(module=module), self.assertRaises(inventory.InventoryError):
                     v5.enabled({**old, module: new[module]}, inventory.fail)
 

@@ -1,6 +1,6 @@
 # Copyright 2026 RustFS Team
 # SPDX-License-Identifier: Apache-2.0
-"""Check bucket provisioning and group registrations against the V5 permission history."""
+"""Check native registrations against the V5 permission history."""
 
 import unittest
 from pathlib import Path
@@ -163,3 +163,59 @@ class GroupRegistrationTests(unittest.TestCase):
                     changed = body.replace('template: "' + path, 'template: "/rustfs/admin/v5/groups/' + invalid)
                     with self.assertRaises(inventory.InventoryError):
                         v5.check_route("POST", changed, inventory.fail)
+
+
+
+class ClientRegistrationTests(unittest.TestCase):
+    def test_client_routes_require_the_full_set_and_exact_authority(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        clients = {
+            "get_v5_oidc_runtime": ("GetV5OidcRuntime", "admin:ServerInfo"),
+            "get_v5_delete_residue_inspection": ("GetV5DeleteResidueInspection", "admin:Heal"),
+            "get_v5_configuration_directives": ("GetV5ConfigurationDirectives", "admin:ConfigUpdate"),
+            "put_v5_configuration_directives": ("PutV5ConfigurationDirectives", "admin:ConfigUpdate"),
+            "get_v5_site_replication_admin_endpoint": ("GetV5SiteReplicationAdminEndpoint", "admin:SiteReplicationAdd"),
+            "put_v5_site_replication_admin_endpoint": ("PutV5SiteReplicationAdminEndpoint", "admin:SiteReplicationAdd"),
+            "post_v5_kms_configure": ("PostV5KmsConfigure", "kms:Configure"),
+            "post_v5_kms_reconfigure": ("PostV5KmsReconfigure", "kms:Configure"),
+            "post_v5_buckets_by_bucket_integrity_jobs_create_from_manifest": (
+                "PostV5BucketsByBucketIntegrityJobsCreateFromManifest", "admin:StartBatchJob",
+            ),
+        }
+        previous = {key: spec for key, spec in v5.OPS.items() if key not in clients}
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(previous) | clients.keys())
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        for module, (name, action) in clients.items():
+            with self.subTest(module=module):
+                scope, other = ("Bucket", "Service") if "by_bucket" in module else ("Service", "Bucket")
+                self.assertEqual(v5.OPS[module], (name, (action,), scope, False))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({k: v for k, v in v5.OPS.items() if k != module}, inventory.fail)
+                for wrong in [(name, ("admin:Other",), scope, False), (name, (action,), other, False),
+                              (name, (action,), scope, True)]:
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: wrong}, inventory.fail)
+                body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+                method = module.split("_")[0].upper()
+                v5.check_route(method, body, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("PATCH", body, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route(method, body.replace("/admin/v5/", "/admin/v5/other/"), inventory.fail)
+
+    def test_client_puts_require_buffered_json(self):
+        metadata = inventory.metadata_listing
+        ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
+        for module in ("put_v5_configuration_directives", "put_v5_site_replication_admin_endpoint"):
+            with self.subTest(module=module):
+                body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
+                check = metadata.admin_v5.check_route
+                check("PUT", body, inventory.fail)
+                for old, new in [("RequestBodyMode::Full", "RequestBodyMode::None"),
+                                 ("BodyKind::Buffered", "BodyKind::NotRead"),
+                                 ("admin::buffered(body)", "admin::streamed(body)")]:
+                    self.assertIn(old, body)
+                    with self.assertRaises(inventory.InventoryError):
+                        check("PUT", body.replace(old, new), inventory.fail)
