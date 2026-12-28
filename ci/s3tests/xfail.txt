@@ -113,45 +113,13 @@
 #
 # generation: 5
 
-# --- fs-gap: Object Lock refused by the reference backend (39) — https://github.com/rustfs/backlog/issues/1726 ---
-s3tests.functional.test_s3::test_object_lock_changing_mode_from_compliance
+# --- fs-gap: Object Lock refused by the reference backend (7) — https://github.com/rustfs/backlog/issues/1726 ---
 s3tests.functional.test_s3::test_object_lock_changing_mode_from_governance_with_bypass
 s3tests.functional.test_s3::test_object_lock_changing_mode_from_governance_without_bypass
-s3tests.functional.test_s3::test_object_lock_delete_multipart_object_with_legal_hold_on
-s3tests.functional.test_s3::test_object_lock_delete_multipart_object_with_retention
-s3tests.functional.test_s3::test_object_lock_delete_object_with_legal_hold_off
-s3tests.functional.test_s3::test_object_lock_delete_object_with_legal_hold_on
-s3tests.functional.test_s3::test_object_lock_delete_object_with_retention
-s3tests.functional.test_s3::test_object_lock_delete_object_with_retention_and_marker
-s3tests.functional.test_s3::test_object_lock_get_legal_hold
-s3tests.functional.test_s3::test_object_lock_get_legal_hold_invalid_bucket
-s3tests.functional.test_s3::test_object_lock_get_obj_lock
-s3tests.functional.test_s3::test_object_lock_get_obj_lock_invalid_bucket
 s3tests.functional.test_s3::test_object_lock_get_obj_metadata
-s3tests.functional.test_s3::test_object_lock_get_obj_retention
-s3tests.functional.test_s3::test_object_lock_get_obj_retention_invalid_bucket
 s3tests.functional.test_s3::test_object_lock_get_obj_retention_iso8601
-s3tests.functional.test_s3::test_object_lock_multi_delete_object_with_retention
-s3tests.functional.test_s3::test_object_lock_put_legal_hold
-s3tests.functional.test_s3::test_object_lock_put_legal_hold_invalid_bucket
-s3tests.functional.test_s3::test_object_lock_put_legal_hold_invalid_status
-s3tests.functional.test_s3::test_object_lock_put_obj_lock
-s3tests.functional.test_s3::test_object_lock_put_obj_lock_enable_after_create
-s3tests.functional.test_s3::test_object_lock_put_obj_lock_invalid_bucket
 s3tests.functional.test_s3::test_object_lock_put_obj_lock_invalid_days
-s3tests.functional.test_s3::test_object_lock_put_obj_lock_invalid_mode
-s3tests.functional.test_s3::test_object_lock_put_obj_lock_invalid_status
 s3tests.functional.test_s3::test_object_lock_put_obj_lock_invalid_years
-s3tests.functional.test_s3::test_object_lock_put_obj_lock_with_days_and_years
-s3tests.functional.test_s3::test_object_lock_put_obj_retention
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_increase_period
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_invalid_bucket
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_invalid_mode
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_override_default_retention
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_shorten_period
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_shorten_period_bypass
-s3tests.functional.test_s3::test_object_lock_put_obj_retention_versionid
-s3tests.functional.test_s3::test_object_lock_suspend_versioning
 s3tests.functional.test_s3::test_object_lock_uploading_obj
 
 # --- not-a-defect: bucket-policy condition keys beyond ACL and encryption are outside the reference evaluator's scope; RustFS-parity condition keys are measured against a real RustFS binary, not this fs backend (12) — decision recorded on https://github.com/rustfs/gateway/issues/1037 ---
@@ -173,16 +141,6 @@ s3tests.functional.test_s3::test_multipart_copy_invalid_range
 
 # --- not-a-defect: the lifecycle gap landed in #1335; the case still fails because the Ceph helper demands an `x-amz-delete-marker: false` header on a 404, which AWS documents as omitted and native RustFS omits (1) — decision recorded on https://github.com/rustfs/gateway/issues/999 ---
 s3tests.functional.test_s3::test_delete_marker_expiration
-
-# --- rustfs-parity: If-Match on a missing key is 404 NoSuchKey, as RustFS answers it (5) — https://github.com/rustfs/gateway/issues/1002 ---
-s3tests.functional.test_s3::test_multipart_put_current_object_if_match
-s3tests.functional.test_s3::test_multipart_put_object_if_match
-s3tests.functional.test_s3::test_put_current_object_if_match
-s3tests.functional.test_s3::test_put_object_current_if_match
-s3tests.functional.test_s3::test_put_object_if_match
-
-# --- rustfs-parity: an empty Content-MD5 claims nothing, as legacy RustFS reads it (1) — https://github.com/rustfs/gateway/issues/1087 ---
-s3tests.functional.test_headers::test_object_create_bad_md5_empty
 
 # --- rustfs-parity: ownership controls and torrents are unimplemented, as in RustFS (8) ---
 s3tests.functional.test_s3::test_bucket_create_delete_bucket_ownership
@@ -383,25 +341,19 @@ s3tests.functional.test_s3::test_bucket_get_location
 # --- not-a-defect: non-ASCII metadata returned RFC 2047-encoded (AWS) (1) ---
 s3tests.functional.test_s3::test_object_set_get_unicode_metadata
 
-# --- unattributed: needs an AWS capture to attribute (4) ---
-s3tests.functional.test_s3::test_bucket_list_delimiter_empty
+# --- unattributed: needs an AWS capture to attribute (2) ---
 s3tests.functional.test_s3::test_bucket_listv2_continuationtoken_empty
-s3tests.functional.test_s3::test_bucket_listv2_delimiter_empty
 s3tests.functional.test_s3::test_object_raw_put_authenticated_expired
 
-# --- RustFS parity: header-signature dates (10) — https://github.com/rustfs/gateway/issues/1279 ---
+# --- RustFS parity: header-signature dates (6) — https://github.com/rustfs/gateway/issues/1279 ---
 # The two common cases use SigV4: botocore removes X-Amz-Date when Date exists, and the
-# RustFS profile deliberately refuses Date-only signatures. The eight aws2 cases name an
+# RustFS profile deliberately refuses Date-only signatures. The four remaining aws2 cases name an
 # invalid, empty or RFC 1123 X-Amz-Date; the profile answers 400 InvalidRequest rather than
 # the suite's 403. #1130 records the independent native comparison; existing strict refusal
 # controls remain. These are measured failures, not skipped cases or successful operations.
-s3tests.functional.test_headers::test_bucket_create_bad_date_after_today_aws2
-s3tests.functional.test_headers::test_bucket_create_bad_date_before_today_aws2
 s3tests.functional.test_headers::test_bucket_create_bad_date_empty_aws2
 s3tests.functional.test_headers::test_bucket_create_bad_date_invalid_aws2
 s3tests.functional.test_headers::test_object_create_amz_date_and_no_date
-s3tests.functional.test_headers::test_object_create_bad_date_after_end_aws2
-s3tests.functional.test_headers::test_object_create_bad_date_before_today_aws2
 s3tests.functional.test_headers::test_object_create_bad_date_empty_aws2
 s3tests.functional.test_headers::test_object_create_bad_date_invalid_aws2
 s3tests.functional.test_headers::test_object_create_date_and_amz_date

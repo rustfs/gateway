@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Malformed digests, mismatches and conflicting claims have distinct errors. Failed writes leave storage unchanged.
+//! Malformed or mismatched checksum values and conflicting claims have distinct errors. Failed writes leave storage unchanged.
 //!
 //! The parent service fixture supplies the requests and backend (rustfs/backlog#2684).
 //! These are end-to-end checks of the RustFS profile. The core suites cover other profiles.
@@ -69,16 +69,16 @@ async fn a_matching_checksum_is_stored() {
     assert_eq!(read.body().as_ref(), b"hello");
 }
 
-/// Negative — a value that is not valid for its algorithm and a digest that does not match are
-/// distinct errors, and neither creates the object.
+/// Negative — a value that is not valid for its algorithm and a digest that does not match both
+/// answer `400 BadDigest`, and neither creates the object.
 #[tokio::test]
-async fn n_an_unreadable_or_mismatched_checksum_has_a_distinct_error_and_stores_nothing() {
+async fn n_an_unreadable_or_mismatched_checksum_is_bad_digest_and_stores_nothing() {
     let root = TestRoot::new();
     let service = with_bucket(&root).await;
     for (key, value) in [("unreadable", "bad"), ("short", "AAAA"), ("mismatched", OTHER_CRC32)] {
         let target = format!("/digests/{key}");
         let refused = put(&service, &target, b"hello", &[("x-amz-checksum-crc32", value)]).await;
-        assert_code(&refused, 400, if key == "mismatched" { "BadDigest" } else { "InvalidDigest" });
+        assert_code(&refused, 400, "BadDigest");
         assert_code(&get(&service, &target).await, 404, "NoSuchKey");
     }
 }
@@ -115,7 +115,8 @@ async fn n_a_streamed_body_that_does_not_match_its_payload_hash_is_a_payload_dig
     assert_code(&get(&service, "/digests/swapped").await, 404, "NoSuchKey");
 }
 
-/// A part mismatch is BadDigest. A malformed completion digest is InvalidDigest. Neither publishes an object.
+/// A part mismatch and a malformed completion digest are BadDigest. A conflicting completion
+/// checksum type is InvalidRequest. None publishes an object.
 #[tokio::test]
 async fn n_multipart_checksum_failures_complete_nothing() {
     let root = TestRoot::new();
@@ -148,11 +149,8 @@ async fn n_multipart_checksum_failures_complete_nothing() {
     let completion =
         format!("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag></Part></CompleteMultipartUpload>");
     for (headers, code) in [
-        (&[("x-amz-checksum-sha256", "bad")][..], "InvalidDigest"),
-        (
-            &[("x-amz-checksum-crc32", "bad"), ("x-amz-checksum-type", "COMPOSITE")][..],
-            "InvalidDigest",
-        ),
+        (&[("x-amz-checksum-sha256", "bad")][..], "BadDigest"),
+        (&[("x-amz-checksum-crc32", "bad"), ("x-amz-checksum-type", "COMPOSITE")][..], "BadDigest"),
         (
             &[("x-amz-checksum-crc32", HELLO_CRC32), ("x-amz-checksum-type", "COMPOSITE")][..],
             "InvalidRequest",

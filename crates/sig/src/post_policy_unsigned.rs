@@ -135,6 +135,15 @@ impl UnsignedPostPolicy {
         self.unlisted_field.as_deref()
     }
 
+    /// Rechecks the routed bucket and final key before the file is read.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::SigV2PostPolicy::enforce_binding`].
+    pub fn enforce_binding(&self, bucket: &str, key: &str) -> Result<(), PostPolicyError> {
+        super::conditions::enforce_binding_values(&self.bucket, &self.final_key, bucket, key)
+    }
+
     /// Rechecks the routed bucket, the key and the file size, then whether every field was named.
     ///
     /// # Errors

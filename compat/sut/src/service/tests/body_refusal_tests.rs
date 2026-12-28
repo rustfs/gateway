@@ -199,7 +199,7 @@ async fn n_integrity_failures_are_distinct_and_store_nothing() {
             &[(header, value)],
         );
         let (code, message) = match key {
-            "crc-unreadable" => ("InvalidDigest", "The checksum value is not valid for the named algorithm"),
+            "crc-unreadable" => ("BadDigest", "The checksum value is not valid for the named algorithm"),
             "crc-mismatch" => ("BadDigest", "The CRC32 you specified did not match the calculated checksum."),
             _ => ("BadDigest", BAD_DIGEST),
         };

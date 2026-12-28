@@ -43,7 +43,8 @@ fn body(ceiling: u64, policy: AcceptedPolicy) -> Result<PostFileBody<Full<Bytes>
         frames: WireFrames::new(wire, progress, BodyCeilings::streaming(None), BodyTimeouts::S3),
         first: Some(Bytes::from(format!("{REST}\r\n--{BOUNDARY}--\r\n"))),
         initial: false,
-        legacy_policy_errors: false,
+        answer_policy_errors: false,
+        legacy_empty_file: false,
         file,
         policy,
         bucket: "example-bucket".to_owned(),
@@ -116,7 +117,7 @@ async fn a_policy_refusal_keeps_the_transport_completion_observation() -> Result
         let progress = WireProgress::for_body(BodyDigestObligation::None, Some(&wire));
         let mut body = body(10, AcceptedPolicy::Anonymous)?;
         body.frames = WireFrames::new(wire, progress, BodyCeilings::streaming(None), BodyTimeouts::S3);
-        body.legacy_policy_errors = true;
+        body.answer_policy_errors = true;
         let Some(Err(error)) = body.frame().await else {
             return Err("the file ceiling must refuse the pending push".to_owned());
         };

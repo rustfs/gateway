@@ -19,6 +19,8 @@
 
 use super::*;
 
+use rustfs_gateway::sig::SigV2Signer;
+
 const BUCKET: &str = "uploads";
 const PUBLIC_WRITE: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::uploads/*"}]}"#;
 const BOUNDARY: &str = "----RustFSFormFile";
@@ -232,4 +234,174 @@ async fn n_an_unparseable_redirect_field_stores_nothing() {
     assert_eq!(posted.status(), 400, "{}", body_of(&posted));
     assert!(body_of(&posted).contains("<Code>MalformedPOSTRequest</Code>"), "{}", body_of(&posted));
     assert_eq!(get(&service, &format!("/{BUCKET}/unrouted")).await.status(), 404);
+}
+
+/// Base64 for a policy document in the signed-form fixtures.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |word, (at, byte)| word | u32::from(*byte) << (16 - 8 * at));
+        for at in 0..4 {
+            if at <= chunk.len() {
+                out.push(char::from(ALPHABET[(word >> (18 - 6 * at) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The encoded policy and its SigV2 signature for the throwaway main credential.
+fn signed_policy(document: &str) -> (String, String) {
+    let encoded = base64(document.as_bytes());
+    let signature = SigV2Signer::new(MAIN_KEY, MAIN_SECRET.as_bytes())
+        .expect("valid throwaway credentials")
+        .post_policy_signature(&encoded);
+    (encoded, signature)
+}
+
+/// A form with `fields` followed by a file part carrying `filename` and `content`.
+fn signed_form(fields: &[(&str, &str)], filename: &str, content: &str) -> String {
+    let mut body = String::new();
+    for (name, value) in fields {
+        body.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str(&format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n{content}\r\n--{BOUNDARY}--\r\n"
+    ));
+    body
+}
+
+async fn private_bucket(service: &S3Service, bucket: &str) {
+    let made = exchange(service, as_main(http::Method::PUT, &format!("/{bucket}"), Bytes::new())).await;
+    assert_eq!(made.status(), 200, "{}", body_of(&made));
+}
+
+/// Mixed-case SigV2 condition operators and fields, as Ceph s3-tests sends them, store the file.
+#[tokio::test]
+async fn mixed_case_sigv2_policy_conditions_and_fields_store_the_file() {
+    let root = TestRoot::new();
+    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    private_bucket(&service, "forms").await;
+    let document = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bUcKeT":"forms"},["StArTs-WiTh","$KeY","foo"],{"AcL":"private"},["StArTs-WiTh","$CoNtEnT-TyPe","text/plain"],["content-length-range",0,1024]]}"#;
+    let (policy, signature) = signed_policy(document);
+    let body = signed_form(
+        &[
+            ("kEy", "foo.txt"),
+            ("AWSAccessKeyId", MAIN_KEY),
+            ("aCl", "private"),
+            ("signature", &signature),
+            ("pOLICy", &policy),
+            ("Content-Type", "text/plain"),
+        ],
+        "foo.txt",
+        "bar",
+    );
+    let response = post(&service, "/forms", body, true, &[]).await;
+    assert_eq!(response.status(), 204, "{}", body_of(&response));
+    let read = exchange(&service, as_main(http::Method::GET, "/forms/foo.txt", Bytes::new())).await;
+    assert_eq!(read.status(), 200);
+    assert_eq!(read.body().as_ref(), b"bar");
+}
+
+/// Parse-time SigV2 policy refusals under the bounded RustFS form use the same contract as its
+/// file-time policy refusals: a malformed expiration is `400 InvalidPolicyDocument`, and a failed
+/// condition is `403 AccessDenied` "Invalid according to Policy".
+#[tokio::test]
+async fn n_bounded_sigv2_policy_parse_refusals_match_the_rustfs_profile_contract() {
+    let root = TestRoot::new();
+    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    private_bucket(&service, "forms").await;
+    let post_signed = |document: &str| {
+        let (policy, signature) = signed_policy(document);
+        signed_form(
+            &[
+                ("key", "foo.txt"),
+                ("AWSAccessKeyId", MAIN_KEY),
+                ("signature", &signature),
+                ("policy", &policy),
+            ],
+            "foo.txt",
+            "bar",
+        )
+    };
+    let malformed = r#"{"expiration":"2099-01-01 00:00:00Z","conditions":[{"bucket":"forms"},{"key":"foo.txt"}]}"#;
+    let response = post(&service, "/forms", post_signed(malformed), true, &[]).await;
+    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    assert!(
+        body_of(&response).contains("<Code>InvalidPolicyDocument</Code>"),
+        "{}",
+        body_of(&response)
+    );
+
+    let failed_condition = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"forms"},{"key":"other.txt"}]}"#;
+    let response = post(&service, "/forms", post_signed(failed_condition), true, &[]).await;
+    assert_eq!(response.status(), 403, "{}", body_of(&response));
+    let refused = body_of(&response);
+    assert!(refused.contains("<Code>AccessDenied</Code>"), "{refused}");
+    assert!(refused.contains("Invalid according to Policy: Policy Condition failed"), "{refused}");
+    let read = exchange(&service, as_main(http::Method::GET, "/forms/foo.txt", Bytes::new())).await;
+    assert_eq!(read.status(), 404);
+}
+
+/// A SigV2 form carrying an access key but no signature is `400 InvalidArgument`, as AWS answers.
+#[tokio::test]
+async fn n_a_sigv2_post_form_without_its_signature_is_invalid_argument() {
+    let root = TestRoot::new();
+    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    private_bucket(&service, "forms").await;
+    let document = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"forms"},{"key":"foo.txt"}]}"#;
+    let (policy, _) = signed_policy(document);
+    let body = signed_form(&[("key", "foo.txt"), ("AWSAccessKeyId", MAIN_KEY), ("policy", &policy)], "foo.txt", "bar");
+    let response = post(&service, "/forms", body, true, &[]).await;
+    assert_eq!(response.status(), 400, "{}", body_of(&response));
+    assert!(body_of(&response).contains("<Code>InvalidArgument</Code>"), "{}", body_of(&response));
+    let read = exchange(&service, as_main(http::Method::GET, "/forms/foo.txt", Bytes::new())).await;
+    assert_eq!(read.status(), 404);
+}
+
+/// A policy signed for one bucket and posted to another is `403 AccessDenied`; its own bucket stores it.
+#[tokio::test]
+async fn n_a_sigv2_form_posted_to_another_bucket_is_access_denied() {
+    let root = TestRoot::new();
+    let (_backend, service) = assembled(&two_identity_options(&root, &[]));
+    private_bucket(&service, "forms").await;
+    private_bucket(&service, "other").await;
+    let document = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"forms"},["starts-with","$key","foo"],["content-length-range",0,1024]]}"#;
+    let (policy, signature) = signed_policy(document);
+    let body = || {
+        signed_form(
+            &[
+                ("key", "${filename}"),
+                ("bucket", "forms"),
+                ("AWSAccessKeyId", MAIN_KEY),
+                ("signature", &signature),
+                ("policy", &policy),
+            ],
+            "foo.txt",
+            "bar",
+        )
+    };
+    let refused = post(&service, "/other", body(), true, &[]).await;
+    assert_eq!(refused.status(), 403, "{}", body_of(&refused));
+    assert!(body_of(&refused).contains("<Code>AccessDenied</Code>"), "{}", body_of(&refused));
+    assert_eq!(
+        exchange(&service, as_main(http::Method::GET, "/other/foo.txt", Bytes::new()))
+            .await
+            .status(),
+        404
+    );
+
+    let stored = post(&service, "/forms", body(), true, &[]).await;
+    assert_eq!(stored.status(), 204, "{}", body_of(&stored));
+    let read = exchange(&service, as_main(http::Method::GET, "/forms/foo.txt", Bytes::new())).await;
+    assert_eq!(read.status(), 200);
+    assert_eq!(read.body().as_ref(), b"bar");
 }

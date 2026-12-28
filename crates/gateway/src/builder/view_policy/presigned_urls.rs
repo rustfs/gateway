@@ -158,8 +158,7 @@ fn legacy_refusal(head: &SignedHead<'_>) -> Option<(ErrorCode, &'static str)> {
     };
     if head.validate_scope
         && ((!scope.region.is_empty() && !rustfs_gateway_sig::RegionSet::is_region_name(scope.region))
-            || !expires.bytes().all(|byte| byte.is_ascii_digit())
-            || expires.bytes().all(|byte| byte == b'0'))
+            || !expires.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return unreadable();
     }

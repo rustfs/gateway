@@ -33,7 +33,7 @@ pub use unsigned::{PostPolicyRefusal, UnsignedPostPolicy};
 #[path = "post_policy_conditions.rs"]
 mod conditions;
 pub use conditions::PostKeyConstraints;
-use conditions::{BucketBinding, BucketRule, Condition, parse_policy};
+use conditions::{BucketBinding, BucketRule, Condition, enforce_binding_values, parse_policy};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -630,9 +630,7 @@ fn enforce_final_values(
     key: &str,
     file_bytes: u64,
 ) -> Result<PostPolicyEnforcement, PostPolicyError> {
-    if !expected_bucket.admits(bucket) || key != expected_key {
-        return Err(PostPolicyError::ConditionFailed);
-    }
+    enforce_binding_values(expected_bucket, expected_key, bucket, key)?;
     if file_bytes < minimum_file_bytes {
         return Err(PostPolicyError::EntityTooSmall);
     }

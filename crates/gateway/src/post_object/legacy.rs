@@ -188,8 +188,17 @@ pub(super) fn validate_declarations(fields: &[FormField]) -> Result<(), HandlerE
             name => invalid_checksum |= rustfs_gateway_types::names_unknown_checksum_algorithm(name, field.value()),
         }
     }
-    if (needs_v4 && !has_v4_signature) || (needs_v2 && !has_v2_signature) {
-        return Err(HandlerError::new(ErrorCode::ACCESS_DENIED, "Missing POST signature"));
+    if needs_v4 && !has_v4_signature {
+        return Err(HandlerError::new(
+            ErrorCode::INVALID_ARGUMENT,
+            "Bucket POST must contain a field named 'X-Amz-Signature'. If it is specified, please check the order of the fields.",
+        ));
+    }
+    if needs_v2 && !has_v2_signature {
+        return Err(HandlerError::new(
+            ErrorCode::INVALID_ARGUMENT,
+            "Bucket POST must contain a field named 'Signature'. If it is specified, please check the order of the fields.",
+        ));
     }
     if invalid_checksum || (algorithm && sdk_algorithm) {
         return Err(HandlerError::new(ErrorCode::INVALID_REQUEST, "Invalid POST checksum declaration"));
@@ -298,12 +307,12 @@ mod tests {
         let credential = ("x-amz-credential", "test");
         let signature = ("x-amz-signature", "test");
         let v2 = ("AWSAccessKeyId", "test");
-        let denied = Some(ErrorCode::ACCESS_DENIED);
+        let missing = Some(ErrorCode::INVALID_ARGUMENT);
         let bad = Some(ErrorCode::INVALID_REQUEST);
         for (fields, expected) in [
-            (vec![invalid, credential], denied.clone()),
-            (vec![("x-amz-algorithm", "test"), invalid], denied.clone()),
-            (vec![algorithm, sdk, v2, signature], denied),
+            (vec![invalid, credential], missing.clone()),
+            (vec![("x-amz-algorithm", "test"), invalid], missing.clone()),
+            (vec![algorithm, sdk, v2, signature], missing),
             (vec![invalid], bad.clone()),
             (vec![("x-amz-checksum-algorithm", "unknown")], bad.clone()),
             (vec![("x-amz-sdk-checksum-algorithm", "unknown")], bad.clone()),

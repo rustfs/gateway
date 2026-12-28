@@ -186,7 +186,7 @@ async fn decisions_empty_owner_and_unverifiable_integrity_never_dispatch() {
         (&[("x-amz-expected-bucket-owner", "")][..], 403, "AccessDenied"),
         (&[("x-amz-expected-bucket-owner", "other")][..], 403, "AccessDenied"),
         (&[("content-md5", "")][..], 400, "InvalidDigest"),
-        (&[("x-amz-checksum-crc32", "bad")][..], 400, "InvalidDigest"),
+        (&[("x-amz-checksum-crc32", "bad")][..], 400, "BadDigest"),
         (&[("x-amz-checksum-crc32", "AAAAAA==")][..], 400, "BadDigest"),
         (&[("x-amz-checksum-unknown", "unknown")][..], 400, "InvalidRequest"),
         (&[("x-amz-checksum-algorithm", "UNKNOWN")][..], 400, "InvalidRequest"),
