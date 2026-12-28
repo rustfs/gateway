@@ -15629,7 +15629,7 @@ expect_fail check_suites_pinned.sh 'the mint default SUT command loses its crede
     mut_mint_runner_default_flag_deleted 'is missing required flags: --access-key'
 
 mut_mint_runner_loses_minio_checksum_waiver() {
-    mint_mutate ci/mint/run.sh '--accept-minio-client-checksum-omissions' '--accept-minio-checksum-omissions'
+    mint_mutate ci/mint/run.sh '    --accept-minio-client-checksum-omissions \' '    --accept-minio-checksum-omissions \'
 }
 expect_fail check_suites_pinned.sh 'the mint launcher stopping its MinIO checksum waiver' \
     mut_mint_runner_loses_minio_checksum_waiver 'is missing required flags: --accept-minio-client-checksum-omissions'
