@@ -514,9 +514,9 @@ fn native_v5_routes_never_have_a_minio_alias() {
             (RouteMethod::Get, "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip"),
         ]
     );
-    assert_eq!(census.by_surface.get("admin-v3"), Some(&287));
+    assert_eq!(census.by_surface.get("admin-v3"), Some(&290));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
-    assert_eq!(census.with_minio_admin_alias, 310);
+    assert_eq!(census.with_minio_admin_alias, 313);
     let index = value["routes"]
         .as_array()
         .unwrap()
@@ -579,15 +579,7 @@ fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
     assert!(native::host_routes().eq(host_claims));
     let mut extra: Vec<_> = gateway_claims.iter().map(|row| (row.method, row.path)).collect();
     extra.sort_unstable();
-    assert_eq!(
-        extra,
-        [
-            ("GET", "/rustfs/admin/v3/scanner/config"),
-            ("GET", "/rustfs/admin/v3/scanner/progress"),
-            ("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}"),
-            ("PUT", "/rustfs/admin/v3/scanner/config"),
-        ]
-    );
+    assert_eq!(extra, [("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}")]);
 }
 
 #[test]
@@ -599,7 +591,7 @@ fn gateway_only_operations_keep_their_original_handler_evidence() {
     let pin = "b4e48a6e99152d625255a28a696a300d2004d5d4";
     assert_eq!(record["rustfs_commit"], pin);
     let routes: Vec<super::AdminRoute> = serde_json::from_value(record["routes"].clone()).unwrap();
-    assert_eq!(routes.len(), 4);
+    assert_eq!(routes.len(), 1);
     for route in routes {
         super::check_route(&route, false).unwrap();
         let row = native::ROUTES

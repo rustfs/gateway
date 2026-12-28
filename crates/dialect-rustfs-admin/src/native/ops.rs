@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/56ace060d7511c9db7a4992aed1d93d20a738ec3/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -232,7 +232,7 @@ pub mod post_v3_replication_replica_tags_by_bucket;
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/53472c540025851ea2414ed99d512e578a5e4c0b/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/56ace060d7511c9db7a4992aed1d93d20a738ec3/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
