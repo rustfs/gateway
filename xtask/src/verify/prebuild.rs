@@ -59,33 +59,24 @@ struct ArtifactProfile {
     test: bool,
 }
 
-/// Newly linked standard-harness test executables reported by Cargo's JSON artifact stream.
-///
-/// On macOS arm64, the first `execve` of a newly linked Mach-O test binary pays kernel/amfid code
-/// validation before `main` runs, while subsequent runs take milliseconds (#1825). Warming newly
-/// built standard-harness binaries during prebuild keeps post-link OS validation with linking,
-/// without running `harness = false` targets whose `main` ignores libtest filters.
-///
-/// Cargo's JSON messages omit `harness`, so each artifact's owning `manifest_path` is parsed and
-/// cached per prebuild step. Unreadable or unparseable manifests and unknown target kinds fail
-/// closed by skipping warmup.
-pub(super) fn fresh_test_executables(stdout: &[u8]) -> Vec<PathBuf> {
-    fresh_test_executables_with_loader(stdout, |manifest_path| load_custom_harnesses(manifest_path).ok())
+struct StandardTestArtifact {
+    executable: PathBuf,
+    kind: TargetKind,
+    fresh: bool,
 }
 
-fn fresh_test_executables_with_loader<F>(stdout: &[u8], mut load_manifest: F) -> Vec<PathBuf>
+fn standard_test_artifacts_with_loader<F>(stdout: &[u8], mut load_manifest: F) -> Vec<StandardTestArtifact>
 where
     F: FnMut(&Path) -> Option<ManifestCustomHarnesses>,
 {
     let mut manifests: HashMap<PathBuf, Option<ManifestCustomHarnesses>> = HashMap::new();
     let mut seen = HashSet::new();
-    let mut executables = Vec::new();
+    let mut artifacts = Vec::new();
     for line in String::from_utf8_lossy(stdout).lines() {
         let Ok(message) = serde_json::from_str::<ArtifactMessage>(line) else {
             continue;
         };
-        if message.reason != "compiler-artifact" || message.fresh || !message.profile.as_ref().is_some_and(|profile| profile.test)
-        {
+        if message.reason != "compiler-artifact" || !message.profile.as_ref().is_some_and(|profile| profile.test) {
             continue;
         }
         let (Some(executable), Some(target), Some(manifest_path)) = (message.executable, message.target, message.manifest_path)
@@ -100,16 +91,71 @@ where
             continue;
         };
         if !harnesses.is_custom_harness(kind, &target.name) && seen.insert(executable.clone()) {
-            executables.push(executable);
+            artifacts.push(StandardTestArtifact {
+                executable,
+                kind,
+                fresh: message.fresh,
+            });
         }
     }
-    executables
+    artifacts
+}
+
+/// Newly linked standard-harness test executables reported by Cargo's JSON artifact stream.
+///
+/// On macOS arm64, the first `execve` of a newly linked Mach-O test binary pays kernel/amfid code
+/// validation before `main` runs, while subsequent runs take milliseconds (#1825). Warming newly
+/// built standard-harness binaries during prebuild keeps post-link OS validation with linking,
+/// without running `harness = false` targets whose `main` ignores libtest filters.
+///
+/// Cargo's JSON messages omit `harness`, so each artifact's owning `manifest_path` is parsed and
+/// cached per prebuild step. Unreadable or unparseable manifests and unknown target kinds fail
+/// closed by skipping warmup.
+pub(super) fn fresh_test_executables(stdout: &[u8]) -> Vec<PathBuf> {
+    fresh_test_executables_with_loader(stdout, |manifest_path| load_custom_harnesses(manifest_path).ok())
+}
+
+fn fresh_test_executables_with_loader<F>(stdout: &[u8], load_manifest: F) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> Option<ManifestCustomHarnesses>,
+{
+    standard_test_artifacts_with_loader(stdout, load_manifest)
+        .into_iter()
+        .filter(|artifact| !artifact.fresh)
+        .map(|artifact| artifact.executable)
+        .collect()
+}
+
+/// The one standard-harness library test executable Cargo reported for the conformance prebuild.
+///
+/// The conformance case is already compiled by the prebuild. Running its binary directly keeps
+/// the timed loop from starting Cargo again, which can block on the shared package-cache lock
+/// while another Cargo process holds it. If the artifact stream does not identify exactly one
+/// library test binary, the caller falls back to `cargo test`.
+fn prepared_library_test_executable(stdout: &[u8]) -> Option<PathBuf> {
+    prepared_library_test_executable_with_loader(stdout, |manifest_path| load_custom_harnesses(manifest_path).ok())
+}
+
+fn prepared_library_test_executable_with_loader<F>(stdout: &[u8], load_manifest: F) -> Option<PathBuf>
+where
+    F: FnMut(&Path) -> Option<ManifestCustomHarnesses>,
+{
+    let mut libraries = standard_test_artifacts_with_loader(stdout, load_manifest)
+        .into_iter()
+        .filter(|artifact| artifact.kind == TargetKind::Lib)
+        .map(|artifact| artifact.executable);
+    let executable = libraries.next()?;
+    if libraries.next().is_some() {
+        return None;
+    }
+    Some(executable)
 }
 
 /// What the build that ran ahead of the deadline cost, so the deadline can start after it.
 pub(super) struct Prebuild {
     pub(super) elapsed: Duration,
     pub(super) compiled_crates: usize,
+    pub(super) conformance_executable: Option<PathBuf>,
 }
 
 /// The Cargo commands that produce every artifact the measured steps will need, and nothing else.
@@ -164,9 +210,13 @@ pub(super) fn prebuild_commands(step_batches: &[Vec<Vec<String>>], conformance_c
 }
 
 /// Runs the prebuild commands one at a time with no deadline over them, timing the whole.
-pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Prebuild, ExitCode> {
+///
+/// When `conformance_prebuild` is set, the first command is the conformance library prebuild
+/// and its prepared test executable is reported for the loop to run directly.
+pub(super) fn run_prebuild(commands: &[Vec<String>], conformance_prebuild: bool, subject: &str) -> Result<Prebuild, ExitCode> {
     let started = Instant::now();
     let mut compiled_crates = 0;
+    let mut conformance_executable = None;
     for (number, args) in commands.iter().enumerate() {
         let step = format!("{subject} build {}", number + 1);
         let is_test_prebuild = args.first().map(String::as_str) == Some("test");
@@ -187,6 +237,9 @@ pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Pr
                 Ok(output) if output.status.success() => {
                     compiled_crates += process::build_line_count(&output.stderr);
                     if is_test_prebuild {
+                        if conformance_prebuild && number == 0 {
+                            conformance_executable = prepared_library_test_executable(&output.stdout);
+                        }
                         for executable in fresh_test_executables(&output.stdout) {
                             let mut warmup = Command::new(&executable);
                             without_package_environment(&mut warmup)
@@ -227,6 +280,7 @@ pub(super) fn run_prebuild(commands: &[Vec<String>], subject: &str) -> Result<Pr
     Ok(Prebuild {
         elapsed: started.elapsed(),
         compiled_crates,
+        conformance_executable,
     })
 }
 
@@ -310,6 +364,47 @@ mod tests {
             vec![owned(&["test", "-p", "rustfs-gateway-conformance", "--lib", "--no-run"])]
         );
         assert!(prebuild_commands(&[], None).is_empty());
+    }
+
+    #[test]
+    fn a_prepared_conformance_library_uses_a_fresh_artifact_executable() {
+        let manifest = Path::new("/repo/crates/conformance/Cargo.toml");
+        let stream = concat!(
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/conformance/Cargo.toml","target":{"name":"rustfs_gateway_conformance","kind":["lib"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/rustfs_gateway_conformance-lib","fresh":true}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/conformance/Cargo.toml","target":{"name":"other","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/other","fresh":false}"#,
+            "\n"
+        );
+
+        let executable = prepared_library_test_executable_with_loader(stream.as_bytes(), |path| {
+            assert_eq!(path, manifest);
+            manifest::parse_custom_harnesses("[package]\nname = \"rustfs-gateway-conformance\"\n").ok()
+        });
+
+        assert_eq!(executable, Some(PathBuf::from("/tmp/target/debug/deps/rustfs_gateway_conformance-lib")));
+    }
+
+    #[test]
+    fn a_prepared_conformance_library_fails_closed_without_one_standard_library_artifact() {
+        let manifest = Path::new("/repo/crates/conformance/Cargo.toml");
+        let loader = |path: &Path| {
+            assert_eq!(path, manifest);
+            manifest::parse_custom_harnesses("[package]\nname = \"rustfs-gateway-conformance\"\n").ok()
+        };
+        let missing = r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/conformance/Cargo.toml","target":{"name":"other","kind":["test"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/other","fresh":false}"#;
+        let duplicate = concat!(
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/conformance/Cargo.toml","target":{"name":"one","kind":["lib"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/one"}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","manifest_path":"/repo/crates/conformance/Cargo.toml","target":{"name":"two","kind":["lib"]},"profile":{"test":true},"executable":"/tmp/target/debug/deps/two"}"#
+        );
+        let custom_harness = |path: &Path| {
+            assert_eq!(path, manifest);
+            manifest::parse_custom_harnesses("[package]\nname = \"rustfs-gateway-conformance\"\n[lib]\nharness = false\n").ok()
+        };
+
+        assert_eq!(prepared_library_test_executable_with_loader(missing.as_bytes(), loader), None);
+        assert_eq!(prepared_library_test_executable_with_loader(duplicate.as_bytes(), loader), None);
+        assert_eq!(prepared_library_test_executable_with_loader(duplicate.as_bytes(), custom_harness), None);
     }
 
     #[test]
