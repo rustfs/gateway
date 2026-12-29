@@ -134,6 +134,23 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         'mod real_inline { #[path = "../../../../outside.rs"] mod pwn; }\n'
     )
     check('crates/types/src/lib.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
+    # Raw identifiers and macro token trees must not be mistaken for visibility or keywords that skip tokens.
+    for spelling in (
+        'fn main() { let r#pub = |_: ()| {}; r#pub({ #[path = "../../../outside.rs"] mod pwn; });\n',
+        'macro_rules! m { (pub ($($t:tt)*)) => { $($t)* }; } '
+        'fn main() { m!(pub ({ #[path = "../../../outside.rs"] mod pwn; })); }\n',
+        '#[doc = r#"#[path = "../../../outside.rs"]"#] mod dto;\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # A raw identifier inside a real visibility restriction must not clear the pending path attribute.
+    source.write_text(
+        '#[path = "../generated"] pub(in crate::r#type) mod inline { #[path = "../error_codes.rs"] mod child; }\n'
+    )
+    check(
+        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
+        'crates/types/generated with `..`'
+    )
     # Unicode module names resolve their inline base like ASCII names, and crate-root mounts pass.
     source.write_text('#[path = "../generated"] mod α { #[path = "../error_codes.rs"] mod child; }\n')
     check(

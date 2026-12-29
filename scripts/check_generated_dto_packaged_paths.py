@@ -275,6 +275,32 @@ def balanced_attribute_end(text, i, line):
     return n, n, line
 
 
+def visibility_group_end(text, i, line):
+    n = len(text)
+    j = i + 1
+    saw_ident = False
+    while j < n:
+        j, line = skip_ws_comments(text, j, line)
+        if j >= n:
+            return None
+        ch = text[j]
+        if ch == ")":
+            return (j + 1, line) if saw_ident else None
+        if ch == ":":
+            j += 1
+            continue
+        if ch == "r" and j + 2 < n and text[j + 1] == "#" and is_ident_start(text[j + 2]):
+            j += 3
+        elif is_ident_start(ch):
+            j += 1
+        else:
+            return None
+        while j < n and is_ident_cont(text[j]):
+            j += 1
+        saw_ident = True
+    return None
+
+
 def attribute_contains_path(content):
     i = 0
     line = 1
@@ -492,11 +518,17 @@ class Scanner:
                 if result is not None:
                     if result["kind"] == "path":
                         self.check_target_bases("path", result["target"], bases)
-                    elif result["kind"] == "unreadable" and result.get("assign", True):
-                        self.issue(
-                            f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
-                            "write its path as one plain string literal"
-                        )
+                    elif result["kind"] == "unreadable":
+                        if result.get("assign", True):
+                            self.issue(
+                                f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
+                                "write its path as one plain string literal"
+                            )
+                    else:
+                        # Keep scanning the interior of a non-path attribute for
+                        # textual #[path] decoys in nested tokens, strings, or comments.
+                        i += 1
+                        continue
                     i = result["end"]
                     line = result["end_line"]
                     continue
@@ -557,6 +589,8 @@ class Scanner:
                         f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
                         "write its path as one plain string literal"
                     )
+                else:
+                    self.scan_embedded(text[i + 1:result["end"]], line, self.bases())
                 i = result["end"]
                 line = result["end_line"]
                 continue
@@ -566,7 +600,10 @@ class Scanner:
             ident = None
             ident_end = i
             if string_span is None and ch != "'" and is_ident_start(ch):
-                j = i + 1
+                if ch == "r" and i + 2 < n and text[i + 1] == "#" and is_ident_start(text[i + 2]):
+                    j = i + 3
+                else:
+                    j = i + 1
                 while j < n and is_ident_cont(text[j]):
                     j += 1
                 ident = text[i:j]
@@ -574,9 +611,14 @@ class Scanner:
             if ident == "pub":
                 j, ln = skip_ws_comments(text, ident_end, line)
                 if j < n and text[j] == "(":
-                    j, ln = skip_delimited(text, j, ln, "(", ")")
-                line += text[i:j].count("\n")
-                i = j
+                    group = visibility_group_end(text, j, ln)
+                    if group is not None:
+                        end, _ = group
+                        self.scan_embedded(text[i:end], line, self.bases())
+                        line += text[i:end].count("\n")
+                        i = end
+                        continue
+                i = ident_end
                 continue
             if ident == "mod":
                 j, ln = skip_ws_comments(text, ident_end, line)
