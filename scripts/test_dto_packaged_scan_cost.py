@@ -235,6 +235,54 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         check('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path')
     source.write_text('#[path = "../../../outside"]\nmod inline {\n    mod child;\n}\n')
     check('crates/types/src/lib.rs: #[path = "../../../outside"] resolves to outside, outside the crate directory crates/types')
+    # Commented attributes must not swallow the code that follows them in diverging blocks or macros.
+    for spelling in (
+        'fn f() -> ! { // #[path (\n#[path = "/dev/null"] mod pwn; loop {} }\n',
+        'fn f() { !{ // #[path (\n#[path = "/dev/null"] mod pwn; } }\n',
+        'macro_rules! id { ($($t:tt)*) => {} } id! { // #[path (\n#[path = "/dev/null"] mod pwn; }\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path')
+    # Inner path attributes inside non-macro and macro token trees must stay fail-closed.
+    for spelling in (
+        'fn f() -> ! { mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } }\n',
+        'fn f() { !{ mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } } }\n',
+        'macro_rules! id { ($($t:tt)*) => {} } id! { mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } }\n',
+    ):
+        source.write_text(spelling)
+        check("cannot be resolved by this guard")
+    # Non-macro `!` blocks and macro token trees must keep inline-module base tracking.
+    for spelling in (
+        'fn f() -> ! { #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } loop {} }\n',
+        'fn f() { !{ #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } } }\n',
+        'macro_rules! id { ($($t:tt)*) => {} } id! { #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } }\n',
+    ):
+        source.write_text(spelling)
+        check(
+            'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
+            'crates/types/generated with `..`'
+        )
+    source.write_text(
+        'mod a { pub const X: bool = !{ #[path = ".."] mod b { #[path = ".."] mod c { '
+        '#[path = ".."] mod d { #[path = "../outside.rs"] mod pwn; } } } false }; }\n'
+    )
+    check("outside the crate directory")
+    # A crate-root mount inside a diverging block or macro body is a directory, not a file path.
+    for spelling in (
+        'fn f() -> ! { #[path = ".."] mod at_root { mod child; } loop {} }\n',
+        'fn f() { let _ = !{ #[path = ".."] mod at_root { mod child; } false }; }\n',
+        'macro_rules! m { () => {} } fn f() { m! { #[path = ".."] mod at_root { mod child; } } }\n',
+    ):
+        source.write_text(spelling)
+        check()
+    # Doc block comments after #! are part of the shebang, not trivia before an inner attribute.
+    for spelling in (
+        '#!/** */[a] "#[path (\n#[path = "/dev/null"] mod pwn;',
+        '#!/** */[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;',
+        '#!/*! */[a] mod a {\n#[path = "/dev/null"] mod pwn;\n}\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path' if "dev/null" in spelling else "outside the crate directory")
     source.write_text(valid)
     mount.unlink()
     check("missing; rustfs-gateway-types mounts")

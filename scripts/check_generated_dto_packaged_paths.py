@@ -8,9 +8,57 @@ import sys
 
 WIDE = "\u0085\u200e\u200f\u2028\u2029"
 
+RUST_KEYWORDS = frozenset(
+    """
+    as async await box break const continue crate dyn else enum extern false fn for if impl in let loop
+    macro match mod move mut pub ref return self Self static struct super trait true type unsafe use where
+    while yield try union
+    """.split()
+)
+
 
 def is_blank(ch):
     return ch.isspace() or ch in WIDE
+
+
+def is_doc_comment(text, i):
+    if text.startswith("///", i) and not text.startswith("////", i):
+        return True
+    if text.startswith("//!", i):
+        return True
+    if text.startswith("/**", i):
+        return not text.startswith("/**/", i) and not text.startswith("/***", i)
+    return text.startswith("/*!", i)
+
+
+def skip_shebang_trivia(text, i):
+    n = len(text)
+    while i < n:
+        if is_blank(text[i]):
+            i += 1
+            continue
+        if text.startswith("//", i) and not is_doc_comment(text, i):
+            j = text.find("\n", i + 2)
+            if j == -1:
+                return n
+            i = j + 1
+            continue
+        if text.startswith("/*", i) and not is_doc_comment(text, i):
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if text.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+            continue
+        break
+    return i
 
 
 def is_ident_start(ch):
@@ -616,6 +664,7 @@ class Scanner:
         self.dirs_stem = {}
         self.dirs_flat = {}
         self.pending = None
+        self.macro_frames = []
         self.issues = []
 
     def bases(self):
@@ -627,7 +676,20 @@ class Scanner:
         for base in candidates:
             if base not in bases:
                 bases.append(base)
+        for _, entry_bases in self.macro_frames:
+            for base in entry_bases:
+                if base not in bases:
+                    bases.append(base)
         return bases
+
+    def push_macro_frame(self, open_index, open_line):
+        opening = self.text[open_index]
+        closing = {"(": ")", "[": "]", "{": "}"}[opening]
+        end, _ = skip_delimited(self.text, open_index, open_line, opening, closing)
+        self.macro_frames.append((end, self.bases()))
+        if opening == "{":
+            self.depth += 1
+        return end
 
     def issue(self, message):
         if message not in self.issues:
@@ -686,6 +748,11 @@ class Scanner:
                                 f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
                                 "write its path as one plain string literal"
                             )
+                        else:
+                            # A prose `#[path]` mention has no assignment; keep scanning the
+                            # remaining text instead of skipping to the end of an unclosed bracket.
+                            i += 1
+                            continue
                     else:
                         # Keep scanning the interior of a non-path attribute for
                         # textual #[path] decoys in nested tokens, strings, or comments.
@@ -706,7 +773,7 @@ class Scanner:
         if text.startswith("\ufeff"):
             i = 1
         if text.startswith("#!", i):
-            probe, _ = skip_ws_comments(text, i + 2, line)
+            probe = skip_shebang_trivia(text, i + 2)
             if probe >= n or text[probe] != "[":
                 newline = text.find("\n", i + 2)
                 if newline == -1:
@@ -714,6 +781,10 @@ class Scanner:
                 i = newline + 1
                 line = 2
         while i < n:
+            while self.macro_frames and i >= self.macro_frames[-1][0]:
+                self.macro_frames.pop()
+            if i >= n:
+                break
             ch = text[i]
             if is_blank(ch):
                 if ch == "\n":
@@ -770,15 +841,6 @@ class Scanner:
                 i = result["end"]
                 line = result["end_line"]
                 continue
-            if ch == "!":
-                j, ln = skip_ws_comments(text, i + 1, line)
-                if j < n and text[j] in "([{":
-                    closing = {"(": ")", "[": "]", "{": "}"}[text[j]]
-                    end, end_line = skip_delimited(text, j, ln, text[j], closing)
-                    self.scan_embedded(text[j + 1:end], ln, self.bases())
-                    i = end
-                    line = end_line
-                    continue
             string_span = None
             if ch in '"rbc':
                 string_span = string_literal_span(text, i)
@@ -862,11 +924,9 @@ class Scanner:
                             j += 1
                     j, ln = skip_ws_comments(text, j, ln)
                     if j < n and text[j] in "([{":
-                        closing = {"(": ")", "[": "]", "{": "}"}[text[j]]
-                        end, end_line = skip_delimited(text, j, ln, text[j], closing)
-                        self.scan_embedded(text[j + 1:end], ln, self.bases())
-                        i = end
-                        line = end_line
+                        self.push_macro_frame(j, ln)
+                        i = j + 1
+                        line = ln
                         continue
                 i = ident_end
                 continue
@@ -890,6 +950,15 @@ class Scanner:
                 i = end
                 continue
             if ident is not None:
+                if ident.startswith("r#") or ident not in RUST_KEYWORDS:
+                    j, ln = skip_ws_comments(text, ident_end, line)
+                    if j < n and text[j] == "!":
+                        k, kline = skip_ws_comments(text, j + 1, ln)
+                        if k < n and text[k] in "([{":
+                            self.push_macro_frame(k, kline)
+                            i = k + 1
+                            line = kline
+                            continue
                 i = ident_end
                 continue
             if ch == "{":
