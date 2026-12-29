@@ -50,7 +50,7 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
 
 /// These operations shipped in Gateway before the corresponding RustFS registrations.
 /// When a host starts registering one, retire its separate record instead of shadowing the host.
-const GATEWAY_ONLY: &[(&str, &str)] = &[("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}")];
+const GATEWAY_ONLY: &[(&str, &str)] = &[];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,7 +64,7 @@ pub(super) fn gateway_only(method: &str, path: &str) -> bool {
     GATEWAY_ONLY.contains(&(method, path))
 }
 
-fn add_gateway_routes(routes: &mut Vec<Route>, text: &str) -> Result<(), String> {
+fn add_gateway_routes(routes: &mut Vec<Route>, text: &str, expected: &[(&str, &str)]) -> Result<(), String> {
     let gateway: GatewayInventory = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if !sha(&gateway.gateway_commit)
         || !sha(&gateway.rustfs_commit)
@@ -72,11 +72,14 @@ fn add_gateway_routes(routes: &mut Vec<Route>, text: &str) -> Result<(), String>
             .routes
             .iter()
             .map(|r| (r.method.as_str(), r.path.as_str()))
-            .eq(GATEWAY_ONLY.iter().copied())
+            .eq(expected.iter().copied())
     {
         return Err("unexpected Gateway-only inventory or source revision".to_owned());
     }
-    if let Some(row) = routes.iter().find(|row| gateway_only(&row.method, &row.path)) {
+    if let Some(row) = routes
+        .iter()
+        .find(|row| expected.contains(&(row.method.as_str(), row.path.as_str())))
+    {
         return Err(format!("{} {}: host now registers a Gateway-only route", row.method, row.path));
     }
     for mut row in gateway.routes {
@@ -296,7 +299,7 @@ pub(super) fn generate(root: &Path, text: &str, installed: bool) -> Result<BTree
     let mut routes = input.routes;
     remove_dispatch(&mut routes, &tables.control_plane)?;
     let gateway = std::fs::read_to_string(root.join(super::native_pack::GATEWAY)).map_err(|e| e.to_string())?;
-    add_gateway_routes(&mut routes, &gateway)?;
+    add_gateway_routes(&mut routes, &gateway, GATEWAY_ONLY)?;
     let admin = Inventory {
         native: true,
         format: FORMAT.to_owned(),
@@ -392,21 +395,36 @@ mod tests {
         let gateway =
             std::fs::read_to_string(super::super::repo_root().join(super::super::native_pack::GATEWAY)).expect("Gateway routes");
         let mut routes = Vec::new();
-        super::add_gateway_routes(&mut routes, &gateway).expect("the pinned Gateway route");
-        assert_eq!(routes.len(), 1);
-        for route in routes {
-            assert!(
-                super::add_gateway_routes(&mut vec![route], &gateway)
-                    .is_err_and(|message| message.contains("host now registers"))
-            );
-        }
+        super::add_gateway_routes(&mut routes, &gateway, super::GATEWAY_ONLY).expect("the pinned Gateway inventory");
+        assert!(routes.is_empty());
+
+        // Exercise the overlay checks with a host route even when the pinned overlay is empty.
+        let host: Value = serde_json::from_str(
+            &std::fs::read_to_string(super::super::repo_root().join(super::super::native_pack::INVENTORY)).unwrap(),
+        )
+        .unwrap();
+        let path = "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}";
+        let logout = host["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == path)
+            .unwrap();
+        let expected = &[("POST", path)];
         let mut record: Value = serde_json::from_str(&gateway).unwrap();
-        let missing = record["routes"].as_array_mut().unwrap().pop().unwrap();
-        assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
-        record["routes"].as_array_mut().unwrap().extend([missing.clone(), missing]);
-        assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string()).is_err());
-        let changed = gateway.replace("/oidc/backchannel-logout/{provider_id}", "/oidc/unknown");
-        assert!(super::add_gateway_routes(&mut Vec::new(), &changed).is_err());
+        record["routes"] = json!([logout]);
+        let text = record.to_string();
+        assert!(super::add_gateway_routes(&mut routes, &text, super::GATEWAY_ONLY).is_err());
+        assert!(super::add_gateway_routes(&mut routes, &gateway, expected).is_err());
+        super::add_gateway_routes(&mut routes, &text, expected).expect("a pinned operation");
+        assert_eq!(routes.len(), 1);
+        assert!(
+            super::add_gateway_routes(&mut routes, &text, expected).is_err_and(|message| message.contains("host now registers"))
+        );
+        record["routes"] = json!([logout, logout]);
+        assert!(super::add_gateway_routes(&mut Vec::new(), &record.to_string(), expected).is_err());
+        let changed = text.replace(path, "/rustfs/admin/v3/oidc/unknown");
+        assert!(super::add_gateway_routes(&mut Vec::new(), &changed, expected).is_err());
     }
 
     #[test]

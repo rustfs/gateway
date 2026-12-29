@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// The native dialect covers the host inventory and the four Gateway-only operations.
+/// The native dialect covers the complete host inventory.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
     use rustfs_gateway_core::codec::OperationCodec;
