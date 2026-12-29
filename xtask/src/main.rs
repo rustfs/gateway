@@ -24,6 +24,8 @@ mod bootstrap;
 mod catalog;
 mod codegen;
 #[cfg(feature = "full")]
+mod dto_path_guard;
+#[cfg(feature = "full")]
 mod ir;
 #[cfg(feature = "full")]
 mod model;
@@ -63,6 +65,7 @@ fn dispatch(first: Option<String>, rest: Vec<String>) -> ExitCode {
     match first.as_deref() {
         Some("verify") => verify::verify(&rest),
         Some("codegen") => codegen::codegen(&rest),
+        Some("check-dto-packaged-paths") => dto_path_guard::command(&rest),
         Some("ir") => ir::command(&rest),
         Some("model") => model::model(&rest),
         Some("spec") => match rest.first().map(String::as_str) {
@@ -147,6 +150,8 @@ commands:
   codegen                   regenerate spec/operations, OPERATIONS.md and generated/
   codegen diff --semantic   print a semantic diff capped at 50 lines
   codegen --check           fail when generated output or the verify map drifted
+  check-dto-packaged-paths <repository-root>
+                            reject escaping #[path] attributes under crates/
   ir validate [--expect-fail <dir>]
                             validate the frozen IR schema and its samples
   spec verify               fail when any generated artefact differs from a fresh run

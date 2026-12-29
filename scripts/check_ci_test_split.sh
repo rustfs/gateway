@@ -471,6 +471,7 @@ end = text.index("; do", start)
 actual = re.findall(r"check_[a-z0-9_]+\.sh", text[start:end])
 expected = [
     "check_case_keys_honoured.sh",
+    "check_generated_dto_packaged.sh",
     "check_macro_governance.sh",
     "check_monomorphic_dispatch.sh",
     "check_verify_map_generated.sh",

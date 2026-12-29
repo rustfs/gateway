@@ -1329,6 +1329,7 @@ if [[ "$BUILD_GUARDS_ONLY" == 1 ]]; then
 printf 'Build-backed controls\n'
 for guard in \
     check_case_keys_honoured.sh \
+    check_generated_dto_packaged.sh \
     check_macro_governance.sh \
     check_monomorphic_dispatch.sh \
     check_verify_map_generated.sh; do
@@ -12741,124 +12742,6 @@ if guard_case_owned "$cases"; then
 fi
 
 # -----------------------------------------------------------------------------
-# ADR-0005. Each of the three mutations below is a way the generated dto silently
-# stops being part of the `rustfs-gateway-types` package: the escaping `#[path]`
-# is the original defect, the real directory is the well-meaning "fix" that
-# duplicates generated output, and the text file is what a Windows checkout
-# without `core.symlinks` produces.
-# -----------------------------------------------------------------------------
-mut_escaping_dto_path() {
-    # The spelling the crate had before ADR-0005: reaches the generated tree, but
-    # from outside the package, so `cargo package` cannot see it.
-    sed -e 's|"../generated/ops/mod.rs"|"../../../generated/dto/ops/mod.rs"|' \
-        -e 's|"../generated/flat.rs"|"../../../generated/dto/flat.rs"|' \
-        crates/types/src/lib.rs >crates/types/src/lib.rs.mut
-    mv crates/types/src/lib.rs.mut crates/types/src/lib.rs
-}
-expect_fail check_generated_dto_packaged.sh \
-    'a #[path] reaching outside the package directory' mut_escaping_dto_path
-
-mut_dto_copy_instead_of_symlink() {
-    rm -f crates/types/generated
-    cp -R generated/dto crates/types/generated
-}
-expect_fail check_generated_dto_packaged.sh \
-    'the dto mount replaced by a real directory (a second copy of generated output)' \
-    mut_dto_copy_instead_of_symlink
-
-mut_dto_symlink_as_text() {
-    rm -f crates/types/generated
-    printf '../../generated/dto' >crates/types/generated
-}
-expect_fail check_generated_dto_packaged.sh \
-    'the dto symlink materialised as a text file, as on Windows without core.symlinks' \
-    mut_dto_symlink_as_text
-
-mut_nested_generated_mount_escaping_the_crate() {
-    python3 - <<'PYEOF'
-from pathlib import Path
-path = Path("crates/types/src/compat.rs")
-text = path.read_text()
-old = '#[path = "../../../generated/seam/mod.rs"]'
-if text.count(old) != 2:
-    raise SystemExit("the two seam revisions must mount the generated tree")
-path.write_text(text.replace(old, '#[path = "../../../../generated/seam/mod.rs"]', 1))
-PYEOF
-}
-expect_fail check_generated_dto_packaged.sh \
-    'a generated mount inside an inline seam module escaping the crate directory' \
-    mut_nested_generated_mount_escaping_the_crate
-
-# An inline module's own #[path] is the base its children resolve under, with or without an inner
-# #[path]. An absolute base must fail before normalisation turns it into a crate-local string.
-mut_inline_path_absolute_base() {
-    python3 - <<'PYEOF'
-from pathlib import Path
-path = Path("crates/types/src/compat.rs")
-text = path.read_text()
-old = '#[path = "compat/seam"]'
-if text.count(old) != 3:
-    raise SystemExit("the three seam revisions must mount the inline module")
-path.write_text(text.replace(old, '#[path = "/tmp/outside"]', 1))
-PYEOF
-}
-expect_fail check_generated_dto_packaged.sh \
-    'an inline module whose own #[path] is absolute' \
-    mut_inline_path_absolute_base \
-    'crates/types/src/compat.rs: #[path = "/tmp/outside"] is an absolute path, outside the crate directory crates/types'
-
-# A `..` that steps back out of the generated symlink resolves differently in a checkout and a
-# vendored copy even though lexical normalisation keeps the result inside the crate.
-mut_generated_path_parent_climb() {
-    python3 - <<'PYEOF'
-from pathlib import Path
-path = Path("crates/types/src/lib.rs")
-text = path.read_text()
-old = '#[path = "../generated/ops/mod.rs"]'
-if text.count(old) != 1:
-    raise SystemExit("the generated ops mount must be unique")
-path.write_text(text.replace(old, '#[path = "../generated/../error_codes.rs"]'))
-PYEOF
-}
-expect_fail check_generated_dto_packaged.sh \
-    'a #[path] stepping back out of the symlink mount with ..' \
-    mut_generated_path_parent_climb \
-    'crates/types/src/lib.rs: #[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`'
-
-mut_generated_path_raw_string() {
-    python3 - <<'PYEOF'
-from pathlib import Path
-path = Path("crates/types/src/lib.rs")
-text = path.read_text()
-old = '#[path = "../generated/ops/mod.rs"]'
-if text.count(old) != 1:
-    raise SystemExit("the generated ops mount must be unique")
-path.write_text(text.replace(old, '#[path = r"../../../generated/dto/ops/mod.rs"]'))
-PYEOF
-}
-expect_fail check_generated_dto_packaged.sh \
-    'a #[path] written as a raw string the scanner cannot resolve' \
-    mut_generated_path_raw_string \
-    'crates/types/src/lib.rs: #[path] on line'
-
-mut_generated_path_cfg_attr() {
-    python3 - <<'PYEOF'
-from pathlib import Path
-path = Path("crates/types/src/lib.rs")
-text = path.read_text()
-old = '#[path = "../generated/ops/mod.rs"]'
-if text.count(old) != 1:
-    raise SystemExit("the generated ops mount must be unique")
-path.write_text(text.replace(old, '#[cfg_attr(all(), path = "../generated/ops/mod.rs")]'))
-PYEOF
-}
-expect_fail check_generated_dto_packaged.sh \
-    'a conditional cfg_attr path attribute the scanner cannot resolve' \
-    mut_generated_path_cfg_attr \
-    'crates/types/src/lib.rs: #[path] on line'
-
-
-# -----------------------------------------------------------------------------
 # ADR-0004's SemVer policy was prose until now. These guards are what make
 # "a new optional field is a minor change" enforceable rather than aspirational.
 # The mutations cover attributes independent of layout and every Rust pattern
@@ -24253,9 +24136,132 @@ fn review_vendor_specification() -> crate::registry::OperationSpec {
 )
 PYEOF
 }
-expect_guard_pass check_operation_spec_builder.sh \
-    'a vendor operation outside crates/core/src/ops using the builder' \
-    mut_operation_spec_builder_used_outside_the_operation_directory
+# -----------------------------------------------------------------------------
+# ADR-0005. Each mutation below is a way the generated dto silently stops being
+# part of the `rustfs-gateway-types` package: the escaping `#[path]` is the
+# original defect, the real directory is the well-meaning "fix" that duplicates
+# generated output, the text file is what a Windows checkout without
+# `core.symlinks` produces, and the path/cfg_attr spellings are forms the guard
+# must reject or fail closed on rather than let slide.
+# -----------------------------------------------------------------------------
+mut_escaping_dto_path() {
+    # The spelling the crate had before ADR-0005: reaches the generated tree, but
+    # from outside the package, so `cargo package` cannot see it.
+    sed -e 's|"../generated/ops/mod.rs"|"../../../generated/dto/ops/mod.rs"|' \
+        -e 's|"../generated/flat.rs"|"../../../generated/dto/flat.rs"|' \
+        crates/types/src/lib.rs >crates/types/src/lib.rs.mut
+    mv crates/types/src/lib.rs.mut crates/types/src/lib.rs
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a #[path] reaching outside the package directory' mut_escaping_dto_path
+
+mut_dto_copy_instead_of_symlink() {
+    rm -f crates/types/generated
+    cp -R generated/dto crates/types/generated
+}
+expect_fail check_generated_dto_packaged.sh \
+    'the dto mount replaced by a real directory (a second copy of generated output)' \
+    mut_dto_copy_instead_of_symlink
+
+mut_dto_symlink_as_text() {
+    rm -f crates/types/generated
+    printf '../../generated/dto' >crates/types/generated
+}
+expect_fail check_generated_dto_packaged.sh \
+    'the dto symlink materialised as a text file, as on Windows without core.symlinks' \
+    mut_dto_symlink_as_text
+
+mut_nested_generated_mount_escaping_the_crate() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/compat.rs")
+text = path.read_text()
+old = '#[path = "../../../generated/seam/mod.rs"]'
+if text.count(old) != 2:
+    raise SystemExit("the two seam revisions must mount the generated tree")
+path.write_text(text.replace(old, '#[path = "../../../../generated/seam/mod.rs"]', 1))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a generated mount inside an inline seam module escaping the crate directory' \
+    mut_nested_generated_mount_escaping_the_crate
+
+# An inline module's own #[path] is the base its children resolve under, with or without an inner
+# #[path]. An absolute base must fail before normalisation turns it into a crate-local string.
+mut_inline_path_absolute_base() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/compat.rs")
+text = path.read_text()
+old = '#[path = "compat/seam"]'
+if text.count(old) != 3:
+    raise SystemExit("the three seam revisions must mount the inline module")
+path.write_text(text.replace(old, '#[path = "/tmp/outside"]', 1))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'an inline module whose own #[path] is absolute' \
+    mut_inline_path_absolute_base \
+    'crates/types/src/compat.rs: #[path = "/tmp/outside"] is an absolute path, outside the crate directory crates/types'
+
+# A `..` that steps back out of the generated symlink resolves differently in a checkout and a
+# vendored copy even though lexical normalisation keeps the result inside the crate.
+mut_generated_path_parent_climb() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/lib.rs")
+text = path.read_text()
+old = '#[path = "../generated/ops/mod.rs"]'
+if text.count(old) != 1:
+    raise SystemExit("the generated ops mount must be unique")
+path.write_text(text.replace(old, '#[path = "../generated/../error_codes.rs"]'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a #[path] stepping back out of the symlink mount with ..' \
+    mut_generated_path_parent_climb \
+    'crates/types/src/lib.rs: #[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`'
+
+mut_generated_path_raw_string() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/lib.rs")
+text = path.read_text()
+old = '#[path = "../generated/ops/mod.rs"]'
+if text.count(old) != 1:
+    raise SystemExit("the generated ops mount must be unique")
+path.write_text(text.replace(old, '#[path = r"../../../generated/dto/ops/mod.rs"]'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a #[path] written as a raw string the scanner cannot resolve' \
+    mut_generated_path_raw_string \
+    'crates/types/src/lib.rs: #[path] on line'
+
+mut_generated_path_cfg_attr() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/lib.rs")
+text = path.read_text()
+old = '#[path = "../generated/ops/mod.rs"]'
+if text.count(old) != 1:
+    raise SystemExit("the generated ops mount must be unique")
+path.write_text(text.replace(old, '#[cfg_attr(all(), path = "../generated/ops/mod.rs")]'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a conditional cfg_attr path attribute the scanner cannot resolve' \
+    mut_generated_path_cfg_attr \
+    'crates/types/src/lib.rs: #[path] on line'
+
+cases=$((cases + 1))
+if guard_case_owned "$cases"; then
+    if python3 "${SCRIPT_DIR}/test_dto_packaged_scan_cost.py"; then
+        pass_msg 'DTO path scans preserve mount checks with bounded process growth'
+    else
+        fail_msg 'DTO path scans failed on fixture mutations'
+    fi
+fi
 
 fi
 
@@ -26345,9 +26351,6 @@ shard_case "an external endpoint's Server header is read as one bounded printabl
 
 shard_case 'S3Tests preserve failure receipts and isolate case cleanup namespaces' \
     python3 "${SCRIPT_DIR}/test_s3tests_workflow_receipts.py"
-
-shard_case 'DTO path scans preserve mount checks with bounded process growth' \
-    python3 "${SCRIPT_DIR}/test_dto_packaged_scan_cost.py"
 
 shard_case 'policy snapshot scans preserve one-reading checks with bounded process growth' \
     python3 "${SCRIPT_DIR}/test_policy_snapshot_scan_cost.py"

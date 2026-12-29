@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 RustFS Team
 # SPDX-License-Identifier: Apache-2.0
-"""Check actual DTO mount/path diagnostics and scanner process scaling on small fixtures."""
+"""Check DTO mount/path diagnostics and bounded scanner process growth on fixtures."""
 
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     repo = base / "repo"
     source = repo / "crates/types/src/lib.rs"
     source.parent.mkdir(parents=True)
-    source.write_text('#[path = "../generated/./lib.rs"]\nmod dto;\n')
+    source.write_text('#[path = "../generated/./ops/../lib.rs"]\nmod dto;\n')
     mount = repo / "crates/types/generated"
     mount.symlink_to("../../generated/dto")
     (repo / "generated/dto").mkdir(parents=True)
@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     tools = base / "tools"
     tools.mkdir()
     counter = base / "calls"
-    for name in ("dirname", "sed", "grep", "awk", "python3"):
+    for name in ("cargo", "dirname", "sed", "grep", "awk", "python3"):
         executable = shutil.which(name)
         assert executable, f"required tool missing: {name}"
         shim = tools / name
@@ -34,37 +34,127 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         shim.chmod(0o755)
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
                GATEWAY_CHECK_ROOT=str(repo), SCAN_CALLS=str(counter))
+    target_dir = Path(env.get("CARGO_TARGET_DIR", root / "target")).resolve()
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    # Build once outside the per-check timeout so a cold workspace cache is not
+    # mistaken for a scanner hang; every later invocation reuses this target.
+    prebuild = subprocess.run(
+        ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(root / "xtask/Cargo.toml")],
+        env=env, capture_output=True, text=True, timeout=300)
+    assert prebuild.returncode == 0, prebuild.stdout + prebuild.stderr
+    xtask = target_dir / "debug/xtask"
+    assert xtask.is_file(), f"prebuild did not produce {xtask}"
 
-    def check(diagnostic=None):
-        counter.write_text("")
-        result = subprocess.run(["bash", str(root / "scripts/check_generated_dto_packaged.sh")],
-                                env=env, capture_output=True, text=True, timeout=30)
+    def verify(result, diagnostic):
         output = result.stdout + result.stderr
         if diagnostic is None:
             assert result.returncode == 0, output
             assert output == "", "valid fixture emitted an unexpected diagnostic: " + output
         else:
             assert result.returncode != 0 and diagnostic in output, output
+        return output
+
+    def check(diagnostic=None):
+        counter.write_text("")
+        result = subprocess.run(["bash", str(root / "scripts/check_generated_dto_packaged.sh")],
+                                env=env, capture_output=True, text=True, timeout=60)
+        verify(result, diagnostic)
         return len(counter.read_text().splitlines())
+
+    def check_paths(diagnostic=None):
+        result = subprocess.run([str(xtask), "check-dto-packaged-paths", str(repo)],
+                                env=env, capture_output=True, text=True, timeout=30)
+        verify(result, diagnostic)
 
     small = check()
     assert small > 0, "scanner observer saw no processes"
     valid = source.read_text()
     source.write_text('  #[path\t= "../../../outside.rs"]\nmod dto;\n')
     check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Existing behavior also treats an attribute in a comment as a path: optimization may not
-    # silently change that lexical contract while selecting the same candidate files.
-    source.write_text('// #[path = "../../../outside.rs"]\n')
-    check("outside the crate directory")
     source.write_text(valid)
     nested = repo / "crates/types/src/nested space/probe.rs"
     nested.parent.mkdir()
     nested.write_text('#[path = "../../../../outside.rs"]\nmod external;\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    check('crates/types/src/nested space/probe.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
-    nested.unlink()  # Preserve the existing unstaged-deletion handling.
-    check()
-    # Rustc accepts whitespace, comments, and line breaks around the attribute's tokens.
+    check_paths('crates/types/src/nested space/probe.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
+    nested.unlink()
+    check_paths()
+    unresolvable = 'crates/types/src/lib.rs: #[path] on line'
+    for spelling in (
+        '#[path = r"../../../outside.rs"]\nmod dto;\n',
+        '#[path = r#"../../../outside.rs"#]\nmod dto;\n',
+        '#[path = "..\\u{2f}..\\u{2f}outside.rs"]\nmod dto;\n',
+        '#[cfg_attr(all(), path = "../../../outside.rs")]\nmod dto;\n',
+        '#[cfg_attr(all(), cfg_attr(any(), path = "../../../outside.rs"))]\nmod dto;\n',
+    ):
+        source.write_text(spelling)
+        check_paths(unresolvable)
+    source.write_text(
+        '#[allow(unused_attributes)]\n#[path = "."]\n#[path = "a/b/c"]\nmod inline { '
+        '#[path = "../../../outside.rs"]\nmod pwn; }\n'
+    )
+    check_paths("duplicates another #[path]")
+    for spelling in (
+        '#[path::route(allow)] mod dto {}\n',
+        '#[cfg_attr(all(), serde(path = "local.rs"))] mod dto {}\n',
+    ):
+        source.write_text(spelling)
+        check_paths()
+    source.write_text(
+        '#[path = "../generated"]\nmod inline {\n #[path = "../error_codes.rs"]\n mod child;\n}\n'
+    )
+    check_paths('crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`')
+    source.write_text('#[path = "/tmp/outside"]\nmod inline {\n mod child;\n}\n')
+    check_paths('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path, outside the crate directory crates/types')
+    source.write_text('#[path = "../../types/src/lib.rs"]\nmod dto;\n')
+    check_paths('steps above the crate directory crates/types and comes back in by name')
+    source.write_text('#[path = ".."]\nmod at_root {\n mod child;\n}\n')
+    check_paths()
+    source.write_text('mod inline { #![path = "/dev"] #[path = "null"] mod pwn; }\n')
+    check_paths("cannot be resolved by this guard")
+    source.write_text(valid)
+    # Macro token trees and metavariable attributes must fail closed.
+    for spelling in (
+        'macro_rules! m { () => { #[path = "../../../outside.rs"] mod pwn; }; } m!();\n',
+        'macro_rules! forge { ($h:tt, $a:tt) => { $h $a mod pwn; }; } forge!(#, [path = "/dev/null"]);\n',
+        'macro_rules! m { ($a:meta) => { #[$a] mod pwn; }; } m!(path = "../../../outside.rs");\n',
+        'macro_rules! emit { ($($t:tt)*) => { $($t)* }; } emit!($(#[$a])* => pwn);\n',
+        'macro_rules! forge { ($a:meta) => { #[cfg_attr(all(), cfg_attr(any(), a(r#r"\\"")), $a, cfg_attr(any(), b("\\"")))] fn f() {} }; } forge!(path = "/dev/null");\n',
+    ):
+        source.write_text(spelling)
+        check_paths("cannot be resolved by this guard")
+    source.write_text(
+        'macro_rules! define_tests { ($name:ident) => { mod $name { #[test] fn t() {} } }; } '
+        'define_tests!(one);\n'
+    )
+    check_paths()
+    source.write_text(
+        r'''#[cfg_attr(all(), cfg_attr(any(), a(1e+_1r#r"\", ")))])")), path = "/dev/null")] mod pwn;
+'''
+    )
+    check_paths("cannot be resolved by this guard")
+    source.write_text(
+        r'''mod a { mod b { mod c { #[cfg_attr(any(), a(1e+_1r#r"\"))] fn x() {} } } } // " ))]
+#[path = "../../../outside.rs"] mod pwn;
+'''
+    )
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text(valid)
+    for relative, content in (
+        ("crates/types/child.rs", '#[path = "../../outside.rs"]\nmod pwn;\n'),
+        ("crates/types/child/mod.rs", '#[path = "../../../outside.rs"]\nmod pwn;\n'),
+        ("crates/types/extra/child.rs", '#[path = "../../../outside.rs"]\nmod pwn;\n'),
+        ("crates/types/src/α.rs", '#[path = "../../../outside.rs"]\nmod pwn;\n'),
+    ):
+        candidate = repo / relative
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text(content)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        check_paths(f'{relative}: #[path = "../../outside.rs"]' if relative.endswith("types/child.rs") else f'{relative}: #[path = "../../../outside.rs"] resolves to outside.rs')
+        candidate.unlink()
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    # Preserve the adversarial syntax corpus on the parser-backed guard.
+    source.write_text(valid)
     for spelling in (
         '# [path = "../../../outside.rs"]',
         '#[ path = "../../../outside.rs"]',
@@ -78,222 +168,156 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         '/* #[path = "local.rs"] */ #[path = "../../../outside.rs"]',
     ):
         source.write_text(spelling + '\nmod dto;\n')
-        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Forms the scanner cannot resolve, or a conditional attribute that can carry a path, fail closed.
-    unresolvable_path = 'crates/types/src/lib.rs: #[path] on line 1 cannot be resolved by this guard'
-    for spelling in (
-        '#[path = r"../../../outside.rs"]',
-        '#[path = r#"../../../outside.rs"#]',
-        '#[path = "..\\u{2f}..\\u{2f}outside.rs"]',
-        '#[cfg_attr(all(), path = "../../../outside.rs")]',
-    ):
-        source.write_text(spelling + '\nmod dto;\n')
-        check(unresolvable_path)
+        check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
     source.write_text('#[path = "../generated/./lib.rs" ]\nmod dto;\n')
-    check()
-    # A `..` that stays inside a symlink target resolves the same in a checkout and a vendored copy.
-    source.write_text('#[path = "../generated/./ops/../lib.rs"]\nmod dto;\n')
-    check()
-    # A `..` that steps back out of the symlink resolves differently and must fail.
+    check_paths()
     source.write_text('#[path = "../generated/../lib.rs"]\nmod dto;\n')
-    check(
-        'crates/types/src/lib.rs: #[path = "../generated/../lib.rs"] steps back out of the symlink '
-        'crates/types/generated with `..`'
-    )
-    # An inline module's own path becomes its child base; the combined path must be checked.
-    source.write_text(
-        '#[path = "../generated"]\nmod inline {\n    #[path = "../error_codes.rs"]\n    mod child;\n}\n'
-    )
-    check(
-        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
-        'crates/types/generated with `..`'
-    )
-    # Climbing above the crate and re-entering it by name exists only in a checkout.
-    source.write_text('#[path = "../../types/src/lib.rs"]\nmod dto;\n')
-    check(
-        'crates/types/src/lib.rs: #[path = "../../types/src/lib.rs"] steps above the crate directory '
-        'crates/types and comes back in by name'
-    )
-    # A legal inline mount at the crate root, including across a line break and a raw identifier.
-    source.write_text('#[path = ".."]\nmod at_root {\n    mod child;\n}\n')
-    check()
+    check_paths('steps back out of the symlink crates/types/generated with `..`')
     for spelling in (
         '#[path = ".."] mod outer\n{ #[path = "../../outside.rs"] mod inner; }\n',
         '#[path = ".."] mod r#outer { #[path = "../../outside.rs"] mod inner; }\n',
     ):
         source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "../../outside.rs"] resolves to outside.rs')
-    # Escaped quote and long Unicode char literals must not desync the attribute lexer.
+        check_paths('crates/types/src/lib.rs: #[path = "../../outside.rs"] resolves to outside.rs')
     source.write_text(
         "#[cfg_attr(any(), a('\\'','\"'))] #[path = \"../../../outside.rs\"] // \" ))]\nmod pwn;\n"
     )
-    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # A dangling path inside macro_rules must not attach to the following inline module.
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
     source.write_text(
         'macro_rules! decoy { () => { #[path = "a/b/c/d"] }; } '
         'mod real_inline { #[path = "../../../../outside.rs"] mod pwn; }\n'
     )
-    check('crates/types/src/lib.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
-    # Raw identifiers and macro token trees must not be mistaken for visibility or keywords that skip tokens.
-    for spelling in (
-        'fn main() { let r#pub = |_: ()| {}; r#pub({ #[path = "../../../outside.rs"] mod pwn; });\n',
-        'macro_rules! m { (pub ($($t:tt)*)) => { $($t)* }; } '
-        'fn main() { m!(pub ({ #[path = "../../../outside.rs"] mod pwn; })); }\n',
-        '#[doc = r#"#[path = "../../../outside.rs"]"#] mod dto;\n',
-    ):
-        source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Duplicate #[path] attributes on one item fail closed; rustc applies only the first.
+    check_paths('crates/types/src/lib.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
     for spelling in (
         '#[allow(unused_attributes)] #[path = "."] #[path = "a/b/c"] mod inline { #[path = "../../../outside.rs"] mod pwn; }\n',
         '#[allow(unused_attributes)] #[path = "../generated"] #[path = "a/b/c"] mod inline { #[path = "../error_codes.rs"] mod pwn; }\n',
     ):
         source.write_text(spelling)
-        check("duplicates another #[path]")
-    # Underscore-padded unicode escapes and literal/lifetime/raw-identifier/suffix tokens stay lexically atomic.
+        check_paths("duplicates another #[path]")
     source.write_text(
         "const _: () = ('\\u{0______________}', '\"');\n"
         '#[path = "../../../outside.rs"] mod pwn;\n'
     )
-    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    for tokens in (
-        "'r\"\\\"\"",
-        'r#r"\\\""',
-        '""r"\\\""',
-        "'a'r\"\\\"\"",
-        '0r"\\\""',
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    for tokens, diagnostic in (
+        # proc_macro2's fallback lexer rejects adjacent lifetime/string tokens before syn sees
+        # them; the guard fails closed with a parse error rather than skipping the file.
+        ("'r\"\\\"\"", "cannot parse Rust source"),
+        ('r#r"\\\""', 'crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs'),
+        ('""r"\\\""', 'crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs'),
+        ("'a'r\"\\\"\"", 'crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs'),
+        ('0r"\\\""', 'crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs'),
     ):
         source.write_text(
             "macro_rules! eat { ($($t:tt)*) => { () }; } "
             f"const _: () = eat!({tokens}); "
             '#[path = "../../../outside.rs"] mod pwn;\n'
         )
-        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Raw cfg_attr names, Unicode token lexing, BOM/shebangs, and macro token trees stay fail-closed.
+        check_paths(diagnostic)
     source.write_text('#[cfg_attr(all(), r#path = "/dev/null")]\nmod pwn;\n')
-    check(unresolvable_path)
+    check_paths(unresolvable)
     source.write_text('#[cfg_attr(all(), doc = 0\U00010940r"\\"", path = "/dev/null")]\nmod pwn;\n')
-    check(unresolvable_path)
-    source.write_text('#!mod a { mod b { mod c {\n#[path = "../../../outside.rs"]\nmod pwn;\n')
-    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    source.write_text('\ufeff#!"\n#[cfg_attr(all(), doc = "", path = "/dev/null")]\nmod pwn;\n')
-    check('crates/types/src/lib.rs: #[path] on line 2 cannot be resolved by this guard')
+    check_paths(unresolvable)
+    source.write_text('macro_rules! m { () => { mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } } }; }\n')
+    check_paths("inside a macro token tree")
     for spelling in (
         'm!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n',
-        'macro_rules! m { () => { mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } } }; }\n',
+        'union!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n',
     ):
         source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Scoped attributes and non-cfg_attr nested attributes are valid and must not fail closed.
-    for spelling in (
-        '#[path::route(allow)] mod dto {}\n',
-        '#[cfg_attr(all(), serde(path = "local.rs"))] mod dto {}\n',
-    ):
-        source.write_text(spelling)
-        check()
-    # A raw identifier inside a real visibility restriction must not clear the pending path attribute.
+        check_paths("inside a macro token tree")
     source.write_text(
         '#[path = "../generated"] pub(in crate::r#type) mod inline { #[path = "../error_codes.rs"] mod child; }\n'
     )
-    check(
-        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
-        'crates/types/generated with `..`'
-    )
-    # Unicode module names resolve their inline base like ASCII names, and crate-root mounts pass.
+    check_paths('crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`')
     source.write_text('#[path = "../generated"] mod α { #[path = "../error_codes.rs"] mod child; }\n')
-    check(
-        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
-        'crates/types/generated with `..`'
-    )
+    check_paths('crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`')
     source.write_text('#[path = ".."] mod α { mod child; }\n')
-    check()
-    # Unicode 17 XID_Start characters track inline module bases despite older Python tables.
+    check_paths()
     source.write_text(
-        '#[path = "../generated"] mod \U00010940 { #[path = "../error_codes.rs"] mod child; }\n'
+        'fn main() { let r#pub = |_: ()| {}; r#pub({ #[path = "../../../outside.rs"] mod pwn; }); }\n'
     )
-    check(
-        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
-        'crates/types/generated with `..`'
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text(
+        'macro_rules! m { (pub ($($t:tt)*)) => { $($t)* }; } '
+        'fn main() { m!(pub ({ #[path = "../../../outside.rs"] mod pwn; })); }\n'
     )
-    # Files under src/bin are crate roots whose unattributed inline modules use the parent directory.
+    check_paths("inside a macro token tree")
     bin_source = repo / "crates/types/src/bin/mytool.rs"
     bin_source.parent.mkdir(parents=True)
     bin_source.write_text('mod inner { #[path = "../../../../outside.rs"] mod pwn; }\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    check(
-        'crates/types/src/bin/mytool.rs: #[path = "../../../../outside.rs"] resolves to crates/outside.rs'
-    )
+    check_paths('crates/types/src/bin/mytool.rs: #[path = "../../../../outside.rs"] resolves to crates/outside.rs')
     bin_source.unlink()
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    # An inline module's own `#[path]` names the directory its children resolve under, with or
-    # without an inner `#[path]`.
     for spelling in (
         '#[path = "/tmp/outside"]\nmod inline {\n    #[path = "secret.rs"]\n    mod inner;\n}\n',
         '#[path = "/tmp/outside"]\nmod inline {\n    mod child;\n}\n',
     ):
         source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path')
+        check_paths('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path')
     source.write_text('#[path = "../../../outside"]\nmod inline {\n    mod child;\n}\n')
-    check('crates/types/src/lib.rs: #[path = "../../../outside"] resolves to outside, outside the crate directory crates/types')
-    # Commented attributes must not swallow the code that follows them in diverging blocks or macros.
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside"] resolves to outside, outside the crate directory crates/types')
     for spelling in (
         'fn f() -> ! { // #[path (\n#[path = "/dev/null"] mod pwn; loop {} }\n',
         'fn f() { !{ // #[path (\n#[path = "/dev/null"] mod pwn; } }\n',
-        'macro_rules! id { ($($t:tt)*) => {} } id! { // #[path (\n#[path = "/dev/null"] mod pwn; }\n',
     ):
         source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path')
-    # Inner path attributes inside non-macro and macro token trees must stay fail-closed.
+        check_paths('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path')
+    source.write_text(
+        'macro_rules! id { ($($t:tt)*) => {} } id! { // #[path (\n#[path = "/dev/null"] mod pwn; }\n'
+    )
+    check_paths("inside a macro token tree")
     for spelling in (
         'fn f() -> ! { mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } }\n',
         'fn f() { !{ mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } } }\n',
         'macro_rules! id { ($($t:tt)*) => {} } id! { mod inline { #![path = "/dev"] #[path = "null"] mod pwn; } }\n',
     ):
         source.write_text(spelling)
-        check("cannot be resolved by this guard")
-    # Non-macro `!` blocks and macro token trees must keep inline-module base tracking.
+        check_paths("cannot be resolved by this guard")
     for spelling in (
         'fn f() -> ! { #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } loop {} }\n',
         'fn f() { !{ #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } } }\n',
-        'macro_rules! id { ($($t:tt)*) => {} } id! { #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } }\n',
     ):
         source.write_text(spelling)
-        check(
-            'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
-            'crates/types/generated with `..`'
-        )
+        check_paths('crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`')
+    source.write_text(
+        'macro_rules! id { ($($t:tt)*) => {} } id! { #[path = "../generated"] mod inline { #[path = "../error_codes.rs"] mod child; } }\n'
+    )
+    check_paths("inside a macro token tree")
     source.write_text(
         'mod a { pub const X: bool = !{ #[path = ".."] mod b { #[path = ".."] mod c { '
         '#[path = ".."] mod d { #[path = "../outside.rs"] mod pwn; } } } false }; }\n'
     )
-    check("outside the crate directory")
-    # A crate-root mount inside a diverging block is a directory, not a file path.
+    check_paths("outside the crate directory")
     for spelling in (
         'fn f() -> ! { #[path = ".."] mod at_root { mod child; } loop {} }\n',
         'fn f() { let _ = !{ #[path = ".."] mod at_root { mod child; } false }; }\n',
     ):
         source.write_text(spelling)
-        check()
-    # Doc block comments after #! are part of the shebang, not trivia before an inner attribute.
-    for spelling in (
-        '#!/** */[a] "#[path (\n#[path = "/dev/null"] mod pwn;',
-        '#!/** */[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;',
-        '#!/*! */[a] mod a {\n#[path = "/dev/null"] mod pwn;\n}\n',
+        check_paths()
+    source.write_text('#!mod a { mod b { mod c {\n#[path = "../../../outside.rs"]\nmod pwn;\n')
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text('\ufeff#!"\n#[cfg_attr(all(), doc = "", path = "/dev/null")]\nmod pwn;\n')
+    check_paths('crates/types/src/lib.rs: #[path] on line 2 cannot be resolved by this guard')
+    for spelling, diagnostic in (
+        ('#!/** */[a] "#[path (\n#[path = "/dev/null"] mod pwn;',
+         'crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path'),
+        ('#!/** */[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;',
+         'outside the crate directory'),
     ):
         source.write_text(spelling)
-        check('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path' if "dev/null" in spelling else "outside the crate directory")
-    # Rust whitespace is narrower than Python str.isspace(); NBSP starts shebang content.
+        check_paths(diagnostic)
+    # proc_macro2's fallback lexer rejects these valid-to-rustc token streams before syn sees
+    # them; the guard fails closed with a parse error rather than skipping the file.
+    source.write_text('#!/*! */[a] mod a {\n#[path = "/dev/null"] mod pwn;\n}\n')
+    check_paths("cannot parse Rust source")
     source.write_text('#!\u00a0[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;')
-    check("outside the crate directory")
-    # NEL is Rust whitespace before `[`, while U+0005 is shebang content.
+    check_paths("cannot parse Rust source")
     source.write_text('#!\u0085[allow(dead_code)] #[path = "../../../outside.rs"] mod pwn;')
-    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    check_paths('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
     source.write_text('#!\x05[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;')
-    check("outside the crate directory")
-    # Weak keyword `union` is a valid macro name and must still open a macro frame.
-    source.write_text('union!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n')
-    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Any #[path] inside a macro token tree is fail-closed: expansion can hoist or compose bases.
+    check_paths("outside the crate directory")
     for spelling in (
         'mod a { mod b { mod c { #[macro_export] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
         'mod a { mod b { mod c { #[macro_use] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
@@ -305,8 +329,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         'climb! { #[path = ".."] mod up {} #[path = "outside.rs"] mod pwn; }\n',
     ):
         source.write_text(spelling)
-        check("inside a macro token tree")
-    # A $ metavariable can synthesize #[path] or cfg_attr path inside macro_rules!.
+        check_paths("inside a macro token tree")
     for spelling in (
         'macro_rules! m { ($a:meta) => { #[$a] mod pwn; }; } m!(path = "../../../outside.rs");\n',
         'macro_rules! m { ($k:ident, $v:literal) => { #[$k = $v] mod pwn; }; } m!(path, "../../../outside.rs");\n',
@@ -315,76 +338,79 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         'macro_rules! emit { ($($t:tt)*) => { $($t)* }; } emit!($(#[$a])* => pwn);\n',
     ):
         source.write_text(spelling)
-        check("cannot be resolved by this guard")
+        check_paths("cannot be resolved by this guard")
     source.write_text(
-        r'''macro_rules! forge { ($a:meta) => { #[cfg_attr(all(), cfg_attr(any(), a(r#r"\"")), $a, cfg_attr(any(), b("\"")))] fn f() {} }; } forge!(path = "/dev/null");
-'''
+        'macro_rules! forge { ($a:meta) => { #[cfg_attr(all(), cfg_attr(any(), a(r#r"\\"")), $a, cfg_attr(any(), b("\\"")))] fn f() {} }; } forge!(path = "/dev/null");\n'
     )
-    check("attribute metavariable on line 1")
-    # Structural macro synthesis and mod inside macro token trees are fail-closed.
+    check_paths("attribute metavariable on line 1")
     for spelling in (
         'macro_rules! forge { ($h:tt, $a:tt) => { $h $a mod pwn; }; } forge!(#, [path = "/dev/null"]);\n',
         'macro_rules! rep { ($($x:tt)*) => { $($x)#* mod pwn; }; }\n',
         'macro_rules! make { ($($t:tt)*) => { $($t)* }; } make!(forge, ($a:meta) => { #[$a] mod pwn; });\n',
     ):
         source.write_text(spelling)
-        check("inside a macro token tree")
-    # Zero-macro lexer desyncs must not hide paths or metavariables.
-    source.write_text(
-        r'''#[cfg_attr(all(), cfg_attr(any(), a(1e+_1r#r"\", ")))])")), path = "/dev/null")] mod pwn;
-'''
-    )
-    check("cannot be resolved by this guard")
-    source.write_text(
-        r'''mod a { mod b { mod c { #[cfg_attr(any(), a(1e+_1r#r"\"))] fn x() {} } } } // " ))]
-#[path = "../../../outside.rs"] mod pwn;
-'''
-    )
-    check("outside the crate directory")
+        check_paths("inside a macro token tree")
     source.write_text(valid)
-    # Crate-root and non-src crate sources reached through #[path] must be scanned too.
-    (repo / "crates/types/child.rs").write_text('#[path = "../../outside.rs"]\nmod pwn;\n')
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    check(
-        'crates/types/child.rs: #[path = "../../outside.rs"] resolves to outside.rs, '
-        'outside the crate directory crates/types'
+    source.write_text(
+        'macro_rules! quote { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; } '
+        'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n'
     )
-    (repo / "crates/types/child.rs").unlink()
-    (repo / "crates/types/child").mkdir()
-    (repo / "crates/types/child/mod.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
-    (repo / "crates/types/extra").mkdir()
-    (repo / "crates/types/extra/child.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
+    check_paths("local quote-like macro definition")
+    source.write_text(valid)
+    linked_source = repo / "crates/types/src/linked.rs"
+    linked_source.symlink_to("../../../outside.rs")
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    check(
-        'crates/types/child/mod.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
-        'outside the crate directory crates/types'
-    )
-    check(
-        'crates/types/extra/child.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
-        'outside the crate directory crates/types'
-    )
-    shutil.rmtree(repo / "crates/types/child")
-    shutil.rmtree(repo / "crates/types/extra")
-    (source.parent / "α.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
+    check_paths("crates/types/src/linked.rs: tracked Rust source is a symlink")
+    linked_source.unlink()
+    source.write_text(valid)
+    outside_link = repo / "crates/types/outside"
+    outside_link.symlink_to("../../outsidepkg")
+    source.write_text('#[path = "../outside/foo.rs"] mod pwn;\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    check(
-        'crates/types/src/α.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
-        'outside the crate directory crates/types'
-    )
-    (source.parent / "α.rs").unlink()
+    check_paths("leaves the crate directory crates/types without an allowed mount")
+    outside_link.unlink()
+    source.write_text(valid)
+    tests_dir = repo / "crates/types/tests"
+    tests_dir.mkdir(exist_ok=True)
+    helper = tests_dir / "helper.rs"
+    helper.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
+    source.write_text('#[path = "../tests/helper.rs"] mod helper;\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    mount.unlink()
-    check("missing; rustfs-gateway-types mounts")
-    mount.mkdir()
-    check("is a real directory")
-    mount.rmdir()
-    mount.write_text("../../generated/dto")
-    check("exists but is not a symlink")
-    mount.unlink()
-    mount.symlink_to("../../wrong/dto")
-    check("expected generated/dto")
-    mount.unlink()
-    mount.symlink_to("../../generated/dto")
+    check_paths('crates/types/tests/helper.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    nested = tests_dir / "nested.rs"
+    nested.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
+    helper.write_text("mod nested;\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths('crates/types/tests/nested.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    nested.unlink()
+    helper.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    source.write_text('#[path = "../tests"] mod tests { mod helper; }\n')
+    check_paths("mounts excluded crate directory crates/types/tests")
+    included = tests_dir / "included.rs"
+    included.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
+    source.write_text('include!("../tests/included.rs");\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths('crates/types/tests/included.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text('include!("../../../outside.rs");\n')
+    check_paths("include! on line 1 resolves to outside.rs, outside the crate directory crates/types and the generated tree")
+    helper.unlink()
+    included.unlink()
+    source.write_text(valid)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    foo = repo / "crates/types/src/foo.rs"
+    foo.write_text('mod outer { #[path = "../../../x.rs"] mod inner; }\n')
+    (repo / "crates/types/x.rs").write_text('pub struct X;\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths()
+    source.write_text('#[path = "foo.rs"] mod foo;\n')
+    check_paths('crates/types/src/foo.rs: #[path = "../../../x.rs"] resolves to crates/x.rs, outside the crate directory crates/types')
+    foo.unlink()
+    (repo / "crates/types/x.rs").unlink()
+    source.write_text('pub fn f() { let r#mod = 1u8; assert_eq!(r#mod, 1); }\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths()
+    source.write_text(valid)
     for index in range(100):
         (source.parent / f"ordinary_{index}.rs").write_text("fn ordinary() {}\n")
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
@@ -397,4 +423,92 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     check()  # An empty source census must still validate the mount, without waiting for stdin.
     mount.unlink()
     check("missing; rustfs-gateway-types mounts")
+    mount.mkdir()
+    check("is a real directory")
+    mount.rmdir()
+    mount.write_text("../../generated/dto")
+    check("exists but is not a symlink")
+    mount.unlink()
+    mount.symlink_to("../../wrong/dto")
+    check("expected generated/dto")
+    mount.unlink()
+    mount.symlink_to("../../generated/dto")
+    missing_tools = base / "missing-tools"
+    missing_tools.mkdir()
+    (missing_tools / "dirname").symlink_to(shutil.which("dirname"))
+    missing = subprocess.run(
+        [shutil.which("bash"), str(root / "scripts/check_generated_dto_packaged.sh")],
+        env=dict(os.environ, PATH=str(missing_tools), GATEWAY_CHECK_ROOT=str(repo)),
+        capture_output=True, text=True, timeout=30)
+    missing_output = missing.stdout + missing.stderr
+    assert missing.returncode != 0 and "required command is missing: cargo" in missing_output, missing_output
+
+    # Differential parity: for adversarial token corpora, rustc's dep-info shows
+    # whether a module file was actually loaded, and the guard must agree.
+    rustc = shutil.which("rustc")
+    assert rustc, "required tool missing: rustc"
+    parity = base / "parity"
+    parity_source = parity / "crates/types/src/lib.rs"
+    parity_source.parent.mkdir(parents=True)
+    (parity / "outside.rs").write_text("pub fn outside() {}\n")
+    subprocess.run(["git", "init", "-q", str(parity)], check=True)
+    parity_cases = (
+        (
+            "lexer-desync",
+            r'''mod a { mod b { mod c { #[cfg_attr(any(), a(1e+_1r#r"\"))] fn x() {} } } } // " ))]
+#[path = "../../../outside.rs"] mod pwn;
+''',
+            True,
+            "resolves to outside.rs",
+        ),
+        (
+            "comment-and-string-decoy",
+            r'''// #[path = "../../../outside.rs"]
+/* #[path = "../../../outside.rs"] */
+const _: &str = "#[path = \"../../../outside.rs\"]";
+#[doc = r#"#[path = "../../../outside.rs"]"#] mod dto {}
+''',
+            False,
+            None,
+        ),
+        (
+            "macro-expanded-path",
+            r'''macro_rules! m { () => { #[path = "../../../outside.rs"] mod pwn; }; }
+m!();
+''',
+            True,
+            "inside a macro token tree",
+        ),
+        (
+            "shebang-before-path",
+            r'''#!/usr/bin/env rustc
+#[path = "../../../outside.rs"] mod pwn;
+''',
+            True,
+            "resolves to outside.rs",
+        ),
+        (
+            "local-quote-shadow",
+            r'''macro_rules! quote { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; }
+quote!(# (unused) [path = "../../../outside.rs"] pwn);
+''',
+            True,
+            "local quote-like macro definition",
+        ),
+    )
+    for index, (name, text, loads_outside, diagnostic) in enumerate(parity_cases):
+        parity_source.write_text(text)
+        subprocess.run(["git", "-C", str(parity), "add", "-A"], check=True)
+        out_dir = base / f"rustc-parity-{index}"
+        out_dir.mkdir()
+        compiled = subprocess.run(
+            [rustc, "--edition=2024", "--crate-type=lib", "--emit=dep-info",
+             str(parity_source), "--out-dir", str(out_dir)],
+            capture_output=True, text=True, timeout=60)
+        assert compiled.returncode == 0, f"{name}: rustc rejected fixture: {compiled.stderr}"
+        deps = "\n".join(path.read_text() for path in out_dir.glob("*.d"))
+        assert ("outside.rs" in deps) == loads_outside, f"{name}: dep-info diverged: {deps}"
+        result = subprocess.run([str(xtask), "check-dto-packaged-paths", str(parity)],
+                                env=env, capture_output=True, text=True, timeout=30)
+        verify(result, diagnostic)
 print("OK: DTO path and mount checks preserve diagnostics with bounded scanner growth")

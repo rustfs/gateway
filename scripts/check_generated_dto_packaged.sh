@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# REQUIRES-BUILD
+
 # =============================================================================
 # check_generated_dto_packaged.sh
 #
 # WHAT THIS CHECKS
 #   Two things:
 #
-#     1. No `#[path = "..."]` under any tracked `crates/` Rust source resolves
-#        to a location outside its own crate directory. An absolute path, a `..`
-#        that steps back out of a symlink or above the crate directory, and a
-#        path spelling this text scanner cannot resolve all fail.
+#     1. No `#[path = "..."]` in tracked `crates/**/*.rs` outside `tests/`,
+#        `benches/` and `examples/` resolves to a location outside its own
+#        crate directory, and no literal `include!` escapes the crate or
+#        generated tree. `cargo xtask check-dto-packaged-paths` parses every
+#        source with `syn`, follows mounted sources, rejects absolute paths,
+#        symlink-stepping, disallowed symlink mounts and above-crate climbs,
+#        and fails closed on path/module synthesis inside macro token trees.
 #     2. `crates/types/generated` is a symlink, and it resolves to the
 #        top-level `generated/dto`.
 #
@@ -52,6 +57,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${GATEWAY_CHECK_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+
+if ! command -v cargo >/dev/null 2>&1; then
+    printf 'check_generated_dto_packaged.sh: required command is missing: cargo\n' >&2
+    exit 1
+fi
 
 cd "$ROOT_DIR"
 
@@ -95,21 +105,13 @@ normalize() {
 # -----------------------------------------------------------------------------
 # 1. No `#[path]` escapes its own crate directory.
 # -----------------------------------------------------------------------------
-sources=()
-while IFS= read -r -d '' source; do
-    # Scan every tracked crate .rs file except tests/benches/examples, which
-    # intentionally share support sources outside their crate directory.
-    if [[ "$source" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
-        continue
-    fi
-    # A tracked source deleted before staging remains in Git's list. Preserve its existing skip.
-    if [[ -f "$source" ]]; then
-        sources+=("$source")
-    fi
-done < <(git -c core.quotepath=false ls-files -z -- 'crates/*/*.rs' 2>/dev/null || true)
-
-if [[ "${#sources[@]}" -gt 0 ]]; then
-    python3 "${SCRIPT_DIR}/check_generated_dto_packaged_paths.py" "${sources[@]}" || status=1
+target_dir="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/../target}"
+build_output="$(CARGO_TARGET_DIR="$target_dir" cargo build --quiet --locked \
+    --manifest-path "${SCRIPT_DIR}/../xtask/Cargo.toml" 2>&1)" || status=1
+if [[ "$status" -eq 0 ]]; then
+    "$target_dir/debug/xtask" check-dto-packaged-paths "$ROOT_DIR" || status=1
+elif [[ -n "$build_output" ]]; then
+    printf '%s\n' "$build_output" >&2
 fi
 
 # -----------------------------------------------------------------------------
