@@ -143,6 +143,32 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     ):
         source.write_text(spelling)
         check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # Duplicate #[path] attributes on one item fail closed; rustc applies only the first.
+    for spelling in (
+        '#[allow(unused_attributes)] #[path = "."] #[path = "a/b/c"] mod inline { #[path = "../../../outside.rs"] mod pwn; }\n',
+        '#[allow(unused_attributes)] #[path = "../generated"] #[path = "a/b/c"] mod inline { #[path = "../error_codes.rs"] mod pwn; }\n',
+    ):
+        source.write_text(spelling)
+        check("duplicates another #[path]")
+    # Underscore-padded unicode escapes and literal/lifetime/raw-identifier/suffix tokens stay lexically atomic.
+    source.write_text(
+        "const _: () = ('\\u{0______________}', '\"');\n"
+        '#[path = "../../../outside.rs"] mod pwn;\n'
+    )
+    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    for tokens in (
+        "'r\"\\\"\"",
+        'r#r"\\\""',
+        '""r"\\\""',
+        "'a'r\"\\\"\"",
+        '0r"\\\""',
+    ):
+        source.write_text(
+            "macro_rules! eat { ($($t:tt)*) => { () }; } "
+            f"const _: () = eat!({tokens}); "
+            '#[path = "../../../outside.rs"] mod pwn;\n'
+        )
+        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
     # A raw identifier inside a real visibility restriction must not clear the pending path attribute.
     source.write_text(
         '#[path = "../generated"] pub(in crate::r#type) mod inline { #[path = "../error_codes.rs"] mod child; }\n'

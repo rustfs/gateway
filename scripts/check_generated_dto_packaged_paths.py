@@ -78,6 +78,78 @@ def skip_quoted(text, i, line, quote='"'):
     return n, line
 
 
+def literal_suffix_end(text, i):
+    n = len(text)
+    if i < n and is_ident_start(text[i]):
+        i += 1
+        while i < n and is_ident_cont(text[i]):
+            i += 1
+    return i
+
+
+def raw_identifier_end(text, i):
+    n = len(text)
+    if i + 2 < n and text[i] == "r" and text[i + 1] == "#" and is_ident_start(text[i + 2]):
+        i += 3
+        while i < n and is_ident_cont(text[i]):
+            i += 1
+        return i
+    return None
+
+
+def lifetime_end(text, i):
+    n = len(text)
+    j = i + 1
+    if j >= n:
+        return None
+    if text[j] == "r" and j + 2 < n and text[j + 1] == "#" and is_ident_start(text[j + 2]):
+        j += 3
+    elif is_ident_start(text[j]):
+        j += 1
+    else:
+        return None
+    while j < n and is_ident_cont(text[j]):
+        j += 1
+    return j
+
+
+def number_literal_end(text, i):
+    n = len(text)
+    j = i
+    if text[j] == "0" and j + 1 < n and text[j + 1] in "xXoObB":
+        base = text[j + 1].lower()
+        j += 2
+        hex_digits = "0123456789abcdefABCDEF_"
+        oct_digits = "01234567_"
+        bin_digits = "01_"
+        allowed = hex_digits if base == "x" else oct_digits if base == "o" else bin_digits
+        while j < n and text[j] in allowed:
+            j += 1
+    else:
+        while j < n and (text[j].isdigit() or text[j] == "_"):
+            j += 1
+        if j < n and text[j] == "." and j + 1 < n and text[j + 1].isdigit():
+            j += 1
+            while j < n and (text[j].isdigit() or text[j] == "_"):
+                j += 1
+        if j < n and text[j] in "eE":
+            k = j + 1
+            if k < n and text[k] in "+-":
+                k += 1
+            if k < n and text[k].isdigit():
+                j = k
+                while j < n and (text[j].isdigit() or text[j] == "_"):
+                    j += 1
+    return literal_suffix_end(text, j)
+
+
+def char_or_lifetime_end(text, i):
+    end = char_literal_end(text, i)
+    if end is not None:
+        return end
+    return lifetime_end(text, i)
+
+
 def char_literal_end(text, i):
     n = len(text)
     if i + 1 >= n:
@@ -91,19 +163,24 @@ def char_literal_end(text, i):
                 return None
             j += 3
         elif text[j] == "u" and j + 1 < n and text[j + 1] == "{":
-            close = text.find("}", j + 2)
-            if close == -1 or close - j > 16:
+            k = j + 2
+            hex_digits = 0
+            while k < n and text[k] in "0123456789abcdefABCDEF_":
+                if text[k] != "_":
+                    hex_digits += 1
+                k += 1
+            if hex_digits == 0 or k >= n or text[k] != "}":
                 return None
-            j = close + 1
+            j = k + 1
         else:
             j += 1
         if j < n and text[j] == "'":
-            return j + 1
+            return literal_suffix_end(text, j + 1)
         return None
     if text[i + 1] in "'\n":
         return None
     if i + 2 < n and text[i + 2] == "'":
-        return i + 3
+        return literal_suffix_end(text, i + 3)
     return None
 
 
@@ -127,7 +204,7 @@ def raw_string_span(text, i):
     k = text.find(end_marker, content_start)
     if k == -1:
         return (n, content_start, n)
-    return (k + len(end_marker), content_start, k)
+    return (literal_suffix_end(text, k + len(end_marker)), content_start, k)
 
 
 def string_literal_span(text, i):
@@ -151,7 +228,7 @@ def string_literal_span(text, i):
             k += 2
             continue
         if text[k] == '"':
-            return (k + 1, start + 1, k)
+            return (literal_suffix_end(text, k + 1), start + 1, k)
         k += 1
     return (n, start + 1, n)
 
@@ -190,11 +267,18 @@ def skip_delimited(text, i, line, open_ch, close_ch):
                     i += 1
             continue
         if ch == "'":
-            end = char_literal_end(text, i)
+            end = char_or_lifetime_end(text, i)
             if end is not None:
                 i = end
                 continue
             i += 1
+            continue
+        raw_ident = raw_identifier_end(text, i)
+        if raw_ident is not None and at_token_boundary(text, i):
+            i = raw_ident
+            continue
+        if ch.isdigit() and at_token_boundary(text, i):
+            i = number_literal_end(text, i)
             continue
         if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
             span = string_literal_span(text, i)
@@ -248,11 +332,18 @@ def balanced_attribute_end(text, i, line):
                     i += 1
             continue
         if ch == "'":
-            end = char_literal_end(text, i)
+            end = char_or_lifetime_end(text, i)
             if end is not None:
                 i = end
                 continue
             i += 1
+            continue
+        raw_ident = raw_identifier_end(text, i)
+        if raw_ident is not None:
+            i = raw_ident
+            continue
+        if ch.isdigit() and at_token_boundary(text, i):
+            i = number_literal_end(text, i)
             continue
         if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
             span = string_literal_span(text, i)
@@ -311,11 +402,18 @@ def attribute_contains_path(content):
             break
         ch = content[i]
         if ch == "'":
-            end = char_literal_end(content, i)
+            end = char_or_lifetime_end(content, i)
             if end is not None:
                 i = end
                 continue
             i += 1
+            continue
+        raw_ident = raw_identifier_end(content, i)
+        if raw_ident is not None and at_token_boundary(content, i):
+            i = raw_ident
+            continue
+        if ch.isdigit() and at_token_boundary(content, i):
+            i = number_literal_end(content, i)
             continue
         if ch == '"' or (ch in "rbc" and at_token_boundary(content, i)):
             span = string_literal_span(content, i)
@@ -582,8 +680,12 @@ class Scanner:
                     continue
                 if result["kind"] == "path":
                     if self.pending is not None:
-                        self.flush_pending()
-                    self.pending = (result["target"], result["start_line"])
+                        self.issue(
+                            f"{self.source}: #[path] on line {result['start_line']} duplicates another #[path] on the same item; "
+                            "rustc applies only the first attribute"
+                        )
+                    else:
+                        self.pending = (result["target"], result["start_line"])
                 elif result["kind"] == "unreadable":
                     self.issue(
                         f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
@@ -600,12 +702,13 @@ class Scanner:
             ident = None
             ident_end = i
             if string_span is None and ch != "'" and is_ident_start(ch):
-                if ch == "r" and i + 2 < n and text[i + 1] == "#" and is_ident_start(text[i + 2]):
-                    j = i + 3
+                raw_ident = raw_identifier_end(text, i)
+                if raw_ident is not None:
+                    j = raw_ident
                 else:
                     j = i + 1
-                while j < n and is_ident_cont(text[j]):
-                    j += 1
+                    while j < n and is_ident_cont(text[j]):
+                        j += 1
                 ident = text[i:j]
                 ident_end = j
             if ident == "pub":
@@ -664,12 +767,15 @@ class Scanner:
             if self.pending is not None:
                 self.flush_pending()
             if ch == "'":
-                end = char_literal_end(text, i)
+                end = char_or_lifetime_end(text, i)
                 if end is not None:
                     line += text[i:end].count("\n")
                     i = end
                     continue
                 i += 1
+                continue
+            if ch.isdigit():
+                i = number_literal_end(text, i)
                 continue
             if string_span is not None:
                 end, content_start, content_end = string_span
