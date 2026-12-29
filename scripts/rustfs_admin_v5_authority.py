@@ -493,7 +493,7 @@ SCANNER_OPS = {
     "get_v5_scanner_progress": ("GetV5ScannerProgress", ("admin:ServerInfo",), "Service", False),
     "put_v5_scanner_config": ("PutV5ScannerConfig", ("admin:ConfigUpdate",), "Service", False),
 }
-OPS = {
+KMS_LOCAL_OPS = {
     **SCANNER_OPS,
     "get_v5_kms_local_backup_status": ("GetV5KmsLocalBackupStatus", ("kms:Backup",), "Service", False),
     "post_v5_kms_local_backups": ("PostV5KmsLocalBackups", ("kms:Backup",), "Service", False),
@@ -501,6 +501,11 @@ OPS = {
     "post_v5_kms_local_restores": ("PostV5KmsLocalRestores", ("kms:Restore",), "Service", False),
     "post_v5_kms_local_restores_abort": ("PostV5KmsLocalRestoresAbort", ("kms:Restore",), "Service", False),
 }
+LICENSE_OPS = {
+    "get_v5_server_license": ("GetV5ServerLicense", ("admin:ServerInfo",), "Service", False),
+    "post_v5_server_license_import": ("PostV5ServerLicenseImport", ("admin:ConfigUpdate",), "Service", False),
+}
+OPS = {**KMS_LOCAL_OPS, **LICENSE_OPS}
 
 
 def check_route(method, source, fail):
@@ -563,14 +568,16 @@ def enabled(op_specs, fail):
     if mounted and mounted not in (
         INITIAL_READS, RUNTIME_READS, CLUSTER_READS, LISTING_READS, OBJECT_READS, ACCOUNT_READS, DIRECTORY_READS,
         OPERATIONS_READS, SERVICE_ACCOUNT_READS, TEMPORARY_ACCOUNT_READS, ACCESS_KEY_READS, ACCESS_KEY_DIRECTORY_READS, ACCESS_KEY_SEARCH_READS, MFA_CHALLENGE_OPS, QUOTA_OPS, TAGGING_OPS, CORS_OPS, ENCRYPTION_OPS, POLICY_OPS, OBJECT_LOCK_OPS, VERSIONING_OPS, LIFECYCLE_OPS, TIER_DELETION_OPS, LIFECYCLE_RULE_OPS, NOTIFICATION_RULE_OPS, REPLICATION_READ_OPS, REPLICATION_TARGET_DELETE_OPS, MIGRATION_READ_OPS, BACKFILL_CANCEL_OPS, REPLICATION_SAVE_OPS, OPERATION_LIST_OPS, OPERATION_RESULTS_OPS, CANCEL_OPS, IAM_TRANSFER_OPS, CREATE_GROUP_OPS, GROUP_UPDATE_OPS, GROUP_BATCH_OPS, KMS_READ_OPS, MAINTENANCE_READ_OPS, KMS_AND_TLS_READ_OPS, SCANNER_READ_OPS, DIAGNOSTIC_READ_OPS, BUCKET_PROVISION_OPS, BUCKET_ACTION_OPS, OBJECT_WORKFLOW_OPS, BUCKET_OBSERVATION_OPS, RECOVERY_CONTROL_OPS, CONFIGURATION_OPS, WORKFLOW_OPS, MAINTENANCE_OPS, CONTROL_OPS, LIFECYCLE_CONTROL_OPS, RECOVERY_ACTION_OPS, DIRECTORY_AND_SPEED_OPS, SETTINGS_AND_GROUP_OPS, POLICY_AND_CATALOG_OPS, BINDING_PLUGIN_AND_PROFILE_OPS, USER_AND_TARGET_OPS, CONFIGURATION_SECTION_OPS, USER_CREDENTIAL_OPS, BATCH_JOB_OPS, ACCOUNT_AND_KEY_OPS, SERVICE_ACCOUNT_AND_KMS_OPS, IDENTITY_AND_RECOVERY_OPS, CONFIGURATION_AND_EXECUTION_OPS,
-        PROFILE_READ_OPS, CLIENT_ROUTE_OPS, SCANNER_OPS, OPS,
+        PROFILE_READ_OPS, CLIENT_ROUTE_OPS, SCANNER_OPS, KMS_LOCAL_OPS, OPS,
     ):
         fail("native authority: unsupported v5 operations or authorization requirements")
     return frozenset(mounted)
 
 
 def auth_read_branch(mounted, *, check_target=False):
-    reads = " | ".join(f"ops::{module}::NAME" for module in ["get_v3_storage_units", *sorted(mounted)])
+    # License authorization runs against the serving instance before buffering the import body.
+    deferred = set(mounted).difference(LICENSE_OPS)
+    reads = " | ".join(f"ops::{module}::NAME" for module in ["get_v3_storage_units", *sorted(deferred)])
     check = "return check_native_target(request, &head.method, head.uri.path());" if check_target else "permission(request)?; return Ok(());"
     return re.escape(f"if matches!( request.operation, {reads} ) {{ {check} }}") + r"\s*"
 

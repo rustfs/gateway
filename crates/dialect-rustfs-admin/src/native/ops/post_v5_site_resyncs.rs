@@ -118,14 +118,14 @@ impl AdminOperation for PostV5SiteResyncs {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 729,
+    precedence: 731,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteResyncs\") ∧ Method(POST)",
     action: "admin:SiteReplicationResync",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/cdfc4f51e67d1f4bb5562d42a9fcb94138d91cfb/rustfs/src/admin/handlers/site_replication/resync_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/c3be1c30370b2e580673a249387c0377740b1518/rustfs/src/admin/handlers/site_replication/resync_v5.rs",
         record::ISSUE,
     ],
 };

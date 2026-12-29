@@ -488,6 +488,7 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
 
     scoped = storage_units.enabled(op_specs, fail)
     v5 = admin_v5.enabled(op_specs, fail)
+    licenses = bool(v5.intersection(admin_v5.LICENSE_OPS))
     if v5 and not scoped:
         fail("native authority: v5 reads require the scoped storage units host")
     if scoped:
@@ -521,7 +522,7 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         r'\.map_err\(\|_\| s3_error!\(InternalError, "[^"]+"\)\)\?,? \); \} '
         r"let session = get_session_token\(&head\.uri, &headers\)\.map\(str::to_owned\); "
         r"let credentials = RequestCredentials::without_secret_key\(identity\.access_key_id\(\)\.to_owned\(\), session\); "
-        + (storage_units.auth_branch() if scoped else "")
+        + (storage_units.auth_branch(licenses) if scoped else "")
         + r"let \(credentials, owner\) = authenticate_envelope_credentials\(&credentials\)\.await\?; "
         r"let Permission::Admin \{ action, bucket \} = permission\(request\)\? else \{ return Ok\(\(\)\); \}; "
         r"let extensions = context\.server_extensions\(\); "

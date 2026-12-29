@@ -136,14 +136,14 @@ impl AdminOperation for PostV5ObjectTransfers {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 690,
+    precedence: 691,
     selector: "PathTemplate(\"/rustfs/admin/v5/objectTransfers\") ∧ Method(POST)",
     action: "anyOf(s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectTagging, s3:DeleteObject, s3:DeleteObjectVersion, s3:AbortMultipartUpload, kms:Decrypt, kms:GenerateDataKey)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/cdfc4f51e67d1f4bb5562d42a9fcb94138d91cfb/rustfs/src/admin/handlers/object_transfer_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/c3be1c30370b2e580673a249387c0377740b1518/rustfs/src/admin/handlers/object_transfer_v5.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

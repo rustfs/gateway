@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/cdfc4f51e67d1f4bb5562d42a9fcb94138d91cfb/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/c3be1c30370b2e580673a249387c0377740b1518/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -178,6 +178,7 @@ pub mod get_v5_runtime_capabilities;
 pub mod get_v5_scanner;
 pub mod get_v5_scanner_config;
 pub mod get_v5_scanner_progress;
+pub mod get_v5_server_license;
 pub mod get_v5_service_accounts;
 pub mod get_v5_service_accounts_by_service_account;
 pub mod get_v5_site_replication;
@@ -270,7 +271,7 @@ pub(super) const POST_V3_SERVICE_UNFREEZE_RECORD: record::RouteRecord = record::
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/cdfc4f51e67d1f4bb5562d42a9fcb94138d91cfb/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/c3be1c30370b2e580673a249387c0377740b1518/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -415,6 +416,7 @@ pub mod post_v5_recovery_records_by_record_retry_transition;
 pub mod post_v5_replication_diffs;
 pub mod post_v5_scanner_reset_cycle;
 pub mod post_v5_scanner_reset_usage;
+pub mod post_v5_server_license_import;
 pub mod post_v5_service_accounts;
 pub mod post_v5_service_accounts_batch_delete;
 pub mod post_v5_service_accounts_by_service_account_rotate_secret;

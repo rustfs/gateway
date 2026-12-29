@@ -456,7 +456,8 @@ class NativeV5PermissionTests(unittest.TestCase):
             permission(request).map(|_| ())
         }"""
         call = "return check_native_target(request, &head.method, head.uri.path());"
-        reads = " | ".join(f"ops::{m}::NAME" for m in ["get_v3_storage_units", *sorted(mounted)])
+        deferred = mounted.difference(metadata.admin_v5.LICENSE_OPS)
+        reads = " | ".join(f"ops::{m}::NAME" for m in ["get_v3_storage_units", *sorted(deferred)])
         branch = f"if matches!( request.operation, {reads} ) {{ {call} }}"
         def check(source):
             return metadata.native_read_branch(mounted, branch, source, inventory.matching_close, inventory.fail)
@@ -1532,6 +1533,23 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
             units.dialect_contract({units.READ: get, units.WRITE: put},
                                    {"ConfigUpdateAdminAction": "admin:ServerInfo"}, inventory.fail)
 
+    def test_license_admission_requires_both_service_permissions(self):
+        v5 = metadata.admin_v5
+        operations = {
+            "get_v5_server_license": ("GetV5ServerLicense", ("admin:ServerInfo",), "Service", False),
+            "post_v5_server_license_import": ("PostV5ServerLicenseImport", ("admin:ConfigUpdate",), "Service", False),
+        }
+        self.assertEqual(v5.LICENSE_OPS, operations)
+        enabled = v5.enabled({**v5.KMS_LOCAL_OPS, **operations}, inventory.fail)
+        self.assertTrue(operations.keys() <= enabled)
+        for module, (name, _, _, _) in operations.items():
+            with self.subTest(module=module):
+                self.assertNotIn(module, v5.auth_read_branch(enabled))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.KMS_LOCAL_OPS, module: operations[module]}, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**v5.OPS, module: (name, ("admin:All",), "Service", False)}, inventory.fail)
+
     def test_scope_branch_rejects_ambient_authorization_and_fallthrough(self):
         units = metadata.storage_units
         read = "if request.operation == ops::get_v3_storage_units::NAME { permission(request)?; return Ok(()); }"
@@ -1579,6 +1597,44 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertIn(before, source)
                 self.assertIsNone(pattern.fullmatch(source.replace(before, after, 1)))
+
+        licensed = source.replace(
+            "request.operation == ops::put_v3_storage_units::NAME",
+            "matches!(request.operation, ops::put_v3_storage_units::NAME | ops::get_v5_server_license::NAME | ops::post_v5_server_license_import::NAME)",
+        ).replace("permission(request)?;", "let required = permission(request)?;").replace("let permit =", """
+            if request.operation != ops::put_v3_storage_units::NAME {
+                let Permission::Admin { action, bucket: None } = required else { return Err(s3_error!(AccessDenied)); };
+                let input = envelope.credentials().ok_or_else(|| s3_error!(AccessDenied))?;
+                let (credential, owner) = authenticate_envelope_credentials_with_context(input, &envelope).await?;
+                authorize_authenticated_admin_envelope_with_context_and_scope(
+                    &envelope, &credential, owner, vec![action], AdminResourceScope::bucket_object("", ""),
+                )
+                .await
+                .map_err(crate::admin::handlers::admin_v5::pre_body_permission_error)?;
+                return Ok(());
+            }
+            let permit =""")
+        licensed_pattern = re.compile(units.auth_branch(licenses=True))
+        self.assertIsNotNone(licensed_pattern.fullmatch(licensed))
+        self.assertIsNone(licensed_pattern.fullmatch(source))
+        self.assertIsNone(pattern.fullmatch(licensed))
+        for before, after in [
+            ("Arc::clone(server_ctx)", "ServerContextSlot::new()"),
+            (" | ops::get_v5_server_license::NAME", ""),
+            (" | ops::post_v5_server_license_import::NAME", ""),
+            ("request.operation !=", "request.operation =="),
+            ("return Err(s3_error!(AccessDenied));", "return Ok(());"),
+            ("authenticate_envelope_credentials_with_context(input, &envelope)", "authenticate_envelope_credentials(input)"),
+            ("authorize_authenticated_admin_envelope_with_context_and_scope", "validate_admin_request"),
+            ("&credential, owner", "&credential, true"),
+            ("vec![action]", "vec![]"),
+            ("pre_body_permission_error)?;", "pre_body_permission_error);"),
+            (".await?;", ".await;"),
+            ("return head.record_storage_units_update(permit);", "return Ok(());"),
+        ]:
+            with self.subTest(before=before):
+                self.assertIn(before, licensed)
+                self.assertIsNone(licensed_pattern.fullmatch(licensed.replace(before, after, 1)))
 
     def test_handoff_rejects_unauthorized_replay_or_unscoped_execution(self):
         sources = {
@@ -1827,6 +1883,54 @@ class NativeMetadataTests(unittest.TestCase):
         ]:
             with self.subTest(src=src, dec=dec, reg=reg), self.assertRaises(inventory.InventoryError):
                 bindings(src, dec, reg)
+
+    def test_extension_links_follow_the_locked_operation_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", tmp, "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                    text=True).strip()
+
+            def change(path, content):
+                (repo / path).write_text(content, encoding="utf-8")
+                git("add", path)
+                git("commit", "-qm", path)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            change("listing.rs", "list")
+            source = change("control.rs", "control")
+            locked = change("unrelated.rs", "new admin routes")
+            later = change("listing.rs", "new listing")
+
+            def links(pin):
+                return [{"source": f"{pin}:{path}"} for path in ("listing.rs", "control.rs")]
+
+            rows = links(locked)
+            inventory.record_extension_sources(repo, rows)
+            self.assertEqual(rows, links(source))
+            updated = links(later)
+            inventory.record_extension_sources(repo, updated)
+            self.assertEqual(updated, links(later))
+
+            # The locked tree can take all operation files from the second parent.
+            git("checkout", "-q", "--detach", locked)
+            change("host.rs", "host")
+            git("merge", "-q", "--no-ff", "-m", "merge operations", later)
+            merged = links(git("rev-parse", "HEAD"))
+            with self.subTest("merge"):
+                inventory.record_extension_sources(repo, merged)
+                self.assertEqual(merged, links(later))
+
+            with self.subTest("missing pin"), self.assertRaisesRegex(inventory.InventoryError, "extension history"):
+                inventory.record_extension_sources(repo, links("0" * 40))
+
+            # A truncated history must not turn an unrelated commit into the operation source.
+            (repo / ".git" / "shallow").write_text(locked + "\n", encoding="ascii")
+            with self.assertRaisesRegex(inventory.InventoryError, "shallow"):
+                inventory.record_extension_sources(repo, links(locked))
 
     def test_only_the_locked_dialect_commit_is_accepted(self):
         revision = "1" * 40
