@@ -60,9 +60,13 @@ def auth_branch(licenses=False):
                 let Permission::Admin { action, bucket: None } = required else {
                     return Err(s3_error!(AccessDenied));
                 };
-                authorize_admin_envelope_with_context_and_scope(
-                    &envelope, vec![action], AdminResourceScope::bucket_object("", "")
-                ).await?;
+                let input = envelope.credentials().ok_or_else(|| s3_error!(AccessDenied))?;
+                let (credential, owner) = authenticate_envelope_credentials_with_context(input, &envelope).await?;
+                authorize_authenticated_admin_envelope_with_context_and_scope(
+                    &envelope, &credential, owner, vec![action], AdminResourceScope::bucket_object("", ""),
+                )
+                .await
+                .map_err(crate::admin::handlers::admin_v5::pre_body_permission_error)?;
                 return Ok(());
             }
         """

@@ -1604,8 +1604,13 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
         ).replace("permission(request)?;", "let required = permission(request)?;").replace("let permit =", """
             if request.operation != ops::put_v3_storage_units::NAME {
                 let Permission::Admin { action, bucket: None } = required else { return Err(s3_error!(AccessDenied)); };
-                authorize_admin_envelope_with_context_and_scope(&envelope, vec![action], AdminResourceScope::bucket_object("", ""))
-                    .await?;
+                let input = envelope.credentials().ok_or_else(|| s3_error!(AccessDenied))?;
+                let (credential, owner) = authenticate_envelope_credentials_with_context(input, &envelope).await?;
+                authorize_authenticated_admin_envelope_with_context_and_scope(
+                    &envelope, &credential, owner, vec![action], AdminResourceScope::bucket_object("", ""),
+                )
+                .await
+                .map_err(crate::admin::handlers::admin_v5::pre_body_permission_error)?;
                 return Ok(());
             }
             let permit =""")
@@ -1619,8 +1624,11 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
             (" | ops::post_v5_server_license_import::NAME", ""),
             ("request.operation !=", "request.operation =="),
             ("return Err(s3_error!(AccessDenied));", "return Ok(());"),
-            ("authorize_admin_envelope_with_context_and_scope", "validate_admin_request"),
+            ("authenticate_envelope_credentials_with_context(input, &envelope)", "authenticate_envelope_credentials(input)"),
+            ("authorize_authenticated_admin_envelope_with_context_and_scope", "validate_admin_request"),
+            ("&credential, owner", "&credential, true"),
             ("vec![action]", "vec![]"),
+            ("pre_body_permission_error)?;", "pre_body_permission_error);"),
             (".await?;", ".await;"),
             ("return head.record_storage_units_update(permit);", "return Ok(());"),
         ]:
