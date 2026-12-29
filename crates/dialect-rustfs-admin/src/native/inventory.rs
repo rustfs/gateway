@@ -24,7 +24,7 @@
 use super::ops;
 use crate::record::{FormRouteRecord, PendingGroup, StayingRoute};
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "c3be1c30370b2e580673a249387c0377740b1518";
+pub const RUSTFS_SOURCE_COMMIT: &str = "53f25679eb4e95f3444e02ecfdbd54c0b2f7e146";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -125,6 +125,12 @@ pub static STAYING: &[StayingRoute] = &[
         path: "/health/ready",
         group: "health",
         reason: "The server's probe layer, ahead of the S3 service (ADR-0026 (h)).",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/auth/v5/oidc/backchannel-logout/{provider_id}",
+        group: "oidc",
+        reason: "The host verifies the provider's logout token and bounds the form body.",
     },
     StayingRoute {
         method: "POST",

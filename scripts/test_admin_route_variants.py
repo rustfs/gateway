@@ -131,6 +131,13 @@ class VariantTests(unittest.TestCase):
                      "auth/v5/oidc/logout", "media/v5/objectZipDownloads/{id}.zip"):
             self.assertTrue(public("GET", path), path)
             self.assertFalse(public("POST", path), path)
+        callback = "auth/v5/oidc/backchannel-logout/{provider_id}"
+        self.assertTrue(public("POST", callback))
+        for method in ("GET", "PUT", "PATCH", "DELETE"):
+            self.assertFalse(public(method, callback), method)
+        for path in ("auth/v5/oidc/backchannel-logout", "auth/v5/oidc/backchannel-logout/{provider_id}/extra",
+                     "auth/v5/oidc/logout", "v5/oidcRuntime"):
+            self.assertFalse(public("POST", path), path)
         for path in ("v5/oidcRuntime", "auth/v5/oidc/config", "media/v5/speedTest",
                      "peer/v5/siteReplication/metadata", "media/v5/objectZipDownloads/{id}"):
             self.assertFalse(public("GET", path), path)

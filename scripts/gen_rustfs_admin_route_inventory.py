@@ -622,6 +622,8 @@ def router_admits_anonymous(method, path, row, source):
     oidc = (ADMIN / "handlers/oidc.rs").as_posix()
     admin = source.const("ADMIN_PREFIX", oidc)
     if surface(path, source) == "admin-v5":
+        if path == admin + "/auth/v5/oidc/backchannel-logout/{provider_id}":
+            return method == "POST"
         return method == "GET" and path in {
             admin + "/auth/v5/oidc/providers",
             admin + "/auth/v5/oidc/authorize/{provider_id}",

@@ -33,7 +33,8 @@ fn native_v5_transports_stay_with_the_host_and_site_bindings_keep_their_action()
         })
         .map(|route| (route.method, route.path))
         .collect::<BTreeSet<_>>();
-    assert_eq!(transports.len(), 24);
+    assert_eq!(transports.len(), 25);
+    assert!(transports.contains(&("POST", "/rustfs/admin/auth/v5/oidc/backchannel-logout/{provider_id}")));
     for (method, path) in transports {
         assert!(
             !native::ROUTES
