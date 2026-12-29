@@ -1,28 +1,5 @@
 {
   "gateway_commit": "e7c829c83ff76d814e575975761001858c46a214",
   "rustfs_commit": "b4e48a6e99152d625255a28a696a300d2004d5d4",
-  "routes": [
-    {
-      "method": "POST",
-      "path": "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}",
-      "group": "oidc",
-      "surface": "admin-v3",
-      "path_params": [
-        "provider_id"
-      ],
-      "minio_admin_alias": true,
-      "query_discriminators": [],
-      "auth_mode": "anonymous",
-      "iam_action": null,
-      "iam_action_wire": null,
-      "auth_detail": "OidcBootstrap",
-      "risk": "high",
-      "router_admits_anonymous": true,
-      "handler": "OidcBackchannelLogoutHandler",
-      "handler_file": "rustfs/src/admin/handlers/oidc.rs",
-      "caller_secret_body": "none",
-      "request_body": "buffered",
-      "response_body": "buffered"
-    }
-  ]
+  "routes": []
 }
