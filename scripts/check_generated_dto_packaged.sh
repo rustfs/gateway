@@ -7,10 +7,10 @@ set -euo pipefail
 # WHAT THIS CHECKS
 #   Two things:
 #
-#     1. No `#[path = "..."]` under `crates/*/src/**` resolves to a location
-#        outside its own crate directory. An absolute path, a `..` that steps
-#        back out of a symlink or above the crate directory, and a path spelling
-#        this text scanner cannot resolve all fail.
+#     1. No `#[path = "..."]` under any tracked `crates/` Rust source resolves
+#        to a location outside its own crate directory. An absolute path, a `..`
+#        that steps back out of a symlink or above the crate directory, and a
+#        path spelling this text scanner cannot resolve all fail.
 #     2. `crates/types/generated` is a symlink, and it resolves to the
 #        top-level `generated/dto`.
 #
@@ -96,10 +96,17 @@ normalize() {
 # 1. No `#[path]` escapes its own crate directory.
 # -----------------------------------------------------------------------------
 sources=()
-while IFS= read -r source; do
+while IFS= read -r -d '' source; do
+    # Scan crate sources and crate-root .rs files, not tests/benches that intentionally
+    # share fuzz support outside their crate directory.
+    if [[ ! "$source" =~ ^crates/[^/]+/src/.*\.rs$ && ! "$source" =~ ^crates/[^/]+/[^/]+\.rs$ ]]; then
+        continue
+    fi
     # A tracked source deleted before staging remains in Git's list. Preserve its existing skip.
-    [[ -f "$source" ]] && sources+=("$source")
-done < <(git ls-files -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 2>/dev/null || true)
+    if [[ -f "$source" ]]; then
+        sources+=("$source")
+    fi
+done < <(git -c core.quotepath=false ls-files -z -- 'crates/*/*.rs' 2>/dev/null || true)
 
 if [[ "${#sources[@]}" -gt 0 ]]; then
     python3 "${SCRIPT_DIR}/check_generated_dto_packaged_paths.py" "${sources[@]}" || status=1

@@ -267,11 +267,10 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         '#[path = ".."] mod d { #[path = "../outside.rs"] mod pwn; } } } false }; }\n'
     )
     check("outside the crate directory")
-    # A crate-root mount inside a diverging block or macro body is a directory, not a file path.
+    # A crate-root mount inside a diverging block is a directory, not a file path.
     for spelling in (
         'fn f() -> ! { #[path = ".."] mod at_root { mod child; } loop {} }\n',
         'fn f() { let _ = !{ #[path = ".."] mod at_root { mod child; } false }; }\n',
-        'macro_rules! m { () => {} } fn f() { m! { #[path = ".."] mod at_root { mod child; } } }\n',
     ):
         source.write_text(spelling)
         check()
@@ -286,19 +285,53 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     # Rust whitespace is narrower than Python str.isspace(); NBSP starts shebang content.
     source.write_text('#!\u00a0[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;')
     check("outside the crate directory")
+    # NEL is Rust whitespace before `[`, while U+0005 is shebang content.
+    source.write_text('#!\u0085[allow(dead_code)] #[path = "../../../outside.rs"] mod pwn;')
+    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text('#!\x05[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;')
+    check("outside the crate directory")
     # Weak keyword `union` is a valid macro name and must still open a macro frame.
     source.write_text('union!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n')
     check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # A macro_rules! body containing #[path] is fail-closed: expansion can hoist or compose bases.
+    # Any #[path] inside a macro token tree is fail-closed: expansion can hoist or compose bases.
     for spelling in (
         'mod a { mod b { mod c { #[macro_export] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
         'mod a { mod b { mod c { #[macro_use] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
         'macro_rules! up { ($($t:tt)*) => { #[path = ".."] mod up { $($t)* } }; } up! { up! { up! { #[path = "../outside.rs"] mod pwn; } } }\n',
         'macro_rules! up { ($($t:tt)*) => { #[path = "../generated"] mod up { $($t)* } }; } up! { up! { #[path = "../error_codes.rs"] mod pwn; } }\n',
+        'macro_rules! m { () => {} } fn f() { m! { #[path = ".."] mod at_root { mod child; } } }\n',
+        'unwrap_mod! { mod fake { #[path = ".."] mod at_root { #[path = "../outside.rs"] mod pwn; } } }\n',
+        'nest! { #[path = ".."] mod up {} #[path = "../outside.rs"] mod pwn; }\n',
+        'climb! { #[path = ".."] mod up {} #[path = "outside.rs"] mod pwn; }\n',
     ):
         source.write_text(spelling)
-        check("inside macro_rules!")
+        check("inside a macro token tree")
+    # A $ metavariable can synthesize #[path] or cfg_attr path inside macro_rules!.
+    for spelling in (
+        'macro_rules! m { ($a:meta) => { #[$a] mod pwn; }; } m!(path = "../../../outside.rs");\n',
+        'macro_rules! m { ($k:ident, $v:literal) => { #[$k = $v] mod pwn; }; } m!(path, "../../../outside.rs");\n',
+        'macro_rules! m { ($a:meta) => { #$a mod pwn; }; } m!(path = "../../../outside.rs");\n',
+        'macro_rules! m { ($a:meta) => { #[cfg_attr(all(), $a)] mod pwn; }; } m!(path = "../../../outside.rs");\n',
+    ):
+        source.write_text(spelling)
+        check("cannot be resolved by this guard")
     source.write_text(valid)
+    # Crate-root sources reached through #[path = ".."] and non-ASCII paths must be scanned too.
+    (repo / "crates/types/child.rs").write_text('#[path = "../../outside.rs"]\nmod pwn;\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check(
+        'crates/types/child.rs: #[path = "../../outside.rs"] resolves to outside.rs, '
+        'outside the crate directory crates/types'
+    )
+    (repo / "crates/types/child.rs").unlink()
+    (source.parent / "α.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check(
+        'crates/types/src/α.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
+        'outside the crate directory crates/types'
+    )
+    (source.parent / "α.rs").unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     mount.unlink()
     check("missing; rustfs-gateway-types mounts")
     mount.mkdir()

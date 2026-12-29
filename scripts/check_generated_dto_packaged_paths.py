@@ -7,7 +7,7 @@ import os
 import sys
 
 WIDE = "\u0085\u200e\u200f\u2028\u2029"
-RUST_WHITESPACE = "\t\n\x0b\x0c\r \x05\u200e\u200f\u2028\u2029"
+RUST_WHITESPACE = "\t\n\x0b\x0c\r \u0085\u200e\u200f\u2028\u2029"
 
 RUST_KEYWORDS = frozenset(
     """
@@ -24,6 +24,76 @@ def is_blank(ch):
 
 def is_rust_whitespace(ch):
     return ch in RUST_WHITESPACE
+
+
+def span_has_metavariable(text, start, end):
+    i = start
+    while i < end:
+        ch = text[i]
+        if is_blank(ch):
+            i += 1
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i + 2)
+            i = end if j == -1 or j >= end else j + 1
+            continue
+        if text.startswith("/*", i):
+            depth = 1
+            j = i + 2
+            while j < end and depth > 0:
+                if text.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+            continue
+        if ch == "'":
+            span_end = char_or_lifetime_end(text, i)
+            if span_end is not None:
+                i = span_end
+                continue
+            i += 1
+            continue
+        if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
+            span = string_literal_span(text, i)
+            if span is not None and span[0] <= end:
+                i = span[0]
+                continue
+        if ch == "$":
+            return True
+        i += 1
+    return False
+
+
+def preceded_by_macro_repetition(text, i):
+    j = i - 1
+    while j >= 0 and is_blank(text[j]):
+        j -= 1
+    if j < 0 or text[j] != "(":
+        return False
+    j -= 1
+    while j >= 0 and is_blank(text[j]):
+        j -= 1
+    return j >= 0 and text[j] == "$"
+
+
+def crate_dir_for_source(source):
+    marker = source.find("/src/")
+    if marker != -1:
+        return source[:marker]
+    normalized = source if source.startswith("/") else "/" + source
+    marker = normalized.find("/crates/")
+    if marker != -1:
+        tail = normalized[marker + len("/crates/"):]
+        crate_name = tail.split("/", 1)[0]
+        if crate_name:
+            crate_dir = normalized[: marker + len("/crates/")] + crate_name
+            return crate_dir if source.startswith("/") else crate_dir.lstrip("/")
+    return source.split("/src/", 1)[0]
 
 
 def is_doc_comment(text, i):
@@ -658,7 +728,7 @@ class Scanner:
     def __init__(self, source, text):
         self.source = source
         self.text = text
-        self.crate_dir = source.split("/src/", 1)[0]
+        self.crate_dir = crate_dir_for_source(source)
         self.source_dir = source.rsplit("/", 1)[0]
         stem = source.rsplit("/", 1)[-1]
         stem = stem[:-3] if stem.endswith(".rs") else stem
@@ -696,17 +766,111 @@ class Scanner:
             self.depth += 1
         return end
 
+    def in_macro_frame(self):
+        return bool(self.macro_frames)
+
     def in_macro_rules_definition(self):
         return any(is_macro_rules for _, _, is_macro_rules in self.macro_frames)
+
+    def safe_macro_metavariable_attr_context(self, end, line):
+        text = self.text
+        n = len(text)
+        i = end
+        while True:
+            i, _ = skip_ws_comments(text, i, line)
+            if i < n and text[i] in ")*+?":
+                i += 1
+                continue
+            break
+        if text.startswith("=>", i):
+            return True
+        while i < n:
+            i, _ = skip_ws_comments(text, i, line)
+            raw_ident = raw_identifier_end(text, i)
+            if raw_ident is not None:
+                ident = text[i:raw_ident]
+                i = raw_ident
+            elif is_ident_start(text[i]):
+                start = i
+                i += 1
+                while i < n and is_ident_cont(text[i]):
+                    i += 1
+                ident = text[start:i]
+            else:
+                return False
+            if ident == "pub":
+                i, _ = skip_ws_comments(text, i, line)
+                if i < n and text[i] == "(":
+                    group = visibility_group_end(text, i, line)
+                    if group is not None:
+                        i = group[0]
+                continue
+            if ident in ("async", "unsafe"):
+                continue
+            if ident == "extern":
+                i, _ = skip_ws_comments(text, i, line)
+                if i < n and text[i] == '"':
+                    span = string_literal_span(text, i)
+                    if span is not None:
+                        i = span[0]
+                continue
+            return ident in {"fn", "struct", "enum", "union", "trait", "impl", "const", "static", "type", "use", "macro_rules"}
+        return False
+
+    def metavariable_attribute_end(self, i, line):
+        text = self.text
+        n = len(text)
+        j, _ = skip_ws_comments(text, i + 1, line)
+        if j < n and text[j] == "!":
+            j, _ = skip_ws_comments(text, j + 1, line)
+        if j >= n:
+            return None
+        if text[j] == "$":
+            return j + 1
+        if text[j] != "[":
+            return None
+        _, end, _ = balanced_attribute_end(text, j + 1, line)
+        k, _ = skip_ws_comments(text, j + 1, line)
+        if k >= end:
+            return None
+        if text[k] == "$":
+            is_metavariable = True
+        elif is_ident_start(text[k]):
+            name_start = k
+            if text.startswith("r#", k):
+                k += 2
+            if k >= end or not is_ident_start(text[k]):
+                is_metavariable = False
+            else:
+                name_end = k + 1
+                while name_end < end and is_ident_cont(text[name_end]):
+                    name_end += 1
+                name = text[name_start:name_end]
+                if name.startswith("r#"):
+                    name = name[2:]
+                is_metavariable = name == "cfg_attr" and span_has_metavariable(text, name_end, end)
+        else:
+            is_metavariable = False
+        if not is_metavariable:
+            return None
+        if preceded_by_macro_repetition(text, i) and self.safe_macro_metavariable_attr_context(end, line):
+            return None
+        return end
 
     def issue(self, message):
         if message not in self.issues:
             self.issues.append(message)
 
-    def reject_macro_rules_path(self, line):
+    def reject_macro_path(self, line):
         self.issue(
-            f"{self.source}: #[path] on line {line} inside macro_rules! cannot be resolved by this guard; "
+            f"{self.source}: #[path] on line {line} inside a macro token tree cannot be resolved by this guard; "
             "macro expansion can change the module base"
+        )
+
+    def reject_macro_metavariable_attribute(self, line):
+        self.issue(
+            f"{self.source}: attribute metavariable on line {line} inside macro_rules! cannot be resolved by this guard; "
+            "macro expansion can synthesize a #[path]"
         )
 
     def check_target(self, kind, target, base):
@@ -755,8 +919,8 @@ class Scanner:
                 result = parse_attribute(segment, i, line)
                 if result is not None:
                     if result["kind"] == "path":
-                        if self.in_macro_rules_definition():
-                            self.reject_macro_rules_path(result["start_line"])
+                        if self.in_macro_frame():
+                            self.reject_macro_path(result["start_line"])
                         self.check_target_bases("path", result["target"], bases)
                     elif result["kind"] == "unreadable":
                         if result.get("assign", True):
@@ -835,13 +999,15 @@ class Scanner:
                 i = j
                 continue
             if ch == "#":
+                if self.in_macro_rules_definition() and self.metavariable_attribute_end(i, line) is not None:
+                    self.reject_macro_metavariable_attribute(line)
                 result = parse_attribute(text, i, line)
                 if result is None:
                     i += 1
                     continue
                 if result["kind"] == "path":
-                    if self.in_macro_rules_definition():
-                        self.reject_macro_rules_path(result["start_line"])
+                    if self.in_macro_frame():
+                        self.reject_macro_path(result["start_line"])
                     if self.pending is not None:
                         self.issue(
                             f"{self.source}: #[path] on line {result['start_line']} duplicates another #[path] on the same item; "
