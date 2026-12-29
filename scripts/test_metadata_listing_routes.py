@@ -3033,7 +3033,13 @@ class NativeMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(inventory.InventoryError, "GET native route requires GatewayStack Object Lambda fallback"):
             self._run_extension_inventory(with_get)
 
+    def test_object_parts_require_a_signed_put_stream_in_both_dialects(self):
+        self._stream_bindings(True)
+
     def test_speed_streams_require_both_dialects_and_both_handlers(self):
+        self._stream_bindings(False)
+
+    def _stream_bindings(self, objects):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         files = self._host_fixture_files(pin, with_native_routes=True, with_get_native_routes=True, with_lambda_fallback=True)
@@ -3074,6 +3080,28 @@ class NativeMetadataTests(unittest.TestCase):
             speed_test!(ClientSpeedTest, "rustfs:ClientSpeedTest", "/rustfs/admin/media/v5/speedTest", "admin:OBDInfo", 200, 65533);
             speed_test!(PeerSpeedTest, "rustfs:PeerSpeedTest", "/rustfs/admin/peer/v5/siteReplication/speedTest", "admin:SiteReplicationOperation", 204, 65534);
         """
+        if objects:
+            extended = (
+                rows.replace("]);", ", ObjectPart::row()]);"),
+                claims + " .declare_claimed::<ObjectPart>(ObjectPart::ROUTE)",
+                handlers + " .register::<ObjectPart, _>(Arc::clone(&host))",
+                served.replace("]", ", ObjectPart::NAME]"),
+            )
+            for old, new in zip((rows, claims, handlers, served), extended):
+                host = host.replace(old, new)
+            rows, claims, handlers, served = extended
+            files[metadata.CONTROL_HOST] = host = host.replace("speed_tests", "streams").replace(
+                "{ClientSpeedTest, PeerSpeedTest}", "{ClientSpeedTest, ObjectPart, PeerSpeedTest}")
+            body = files.pop(source).replace("speed_test", "streamed_admin").replace(
+                "$path:literal", "$method:ident, $path:literal").replace("Method::POST", "Method::$method")
+            source = source.replace("speed_tests", "streams")
+            files[source] = body.replace('", "/rustfs/admin/', '", POST, "/rustfs/admin/') + """
+                streamed_admin!(ObjectPart, "rustfs:WriteObjectUploadPart", PUT,
+                    "/rustfs/admin/media/objectUploads/{upload}/parts/{part_number}", "s3:PutObject", 200, 65532);
+            """
+            for part in ("Method::$method", "PUT,", "s3:PutObject", "parts/{part_number}", "ObjectPart", "65532"):
+                with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory({**files, source: files[source].replace(part, "Other", 1)})
         after, _ = self._run_extension_inventory(files)
         self.assertEqual(before["extension_tables"], after["extension_tables"])
         for part in (rows, claims, handlers, served):
@@ -3081,7 +3109,7 @@ class NativeMetadataTests(unittest.TestCase):
             for pos in {host.find(part), host.rfind(part)}:
                 with self.subTest(part=part, pos=pos), self.assertRaises(inventory.InventoryError):
                     self._run_extension_inventory({**files, metadata.CONTROL_HOST: host[:pos] + host[pos + len(part):]})
-        for part in ("Method::POST", "RequestBodyMode::Streaming", "$action, ResourceShape::Service", "template: $path",
+        for part in ("POST," if objects else "Method::POST", "RequestBodyMode::Streaming", "$action, ResourceShape::Service", "template: $path",
                      "admin:OBDInfo", "admin:SiteReplicationOperation", "media/v5/speedTest", "PeerSpeedTest"):
             with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
                 self._run_extension_inventory({**files, source: files[source].replace(part, "Other", 1)})

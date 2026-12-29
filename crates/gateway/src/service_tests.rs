@@ -49,6 +49,7 @@ fn claimed_ceiling_keeps_legacy_limits_out_of_v5_speed_streams() {
         "rustfs:ClientSpeedTest",
         "rustfs:PeerSpeedTest",
         "rustfs:PutMediaV5UploadsByUpload",
+        "rustfs:WriteObjectUploadPart",
     ] {
         assert_eq!(ceiling(operation), None, "{operation}");
     }
@@ -57,6 +58,8 @@ fn claimed_ceiling_keeps_legacy_limits_out_of_v5_speed_streams() {
         "rustfs:PostV3SpeedtestClientDevnull",
         "rustfs:ClientSpeedTestExtra",
         "rustfs:PeerSpeedTestExtra",
+        "rustfs:WriteObjectUploadPartExtra",
+        "rustfs:WriteObjectUpload",
     ] {
         assert_eq!(ceiling(operation), Some(1024 * 1024), "{operation}");
     }

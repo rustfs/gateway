@@ -103,8 +103,8 @@ pub(super) fn effective_floor(host: HostClass, floor: &OperationFloor) -> Operat
 }
 
 impl S3Service {
-    /// Signed admin JSON uses its operation limit at body handoff. The V5 upload and speed
-    /// test handlers authorize and consume streams under their own limits.
+    /// Signed admin JSON uses its operation limit at body handoff. The V5 media, object part,
+    /// and speed test handlers authorize and consume streams under their own limits.
     pub(super) fn claimed_ceiling(
         &self,
         config: &ConfigSnapshot,
@@ -116,7 +116,10 @@ impl S3Service {
             || (claimed
                 && matches!(
                     operation,
-                    "rustfs:PutMediaV5UploadsByUpload" | "rustfs:ClientSpeedTest" | "rustfs:PeerSpeedTest"
+                    "rustfs:PutMediaV5UploadsByUpload"
+                        | "rustfs:ClientSpeedTest"
+                        | "rustfs:PeerSpeedTest"
+                        | "rustfs:WriteObjectUploadPart"
                 ))
         {
             None

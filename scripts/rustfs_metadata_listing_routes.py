@@ -774,39 +774,54 @@ def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, *, shar
         fail("gateway stack: GatewayStack::call must invoke the selected service")
 
 
-# These two host-owned POST streams precede the buffered control plane. They do
-# not add native operations, but both dialects must install the same pair.
-SPEED_ROWS = "rows.extend([ClientSpeedTest::row(), PeerSpeedTest::row()]);"
-SPEED_CLAIMS = ".declare_claimed::<ClientSpeedTest>(ClientSpeedTest::ROUTE) .declare_claimed::<PeerSpeedTest>(PeerSpeedTest::ROUTE)"
+# Host streams precede the buffered control plane. Both dialects must
+# declare, serve and register the same operations in the same order.
+def render_stream_rows(streams):
+    return "rows.extend([" + ", ".join(name + "::row()" for name in streams) + "]);"
 
 
-def speed_streams(control, read, close, fail):
-    if not re.search(r"\bspeed_tests\b", control):
+def render_stream_claims(streams):
+    return " ".join(f".declare_claimed::<{name}>({name}::ROUTE)" for name in streams)
+
+
+def admin_streams(control, read, close, fail):
+    objects = bool(re.search(r"\bmod\s+streams\s*;", control))
+    if not objects and not re.search(r"\bspeed_tests\b", control):
         return ()
-    direct_item(control, r"\bmod\s+speed_tests\s*;", "speed test module", close, fail)
-    one(r"use self::speed_tests::\{ClientSpeedTest, PeerSpeedTest\};", control, "speed test imports", fail)
-    source = read("rustfs/src/server/gateway_stack/control_plane/speed_tests.rs")
-    macro = one(r"\bmacro_rules!\s*speed_test\s*\{", source, "speed test macro", fail)
+    module = "streams" if objects else "speed_tests"
+    macro_name = "streamed_admin" if objects else "speed_test"
+    imports = "ClientSpeedTest, ObjectPart, PeerSpeedTest" if objects else "ClientSpeedTest, PeerSpeedTest"
+    direct_item(control, rf"\bmod\s+{module}\s*;", "streaming module", close, fail)
+    one(re.escape("use self::" + module + "::{" + imports + "};"), control, "streaming imports", fail)
+    source = read(f"rustfs/src/server/gateway_stack/control_plane/{module}.rs")
+    macro = one(rf"\bmacro_rules!\s*{macro_name}\s*\{{", source, "stream macro", fail)
+    parameter = "$method:ident," if objects else ""
+    selector = "$method" if objects else "POST"
     body = "".join(source[macro.end():close(source, macro.end() - 1, "{", "}")].split())
-    # Check the actual bindings as well as the two macro invocations. An unchanged
+    # Check the actual bindings as well as the macro invocations. An unchanged
     # call site alone says nothing about the HTTP method, admission or body mode.
     for required in (
-        "($operation:ident,$name:literal,$path:literal,$action:literal,$status:literal,$precedence:literal)=>{",
-        "precedence:$precedence,rows:&[ClaimedRow{template:$path,selector:&[Predicate::Method(Method::POST)],}],",
+        "($operation:ident,$name:literal," + parameter + "$path:literal,$action:literal,$status:literal,$precedence:literal)=>{",
+        "precedence:$precedence,rows:&[ClaimedRow{template:$path,selector:&[Predicate::Method(Method::" + selector + ")],}],",
         "implOperationfor$operation{constNAME:&'staticstr=$name;",
         "OperationSpec::builder($name,$status,None).handler_deadline_class(HandlerDeadlineClass::Standard)"
         ".required_params(&[]).auth(AuthRequirement::new($action,ResourceShape::Service)).build();&SPEC}",
         "implOperationCodecfor$operation{constREQUEST_BODY:RequestBodyMode=RequestBodyMode::Streaming;",
     ):
         if body.count(required) != 1:
-            fail("control plane: unsupported speed test binding")
-    streams = re.findall(r"\bspeed_test!\s*\(([^()]+)\)\s*;", source)
-    if [tuple(field.strip() for field in row.rstrip().rstrip(",").split(",")) for row in streams] != [
-        ("ClientSpeedTest", '"rustfs:ClientSpeedTest"', '"/rustfs/admin/media/v5/speedTest"', '"admin:OBDInfo"', "200", "65533"),
-        ("PeerSpeedTest", '"rustfs:PeerSpeedTest"', '"/rustfs/admin/peer/v5/siteReplication/speedTest"', '"admin:SiteReplicationOperation"', "204", "65534"),
-    ]:
-        fail("control plane: unsupported speed test routes")
-    return ("ClientSpeedTest", "PeerSpeedTest")
+            fail("control plane: unsupported streaming binding")
+    streams = re.findall(rf"\b{macro_name}!\s*\(([^()]+)\)\s*;", source)
+    verb = ("POST",) if objects else ()
+    expected = [
+        ("ClientSpeedTest", '"rustfs:ClientSpeedTest"', *verb, '"/rustfs/admin/media/v5/speedTest"', '"admin:OBDInfo"', "200", "65533"),
+        ("PeerSpeedTest", '"rustfs:PeerSpeedTest"', *verb, '"/rustfs/admin/peer/v5/siteReplication/speedTest"', '"admin:SiteReplicationOperation"', "204", "65534"),
+    ]
+    if objects:
+        expected.append(("ObjectPart", '"rustfs:WriteObjectUploadPart"', "PUT",
+                         '"/rustfs/admin/media/objectUploads/{upload}/parts/{part_number}"', '"s3:PutObject"', "200", "65532"))
+    if [tuple(field.strip() for field in row.rstrip().rstrip(",").split(",")) for row in streams] != expected:
+        fail("control plane: unsupported streaming routes")
+    return tuple(row[0] for row in expected)
 
 
 def verify_object_lambda_dialect(control, close, fail, streams=()):
@@ -847,8 +862,8 @@ def verify_object_lambda_dialect(control, close, fail, streams=()):
         r"\.declare_form::<StsForm>\(STS_ROUTE\)"
     )
     if streams:
-        claimed_chain += r"\s*" + re.escape(SPEED_CLAIMS)
-    stream_rows = re.escape(SPEED_ROWS) + r"\s*" if streams else ""
+        claimed_chain += r"\s*" + re.escape(render_stream_claims(streams))
+    stream_rows = re.escape(render_stream_rows(streams)) + r"\s*" if streams else ""
     pattern = (
         r"let mut rows = vec!\[OverlayRow \{\s*"
         r"name: NAME,\s*"
@@ -1006,8 +1021,8 @@ def control_bindings(
     if published is not None:
         rows_tail = "rows.extend_from_slice(control_plane::ROWS);"
         if streams:
-            rows_tail = SPEED_ROWS + " " + rows_tail
-        stream_claims = " " + SPEED_CLAIMS if streams else ""
+            rows_tail = render_stream_rows(streams) + " " + rows_tail
+        stream_claims = " " + render_stream_claims(streams) if streams else ""
         declare_tail = "control_plane::declare(builder) .build() .map_err(GatewayAssemblyError::AdminDialect)"
         if has_native_routes:
             rows_tail += " native_routes::append_rows(&mut rows);"
@@ -1363,7 +1378,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     if len(mapping) != 2 or len(set(kinds)) != 2 or rows[0]["precedence"] >= rows[1]["precedence"]:
         fail("metadata listings: binding coverage or listing precedence disagrees")
     control = read(CONTROL_HOST)
-    streams = speed_streams(control, read, close, fail)
+    streams = admin_streams(control, read, close, fail)
     control_table = active_table(control, "control_plane")
     has_native_routes = (
         bool(re.search(r"\b(?:native_routes|native_authority)\b", control))
