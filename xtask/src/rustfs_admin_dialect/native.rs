@@ -117,6 +117,11 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
         "The host owns the browser's OIDC redirect, provider and state-cookie checks.",
     ),
     (
+        "POST",
+        "/rustfs/admin/auth/v5/oidc/backchannel-logout/{provider_id}",
+        "The host verifies the provider's logout token and bounds the form body.",
+    ),
+    (
         "GET",
         "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip",
         "The host verifies the short-lived download ticket and reauthorizes its object selection.",
