@@ -14,11 +14,18 @@ def is_blank(ch):
 
 
 def is_ident_start(ch):
-    return ch == "_" or ch.isidentifier()
+    if ch == "_" or ch.isidentifier():
+        return True
+    # Python's Unicode tables lag rustc's XID_Start/XID_Continue; treat every
+    # non-ASCII non-blank code point as identifier material so newer Unicode
+    # identifiers cannot desynchronize tokenization.
+    return not ch.isascii() and not is_blank(ch)
 
 
 def is_ident_cont(ch):
-    return ch == "_" or ("a" + ch).isidentifier()
+    if ch == "_" or ("a" + ch).isidentifier():
+        return True
+    return not ch.isascii() and not is_blank(ch)
 
 
 def at_token_boundary(text, i):
@@ -392,50 +399,105 @@ def visibility_group_end(text, i, line):
     return None
 
 
-def attribute_contains_path(content):
-    i = 0
-    line = 1
-    n = len(content)
-    while i < n:
-        i, line = skip_ws_comments(content, i, line)
+def parse_meta_path(text, i, end):
+    segments = []
+    i, _ = skip_ws_comments(text, i, 1)
+    while i < end:
+        raw_ident = raw_identifier_end(text, i)
+        if raw_ident is not None and raw_ident <= end and at_token_boundary(text, i):
+            segments.append(text[i + 2:raw_ident])
+            i = raw_ident
+        elif is_ident_start(text[i]):
+            start = i
+            i += 1
+            while i < end and is_ident_cont(text[i]):
+                i += 1
+            segments.append(text[start:i])
+        else:
+            break
+        j, _ = skip_ws_comments(text, i, 1)
+        if j + 1 < end and text[j] == ":" and text[j + 1] == ":":
+            i, _ = skip_ws_comments(text, j + 2, 1)
+            continue
+        i = j
+        break
+    return segments, i
+
+
+def meta_group_args(text, open_index):
+    n = len(text)
+    i = open_index + 1
+    start = i
+    depth = 1
+    args = []
+    while i < n and depth > 0:
+        i, _ = skip_ws_comments(text, i, 1)
         if i >= n:
             break
-        ch = content[i]
+        ch = text[i]
         if ch == "'":
-            end = char_or_lifetime_end(content, i)
+            end = char_or_lifetime_end(text, i)
             if end is not None:
                 i = end
                 continue
             i += 1
             continue
-        raw_ident = raw_identifier_end(content, i)
-        if raw_ident is not None and at_token_boundary(content, i):
+        raw_ident = raw_identifier_end(text, i)
+        if raw_ident is not None and at_token_boundary(text, i):
             i = raw_ident
             continue
-        if ch.isdigit() and at_token_boundary(content, i):
-            i = number_literal_end(content, i)
+        if ch.isdigit() and at_token_boundary(text, i):
+            i = number_literal_end(text, i)
             continue
-        if ch == '"' or (ch in "rbc" and at_token_boundary(content, i)):
-            span = string_literal_span(content, i)
+        if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
+            span = string_literal_span(text, i)
             if span is not None:
-                end, _, _ = span
-                line += content[i:end].count("\n")
-                i = end
+                i = span[0]
                 continue
-        if is_ident_start(ch):
-            start = i
+        if ch in "([{":
+            depth += 1
             i += 1
-            while i < n and is_ident_cont(content[i]):
-                i += 1
-            if content[start:i] == "path":
-                j, _ = skip_ws_comments(content, i, line)
-                if j < n and content[j] == "=":
-                    return True
             continue
-        if ch == "\n":
-            line += 1
+        if ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append((start, i))
+                return args, i + 1
+            i += 1
+            continue
+        if ch == "," and depth == 1:
+            args.append((start, i))
+            start = i + 1
+            i += 1
+            continue
         i += 1
+    return None
+
+
+def meta_attr_spec_contains_path(text, start, end):
+    segments, i = parse_meta_path(text, start, end)
+    if not segments or i > end:
+        return False
+    if segments == ["path"]:
+        return i < end and text[i] == "="
+    if segments == ["cfg_attr"] and i < end and text[i] == "(":
+        grouped = meta_group_args(text, i)
+        if grouped is None:
+            return False
+        args, _ = grouped
+        return any(meta_attr_spec_contains_path(text, s, e) for s, e in args[1:])
     return False
+
+
+def attribute_contains_path(content):
+    segments, i = parse_meta_path(content, 0, len(content))
+    if segments != ["cfg_attr"] or i >= len(content) or content[i] != "(":
+        return False
+    grouped = meta_group_args(content, i)
+    if grouped is None:
+        return False
+    args, _ = grouped
+    return any(meta_attr_spec_contains_path(content, start, end) for start, end in args[1:])
 
 
 def unreadable_attr(text, start_line, bracket_start, assign=True):
@@ -478,28 +540,30 @@ def parse_attribute(text, i, line):
     if name.startswith("r#"):
         name = name[2:]
     if name == "path":
-        if inner:
-            return unreadable_attr(text, start_line, bracket_start, False)
-        i, line = skip_ws_comments(text, i, line)
-        if i >= n or text[i] != "=":
-            return unreadable_attr(text, start_line, bracket_start, False)
-        i += 1
-        i, line = skip_ws_comments(text, i, line)
-        if i >= n or text[i] != '"':
-            return unreadable_attr(text, start_line, bracket_start)
-        j = i + 1
-        while j < n and text[j] not in '"\n':
-            if text[j] == "\\":
+        next_i, next_line = skip_ws_comments(text, i, line)
+        if not text.startswith("::", next_i):
+            if inner:
+                return unreadable_attr(text, start_line, bracket_start, False)
+            i, line = next_i, next_line
+            if i >= n or text[i] != "=":
+                return unreadable_attr(text, start_line, bracket_start, False)
+            i += 1
+            i, line = skip_ws_comments(text, i, line)
+            if i >= n or text[i] != '"':
                 return unreadable_attr(text, start_line, bracket_start)
-            j += 1
-        if j >= n or text[j] != '"':
-            return unreadable_attr(text, start_line, bracket_start)
-        target = text[i + 1:j]
-        i = j + 1
-        i, line = skip_ws_comments(text, i, line)
-        if i >= n or text[i] != "]":
-            return unreadable_attr(text, start_line, bracket_start)
-        return {"kind": "path", "target": target, "end": i + 1, "end_line": line, "start_line": start_line}
+            j = i + 1
+            while j < n and text[j] not in '"\n':
+                if text[j] == "\\":
+                    return unreadable_attr(text, start_line, bracket_start)
+                j += 1
+            if j >= n or text[j] != '"':
+                return unreadable_attr(text, start_line, bracket_start)
+            target = text[i + 1:j]
+            i = j + 1
+            i, line = skip_ws_comments(text, i, line)
+            if i >= n or text[i] != "]":
+                return unreadable_attr(text, start_line, bracket_start)
+            return {"kind": "path", "target": target, "end": i + 1, "end_line": line, "start_line": start_line}
     content_end, end, end_line = balanced_attribute_end(text, content_start, start_line)
     if name == "cfg_attr" and attribute_contains_path(text[content_start:content_end]):
         return {"kind": "unreadable", "end": end, "end_line": end_line, "start_line": start_line}
@@ -639,6 +703,16 @@ class Scanner:
         n = len(text)
         i = 0
         line = 1
+        if text.startswith("\ufeff"):
+            i = 1
+        if text.startswith("#!", i):
+            probe, _ = skip_ws_comments(text, i + 2, line)
+            if probe >= n or text[probe] != "[":
+                newline = text.find("\n", i + 2)
+                if newline == -1:
+                    return self.issues
+                i = newline + 1
+                line = 2
         while i < n:
             ch = text[i]
             if is_blank(ch):
@@ -696,6 +770,15 @@ class Scanner:
                 i = result["end"]
                 line = result["end_line"]
                 continue
+            if ch == "!":
+                j, ln = skip_ws_comments(text, i + 1, line)
+                if j < n and text[j] in "([{":
+                    closing = {"(": ")", "[": "]", "{": "}"}[text[j]]
+                    end, end_line = skip_delimited(text, j, ln, text[j], closing)
+                    self.scan_embedded(text[j + 1:end], ln, self.bases())
+                    i = end
+                    line = end_line
+                    continue
             string_span = None
             if ch in '"rbc':
                 string_span = string_literal_span(text, i)
@@ -762,6 +845,29 @@ class Scanner:
                         continue
                 if self.pending is not None:
                     self.flush_pending()
+                i = ident_end
+                continue
+            if ident == "macro_rules":
+                if self.pending is not None:
+                    self.flush_pending()
+                j, ln = skip_ws_comments(text, ident_end, line)
+                if j < n and text[j] == "!":
+                    j, ln = skip_ws_comments(text, j + 1, ln)
+                    raw_name = raw_identifier_end(text, j)
+                    if raw_name is not None:
+                        j = raw_name
+                    elif j < n and is_ident_start(text[j]):
+                        j += 1
+                        while j < n and is_ident_cont(text[j]):
+                            j += 1
+                    j, ln = skip_ws_comments(text, j, ln)
+                    if j < n and text[j] in "([{":
+                        closing = {"(": ")", "[": "]", "{": "}"}[text[j]]
+                        end, end_line = skip_delimited(text, j, ln, text[j], closing)
+                        self.scan_embedded(text[j + 1:end], ln, self.bases())
+                        i = end
+                        line = end_line
+                        continue
                 i = ident_end
                 continue
             if self.pending is not None:

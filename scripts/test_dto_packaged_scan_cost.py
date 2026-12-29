@@ -169,6 +169,28 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
             '#[path = "../../../outside.rs"] mod pwn;\n'
         )
         check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # Raw cfg_attr names, Unicode token lexing, BOM/shebangs, and macro token trees stay fail-closed.
+    source.write_text('#[cfg_attr(all(), r#path = "/dev/null")]\nmod pwn;\n')
+    check(unresolvable_path)
+    source.write_text('#[cfg_attr(all(), doc = 0\U00010940r"\\"", path = "/dev/null")]\nmod pwn;\n')
+    check(unresolvable_path)
+    source.write_text('#!mod a { mod b { mod c {\n#[path = "../../../outside.rs"]\nmod pwn;\n')
+    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    source.write_text('\ufeff#!"\n#[cfg_attr(all(), doc = "", path = "/dev/null")]\nmod pwn;\n')
+    check('crates/types/src/lib.rs: #[path] on line 2 cannot be resolved by this guard')
+    for spelling in (
+        'm!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n',
+        'macro_rules! m { () => { mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } } }; }\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # Scoped attributes and non-cfg_attr nested attributes are valid and must not fail closed.
+    for spelling in (
+        '#[path::route(allow)] mod dto {}\n',
+        '#[cfg_attr(all(), serde(path = "local.rs"))] mod dto {}\n',
+    ):
+        source.write_text(spelling)
+        check()
     # A raw identifier inside a real visibility restriction must not clear the pending path attribute.
     source.write_text(
         '#[path = "../generated"] pub(in crate::r#type) mod inline { #[path = "../error_codes.rs"] mod child; }\n'
@@ -185,6 +207,14 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     )
     source.write_text('#[path = ".."] mod α { mod child; }\n')
     check()
+    # Unicode 17 XID_Start characters track inline module bases despite older Python tables.
+    source.write_text(
+        '#[path = "../generated"] mod \U00010940 { #[path = "../error_codes.rs"] mod child; }\n'
+    )
+    check(
+        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
+        'crates/types/generated with `..`'
+    )
     # Files under src/bin are crate roots whose unattributed inline modules use the parent directory.
     bin_source = repo / "crates/types/src/bin/mytool.rs"
     bin_source.parent.mkdir(parents=True)
