@@ -465,7 +465,7 @@ fn n_every_oidc_bootstrap_operation_refuses_sigv2_while_admitting_anonymous() {
     }
 }
 
-/// The native dialect covers the host inventory and the four Gateway-only operations.
+/// The native dialect covers the complete host inventory.
 #[test]
 fn native_dialect_assembles_and_declares_pool_maintenance_and_hot_reload_routes() {
     use rustfs_gateway_core::codec::OperationCodec;
@@ -789,6 +789,7 @@ fn native_backchannel_logout_accepts_only_post_with_a_buffered_form() {
     let logout = "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}";
     let mut records = native::ROUTES.iter().filter(|row| row.path == logout);
     let row = records.next().expect("OIDC back-channel logout route");
+    assert!(native::host_routes().any(|host| host.operation == row.operation));
     assert!(records.next().is_none());
     assert!(row.anonymous);
     assert_eq!((row.method, row.ruled), ("POST", Some("OidcBootstrap")));

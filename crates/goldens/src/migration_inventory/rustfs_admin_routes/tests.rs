@@ -517,9 +517,9 @@ fn native_v5_routes_never_have_a_minio_alias() {
             (RouteMethod::Get, "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip"),
         ]
     );
-    assert_eq!(census.by_surface.get("admin-v3"), Some(&290));
+    assert_eq!(census.by_surface.get("admin-v3"), Some(&291));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
-    assert_eq!(census.with_minio_admin_alias, 313);
+    assert_eq!(census.with_minio_admin_alias, 314);
     let index = value["routes"]
         .as_array()
         .unwrap()
@@ -548,7 +548,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
 
 #[test]
 fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
-    use rustfs_gateway_dialect_rustfs_admin::{RouteRecord, native};
+    use rustfs_gateway_dialect_rustfs_admin::native;
     use std::collections::BTreeSet;
 
     let host = super::RustfsAdminRouteInventory::parse_native_at(
@@ -574,36 +574,38 @@ fn only_the_pinned_gateway_routes_extend_the_native_host_census() {
     declared.extend(native::STAYING.iter().map(|row| (row.method, row.path)));
     declared.extend(native::FORM_ROUTES.iter().map(|row| (row.method, row.path)));
     assert_eq!(declared, registered);
+    let logout = "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}";
+    assert!(registered.contains(&("POST", logout)));
+    assert!(!registered.contains(&("GET", logout)));
 
     // A single registration may select multiple operations. Check each form in overlay order.
-    let (host_claims, gateway_claims): (Vec<&RouteRecord>, _) = native::ROUTES
-        .iter()
-        .partition(|row| registered.contains(&(row.method, row.path)));
-    assert!(native::host_routes().eq(host_claims));
-    let mut extra: Vec<_> = gateway_claims.iter().map(|row| (row.method, row.path)).collect();
-    extra.sort_unstable();
-    assert_eq!(extra, [("POST", "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}")]);
+    assert!(native::host_routes().eq(native::ROUTES.iter()));
 }
 
 #[test]
-fn gateway_only_operations_keep_their_original_handler_evidence() {
+fn logout_uses_the_host_handler_evidence() {
     use rustfs_gateway_dialect_rustfs_admin::native;
 
     let record: Value = serde_json::from_str(include_str!("../rustfs_admin_routes_gateway.json")).unwrap();
     assert_eq!(record["gateway_commit"], "e7c829c83ff76d814e575975761001858c46a214");
     let pin = "b4e48a6e99152d625255a28a696a300d2004d5d4";
     assert_eq!(record["rustfs_commit"], pin);
-    let routes: Vec<super::AdminRoute> = serde_json::from_value(record["routes"].clone()).unwrap();
-    assert_eq!(routes.len(), 1);
-    for route in routes {
-        super::check_route(&route, false).unwrap();
-        let row = native::ROUTES
-            .iter()
-            .find(|row| row.method == route.method.as_str() && row.path == route.path)
-            .expect("Gateway operation");
-        assert_eq!(row.rustfs_handler, route.handler);
-        let overlay = native::OVERLAY.operations.iter().find(|op| op.name == row.operation).unwrap();
-        let evidence = format!("https://github.com/rustfs/rustfs/blob/{pin}/{}", route.handler_file);
-        assert!(overlay.evidence.contains(&evidence.as_str()), "{}", row.operation);
-    }
+    assert_eq!(record["routes"], serde_json::json!([]));
+
+    let pin = native::RUSTFS_SOURCE_COMMIT;
+    let host = super::RustfsAdminRouteInventory::parse_native_at(include_str!("../rustfs_admin_routes_native.json"), pin)
+        .expect("the collected host inventory");
+    let route = host
+        .routes()
+        .iter()
+        .find(|row| row.method.as_str() == "POST" && row.path == "/rustfs/admin/v3/oidc/backchannel-logout/{provider_id}")
+        .expect("host logout registration");
+    super::check_route(route, false).unwrap();
+    let row = native::host_routes()
+        .find(|row| row.method == route.method.as_str() && row.path == route.path)
+        .expect("host logout operation");
+    assert_eq!(row.rustfs_handler, route.handler);
+    let overlay = native::OVERLAY.operations.iter().find(|op| op.name == row.operation).unwrap();
+    let evidence = format!("https://github.com/rustfs/rustfs/blob/{pin}/{}", route.handler_file);
+    assert!(overlay.evidence.contains(&evidence.as_str()), "{}", row.operation);
 }

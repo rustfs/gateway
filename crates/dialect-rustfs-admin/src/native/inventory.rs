@@ -24,7 +24,7 @@
 use super::ops;
 use crate::record::{FormRouteRecord, PendingGroup, StayingRoute};
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "7fb75b52338e7f33b82a05d28116199285e5863e";
+pub const RUSTFS_SOURCE_COMMIT: &str = "e78c1cb842edb82c12fc7384c338ccf6cc70c0d1";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -215,4 +215,4 @@ pub static STAYING: &[StayingRoute] = &[
 /// Every route of a migrated group served behind a form claim rather than a path claim (ADR-0041).
 pub static FORM_ROUTES: &[FormRouteRecord] = &[ops::sts_form_post::RECORD];
 
-pub(super) const GATEWAY_ONLY: &[&str] = &[ops::post_v3_oidc_backchannel_logout_by_provider_id::NAME];
+pub(super) const GATEWAY_ONLY: &[&str] = &[];
