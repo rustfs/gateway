@@ -773,7 +773,42 @@ def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, *, shar
         fail("gateway stack: GatewayStack::call must invoke the selected service")
 
 
-def verify_object_lambda_dialect(control, close, fail):
+# These two host-owned POST streams precede the buffered control plane. They do
+# not add native operations, but both dialects must install the same pair.
+SPEED_ROWS = "rows.extend([ClientSpeedTest::row(), PeerSpeedTest::row()]);"
+SPEED_CLAIMS = ".declare_claimed::<ClientSpeedTest>(ClientSpeedTest::ROUTE) .declare_claimed::<PeerSpeedTest>(PeerSpeedTest::ROUTE)"
+
+
+def speed_streams(control, read, close, fail):
+    if not re.search(r"\bspeed_tests\b", control):
+        return ()
+    direct_item(control, r"\bmod\s+speed_tests\s*;", "speed test module", close, fail)
+    one(r"use self::speed_tests::\{ClientSpeedTest, PeerSpeedTest\};", control, "speed test imports", fail)
+    source = read("rustfs/src/server/gateway_stack/control_plane/speed_tests.rs")
+    macro = one(r"\bmacro_rules!\s*speed_test\s*\{", source, "speed test macro", fail)
+    body = "".join(source[macro.end():close(source, macro.end() - 1, "{", "}")].split())
+    # Check the actual bindings as well as the two macro invocations. An unchanged
+    # call site alone says nothing about the HTTP method, admission or body mode.
+    for required in (
+        "($operation:ident,$name:literal,$path:literal,$action:literal,$status:literal,$precedence:literal)=>{",
+        "precedence:$precedence,rows:&[ClaimedRow{template:$path,selector:&[Predicate::Method(Method::POST)],}],",
+        "implOperationfor$operation{constNAME:&'staticstr=$name;",
+        "OperationSpec::builder($name,$status,None).handler_deadline_class(HandlerDeadlineClass::Standard)"
+        ".required_params(&[]).auth(AuthRequirement::new($action,ResourceShape::Service)).build();&SPEC}",
+        "implOperationCodecfor$operation{constREQUEST_BODY:RequestBodyMode=RequestBodyMode::Streaming;",
+    ):
+        if body.count(required) != 1:
+            fail("control plane: unsupported speed test binding")
+    streams = re.findall(r"\bspeed_test!\s*\(([^()]+)\)\s*;", source)
+    if [tuple(field.strip() for field in row.rstrip().rstrip(",").split(",")) for row in streams] != [
+        ("ClientSpeedTest", '"rustfs:ClientSpeedTest"', '"/rustfs/admin/media/v5/speedTest"', '"admin:OBDInfo"', "200", "65533"),
+        ("PeerSpeedTest", '"rustfs:PeerSpeedTest"', '"/rustfs/admin/peer/v5/siteReplication/speedTest"', '"admin:SiteReplicationOperation"', "204", "65534"),
+    ]:
+        fail("control plane: unsupported speed test routes")
+    return ("ClientSpeedTest", "PeerSpeedTest")
+
+
+def verify_object_lambda_dialect(control, close, fail, streams=()):
     """Verify `control_plane::object_lambda_dialect` builds the base control-plane dialect without `native_routes`."""
     match = direct_item(
         control,
@@ -810,6 +845,9 @@ def verify_object_lambda_dialect(control, close, fail):
         r"\}\)\s*"
         r"\.declare_form::<StsForm>\(STS_ROUTE\)"
     )
+    if streams:
+        claimed_chain += r"\s*" + re.escape(SPEED_CLAIMS)
+    stream_rows = re.escape(SPEED_ROWS) + r"\s*" if streams else ""
     pattern = (
         r"let mut rows = vec!\[OverlayRow \{\s*"
         r"name: NAME,\s*"
@@ -833,7 +871,8 @@ def verify_object_lambda_dialect(control, close, fail):
         r"\}\);\s*"
         r"rows\.push\(\s*OVERLAY\s*\.row\(PostV3SpeedtestClientDevnull::NAME\)\s*\.copied\(\)\s*"
         r"\.ok_or\(GatewayAssemblyError::AdminOverlayMissing\)\?,?\s*\);\s*"
-        r"rows\.extend_from_slice\(control_plane::ROWS\);\s*"
+        + stream_rows
+        + r"rows\.extend_from_slice\(control_plane::ROWS\);\s*"
         r"let record = (\w+)\s*\.get_or_init\(\|\| DialectOverlay \{\s*"
         r'name: "[^"]+",\s*'
         r"vendor: OVERLAY\.vendor,\s*"
@@ -946,7 +985,7 @@ def verify_control_assemble_prefix(assembly, has_native_routes, has_lambda_fallb
 
 
 def control_bindings(
-    host, dialect, assemble, split, fail, published=None, has_native_routes=False, has_lambda_fallback=False, fallback_in_prefix=False
+    host, dialect, assemble, split, fail, published=None, has_native_routes=False, has_lambda_fallback=False, fallback_in_prefix=False, streams=()
 ):
     """Match the extension types in the installed dialect, overlay, and returned service builder."""
     def exactly(pattern, text, label):
@@ -965,6 +1004,9 @@ def control_bindings(
         fail("control plane: invalid overlay count")
     if published is not None:
         rows_tail = "rows.extend_from_slice(control_plane::ROWS);"
+        if streams:
+            rows_tail = SPEED_ROWS + " " + rows_tail
+        stream_claims = " " + SPEED_CLAIMS if streams else ""
         declare_tail = "control_plane::declare(builder) .build() .map_err(GatewayAssemblyError::AdminDialect)"
         if has_native_routes:
             rows_tail += " native_routes::append_rows(&mut rows);"
@@ -979,7 +1021,7 @@ def control_bindings(
             .declare_claimed::<ControlPlane>(ROUTE) .declare_claimed::<PostV3SpeedtestClientDevnull>(ClaimedRoute {{
             precedence: PostV3SpeedtestClientDevnull::PRECEDENCE, rows: PostV3SpeedtestClientDevnull::rows(),
             shadows: SPEEDTEST_SHADOWS, bucket_param: PostV3SpeedtestClientDevnull::BUCKET, }})
-            .declare_form::<StsForm>(STS_ROUTE); {declare_tail}"""
+            .declare_form::<StsForm>(STS_ROUTE){stream_claims}; {declare_tail}"""
         # Strip only the six declaration caches. Then account for every row added to the record.
         caches = r"(?:static \w+: OnceLock<(?:Vec<OverlayRow>|String|DialectOverlay)> = OnceLock::new\(\); ){6}"
         prefix = """let mut rows = vec![OverlayRow { name: NAME, precedence: ROUTE.precedence,
@@ -1011,7 +1053,7 @@ def control_bindings(
     all_borrowed = ["PostV3SpeedtestClientDevnull", *types]
     if names != [t + "::NAME" for t in all_borrowed] or set(all_borrowed) != modules.keys():
         fail("control plane: imported and borrowed operations disagree with the declarations")
-    registered = ["ControlPlane", all_borrowed[0], "StsForm", *types]
+    registered = ["ControlPlane", all_borrowed[0], *streams, "StsForm", *types]
     if has_lambda_fallback:
         if fallback_in_prefix:
             return_pat = (
@@ -1320,6 +1362,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
     if len(mapping) != 2 or len(set(kinds)) != 2 or rows[0]["precedence"] >= rows[1]["precedence"]:
         fail("metadata listings: binding coverage or listing precedence disagrees")
     control = read(CONTROL_HOST)
+    streams = speed_streams(control, read, close, fail)
     control_table = active_table(control, "control_plane")
     has_native_routes = (
         bool(re.search(r"\b(?:native_routes|native_authority)\b", control))
@@ -1336,7 +1379,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         if control_table is None:
             fail("control plane: object_lambda_fallback requires the published control_plane table")
         verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, shared_edge=shared_edge)
-        verify_object_lambda_dialect(control, close, fail)
+        verify_object_lambda_dialect(control, close, fail, streams)
         fallback_in_prefix = verify_control_assemble_prefix(control_assemble, has_native_routes, True, fail, scoped=scoped)
         bindings = control_bindings(
             control,
@@ -1348,11 +1391,14 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
             has_native_routes,
             has_lambda_fallback=True,
             fallback_in_prefix=fallback_in_prefix,
+            streams=streams,
         )
-        registered = ["ControlPlane", "PostV3SpeedtestClientDevnull", "StsForm", *[kind for _, kind in bindings]]
+        registered = ["ControlPlane", "PostV3SpeedtestClientDevnull", *streams, "StsForm", *[kind for _, kind in bindings]]
         verify_assemble_object_lambda_fallback(control, registered, close, fail, scoped=scoped)
         has_lambda_fallback = True
     else:
+        if streams:
+            fail("control plane: speed streams require both dialects")
         if re.search(r"\b(?:object_lambda_dialect|assemble_object_lambda_fallback)\b", control):
             fail("control plane: unexpected object_lambda_fallback helper without GatewayStack field")
         if control_table is not None:
@@ -1387,8 +1433,9 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
             )
     if control_table is not None:
         if has_native_routes:
+            admitted = ", ".join(["NAME", "STS_NAME", *(kind + "::NAME" for kind in streams)])
             shapes(
-                r"\[NAME, STS_NAME\]\.contains\(&operation\) \|\| BORROWED\.contains\(&operation\) "
+                rf"\[{admitted}\]\.contains\(&operation\) \|\| BORROWED\.contains\(&operation\) "
                 r"\|\| native_routes::contains\(operation\)",
                 function(control, "served"),
                 "admitted control operation set",
