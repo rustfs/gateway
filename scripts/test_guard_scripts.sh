@@ -12807,8 +12807,8 @@ expect_fail check_generated_dto_packaged.sh \
     mut_inline_path_absolute_base \
     'crates/types/src/compat.rs: #[path = "/tmp/outside"] is an absolute path, outside the crate directory crates/types'
 
-# A `..` after another segment may climb out of the crate through a symlink mount even though
-# lexical normalisation keeps the result inside the crate.
+# A `..` that steps back out of the generated symlink resolves differently in a checkout and a
+# vendored copy even though lexical normalisation keeps the result inside the crate.
 mut_generated_path_parent_climb() {
     python3 - <<'PYEOF'
 from pathlib import Path
@@ -12817,13 +12817,13 @@ text = path.read_text()
 old = '#[path = "../generated/ops/mod.rs"]'
 if text.count(old) != 1:
     raise SystemExit("the generated ops mount must be unique")
-path.write_text(text.replace(old, '#[path = "../generated/./ops/../mod.rs"]'))
+path.write_text(text.replace(old, '#[path = "../generated/../error_codes.rs"]'))
 PYEOF
 }
 expect_fail check_generated_dto_packaged.sh \
-    'a #[path] climbing back out of a symlink mount with ..' \
+    'a #[path] stepping back out of the symlink mount with ..' \
     mut_generated_path_parent_climb \
-    'crates/types/src/lib.rs: #[path = "../generated/./ops/../mod.rs"] contains ".." after a path segment'
+    'crates/types/src/lib.rs: #[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`'
 
 mut_generated_path_raw_string() {
     python3 - <<'PYEOF'
@@ -12839,6 +12839,22 @@ PYEOF
 expect_fail check_generated_dto_packaged.sh \
     'a #[path] written as a raw string the scanner cannot resolve' \
     mut_generated_path_raw_string \
+    'crates/types/src/lib.rs: #[path] on line'
+
+mut_generated_path_cfg_attr() {
+    python3 - <<'PYEOF'
+from pathlib import Path
+path = Path("crates/types/src/lib.rs")
+text = path.read_text()
+old = '#[path = "../generated/ops/mod.rs"]'
+if text.count(old) != 1:
+    raise SystemExit("the generated ops mount must be unique")
+path.write_text(text.replace(old, '#[cfg_attr(all(), path = "../generated/ops/mod.rs")]'))
+PYEOF
+}
+expect_fail check_generated_dto_packaged.sh \
+    'a conditional cfg_attr path attribute the scanner cannot resolve' \
+    mut_generated_path_cfg_attr \
     'crates/types/src/lib.rs: #[path] on line'
 
 

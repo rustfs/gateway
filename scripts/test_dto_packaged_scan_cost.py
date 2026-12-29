@@ -64,31 +64,65 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     check('crates/types/src/nested space/probe.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
     nested.unlink()  # Preserve the existing unstaged-deletion handling.
     check()
-    # Rustc accepts whitespace around the attribute's tokens; the scanner reads those spellings.
+    # Rustc accepts whitespace, comments, and line breaks around the attribute's tokens.
     for spelling in (
         '# [path = "../../../outside.rs"]',
         '#[ path = "../../../outside.rs"]',
         '#[path = "../../../outside.rs" ]',
+        '#\n[path = "../../../outside.rs"]',
+        '#[\npath = "../../../outside.rs"]',
+        '#[/* comment */ path = "../../../outside.rs"]',
+        '#[\u200epath = "../../../outside.rs"]',
+        '#[path =\n    "../../../outside.rs"]',
+        '#[path /* why */ = "../../../outside.rs"]',
+        '/* #[path = "local.rs"] */ #[path = "../../../outside.rs"]',
     ):
         source.write_text(spelling + '\nmod dto;\n')
         check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
-    # Forms the scanner cannot resolve fail closed instead of passing unread.
+    # Forms the scanner cannot resolve, or a conditional attribute that can carry a path, fail closed.
     unresolvable_path = 'crates/types/src/lib.rs: #[path] on line 1 cannot be resolved by this guard'
     for spelling in (
-        '#[path =\n    "../../../outside.rs"]',
         '#[path = r"../../../outside.rs"]',
         '#[path = r#"../../../outside.rs"#]',
         '#[path = "..\\u{2f}..\\u{2f}outside.rs"]',
-        '#[path /* why */ = "../../../outside.rs"]',
+        '#[cfg_attr(all(), path = "../../../outside.rs")]',
     ):
         source.write_text(spelling + '\nmod dto;\n')
         check(unresolvable_path)
     source.write_text('#[path = "../generated/./lib.rs" ]\nmod dto;\n')
     check()
-    # A `..` after a segment can climb out of a symlink mount without leaving the crate lexically.
-    parent_climb = 'crates/types/src/lib.rs: #[path = "../generated/./ops/../lib.rs"] contains ".." after a path segment'
+    # A `..` that stays inside a symlink target resolves the same in a checkout and a vendored copy.
     source.write_text('#[path = "../generated/./ops/../lib.rs"]\nmod dto;\n')
-    check(parent_climb)
+    check()
+    # A `..` that steps back out of the symlink resolves differently and must fail.
+    source.write_text('#[path = "../generated/../lib.rs"]\nmod dto;\n')
+    check(
+        'crates/types/src/lib.rs: #[path = "../generated/../lib.rs"] steps back out of the symlink '
+        'crates/types/generated with `..`'
+    )
+    # An inline module's own path becomes its child base; the combined path must be checked.
+    source.write_text(
+        '#[path = "../generated"]\nmod inline {\n    #[path = "../error_codes.rs"]\n    mod child;\n}\n'
+    )
+    check(
+        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
+        'crates/types/generated with `..`'
+    )
+    # Climbing above the crate and re-entering it by name exists only in a checkout.
+    source.write_text('#[path = "../../types/src/lib.rs"]\nmod dto;\n')
+    check(
+        'crates/types/src/lib.rs: #[path = "../../types/src/lib.rs"] steps above the crate directory '
+        'crates/types and comes back in by name'
+    )
+    # A legal inline mount at the crate root, including across a line break and a raw identifier.
+    source.write_text('#[path = ".."]\nmod at_root {\n    mod child;\n}\n')
+    check()
+    for spelling in (
+        '#[path = ".."] mod outer\n{ #[path = "../../outside.rs"] mod inner; }\n',
+        '#[path = ".."] mod r#outer { #[path = "../../outside.rs"] mod inner; }\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "../../outside.rs"] resolves to outside.rs')
     # An inline module's own `#[path]` names the directory its children resolve under, with or
     # without an inner `#[path]`.
     for spelling in (
