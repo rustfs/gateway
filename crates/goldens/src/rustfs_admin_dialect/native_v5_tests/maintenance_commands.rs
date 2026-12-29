@@ -22,7 +22,7 @@ use super::Method;
 
 pub(super) type Command = (Method, &'static str, &'static str, &'static str, usize, &'static str);
 
-pub(super) const COMMANDS: [Command; 98] = [
+pub(super) const COMMANDS: [Command; 102] = [
     (
         Method::PATCH,
         "configuration",
@@ -129,6 +129,38 @@ pub(super) const COMMANDS: [Command; 98] = [
         "admin:RemoveServiceAccount",
     ),
     (Method::POST, "kmsBackups", "", "rustfs:PostV5KmsBackups", 16 * 1024, "kms:Backup"),
+    (
+        Method::POST,
+        "kmsLocalBackups",
+        "",
+        "rustfs:PostV5KmsLocalBackups",
+        16 * 1024,
+        "kms:Backup",
+    ),
+    (
+        Method::POST,
+        "kmsLocalRestores:validate",
+        "",
+        "rustfs:PostV5KmsLocalRestoresValidate",
+        16 * 1024,
+        "kms:Restore",
+    ),
+    (
+        Method::POST,
+        "kmsLocalRestores",
+        "",
+        "rustfs:PostV5KmsLocalRestores",
+        16 * 1024,
+        "kms:Restore",
+    ),
+    (
+        Method::POST,
+        "kmsLocalRestores:abort",
+        "",
+        "rustfs:PostV5KmsLocalRestoresAbort",
+        16 * 1024,
+        "kms:Restore",
+    ),
     (
         Method::POST,
         "kmsRestores:validate",

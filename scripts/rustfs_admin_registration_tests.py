@@ -228,19 +228,44 @@ class ClientRegistrationTests(unittest.TestCase):
             "get_v5_scanner_progress": ("GetV5ScannerProgress", ("admin:ServerInfo",), "Service", False),
             "put_v5_scanner_config": ("PutV5ScannerConfig", ("admin:ConfigUpdate",), "Service", False),
         }
-        previous = {key: spec for key, spec in v5.OPS.items() if key not in scanner}
+        previous = {key: spec for key, spec in v5.SCANNER_OPS.items() if key not in scanner}
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
-        self.assertEqual(v5.enabled({**previous, **scanner}, inventory.fail), frozenset(v5.OPS))
+        self.assertEqual(v5.enabled({**previous, **scanner}, inventory.fail), frozenset(v5.SCANNER_OPS))
         ops = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / "src/native/ops"
         for module, (name, actions, scope, caller) in scanner.items():
             with self.subTest(module=module):
                 with self.assertRaises(inventory.InventoryError):
-                    v5.enabled({k: v for k, v in v5.OPS.items() if k != module}, inventory.fail)
+                    v5.enabled({k: v for k, v in v5.SCANNER_OPS.items() if k != module}, inventory.fail)
                 wrong = ("admin:ServerInfo",) if module.startswith("put_") else ("admin:ConfigUpdate",)
                 with self.assertRaises(inventory.InventoryError):
-                    v5.enabled({**v5.OPS, module: (name, wrong, scope, caller)}, inventory.fail)
+                    v5.enabled({**v5.SCANNER_OPS, module: (name, wrong, scope, caller)}, inventory.fail)
                 body = inventory.strip_comments((ops / f"{module}.rs").read_text(encoding="utf-8"))
                 method = module.split("_")[0].upper()
                 v5.check_route(method, body, inventory.fail)
                 with self.assertRaises(inventory.InventoryError):
                     v5.check_route(method, body.replace("/scanner/", "/other/"), inventory.fail)
+
+    def test_local_kms_requires_the_complete_scoped_route_set(self):
+        v5 = inventory.metadata_listing.admin_v5
+        routes = {
+            "get_v5_kms_local_backup_status": ("GetV5KmsLocalBackupStatus", "kms/localBackupStatus", "kms:Backup"),
+            "post_v5_kms_local_backups": ("PostV5KmsLocalBackups", "kmsLocalBackups", "kms:Backup"),
+            "post_v5_kms_local_restores_validate": ("PostV5KmsLocalRestoresValidate", "kmsLocalRestores:validate", "kms:Restore"),
+            "post_v5_kms_local_restores": ("PostV5KmsLocalRestores", "kmsLocalRestores", "kms:Restore"),
+            "post_v5_kms_local_restores_abort": ("PostV5KmsLocalRestoresAbort", "kmsLocalRestores:abort", "kms:Restore"),
+        }
+        previous = {key: spec for key, spec in v5.OPS.items() if key not in routes}
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        expected = {module: (name, (action,), "Service", False) for module, (name, _, action) in routes.items()}
+        self.assertEqual(v5.enabled({**previous, **expected}, inventory.fail), frozenset(v5.OPS))
+        for module, (name, suffix, action) in routes.items():
+            with self.subTest(module=module):
+                method = module.split("_")[0].upper()
+                self.assertEqual(v5.ROUTES.get(name), (method, "/rustfs/admin/v5/" + suffix))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({k: v for k, v in v5.OPS.items() if k != module}, inventory.fail)
+                other = "kms:Restore" if action == "kms:Backup" else "kms:Backup"
+                for invalid in [(name, (other,), "Service", False), (name, (action,), "Bucket", False),
+                                (name, (action,), "Service", True)]:
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: invalid}, inventory.fail)

@@ -120,7 +120,7 @@ pub(super) fn files(
     let mut previous: BTreeMap<_, _> = legacy.declared.into_iter().map(|d| (d.stem.clone(), d)).collect();
     let mut ops = header(
         "New and changed native operation types. Other operations retain their original types in `crate::ops`.",
-        "mounting new or changed native operation modules and re-exporting shared `crate::ops` modules.",
+        "mounting native operations and recording native rulings and shadows for shared `crate::ops` modules.",
         "declaring route placement (`super::rows`, `super::fold`) or backend execution.",
         "`super::rows`, `super::fold`, and RustFS native control-plane route registration.",
     );
@@ -214,12 +214,12 @@ pub(super) fn files(
             if share && changed {
                 let name = format!("{}_RECORD", stem.to_uppercase());
                 let _ = writeln!(
-                    rows,
-                    "const {name}: RouteRecord = RouteRecord {{ ruled: {:?}, retained: &{:?}, ..ops::{stem}::RECORD }};",
+                    ops,
+                    "pub(super) const {name}: record::RouteRecord = record::RouteRecord {{ ruled: {:?}, retained: &{:?}, ..{stem}::RECORD }};",
                     d.ruled.as_deref(),
                     retained(d)
                 );
-                record = name;
+                record = format!("ops::{name}");
             }
         }
         if share && !d.shadows.is_empty() {
@@ -327,7 +327,11 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 387);
+        assert_eq!(native, 392);
+        for name in ["rows.rs", "ops.rs", "fold.rs"] {
+            let lines = files[&native_dir.join(name)].lines().count();
+            assert!(lines <= 800, "native/{name} has {lines} lines, exceeding the 800-line limit");
+        }
         for op in [
             "get_v3_scanner_config.rs",
             "get_v3_scanner_progress.rs",
@@ -388,6 +392,11 @@ mod tests {
             "get_v5_kms.rs",
             "get_v5_kms_config.rs",
             "get_v5_kms_backup_status.rs",
+            "get_v5_kms_local_backup_status.rs",
+            "post_v5_kms_local_backups.rs",
+            "post_v5_kms_local_restores_validate.rs",
+            "post_v5_kms_local_restores.rs",
+            "post_v5_kms_local_restores_abort.rs",
             "get_v5_tls_certificate.rs",
             "get_v5_kms_rekey_status.rs",
             "get_v5_kms_status.rs",

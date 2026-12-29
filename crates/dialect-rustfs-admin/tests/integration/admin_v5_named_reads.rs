@@ -72,6 +72,7 @@ fn native_v5_directory_target_and_provider_reads_bind_named_get_routes() {
         ("/identityProviders/{provider}", "GetV5IdentityProvidersByProvider", "admin:ServerInfo"),
         ("/kms/config", "GetV5KmsConfig", "kms:Configure"),
         ("/kms/backupStatus", "GetV5KmsBackupStatus", "kms:Backup"),
+        ("/kms/localBackupStatus", "GetV5KmsLocalBackupStatus", "kms:Backup"),
         ("/tlsCertificate", "GetV5TlsCertificate", "admin:TLSCertificateStatus"),
         ("/notificationTargets", "GetV5NotificationTargets", "admin:GetBucketTarget"),
         ("/policies", "GetV5Policies", "admin:ListUserPolicies"),

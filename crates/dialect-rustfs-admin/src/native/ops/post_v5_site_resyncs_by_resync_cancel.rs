@@ -121,14 +121,14 @@ impl AdminOperation for PostV5SiteResyncsByResyncCancel {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 725,
+    precedence: 730,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteResyncs/{resync}:cancel\") ∧ Method(POST)",
     action: "admin:SiteReplicationResync",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/62d84438bb12ef71007c4ce2063c637e6d239537/rustfs/src/admin/handlers/site_replication/resync_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/site_replication/resync_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

@@ -146,6 +146,10 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5KmsKeysByKeyGenerateDataKey"
         | b"rustfs:PostV5KmsRekey"
         | b"rustfs:PostV5KmsBackups"
+        | b"rustfs:PostV5KmsLocalBackups"
+        | b"rustfs:PostV5KmsLocalRestoresValidate"
+        | b"rustfs:PostV5KmsLocalRestores"
+        | b"rustfs:PostV5KmsLocalRestoresAbort"
         | b"rustfs:PostV5KmsRestoresValidate"
         | b"rustfs:PostV5KmsRestores"
         | b"rustfs:PostV5KmsRestoresByRestoreAbort"
@@ -511,6 +515,10 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5KmsKeysByKeyGenerateDataKey", 16 * 1024),
         ("rustfs:PostV5KmsRekey", 16 * 1024),
         ("rustfs:PostV5KmsBackups", 16 * 1024),
+        ("rustfs:PostV5KmsLocalBackups", 16 * 1024),
+        ("rustfs:PostV5KmsLocalRestoresValidate", 16 * 1024),
+        ("rustfs:PostV5KmsLocalRestores", 16 * 1024),
+        ("rustfs:PostV5KmsLocalRestoresAbort", 16 * 1024),
         ("rustfs:PostV5KmsRestoresValidate", 16 * 1024),
         ("rustfs:PostV5KmsRestores", 16 * 1024),
         ("rustfs:PostV5KmsRestoresByRestoreAbort", 16 * 1024),
@@ -573,8 +581,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5AccountBeginMfaChallenge", 1024),
     ];
     let unique: std::collections::BTreeSet<&str> = cases.iter().map(|(operation, _)| *operation).collect();
-    assert_eq!(unique.len(), 188);
-    assert_eq!(cases.len(), 188);
+    assert_eq!(unique.len(), 192);
+    assert_eq!(cases.len(), 192);
     for (operation, limit) in cases {
         let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 16 * 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");

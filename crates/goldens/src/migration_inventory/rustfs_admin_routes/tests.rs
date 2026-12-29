@@ -457,6 +457,7 @@ fn native_v5_service_reads_keep_their_admin_actions_and_risk() {
         ("/rustfs/admin/v5/kms/status", "kms:ServiceControl", &[][..]),
         ("/rustfs/admin/v5/kms/config", "kms:Configure", &[][..]),
         ("/rustfs/admin/v5/kms/backupStatus", "kms:Backup", &[][..]),
+        ("/rustfs/admin/v5/kms/localBackupStatus", "kms:Backup", &[][..]),
         ("/rustfs/admin/v5/tlsCertificate", "admin:TLSCertificateStatus", &[][..]),
         ("/rustfs/admin/v5/healSummary", "admin:Heal", &[][..]),
         ("/rustfs/admin/v5/replacementRecovery", "admin:Heal", &[][..]),
@@ -498,7 +499,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&357));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&362));
     let mut public: Vec<_> = inventory
         .routes()
         .iter()
