@@ -283,6 +283,21 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     ):
         source.write_text(spelling)
         check('crates/types/src/lib.rs: #[path = "/dev/null"] is an absolute path' if "dev/null" in spelling else "outside the crate directory")
+    # Rust whitespace is narrower than Python str.isspace(); NBSP starts shebang content.
+    source.write_text('#!\u00a0[a] mod a { mod b { mod c {\n#[path = "../../../outside.rs"] mod pwn;')
+    check("outside the crate directory")
+    # Weak keyword `union` is a valid macro name and must still open a macro frame.
+    source.write_text('union!(mod a { mod b { mod c { #[path = "../../../outside.rs"] mod pwn; } } });\n')
+    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # A macro_rules! body containing #[path] is fail-closed: expansion can hoist or compose bases.
+    for spelling in (
+        'mod a { mod b { mod c { #[macro_export] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
+        'mod a { mod b { mod c { #[macro_use] macro_rules! boom { () => { #[path = "../../../outside.rs"] mod pwn; }; } } } } boom!();\n',
+        'macro_rules! up { ($($t:tt)*) => { #[path = ".."] mod up { $($t)* } }; } up! { up! { up! { #[path = "../outside.rs"] mod pwn; } } }\n',
+        'macro_rules! up { ($($t:tt)*) => { #[path = "../generated"] mod up { $($t)* } }; } up! { up! { #[path = "../error_codes.rs"] mod pwn; } }\n',
+    ):
+        source.write_text(spelling)
+        check("inside macro_rules!")
     source.write_text(valid)
     mount.unlink()
     check("missing; rustfs-gateway-types mounts")

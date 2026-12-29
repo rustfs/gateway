@@ -7,18 +7,23 @@ import os
 import sys
 
 WIDE = "\u0085\u200e\u200f\u2028\u2029"
+RUST_WHITESPACE = "\t\n\x0b\x0c\r \x05\u200e\u200f\u2028\u2029"
 
 RUST_KEYWORDS = frozenset(
     """
     as async await box break const continue crate dyn else enum extern false fn for if impl in let loop
     macro match mod move mut pub ref return self Self static struct super trait true type unsafe use where
-    while yield try union
+    while yield try
     """.split()
 )
 
 
 def is_blank(ch):
     return ch.isspace() or ch in WIDE
+
+
+def is_rust_whitespace(ch):
+    return ch in RUST_WHITESPACE
 
 
 def is_doc_comment(text, i):
@@ -34,7 +39,7 @@ def is_doc_comment(text, i):
 def skip_shebang_trivia(text, i):
     n = len(text)
     while i < n:
-        if is_blank(text[i]):
+        if is_rust_whitespace(text[i]):
             i += 1
             continue
         if text.startswith("//", i) and not is_doc_comment(text, i):
@@ -676,24 +681,33 @@ class Scanner:
         for base in candidates:
             if base not in bases:
                 bases.append(base)
-        for _, entry_bases in self.macro_frames:
+        for _, entry_bases, _ in self.macro_frames:
             for base in entry_bases:
                 if base not in bases:
                     bases.append(base)
         return bases
 
-    def push_macro_frame(self, open_index, open_line):
+    def push_macro_frame(self, open_index, open_line, macro_rules=False):
         opening = self.text[open_index]
         closing = {"(": ")", "[": "]", "{": "}"}[opening]
         end, _ = skip_delimited(self.text, open_index, open_line, opening, closing)
-        self.macro_frames.append((end, self.bases()))
+        self.macro_frames.append((end, self.bases(), macro_rules))
         if opening == "{":
             self.depth += 1
         return end
 
+    def in_macro_rules_definition(self):
+        return any(is_macro_rules for _, _, is_macro_rules in self.macro_frames)
+
     def issue(self, message):
         if message not in self.issues:
             self.issues.append(message)
+
+    def reject_macro_rules_path(self, line):
+        self.issue(
+            f"{self.source}: #[path] on line {line} inside macro_rules! cannot be resolved by this guard; "
+            "macro expansion can change the module base"
+        )
 
     def check_target(self, kind, target, base):
         if target.startswith("/") or base.startswith("/"):
@@ -741,6 +755,8 @@ class Scanner:
                 result = parse_attribute(segment, i, line)
                 if result is not None:
                     if result["kind"] == "path":
+                        if self.in_macro_rules_definition():
+                            self.reject_macro_rules_path(result["start_line"])
                         self.check_target_bases("path", result["target"], bases)
                     elif result["kind"] == "unreadable":
                         if result.get("assign", True):
@@ -824,6 +840,8 @@ class Scanner:
                     i += 1
                     continue
                 if result["kind"] == "path":
+                    if self.in_macro_rules_definition():
+                        self.reject_macro_rules_path(result["start_line"])
                     if self.pending is not None:
                         self.issue(
                             f"{self.source}: #[path] on line {result['start_line']} duplicates another #[path] on the same item; "
@@ -924,7 +942,7 @@ class Scanner:
                             j += 1
                     j, ln = skip_ws_comments(text, j, ln)
                     if j < n and text[j] in "([{":
-                        self.push_macro_frame(j, ln)
+                        self.push_macro_frame(j, ln, True)
                         i = j + 1
                         line = ln
                         continue
