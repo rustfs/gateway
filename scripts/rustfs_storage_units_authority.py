@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 RustFS Team
 # SPDX-License-Identifier: Apache-2.0
-"""Recognize the serving-instance admission contract of the two native storage-unit operations."""
+"""Recognize serving-instance admission for storage units and server licenses."""
 
 import re
 
@@ -42,10 +42,43 @@ def auth_read_branch():
     """) + r"\s*"
 
 
-def auth_branch():
-    return _pattern("""
+def licenses_enabled(op_specs, fail):
+    expected = {
+        "get_v3_license": ("GetV3License", ("admin:ServerInfo",), "Service", False),
+        "put_v3_license": ("PutV3License", ("admin:ConfigUpdate",), "Service", False),
+    }
+    if not expected.keys() & op_specs.keys():
+        return False
+    if any(op_specs.get(module) != spec for module, spec in expected.items()):
+        fail("native authority: both license operations must use their exact service permissions")
+    return True
+
+
+def auth_branch(licenses=False):
+    condition = """
         if request.operation == ops::put_v3_storage_units::NAME {
             permission(request)?;
+    """
+    license_check = ""
+    if licenses:
+        condition = """
+            if matches!(request.operation,
+                ops::put_v3_storage_units::NAME | ops::get_v3_license::NAME | ops::put_v3_license::NAME
+            ) {
+                let required = permission(request)?;
+        """
+        license_check = """
+            if request.operation != ops::put_v3_storage_units::NAME {
+                let Permission::Admin { action, bucket: None } = required else {
+                    return Err(s3_error!(AccessDenied));
+                };
+                authorize_admin_envelope_with_context_and_scope(
+                    &envelope, vec![action], AdminResourceScope::bucket_object("", "")
+                ).await?;
+                return Ok(());
+            }
+        """
+    return _pattern(condition + """
             let transport = context.server_extensions();
             let mut extensions = Extensions::new();
             extensions.insert(Arc::clone(server_ctx));
@@ -58,6 +91,7 @@ def auth_branch():
                 },
                 extensions,
             );
+    """ + license_check + """
             let permit = AuthorizedStorageUnitsUpdate::authorize(&envelope).await?;
             return head.record_storage_units_update(permit);
         }

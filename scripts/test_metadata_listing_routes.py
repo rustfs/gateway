@@ -1532,6 +1532,21 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
             units.dialect_contract({units.READ: get, units.WRITE: put},
                                    {"ConfigUpdateAdminAction": "admin:ServerInfo"}, inventory.fail)
 
+    def test_license_admission_requires_both_service_permissions(self):
+        units = metadata.storage_units
+        operations = {
+            "get_v3_license": ("GetV3License", ("admin:ServerInfo",), "Service", False),
+            "put_v3_license": ("PutV3License", ("admin:ConfigUpdate",), "Service", False),
+        }
+        self.assertFalse(units.licenses_enabled({}, inventory.fail))
+        self.assertTrue(units.licenses_enabled(operations, inventory.fail))
+        for module, (name, _, _, _) in operations.items():
+            with self.subTest(module=module):
+                with self.assertRaises(inventory.InventoryError):
+                    units.licenses_enabled({module: operations[module]}, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    units.licenses_enabled({**operations, module: (name, ("admin:All",), "Service", False)}, inventory.fail)
+
     def test_scope_branch_rejects_ambient_authorization_and_fallthrough(self):
         units = metadata.storage_units
         read = "if request.operation == ops::get_v3_storage_units::NAME { permission(request)?; return Ok(()); }"
@@ -1579,6 +1594,36 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertIn(before, source)
                 self.assertIsNone(pattern.fullmatch(source.replace(before, after, 1)))
+
+        licensed = source.replace(
+            "request.operation == ops::put_v3_storage_units::NAME",
+            "matches!(request.operation, ops::put_v3_storage_units::NAME | ops::get_v3_license::NAME | ops::put_v3_license::NAME)",
+        ).replace("permission(request)?;", "let required = permission(request)?;").replace("let permit =", """
+            if request.operation != ops::put_v3_storage_units::NAME {
+                let Permission::Admin { action, bucket: None } = required else { return Err(s3_error!(AccessDenied)); };
+                authorize_admin_envelope_with_context_and_scope(&envelope, vec![action], AdminResourceScope::bucket_object("", ""))
+                    .await?;
+                return Ok(());
+            }
+            let permit =""")
+        licensed_pattern = re.compile(units.auth_branch(licenses=True))
+        self.assertIsNotNone(licensed_pattern.fullmatch(licensed))
+        self.assertIsNone(licensed_pattern.fullmatch(source))
+        self.assertIsNone(pattern.fullmatch(licensed))
+        for before, after in [
+            ("Arc::clone(server_ctx)", "ServerContextSlot::new()"),
+            (" | ops::get_v3_license::NAME", ""),
+            (" | ops::put_v3_license::NAME", ""),
+            ("request.operation !=", "request.operation =="),
+            ("return Err(s3_error!(AccessDenied));", "return Ok(());"),
+            ("authorize_admin_envelope_with_context_and_scope", "validate_admin_request"),
+            ("vec![action]", "vec![]"),
+            (".await?;", ".await;"),
+            ("return head.record_storage_units_update(permit);", "return Ok(());"),
+        ]:
+            with self.subTest(before=before):
+                self.assertIn(before, licensed)
+                self.assertIsNone(licensed_pattern.fullmatch(licensed.replace(before, after, 1)))
 
     def test_handoff_rejects_unauthorized_replay_or_unscoped_execution(self):
         sources = {
