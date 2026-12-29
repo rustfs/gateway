@@ -123,6 +123,35 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     ):
         source.write_text(spelling)
         check('crates/types/src/lib.rs: #[path = "../../outside.rs"] resolves to outside.rs')
+    # Escaped quote and long Unicode char literals must not desync the attribute lexer.
+    source.write_text(
+        "#[cfg_attr(any(), a('\\'','\"'))] #[path = \"../../../outside.rs\"] // \" ))]\nmod pwn;\n"
+    )
+    check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # A dangling path inside macro_rules must not attach to the following inline module.
+    source.write_text(
+        'macro_rules! decoy { () => { #[path = "a/b/c/d"] }; } '
+        'mod real_inline { #[path = "../../../../outside.rs"] mod pwn; }\n'
+    )
+    check('crates/types/src/lib.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
+    # Unicode module names resolve their inline base like ASCII names, and crate-root mounts pass.
+    source.write_text('#[path = "../generated"] mod α { #[path = "../error_codes.rs"] mod child; }\n')
+    check(
+        'crates/types/src/lib.rs: #[path = "../error_codes.rs"] steps back out of the symlink '
+        'crates/types/generated with `..`'
+    )
+    source.write_text('#[path = ".."] mod α { mod child; }\n')
+    check()
+    # Files under src/bin are crate roots whose unattributed inline modules use the parent directory.
+    bin_source = repo / "crates/types/src/bin/mytool.rs"
+    bin_source.parent.mkdir(parents=True)
+    bin_source.write_text('mod inner { #[path = "../../../../outside.rs"] mod pwn; }\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check(
+        'crates/types/src/bin/mytool.rs: #[path = "../../../../outside.rs"] resolves to crates/outside.rs'
+    )
+    bin_source.unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     # An inline module's own `#[path]` names the directory its children resolve under, with or
     # without an inner `#[path]`.
     for spelling in (

@@ -7,12 +7,22 @@ import os
 import sys
 
 WIDE = "\u0085\u200e\u200f\u2028\u2029"
-IDENT_START = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
-IDENT_CONT = IDENT_START | set("0123456789")
 
 
 def is_blank(ch):
     return ch.isspace() or ch in WIDE
+
+
+def is_ident_start(ch):
+    return ch == "_" or ch.isidentifier()
+
+
+def is_ident_cont(ch):
+    return ch == "_" or ("a" + ch).isidentifier()
+
+
+def at_token_boundary(text, i):
+    return i == 0 or not is_ident_cont(text[i - 1])
 
 
 def skip_ws_comments(text, i, line):
@@ -70,12 +80,30 @@ def skip_quoted(text, i, line, quote='"'):
 
 def char_literal_end(text, i):
     n = len(text)
-    if i + 2 < n and text[i + 1] != "\\" and text[i + 2] == "'":
-        return i + 3
-    if i + 1 < n and text[i + 1] == "\\":
-        j = text.find("'", i + 2)
-        if j != -1 and j - i <= 14 and "\n" not in text[i:j]:
+    if i + 1 >= n:
+        return None
+    if text[i + 1] == "\\":
+        j = i + 2
+        if j >= n:
+            return None
+        if text[j] == "x":
+            if j + 2 >= n or any(ch not in "0123456789abcdefABCDEF" for ch in text[j + 1:j + 3]):
+                return None
+            j += 3
+        elif text[j] == "u" and j + 1 < n and text[j + 1] == "{":
+            close = text.find("}", j + 2)
+            if close == -1 or close - j > 16:
+                return None
+            j = close + 1
+        else:
+            j += 1
+        if j < n and text[j] == "'":
             return j + 1
+        return None
+    if text[i + 1] in "'\n":
+        return None
+    if i + 2 < n and text[i + 2] == "'":
+        return i + 3
     return None
 
 
@@ -128,6 +156,65 @@ def string_literal_span(text, i):
     return (n, start + 1, n)
 
 
+def skip_delimited(text, i, line, open_ch, close_ch):
+    n = len(text)
+    depth = 1
+    i += 1
+    while i < n and depth > 0:
+        ch = text[i]
+        if is_blank(ch):
+            if ch == "\n":
+                line += 1
+            i += 1
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i + 2)
+            if j == -1:
+                return n, line
+            line += 1
+            i = j + 1
+            continue
+        if text.startswith("/*", i):
+            d = 1
+            i += 2
+            while i < n and d > 0:
+                if text.startswith("/*", i):
+                    d += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    d -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        line += 1
+                    i += 1
+            continue
+        if ch == "'":
+            end = char_literal_end(text, i)
+            if end is not None:
+                i = end
+                continue
+            i += 1
+            continue
+        if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
+            span = string_literal_span(text, i)
+            if span is not None:
+                end, _, _ = span
+                line += text[i:end].count("\n")
+                i = end
+                continue
+        if ch == open_ch:
+            depth += 1
+            i += 1
+            continue
+        if ch == close_ch:
+            depth -= 1
+            i += 1
+            continue
+        i += 1
+    return i, line
+
+
 def balanced_attribute_end(text, i, line):
     n = len(text)
     depth = 1
@@ -167,7 +254,7 @@ def balanced_attribute_end(text, i, line):
                 continue
             i += 1
             continue
-        if ch in '"rbc':
+        if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
             span = string_literal_span(text, i)
             if span is not None:
                 end, _, _ = span
@@ -204,17 +291,17 @@ def attribute_contains_path(content):
                 continue
             i += 1
             continue
-        if ch in '"rbc':
+        if ch == '"' or (ch in "rbc" and at_token_boundary(content, i)):
             span = string_literal_span(content, i)
             if span is not None:
                 end, _, _ = span
                 line += content[i:end].count("\n")
                 i = end
                 continue
-        if ch in IDENT_START:
+        if is_ident_start(ch):
             start = i
             i += 1
-            while i < n and content[i] in IDENT_CONT:
+            while i < n and is_ident_cont(content[i]):
                 i += 1
             if content[start:i] == "path":
                 j, _ = skip_ws_comments(content, i, line)
@@ -257,11 +344,11 @@ def parse_attribute(text, i, line):
     name_start = i
     if text.startswith("r#", i):
         i += 2
-    if i >= n or text[i] not in IDENT_START:
+    if i >= n or not is_ident_start(text[i]):
         _, end, end_line = balanced_attribute_end(text, content_start, start_line)
         return {"kind": "other", "end": end, "end_line": end_line, "start_line": start_line}
     i += 1
-    while i < n and text[i] in IDENT_CONT:
+    while i < n and is_ident_cont(text[i]):
         i += 1
     name = text[name_start:i]
     if name.startswith("r#"):
@@ -338,47 +425,64 @@ class Scanner:
         self.top = 0
         self.depth = 0
         self.opened = {}
-        self.dirs = {}
+        self.dirs_stem = {}
+        self.dirs_flat = {}
         self.pending = None
         self.issues = []
 
-    def base(self):
-        return self.dirs.get(self.top, "") if self.top > 0 else ""
+    def bases(self):
+        if self.top > 0:
+            candidates = (self.dirs_stem.get(self.top, ""), self.dirs_flat.get(self.top, ""))
+        else:
+            candidates = ("",)
+        bases = []
+        for base in candidates:
+            if base not in bases:
+                bases.append(base)
+        return bases
+
+    def issue(self, message):
+        if message not in self.issues:
+            self.issues.append(message)
 
     def check_target(self, kind, target, base):
         if target.startswith("/") or base.startswith("/"):
             absolute = target if target.startswith("/") else base
-            self.issues.append(
+            self.issue(
                 f'{self.source}: #[path = "{absolute}"] is an absolute path, outside the crate directory {self.crate_dir}'
             )
             return
         combined = self.source_dir + "/" + (base + "/" if base else "") + target
         resolved, symlink, above = walk_path(self.crate_dir, combined)
         if symlink is not None:
-            self.issues.append(
+            self.issue(
                 f'{self.source}: #[path = "{target}"] steps back out of the symlink {symlink} with `..`; '
                 "a checkout follows the link first and a vendored copy does not, so the two resolve it differently"
             )
             return
         if not resolved.startswith(self.crate_dir + "/") and not (kind == "dir" and resolved == self.crate_dir):
-            self.issues.append(
+            self.issue(
                 f'{self.source}: #[path = "{target}"] resolves to {resolved}, outside the crate directory {self.crate_dir}'
             )
             return
         if above:
-            self.issues.append(
+            self.issue(
                 f'{self.source}: #[path = "{target}"] steps above the crate directory {self.crate_dir} and comes back in by name; '
                 "a vendored copy names that directory after the package, so the path exists only in a checkout"
             )
+
+    def check_target_bases(self, kind, target, bases):
+        for base in bases:
+            self.check_target(kind, target, base)
 
     def flush_pending(self):
         if self.pending is None:
             return
         target, _ = self.pending
         self.pending = None
-        self.check_target("path", target, self.base())
+        self.check_target_bases("path", target, self.bases())
 
-    def scan_embedded(self, segment, start_line, base):
+    def scan_embedded(self, segment, start_line, bases):
         i = 0
         line = start_line
         n = len(segment)
@@ -387,9 +491,9 @@ class Scanner:
                 result = parse_attribute(segment, i, line)
                 if result is not None:
                     if result["kind"] == "path":
-                        self.check_target("path", result["target"], base)
+                        self.check_target_bases("path", result["target"], bases)
                     elif result["kind"] == "unreadable" and result.get("assign", True):
-                        self.issues.append(
+                        self.issue(
                             f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
                             "write its path as one plain string literal"
                         )
@@ -415,9 +519,9 @@ class Scanner:
             if text.startswith("//", i):
                 j = text.find("\n", i + 2)
                 if j == -1:
-                    self.scan_embedded(text[i + 2:], line, self.base())
+                    self.scan_embedded(text[i + 2:], line, self.bases())
                     break
-                self.scan_embedded(text[i + 2:j], line, self.base())
+                self.scan_embedded(text[i + 2:j], line, self.bases())
                 i = j + 1
                 line += 1
                 continue
@@ -436,7 +540,7 @@ class Scanner:
                         if text[j] == "\n":
                             line += 1
                         j += 1
-                self.scan_embedded(text[i:j], start_line, self.base())
+                self.scan_embedded(text[i:j], start_line, self.bases())
                 i = j
                 continue
             if ch == "#":
@@ -449,13 +553,74 @@ class Scanner:
                         self.flush_pending()
                     self.pending = (result["target"], result["start_line"])
                 elif result["kind"] == "unreadable":
-                    self.issues.append(
+                    self.issue(
                         f"{self.source}: #[path] on line {result['start_line']} cannot be resolved by this guard; "
                         "write its path as one plain string literal"
                     )
                 i = result["end"]
                 line = result["end_line"]
                 continue
+            string_span = None
+            if ch in '"rbc':
+                string_span = string_literal_span(text, i)
+            ident = None
+            ident_end = i
+            if string_span is None and ch != "'" and is_ident_start(ch):
+                j = i + 1
+                while j < n and is_ident_cont(text[j]):
+                    j += 1
+                ident = text[i:j]
+                ident_end = j
+            if ident == "pub":
+                j, ln = skip_ws_comments(text, ident_end, line)
+                if j < n and text[j] == "(":
+                    j, ln = skip_delimited(text, j, ln, "(", ")")
+                line += text[i:j].count("\n")
+                i = j
+                continue
+            if ident == "mod":
+                j, ln = skip_ws_comments(text, ident_end, line)
+                if text.startswith("r#", j):
+                    j += 2
+                if j < n and is_ident_start(text[j]):
+                    name_start = j
+                    j += 1
+                    while j < n and is_ident_cont(text[j]):
+                        j += 1
+                    name = text[name_start:j]
+                    j, ln = skip_ws_comments(text, j, ln)
+                    if j < n and text[j] in "{;":
+                        term = text[j]
+                        ptarget = None
+                        if self.pending is not None:
+                            ptarget, _ = self.pending
+                            self.pending = None
+                            self.check_target_bases("dir" if term == "{" else "file", ptarget, self.bases())
+                        if term == "{":
+                            outer_stem_path = self.dirs_stem.get(self.top, "") if self.top > 0 else ""
+                            outer_flat_path = self.dirs_flat.get(self.top, "") if self.top > 0 else ""
+                            if ptarget is not None:
+                                new_stem = join_path(outer_stem_path, ptarget)
+                                new_flat = join_path(outer_flat_path, ptarget)
+                            else:
+                                outer_name_stem = self.dirs_stem.get(self.top, "") if self.top > 0 else self.stem
+                                outer_name_flat = self.dirs_flat.get(self.top, "") if self.top > 0 else ""
+                                new_stem = join_path(outer_name_stem, name)
+                                new_flat = join_path(outer_name_flat, name)
+                            self.top += 1
+                            self.opened[self.top] = self.depth
+                            self.dirs_stem[self.top] = new_stem
+                            self.dirs_flat[self.top] = new_flat
+                            self.depth += 1
+                        i = j + 1
+                        line = ln
+                        continue
+                if self.pending is not None:
+                    self.flush_pending()
+                i = ident_end
+                continue
+            if self.pending is not None:
+                self.flush_pending()
             if ch == "'":
                 end = char_literal_end(text, i)
                 if end is not None:
@@ -464,49 +629,14 @@ class Scanner:
                     continue
                 i += 1
                 continue
-            span = string_literal_span(text, i) if ch in '"rbc' else None
-            if span is not None:
-                end, content_start, content_end = span
-                self.scan_embedded(text[content_start:content_end], line, self.base())
+            if string_span is not None:
+                end, content_start, content_end = string_span
+                self.scan_embedded(text[content_start:content_end], line, self.bases())
                 line += text[i:end].count("\n")
                 i = end
                 continue
-            if ch in IDENT_START:
-                start = i
-                i += 1
-                while i < n and text[i] in IDENT_CONT:
-                    i += 1
-                if text[start:i] == "mod":
-                    j = i
-                    ln = line
-                    j, ln = skip_ws_comments(text, j, ln)
-                    if text.startswith("r#", j):
-                        j += 2
-                    if j < n and text[j] in IDENT_START:
-                        name_start = j
-                        j += 1
-                        while j < n and text[j] in IDENT_CONT:
-                            j += 1
-                        name = text[name_start:j]
-                        j, ln = skip_ws_comments(text, j, ln)
-                        if j < n and text[j] in "{;":
-                            term = text[j]
-                            ptarget = None
-                            if self.pending is not None:
-                                ptarget, _ = self.pending
-                                self.pending = None
-                                self.check_target("dir" if term == "{" else "file", ptarget, self.base())
-                            if term == "{":
-                                outer_path = self.dirs.get(self.top, "") if self.top > 0 else ""
-                                outer_name = self.dirs.get(self.top, "") if self.top > 0 else self.stem
-                                new_dir = join_path(outer_path, ptarget) if ptarget is not None else join_path(outer_name, name)
-                                self.top += 1
-                                self.opened[self.top] = self.depth
-                                self.dirs[self.top] = new_dir
-                                self.depth += 1
-                            i = j + 1
-                            line = ln
-                            continue
+            if ident is not None:
+                i = ident_end
                 continue
             if ch == "{":
                 self.depth += 1
