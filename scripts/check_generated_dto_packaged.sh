@@ -97,9 +97,9 @@ normalize() {
 # -----------------------------------------------------------------------------
 sources=()
 while IFS= read -r -d '' source; do
-    # Scan crate sources and crate-root .rs files, not tests/benches that intentionally
-    # share fuzz support outside their crate directory.
-    if [[ ! "$source" =~ ^crates/[^/]+/src/.*\.rs$ && ! "$source" =~ ^crates/[^/]+/[^/]+\.rs$ ]]; then
+    # Scan every tracked crate .rs file except tests/benches/examples, which
+    # intentionally share support sources outside their crate directory.
+    if [[ "$source" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
         continue
     fi
     # A tracked source deleted before staging remains in Git's list. Preserve its existing skip.

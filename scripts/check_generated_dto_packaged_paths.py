@@ -54,9 +54,17 @@ def span_has_metavariable(text, start, end):
         if ch == "'":
             span_end = char_or_lifetime_end(text, i)
             if span_end is not None:
-                i = span_end
+                i = span_end if span_end <= end else end
                 continue
             i += 1
+            continue
+        raw_ident = raw_identifier_end(text, i)
+        if raw_ident is not None and at_token_boundary(text, i):
+            i = raw_ident if raw_ident <= end else end
+            continue
+        if ch.isdigit() and at_token_boundary(text, i):
+            number_end = number_literal_end(text, i)
+            i = number_end if number_end <= end else end
             continue
         if ch == '"' or (ch in "rbc" and at_token_boundary(text, i)):
             span = string_literal_span(text, i)
@@ -266,7 +274,7 @@ def number_literal_end(text, i):
             k = j + 1
             if k < n and text[k] in "+-":
                 k += 1
-            if k < n and text[k].isdigit():
+            if k < n and (text[k].isdigit() or text[k] == "_"):
                 j = k
                 while j < n and (text[j].isdigit() or text[j] == "_"):
                     j += 1
@@ -469,7 +477,7 @@ def balanced_attribute_end(text, i, line):
             i += 1
             continue
         raw_ident = raw_identifier_end(text, i)
-        if raw_ident is not None:
+        if raw_ident is not None and at_token_boundary(text, i):
             i = raw_ident
             continue
         if ch.isdigit() and at_token_boundary(text, i):
@@ -853,7 +861,12 @@ class Scanner:
             is_metavariable = False
         if not is_metavariable:
             return None
-        if preceded_by_macro_repetition(text, i) and self.safe_macro_metavariable_attr_context(end, line):
+        if (
+            self.macro_frames
+            and self.macro_frames[-1][2]
+            and preceded_by_macro_repetition(text, i)
+            and self.safe_macro_metavariable_attr_context(end, line)
+        ):
             return None
         return end
 
@@ -864,6 +877,12 @@ class Scanner:
     def reject_macro_path(self, line):
         self.issue(
             f"{self.source}: #[path] on line {line} inside a macro token tree cannot be resolved by this guard; "
+            "macro expansion can change the module base"
+        )
+
+    def reject_macro_mod(self, line):
+        self.issue(
+            f"{self.source}: mod on line {line} inside a macro token tree cannot be resolved by this guard; "
             "macro expansion can change the module base"
         )
 
@@ -999,7 +1018,7 @@ class Scanner:
                 i = j
                 continue
             if ch == "#":
-                if self.in_macro_rules_definition() and self.metavariable_attribute_end(i, line) is not None:
+                if self.in_macro_frame() and self.metavariable_attribute_end(i, line) is not None:
                     self.reject_macro_metavariable_attribute(line)
                 result = parse_attribute(text, i, line)
                 if result is None:
@@ -1054,6 +1073,8 @@ class Scanner:
                 continue
             if ident == "mod":
                 j, ln = skip_ws_comments(text, ident_end, line)
+                if self.in_macro_frame() and not (self.macro_frames[-1][2] and j < n and text[j] == "$"):
+                    self.reject_macro_mod(line)
                 if text.startswith("r#", j):
                     j += 2
                 if j < n and is_ident_start(text[j]):

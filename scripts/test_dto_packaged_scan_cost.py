@@ -312,11 +312,37 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         'macro_rules! m { ($k:ident, $v:literal) => { #[$k = $v] mod pwn; }; } m!(path, "../../../outside.rs");\n',
         'macro_rules! m { ($a:meta) => { #$a mod pwn; }; } m!(path = "../../../outside.rs");\n',
         'macro_rules! m { ($a:meta) => { #[cfg_attr(all(), $a)] mod pwn; }; } m!(path = "../../../outside.rs");\n',
+        'macro_rules! emit { ($($t:tt)*) => { $($t)* }; } emit!($(#[$a])* => pwn);\n',
     ):
         source.write_text(spelling)
         check("cannot be resolved by this guard")
+    source.write_text(
+        r'''macro_rules! forge { ($a:meta) => { #[cfg_attr(all(), cfg_attr(any(), a(r#r"\"")), $a, cfg_attr(any(), b("\"")))] fn f() {} }; } forge!(path = "/dev/null");
+'''
+    )
+    check("attribute metavariable on line 1")
+    # Structural macro synthesis and mod inside macro token trees are fail-closed.
+    for spelling in (
+        'macro_rules! forge { ($h:tt, $a:tt) => { $h $a mod pwn; }; } forge!(#, [path = "/dev/null"]);\n',
+        'macro_rules! rep { ($($x:tt)*) => { $($x)#* mod pwn; }; }\n',
+        'macro_rules! make { ($($t:tt)*) => { $($t)* }; } make!(forge, ($a:meta) => { #[$a] mod pwn; });\n',
+    ):
+        source.write_text(spelling)
+        check("inside a macro token tree")
+    # Zero-macro lexer desyncs must not hide paths or metavariables.
+    source.write_text(
+        r'''#[cfg_attr(all(), cfg_attr(any(), a(1e+_1r#r"\", ")))])")), path = "/dev/null")] mod pwn;
+'''
+    )
+    check("cannot be resolved by this guard")
+    source.write_text(
+        r'''mod a { mod b { mod c { #[cfg_attr(any(), a(1e+_1r#r"\"))] fn x() {} } } } // " ))]
+#[path = "../../../outside.rs"] mod pwn;
+'''
+    )
+    check("outside the crate directory")
     source.write_text(valid)
-    # Crate-root sources reached through #[path = ".."] and non-ASCII paths must be scanned too.
+    # Crate-root and non-src crate sources reached through #[path] must be scanned too.
     (repo / "crates/types/child.rs").write_text('#[path = "../../outside.rs"]\nmod pwn;\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     check(
@@ -324,6 +350,21 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
         'outside the crate directory crates/types'
     )
     (repo / "crates/types/child.rs").unlink()
+    (repo / "crates/types/child").mkdir()
+    (repo / "crates/types/child/mod.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
+    (repo / "crates/types/extra").mkdir()
+    (repo / "crates/types/extra/child.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check(
+        'crates/types/child/mod.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
+        'outside the crate directory crates/types'
+    )
+    check(
+        'crates/types/extra/child.rs: #[path = "../../../outside.rs"] resolves to outside.rs, '
+        'outside the crate directory crates/types'
+    )
+    shutil.rmtree(repo / "crates/types/child")
+    shutil.rmtree(repo / "crates/types/extra")
     (source.parent / "α.rs").write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     check(
