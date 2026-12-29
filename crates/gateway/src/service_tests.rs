@@ -14,9 +14,9 @@
 
 //! The assembled pipeline's own unit suite.
 //!
-//! Responsible for: the two claims decidable without a request — that an `S3Service` is one
-//! pointer wide, and that the transport-security reader answers both ways rather than being stuck
-//! on one.
+//! Responsible for: the claims decidable without a request — that an `S3Service` is one
+//! pointer wide, the claimed body ceiling is operation-specific, and the transport-security reader
+//! answers both ways.
 //! NOT responsible for: what a request does to the pipeline, which is `crates/gateway/tests/`.
 //! Upstream: `super`. Downstream: Cargo's test harness.
 
@@ -29,6 +29,37 @@ use super::*;
 #[test]
 fn the_service_is_one_pointer_wide() {
     assert_eq!(core::mem::size_of::<S3Service>(), core::mem::size_of::<usize>());
+}
+
+#[test]
+fn claimed_ceiling_keeps_legacy_limits_out_of_v5_speed_streams() {
+    let service = crate::ServiceBuilder::new()
+        .authenticator(crate::SigV4Authenticator::new(
+            Arc::new(crate::StaticCredentials::new()),
+            crate::RegionSet::new(["us-east-1"]).expect("non-empty region set"),
+        ))
+        .authorizer(crate::allow_when(|_| false))
+        .register::<crate::dto::ListBuckets, _>(Arc::new(crate::tests::NoBackend))
+        .bound_claimed_route_bodies_as_legacy_rustfs()
+        .build()
+        .expect("assemble a legacy-profile service");
+    let config = service.inner.config.load();
+    let ceiling = |operation| service.claimed_ceiling(&config.config, true, operation, Some(SigService::S3));
+    for operation in [
+        "rustfs:ClientSpeedTest",
+        "rustfs:PeerSpeedTest",
+        "rustfs:PutMediaV5UploadsByUpload",
+    ] {
+        assert_eq!(ceiling(operation), None, "{operation}");
+    }
+    for operation in [
+        "rustfs:ControlPlane",
+        "rustfs:PostV3SpeedtestClientDevnull",
+        "rustfs:ClientSpeedTestExtra",
+        "rustfs:PeerSpeedTestExtra",
+    ] {
+        assert_eq!(ceiling(operation), Some(1024 * 1024), "{operation}");
+    }
 }
 
 /// Negative — a request nobody annotated is cleartext, so the customer-key gate is closed by
