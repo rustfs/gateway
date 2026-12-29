@@ -1915,6 +1915,18 @@ class NativeMetadataTests(unittest.TestCase):
             inventory.record_extension_sources(repo, updated)
             self.assertEqual(updated, links(later))
 
+            # The locked tree can take all operation files from the second parent.
+            git("checkout", "-q", "--detach", locked)
+            change("host.rs", "host")
+            git("merge", "-q", "--no-ff", "-m", "merge operations", later)
+            merged = links(git("rev-parse", "HEAD"))
+            with self.subTest("merge"):
+                inventory.record_extension_sources(repo, merged)
+                self.assertEqual(merged, links(later))
+
+            with self.subTest("missing pin"), self.assertRaisesRegex(inventory.InventoryError, "extension history"):
+                inventory.record_extension_sources(repo, links("0" * 40))
+
             # A truncated history must not turn an unrelated commit into the operation source.
             (repo / ".git" / "shallow").write_text(locked + "\n", encoding="ascii")
             with self.assertRaisesRegex(inventory.InventoryError, "shallow"):

@@ -26,8 +26,8 @@ WHAT THIS DOES
   (`parse_replication_extension_request`, `parse_misc_extension_request`) are recorded beside them,
   in selector order on legacy hosts. For native hosts the two services have separate ordered
   tables, read from their installations and the gateway dependency locked by that host.
-  Extension links point to the last revision on its first-parent history that changed any
-  listed operation. All linked files must be byte-identical to the locked versions.
+  Extension links follow the history of the listed operation files from the locked commit,
+  including changes inherited through a merge. All linked files must be byte-identical to the locked versions.
   Every count in the output is computed from the rows; nothing is typed in by hand.
 WHY
   The historical "318" was a hand-copied snapshot. The inventory must be regenerated, not edited.
@@ -646,12 +646,15 @@ def router_admits_anonymous(method, path, row, source):
 
 
 def record_extension_sources(repository, extensions):
-    """Link all operation files to their last shared change on the locked first-parent history."""
+    """Link operation files to their last change in the locked tree's history."""
     def git(*args):
-        return subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(repository), *args],
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
-            check=True, capture_output=True, text=True).stdout.strip()
+        try:
+            return subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(repository), *args],
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+                check=True, capture_output=True, text=True).stdout.strip()
+        except subprocess.CalledProcessError as error:
+            raise InventoryError(f"cannot read Gateway extension history with git {args[0]}") from error
 
     # The collector has already verified the host and every operation against Cargo.lock.
     # Keep links stable when only unrelated routes changed in the pinned Gateway revision.
@@ -661,7 +664,7 @@ def record_extension_sources(repository, extensions):
         fail("native extension tables must have one locked Gateway revision")
     pin = pins.pop()
     paths = [path for _, path in sources]
-    revision = git("rev-list", "--first-parent", "-1", pin, "--", *paths)
+    revision = git("rev-list", "-1", pin, "--", *paths)
     if not re.fullmatch("[0-9a-f]{40}", revision):
         fail("missing Gateway extension history")
     shallow = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-path", "shallow"))
