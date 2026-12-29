@@ -17,7 +17,7 @@
 //! `rustfs:GetV5OidcRuntime`: `GET /rustfs/admin/v5/oidcRuntime`, registration group `admin_v5`.
 //!
 //! Responsible for: the operation's type, name, rows, action, specification, floor and codec, as the
-//! inventory records RustFS's `GetOidcConfigHandler` route.
+//! inventory records RustFS's `GetOidcRuntimeV5Handler` route.
 //! NOT responsible for: the handler, which the deployment registers, or the overlay row (`crate::table`).
 //! Upstream: the recorded inventory and `crate::admin`. Downstream: `crate::table`, which lists it,
 //! and a deployment that registers a handler for [`GetV5OidcRuntime`].
@@ -115,14 +115,14 @@ impl AdminOperation for GetV5OidcRuntime {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 374,
+    precedence: 373,
     selector: "PathTemplate(\"/rustfs/admin/v5/oidcRuntime\") ∧ Method(GET)",
     action: "admin:ServerInfo",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/oidc.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/oidc.rs",
         record::ISSUE,
     ],
 };
@@ -141,7 +141,7 @@ pub const RECORD: RouteRecord = RouteRecord {
     subject: None,
     bucket: None,
     anonymous: false,
-    rustfs_handler: "GetOidcConfigHandler",
+    rustfs_handler: "GetOidcRuntimeV5Handler",
     request_body: BodyKind::NotRead,
     response_body: BodyKind::Buffered,
     caller_secret: false,

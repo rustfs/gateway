@@ -254,10 +254,10 @@ class ClientRegistrationTests(unittest.TestCase):
             "post_v5_kms_local_restores": ("PostV5KmsLocalRestores", "kmsLocalRestores", "kms:Restore"),
             "post_v5_kms_local_restores_abort": ("PostV5KmsLocalRestoresAbort", "kmsLocalRestores:abort", "kms:Restore"),
         }
-        previous = {key: spec for key, spec in v5.OPS.items() if key not in routes}
+        previous = {key: spec for key, spec in v5.KMS_LOCAL_OPS.items() if key not in routes}
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
         expected = {module: (name, (action,), "Service", False) for module, (name, _, action) in routes.items()}
-        self.assertEqual(v5.enabled({**previous, **expected}, inventory.fail), frozenset(v5.OPS))
+        self.assertEqual(v5.enabled({**previous, **expected}, inventory.fail), frozenset(v5.KMS_LOCAL_OPS))
         for module, (name, suffix, action) in routes.items():
             with self.subTest(module=module):
                 method = module.split("_")[0].upper()

@@ -129,14 +129,14 @@ impl AdminOperation for GetV5BucketsByBucketReplicationTargets {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 328,
+    precedence: 327,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/replicationTargets\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "admin:GetBucketTarget",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/bucket_replication_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/bucket_replication_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

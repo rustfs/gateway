@@ -499,7 +499,7 @@ fn native_v5_routes_never_have_a_minio_alias() {
     let parse = |v: &Value| super::RustfsAdminRouteInventory::parse_native_at(&v.to_string(), pin);
     let inventory = parse(&value).expect("the recorded native inventory validates");
     let census = inventory.census();
-    assert_eq!(census.by_surface.get("admin-v5"), Some(&362));
+    assert_eq!(census.by_surface.get("admin-v5"), Some(&364));
     let mut public: Vec<_> = inventory
         .routes()
         .iter()
@@ -517,9 +517,9 @@ fn native_v5_routes_never_have_a_minio_alias() {
             (RouteMethod::Get, "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip"),
         ]
     );
-    assert_eq!(census.by_surface.get("admin-v3"), Some(&292));
+    assert_eq!(census.by_surface.get("admin-v3"), Some(&290));
     assert_eq!(census.by_surface.get("admin-v4"), Some(&23));
-    assert_eq!(census.with_minio_admin_alias, 315);
+    assert_eq!(census.with_minio_admin_alias, 313);
     let index = value["routes"]
         .as_array()
         .unwrap()

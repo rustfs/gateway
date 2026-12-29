@@ -333,8 +333,8 @@ mod tests {
             assert!(lines <= 800, "native/{name} has {lines} lines, exceeding the 800-line limit");
         }
         for op in [
-            "get_v3_license.rs",
-            "put_v3_license.rs",
+            "get_v5_server_license.rs",
+            "post_v5_server_license_import.rs",
             "get_v3_scanner_config.rs",
             "get_v3_scanner_progress.rs",
             "put_v3_scanner_config.rs",

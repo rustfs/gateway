@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -55,7 +55,6 @@ pub(super) const GET_V3_INSPECT_DATA_RECORD: record::RouteRecord = record::Route
     retained: &[],
     ..get_v3_inspect_data::RECORD
 };
-pub mod get_v3_license;
 pub(super) const GET_V3_LIST_REMOTE_TARGETS_RECORD: record::RouteRecord = record::RouteRecord {
     ruled: None,
     retained: &[],
@@ -179,6 +178,7 @@ pub mod get_v5_runtime_capabilities;
 pub mod get_v5_scanner;
 pub mod get_v5_scanner_config;
 pub mod get_v5_scanner_progress;
+pub mod get_v5_server_license;
 pub mod get_v5_service_accounts;
 pub mod get_v5_service_accounts_by_service_account;
 pub mod get_v5_site_replication;
@@ -271,7 +271,7 @@ pub(super) const POST_V3_SERVICE_UNFREEZE_RECORD: record::RouteRecord = record::
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -416,6 +416,7 @@ pub mod post_v5_recovery_records_by_record_retry_transition;
 pub mod post_v5_replication_diffs;
 pub mod post_v5_scanner_reset_cycle;
 pub mod post_v5_scanner_reset_usage;
+pub mod post_v5_server_license_import;
 pub mod post_v5_service_accounts;
 pub mod post_v5_service_accounts_batch_delete;
 pub mod post_v5_service_accounts_by_service_account_rotate_secret;
@@ -451,7 +452,6 @@ pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_k
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;
 pub mod put_v3_bucket_etag_by_bucket;
-pub mod put_v3_license;
 pub mod put_v3_scanner_config;
 pub mod put_v3_set_group_status_disabled;
 pub mod put_v3_set_group_status_enabled;

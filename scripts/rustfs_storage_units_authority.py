@@ -42,18 +42,6 @@ def auth_read_branch():
     """) + r"\s*"
 
 
-def licenses_enabled(op_specs, fail):
-    expected = {
-        "get_v3_license": ("GetV3License", ("admin:ServerInfo",), "Service", False),
-        "put_v3_license": ("PutV3License", ("admin:ConfigUpdate",), "Service", False),
-    }
-    if not expected.keys() & op_specs.keys():
-        return False
-    if any(op_specs.get(module) != spec for module, spec in expected.items()):
-        fail("native authority: both license operations must use their exact service permissions")
-    return True
-
-
 def auth_branch(licenses=False):
     condition = """
         if request.operation == ops::put_v3_storage_units::NAME {
@@ -63,7 +51,7 @@ def auth_branch(licenses=False):
     if licenses:
         condition = """
             if matches!(request.operation,
-                ops::put_v3_storage_units::NAME | ops::get_v3_license::NAME | ops::put_v3_license::NAME
+                ops::put_v3_storage_units::NAME | ops::get_v5_server_license::NAME | ops::post_v5_server_license_import::NAME
             ) {
                 let required = permission(request)?;
         """

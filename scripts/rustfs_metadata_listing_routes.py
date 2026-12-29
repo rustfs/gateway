@@ -487,10 +487,8 @@ def native_claimed_routes(routes_src, authority_src, blob, has_lambda_fallback, 
         op_specs[module] = (kind, actions_wire, resource_shape, has_caller_subject)
 
     scoped = storage_units.enabled(op_specs, fail)
-    licenses = storage_units.licenses_enabled(op_specs, fail)
-    if licenses and not scoped:
-        fail("native authority: license routes require serving-instance authorization")
     v5 = admin_v5.enabled(op_specs, fail)
+    licenses = bool(v5.intersection(admin_v5.LICENSE_OPS))
     if v5 and not scoped:
         fail("native authority: v5 reads require the scoped storage units host")
     if scoped:

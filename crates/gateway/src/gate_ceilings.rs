@@ -58,6 +58,8 @@ pub(crate) const fn signed_admin_json_limit(operation: &str) -> Option<u64> {
         | b"rustfs:PostV5IdentityProvidersValidate"
         | b"rustfs:PostV5UsersByUserSetAccess"
         | b"rustfs:PostV5ObjectTransfers" => Some(64 * 1024),
+        // Up to 64 KiB for the signed license plus 1 KiB for its JSON envelope.
+        b"rustfs:PostV5ServerLicenseImport" => Some(65 * 1024),
         b"rustfs:PostV5InspectionArchives" => Some(32 * 1024),
         b"rustfs:PostV5PoolsReload" => Some(512 * 1024),
         b"rustfs:PostV5PoolsCheckConfig"
@@ -397,6 +399,7 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5IdentityProvidersValidate", 64 * 1024),
         ("rustfs:PostV5UsersByUserSetAccess", 64 * 1024),
         ("rustfs:PostV5ObjectTransfers", 64 * 1024),
+        ("rustfs:PostV5ServerLicenseImport", 65 * 1024),
         ("rustfs:PostV5InspectionArchives", 32 * 1024),
         ("rustfs:PatchV5BucketsByBucketDurability", 16 * 1024),
         ("rustfs:PostV5BucketsByBucketDurabilityReset", 16 * 1024),
@@ -581,8 +584,8 @@ async fn v5_per_operation_signed_json_limits() {
         ("rustfs:PostV5AccountBeginMfaChallenge", 1024),
     ];
     let unique: std::collections::BTreeSet<&str> = cases.iter().map(|(operation, _)| *operation).collect();
-    assert_eq!(unique.len(), 192);
-    assert_eq!(cases.len(), 192);
+    assert_eq!(unique.len(), 193);
+    assert_eq!(cases.len(), 193);
     for (operation, limit) in cases {
         let cap = BodyCeilings::for_mode(RequestBodyMode::Full, operation, 16 * 1024 * 1024);
         assert_eq!(cap.buffered, limit as u64, "{operation}");

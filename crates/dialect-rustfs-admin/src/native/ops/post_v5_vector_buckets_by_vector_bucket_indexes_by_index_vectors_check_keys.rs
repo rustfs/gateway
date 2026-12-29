@@ -123,14 +123,14 @@ impl AdminOperation for PostV5VectorBucketsByVectorBucketIndexesByIndexVectorsCh
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 751,
+    precedence: 752,
     selector: "PathTemplate(\"/rustfs/admin/v5/vectorBuckets/{+vector_bucket}/indexes/{+index}/vectors:checkKeys\") ∧ Method(POST)",
     action: "s3vectors:GetVectors",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/vector_keys_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/vector_keys_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

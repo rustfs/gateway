@@ -117,14 +117,14 @@ impl AdminOperation for GetV5GatewayKeyInventory {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 346,
+    precedence: 345,
     selector: "PathTemplate(\"/rustfs/admin/v5/gatewayKeyInventory\") ∧ Method(GET)",
     action: "admin:InspectData",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/gateway_key_inventory.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/gateway_key_inventory.rs",
         record::ISSUE,
     ],
 };

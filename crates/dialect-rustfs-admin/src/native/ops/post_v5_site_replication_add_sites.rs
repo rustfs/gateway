@@ -118,14 +118,14 @@ impl AdminOperation for PostV5SiteReplicationAddSites {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 724,
+    precedence: 725,
     selector: "PathTemplate(\"/rustfs/admin/v5/siteReplication:addSites\") ∧ Method(POST)",
     action: "admin:SiteReplicationAdd",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/site_replication/add_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/site_replication/add_v5.rs",
         record::ISSUE,
     ],
 };

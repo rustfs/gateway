@@ -127,7 +127,6 @@ const PLAN: &[(&str, u8)] = &[
     ("gateway_key_inventory", 3),
     ("site_replication", 3),
     ("config_admin", 3),
-    ("license", 3),
     ("batch_job", 3),
     ("tier", 3),
     ("ilm_transition", 3),

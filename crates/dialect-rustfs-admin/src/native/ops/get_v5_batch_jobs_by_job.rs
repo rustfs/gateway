@@ -120,14 +120,14 @@ impl AdminOperation for GetV5BatchJobsByJob {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 310,
+    precedence: 309,
     selector: "PathTemplate(\"/rustfs/admin/v5/batchJobs/{+job}\") ∧ Method(GET)",
     action: "admin:DescribeBatchJob",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/batch_jobs_v5/reads.rs",
+        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/batch_jobs_v5/reads.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

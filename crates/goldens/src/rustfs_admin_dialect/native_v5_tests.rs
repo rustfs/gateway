@@ -165,7 +165,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
-    check_signed_reads(false, 77);
+    check_signed_reads(false, 78);
 }
 
 #[test]

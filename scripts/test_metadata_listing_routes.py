@@ -456,7 +456,8 @@ class NativeV5PermissionTests(unittest.TestCase):
             permission(request).map(|_| ())
         }"""
         call = "return check_native_target(request, &head.method, head.uri.path());"
-        reads = " | ".join(f"ops::{m}::NAME" for m in ["get_v3_storage_units", *sorted(mounted)])
+        deferred = mounted.difference(metadata.admin_v5.LICENSE_OPS)
+        reads = " | ".join(f"ops::{m}::NAME" for m in ["get_v3_storage_units", *sorted(deferred)])
         branch = f"if matches!( request.operation, {reads} ) {{ {call} }}"
         def check(source):
             return metadata.native_read_branch(mounted, branch, source, inventory.matching_close, inventory.fail)
@@ -1533,19 +1534,21 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
                                    {"ConfigUpdateAdminAction": "admin:ServerInfo"}, inventory.fail)
 
     def test_license_admission_requires_both_service_permissions(self):
-        units = metadata.storage_units
+        v5 = metadata.admin_v5
         operations = {
-            "get_v3_license": ("GetV3License", ("admin:ServerInfo",), "Service", False),
-            "put_v3_license": ("PutV3License", ("admin:ConfigUpdate",), "Service", False),
+            "get_v5_server_license": ("GetV5ServerLicense", ("admin:ServerInfo",), "Service", False),
+            "post_v5_server_license_import": ("PostV5ServerLicenseImport", ("admin:ConfigUpdate",), "Service", False),
         }
-        self.assertFalse(units.licenses_enabled({}, inventory.fail))
-        self.assertTrue(units.licenses_enabled(operations, inventory.fail))
+        self.assertEqual(v5.LICENSE_OPS, operations)
+        enabled = v5.enabled({**v5.KMS_LOCAL_OPS, **operations}, inventory.fail)
+        self.assertTrue(operations.keys() <= enabled)
         for module, (name, _, _, _) in operations.items():
             with self.subTest(module=module):
+                self.assertNotIn(module, v5.auth_read_branch(enabled))
                 with self.assertRaises(inventory.InventoryError):
-                    units.licenses_enabled({module: operations[module]}, inventory.fail)
+                    v5.enabled({**v5.KMS_LOCAL_OPS, module: operations[module]}, inventory.fail)
                 with self.assertRaises(inventory.InventoryError):
-                    units.licenses_enabled({**operations, module: (name, ("admin:All",), "Service", False)}, inventory.fail)
+                    v5.enabled({**v5.OPS, module: (name, ("admin:All",), "Service", False)}, inventory.fail)
 
     def test_scope_branch_rejects_ambient_authorization_and_fallthrough(self):
         units = metadata.storage_units
@@ -1597,7 +1600,7 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
 
         licensed = source.replace(
             "request.operation == ops::put_v3_storage_units::NAME",
-            "matches!(request.operation, ops::put_v3_storage_units::NAME | ops::get_v3_license::NAME | ops::put_v3_license::NAME)",
+            "matches!(request.operation, ops::put_v3_storage_units::NAME | ops::get_v5_server_license::NAME | ops::post_v5_server_license_import::NAME)",
         ).replace("permission(request)?;", "let required = permission(request)?;").replace("let permit =", """
             if request.operation != ops::put_v3_storage_units::NAME {
                 let Permission::Admin { action, bucket: None } = required else { return Err(s3_error!(AccessDenied)); };
@@ -1612,8 +1615,8 @@ class NativeStorageUnitsPermissionTests(unittest.TestCase):
         self.assertIsNone(pattern.fullmatch(licensed))
         for before, after in [
             ("Arc::clone(server_ctx)", "ServerContextSlot::new()"),
-            (" | ops::get_v3_license::NAME", ""),
-            (" | ops::put_v3_license::NAME", ""),
+            (" | ops::get_v5_server_license::NAME", ""),
+            (" | ops::post_v5_server_license_import::NAME", ""),
             ("request.operation !=", "request.operation =="),
             ("return Err(s3_error!(AccessDenied));", "return Ok(());"),
             ("authorize_admin_envelope_with_context_and_scope", "validate_admin_request"),
