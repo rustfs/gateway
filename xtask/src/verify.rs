@@ -30,7 +30,6 @@ mod selection;
 
 use std::collections::HashSet;
 use std::fmt;
-#[cfg(feature = "full")]
 use std::path::Path;
 use std::process::{Command, ExitCode, Output};
 use std::time::{Duration, Instant};
@@ -40,7 +39,7 @@ use serde::Deserialize;
 use budget::{BudgetFailure, KilledStep};
 use launcher::launcher_started;
 use loops::run_step_batches;
-use prebuild::{prebuild_commands, run_prebuild};
+use prebuild::{Prebuild, prebuild_commands, run_prebuild};
 use process::CancelledStep;
 use selection::crate_steps;
 
@@ -113,14 +112,18 @@ fn verify_crate(name: &str, json: bool) -> ExitCode {
     } else {
         format!("crate {package}")
     };
-    let build = match run_prebuild(&prebuild_commands(&step_batches, conformance_case), &subject) {
+    let build = match run_prebuild(&prebuild_commands(&step_batches, conformance_case), conformance_case.is_some(), &subject) {
         Ok(build) => build,
         Err(exit) => return exit,
     };
+    let Prebuild {
+        elapsed,
+        compiled_crates,
+        conformance_executable,
+    } = build;
     eprintln!(
-        "verify: {subject} build compiled {} crate(s) in {:.2}s outside the budget",
-        build.compiled_crates,
-        build.elapsed.as_secs_f64()
+        "verify: {subject} build compiled {compiled_crates} crate(s) in {:.2}s outside the budget",
+        elapsed.as_secs_f64()
     );
     run_step_batches(
         &step_batches,
@@ -130,8 +133,9 @@ fn verify_crate(name: &str, json: bool) -> ExitCode {
         RunOptions {
             json,
             operation_cases: None,
-            started: started.and_then(|started| started.checked_add(build.elapsed)),
+            started: started.and_then(|started| started.checked_add(elapsed)),
             conformance_case,
+            conformance_executable: conformance_executable.as_deref(),
         },
     )
 }
@@ -262,6 +266,7 @@ fn verify_operation(name: &str, json: bool) -> ExitCode {
             operation_cases: Some((representative.as_deref(), entry.cases.len())),
             started: Some(started),
             conformance_case: None,
+            conformance_executable: None,
         },
     )
 }
@@ -489,16 +494,24 @@ fn crate_case(package: &str) -> Option<&'static str> {
     }
 }
 
+fn conformance_case_test(case: &str) -> String {
+    format!("cli::tests::feedback_case_{}", case.replace('-', "_"))
+}
+
 fn conformance_test_step(case: &str) -> Vec<String> {
     vec![
         "test".to_owned(),
         "-p".to_owned(),
         "rustfs-gateway-conformance".to_owned(),
         "--lib".to_owned(),
-        format!("cli::tests::feedback_case_{}", case.replace('-', "_")),
+        conformance_case_test(case),
         "--".to_owned(),
         "--exact".to_owned(),
     ]
+}
+
+fn conformance_binary_args(case: &str) -> Vec<String> {
+    vec![conformance_case_test(case), "--exact".to_owned()]
 }
 
 #[cfg(feature = "operation")]
@@ -543,6 +556,7 @@ struct RunOptions<'a> {
     operation_cases: Option<(Option<&'a str>, usize)>,
     started: Option<Instant>,
     conformance_case: Option<&'a str>,
+    conformance_executable: Option<&'a Path>,
 }
 
 #[cfg(feature = "full")]

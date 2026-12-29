@@ -36,6 +36,12 @@ budget. That was the build behind the killed loops in
 [#1367](https://github.com/rustfs/gateway/issues/1367). A lint failure now fails the prebuild,
 before the loop starts, and names the command that failed.
 
+The prepared conformance case runs its prebuilt test executable directly instead of starting
+`cargo test` again. Cargo acquires the shared package-cache lock even for a prepared run, so
+another Cargo process can block the loop before the test binary starts
+([#1949](https://github.com/rustfs/gateway/issues/1949)). If the prebuild cannot identify the one
+library test executable from Cargo's artifact stream, the case keeps the `cargo test` fallback.
+
 On a prepared tree the loop compiles nothing. A loop step that does compile is reported whether
 the loop then passes or is killed. With the old `check` mapping restored, the first goldens run
 after `crates/types/src/lib.rs` was touched passed and printed:

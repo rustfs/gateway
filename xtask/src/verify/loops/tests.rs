@@ -42,7 +42,7 @@ fn labels(feedback_loop: &FeedbackLoop) -> Vec<Vec<&str>> {
 
 #[test]
 fn n_a_single_batch_is_one_loop_under_its_bare_subject() {
-    let loops = feedback_loops(&[vec![owned(&["test"]), owned(&["clippy"])]], "crate x", None);
+    let loops = feedback_loops(&[vec![owned(&["test"]), owned(&["clippy"])]], "crate x", None, None);
 
     assert_eq!(loops.len(), 1);
     assert_eq!(loops[0].subject, "crate x", "a one-loop crate must keep the output it always printed");
@@ -58,6 +58,7 @@ fn n_the_conformance_case_runs_first_and_only_in_the_first_loop() {
         ],
         "crate x",
         Some("c-object-0001"),
+        None,
     );
 
     assert_eq!(loops.len(), 2);
@@ -72,6 +73,23 @@ fn n_the_conformance_case_runs_first_and_only_in_the_first_loop() {
     );
     assert_eq!(labels(&loops[1]), [vec!["crate x, loop 2 of 2 step 3"]]);
     assert_eq!(loops[1].batches[0][0].1, owned(&["test", "--test", "socket_timing"]));
+    assert_eq!(
+        loops[0].batches[0][0].0,
+        env!("CARGO"),
+        "without a prepared executable the conformance case keeps its cargo test fallback"
+    );
+}
+
+/// rustfs/gateway#1949: once prebuild has compiled the conformance case, the loop runs that binary
+/// directly instead of starting Cargo again for the package cache lock.
+#[test]
+fn a_prepared_conformance_case_runs_its_binary_without_cargo() {
+    let executable = Path::new("/repo/target/debug/deps/rustfs_gateway_conformance-lib");
+    let loops = feedback_loops(&[vec![owned(&["test"])]], "crate x", Some("c-checksum-0001"), Some(executable));
+
+    assert_eq!(loops[0].batches[0][0].0, executable.display().to_string());
+    assert_eq!(loops[0].batches[0][0].1, owned(&["cli::tests::feedback_case_c_checksum_0001", "--exact"]));
+    assert_eq!(labels(&loops[0])[0], vec!["crate x conformance case c-checksum-0001"]);
 }
 
 /// Runs a control in its own test process, as the full-gate controls do and for the same reason:
@@ -165,6 +183,7 @@ fn options(started: Instant) -> RunOptions<'static> {
         operation_cases: None,
         started: Some(started),
         conformance_case: None,
+        conformance_executable: None,
     }
 }
 

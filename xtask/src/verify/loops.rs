@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 
 use super::budget::{BudgetFailure, builds_inside_budget, lock_waits_inside_budget};
 use super::{
-    GateCommand, RunOptions, budget_diagnostic, conformance_test_step, diagnostic, killed_steps, print_cargo_failure,
-    print_json_failure, print_success, process,
+    GateCommand, RunOptions, budget_diagnostic, conformance_binary_args, conformance_test_step, diagnostic, killed_steps,
+    print_cargo_failure, print_json_failure, print_success, process,
 };
 
 /// One feedback loop: batches of concurrently started commands, run in order under one deadline.
@@ -44,6 +44,7 @@ pub(super) fn feedback_loops(
     step_batches: &[Vec<Vec<String>>],
     subject: &str,
     conformance_case: Option<&str>,
+    conformance_executable: Option<&Path>,
 ) -> Vec<FeedbackLoop> {
     let count = step_batches.len();
     let mut step_number = 0;
@@ -60,11 +61,11 @@ pub(super) fn feedback_loops(
             if index == 0
                 && let Some(case) = conformance_case
             {
-                batches.push(vec![(
-                    env!("CARGO").to_owned(),
-                    conformance_test_step(case),
-                    format!("{subject} conformance case {case}"),
-                )]);
+                let (program, arguments) = match conformance_executable {
+                    Some(executable) => (executable.display().to_string(), conformance_binary_args(case)),
+                    None => (env!("CARGO").to_owned(), conformance_test_step(case)),
+                };
+                batches.push(vec![(program, arguments, format!("{subject} conformance case {case}"))]);
             }
             batches.push(
                 steps
@@ -87,7 +88,7 @@ pub(super) fn run_step_batches(
     rule: &str,
     options: RunOptions<'_>,
 ) -> ExitCode {
-    let loops = feedback_loops(step_batches, subject, options.conformance_case);
+    let loops = feedback_loops(step_batches, subject, options.conformance_case, options.conformance_executable);
     run_loops(&loops, budget, rule, options, &Instant::now)
 }
 
@@ -136,10 +137,10 @@ pub(super) fn run_loops(
                         return diagnostic(
                             "verification command failed",
                             subject,
-                            &format!("{rule}; cargo exited with {}", output.status),
+                            &format!("{rule}; command exited with {}", output.status),
                         );
                     }
-                    Err(error) => return diagnostic("cargo could not be started", subject, &format!("{rule}; {error}")),
+                    Err(error) => return diagnostic("command could not be started", subject, &format!("{rule}; {error}")),
                 }
             }
         }
