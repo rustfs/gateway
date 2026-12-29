@@ -133,7 +133,7 @@ impl AdminOperation for PostV3OidcBackchannelLogoutByProviderId {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 525,
+    precedence: 526,
     selector: "PathTemplate(\"/rustfs/admin/v3/oidc/backchannel-logout/{+provider_id}\") ∧ Method(POST) ∨ PathTemplate(\"/minio/admin/v3/oidc/backchannel-logout/{+provider_id}\") ∧ Method(POST)",
     action: "rustfs:OidcBackchannelLogout",
     resource: ResourceShape::Service,

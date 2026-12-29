@@ -122,14 +122,14 @@ impl AdminOperation for PostV5GroupsByGroupRemoveMembers {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 641,
+    precedence: 642,
     selector: "PathTemplate(\"/rustfs/admin/v5/groups/{group}:removeMembers\") ∧ Method(POST)",
     action: "admin:RemoveUserFromGroup",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/groups_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/groups_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

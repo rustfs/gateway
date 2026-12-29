@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -55,6 +55,7 @@ pub(super) const GET_V3_INSPECT_DATA_RECORD: record::RouteRecord = record::Route
     retained: &[],
     ..get_v3_inspect_data::RECORD
 };
+pub mod get_v3_license;
 pub(super) const GET_V3_LIST_REMOTE_TARGETS_RECORD: record::RouteRecord = record::RouteRecord {
     ruled: None,
     retained: &[],
@@ -270,7 +271,7 @@ pub(super) const POST_V3_SERVICE_UNFREEZE_RECORD: record::RouteRecord = record::
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -450,6 +451,7 @@ pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_check_k
 pub mod post_v5_vector_buckets_by_vector_bucket_indexes_by_index_vectors_query_by_key;
 pub mod put_media_v5_uploads_by_upload;
 pub mod put_v3_bucket_etag_by_bucket;
+pub mod put_v3_license;
 pub mod put_v3_scanner_config;
 pub mod put_v3_set_group_status_disabled;
 pub mod put_v3_set_group_status_enabled;

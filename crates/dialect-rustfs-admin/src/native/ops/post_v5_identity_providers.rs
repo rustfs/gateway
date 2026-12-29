@@ -119,14 +119,14 @@ impl AdminOperation for PostV5IdentityProviders {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 650,
+    precedence: 651,
     selector: "PathTemplate(\"/rustfs/admin/v5/identityProviders\") ∧ Method(POST)",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/identity_providers_v5/writes.rs",
+        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/identity_providers_v5/writes.rs",
         record::ISSUE,
     ],
 };

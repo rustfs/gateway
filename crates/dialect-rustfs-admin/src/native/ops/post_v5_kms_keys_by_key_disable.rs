@@ -121,14 +121,14 @@ impl AdminOperation for PostV5KmsKeysByKeyDisable {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 666,
+    precedence: 667,
     selector: "PathTemplate(\"/rustfs/admin/v5/kmsKeys/{key}:disable\") ∧ Method(POST)",
     action: "kms:DisableKey",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/kms_v5/lifecycle.rs",
+        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/kms_v5/lifecycle.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

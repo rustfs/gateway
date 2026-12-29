@@ -139,14 +139,14 @@ impl AdminOperation for PostV5BucketsByBucketObjectDeletions {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 613,
+    precedence: 614,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/objectDeletions\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(s3:ListBucket, s3:ListBucketVersions, s3:DeleteObject, s3:DeleteObjectVersion)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/object_deletion_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/836655b70dddd9fa37229b2cb1e10adca313af7d/rustfs/src/admin/handlers/object_deletion_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

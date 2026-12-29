@@ -327,12 +327,14 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 392);
+        assert_eq!(native, 394);
         for name in ["rows.rs", "ops.rs", "fold.rs"] {
             let lines = files[&native_dir.join(name)].lines().count();
             assert!(lines <= 800, "native/{name} has {lines} lines, exceeding the 800-line limit");
         }
         for op in [
+            "get_v3_license.rs",
+            "put_v3_license.rs",
             "get_v3_scanner_config.rs",
             "get_v3_scanner_progress.rs",
             "put_v3_scanner_config.rs",
