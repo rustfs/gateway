@@ -124,7 +124,7 @@ pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/kms_v5/keys.rs",
+        "https://github.com/rustfs/rustfs/blob/cdfc4f51e67d1f4bb5562d42a9fcb94138d91cfb/rustfs/src/admin/handlers/kms_v5/keys.rs",
         record::ISSUE,
     ],
 };
