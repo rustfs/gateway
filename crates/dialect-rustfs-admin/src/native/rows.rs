@@ -27,8 +27,8 @@ use rustfs_gateway_core::dialect::{FormRoute, OverlayRow};
 use rustfs_gateway_core::route::FormClaim;
 const STS_CLAIM: FormClaim = FormClaim {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/server/layer.rs",
-        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/router.rs",
+        "https://github.com/rustfs/rustfs/blob/7fb75b52338e7f33b82a05d28116199285e5863e/rustfs/src/server/layer.rs",
+        "https://github.com/rustfs/rustfs/blob/7fb75b52338e7f33b82a05d28116199285e5863e/rustfs/src/admin/router.rs",
     ],
     ..ops::sts_form_post::CLAIM
 };
@@ -38,7 +38,7 @@ pub(super) const STS_ROUTE: FormRoute = FormRoute {
 };
 const STS_ROW: OverlayRow = OverlayRow {
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/5359f00674265d9a8701fa41f009d2592e0b27b2/rustfs/src/admin/handlers/sts.rs",
+        "https://github.com/rustfs/rustfs/blob/7fb75b52338e7f33b82a05d28116199285e5863e/rustfs/src/admin/handlers/sts.rs",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0041-form-claims-and-the-rustfs-sts-endpoint.md",
         "https://github.com/rustfs/gateway/blob/main/docs/adr/0044-sts-action-credentials-and-claimed-signing.md",
         crate::record::ISSUE,

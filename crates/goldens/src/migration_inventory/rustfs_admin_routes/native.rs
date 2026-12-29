@@ -50,7 +50,7 @@ pub struct NativeExtension {
     pub version_iam_action_wire: Option<String>,
     /// Admission floor installed for this operation.
     pub floor: String,
-    /// Locked gateway commit and operation module.
+    /// Shared source revision and module, with contents verified against the locked gateway.
     pub source: String,
 }
 

@@ -1884,6 +1884,42 @@ class NativeMetadataTests(unittest.TestCase):
             with self.subTest(src=src, dec=dec, reg=reg), self.assertRaises(inventory.InventoryError):
                 bindings(src, dec, reg)
 
+    def test_extension_links_follow_the_locked_operation_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", tmp, "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                    text=True).strip()
+
+            def change(path, content):
+                (repo / path).write_text(content, encoding="utf-8")
+                git("add", path)
+                git("commit", "-qm", path)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            change("listing.rs", "list")
+            source = change("control.rs", "control")
+            locked = change("unrelated.rs", "new admin routes")
+            later = change("listing.rs", "new listing")
+
+            def links(pin):
+                return [{"source": f"{pin}:{path}"} for path in ("listing.rs", "control.rs")]
+
+            rows = links(locked)
+            inventory.record_extension_sources(repo, rows)
+            self.assertEqual(rows, links(source))
+            updated = links(later)
+            inventory.record_extension_sources(repo, updated)
+            self.assertEqual(updated, links(later))
+
+            # A truncated history must not turn an unrelated commit into the operation source.
+            (repo / ".git" / "shallow").write_text(locked + "\n", encoding="ascii")
+            with self.assertRaisesRegex(inventory.InventoryError, "shallow"):
+                inventory.record_extension_sources(repo, links(locked))
+
     def test_only_the_locked_dialect_commit_is_accepted(self):
         revision = "1" * 40
         lock = ('[[package]]\nname = "rustfs-gateway-dialect-rustfs-admin"\n'
