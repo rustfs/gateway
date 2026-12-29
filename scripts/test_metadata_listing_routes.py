@@ -2985,6 +2985,59 @@ class NativeMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(inventory.InventoryError, "GET native route requires GatewayStack Object Lambda fallback"):
             self._run_extension_inventory(with_get)
 
+    def test_speed_streams_require_both_dialects_and_both_handlers(self):
+        repo = Path(__file__).resolve().parents[1]
+        pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        files = self._host_fixture_files(pin, with_native_routes=True, with_get_native_routes=True, with_lambda_fallback=True)
+        before, _ = self._run_extension_inventory(files)
+        rows = "rows.extend([ClientSpeedTest::row(), PeerSpeedTest::row()]);"
+        claims = ".declare_claimed::<ClientSpeedTest>(ClientSpeedTest::ROUTE) .declare_claimed::<PeerSpeedTest>(PeerSpeedTest::ROUTE)"
+        handlers = ".register::<ClientSpeedTest, _>(Arc::clone(&host)) .register::<PeerSpeedTest, _>(Arc::clone(&host))"
+        served = "[NAME, STS_NAME, ClientSpeedTest::NAME, PeerSpeedTest::NAME]"
+        host = "mod speed_tests; use self::speed_tests::{ClientSpeedTest, PeerSpeedTest};\n" + files[metadata.CONTROL_HOST]
+        host = host.replace("rows.extend_from_slice(control_plane::ROWS);", rows + " rows.extend_from_slice(control_plane::ROWS);")
+        host = host.replace(".declare_form::<StsForm>(STS_ROUTE);", ".declare_form::<StsForm>(STS_ROUTE) " + claims + ";")
+        host = host.replace(".register::<StsForm, _>", handlers + " .register::<StsForm, _>")
+        files[metadata.CONTROL_HOST] = host = host.replace("[NAME, STS_NAME]", served)
+        source = "rustfs/src/server/gateway_stack/control_plane/speed_tests.rs"
+        files[source] = """
+            macro_rules! speed_test {
+                ($operation:ident, $name:literal, $path:literal, $action:literal, $status:literal, $precedence:literal) => {
+                    impl $operation {
+                        const ROUTE: ClaimedRoute = ClaimedRoute {
+                            precedence: $precedence,
+                            rows: &[ClaimedRow { template: $path, selector: &[Predicate::Method(Method::POST)], }],
+                        };
+                    }
+                    impl Operation for $operation {
+                        const NAME: &'static str = $name;
+                        fn spec() -> &'static OperationSpec {
+                            static SPEC: OperationSpec = OperationSpec::builder($name, $status, None)
+                                .handler_deadline_class(HandlerDeadlineClass::Standard).required_params(&[])
+                                .auth(AuthRequirement::new($action, ResourceShape::Service)).build();
+                            &SPEC
+                        }
+                    }
+                    impl OperationCodec for $operation {
+                        const REQUEST_BODY: RequestBodyMode = RequestBodyMode::Streaming;
+                    }
+                };
+            }
+            speed_test!(ClientSpeedTest, "rustfs:ClientSpeedTest", "/rustfs/admin/media/v5/speedTest", "admin:OBDInfo", 200, 65533);
+            speed_test!(PeerSpeedTest, "rustfs:PeerSpeedTest", "/rustfs/admin/peer/v5/siteReplication/speedTest", "admin:SiteReplicationOperation", 204, 65534);
+        """
+        after, _ = self._run_extension_inventory(files)
+        self.assertEqual(before["extension_tables"], after["extension_tables"])
+        for part in (rows, claims, handlers, served):
+            self.assertEqual(host.count(part), 1 if part == served else 2)
+            for pos in {host.find(part), host.rfind(part)}:
+                with self.subTest(part=part, pos=pos), self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory({**files, metadata.CONTROL_HOST: host[:pos] + host[pos + len(part):]})
+        for part in ("Method::POST", "RequestBodyMode::Streaming", "$action, ResourceShape::Service", "template: $path",
+                     "admin:OBDInfo", "admin:SiteReplicationOperation", "media/v5/speedTest", "PeerSpeedTest"):
+            with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
+                self._run_extension_inventory({**files, source: files[source].replace(part, "Other", 1)})
+
     def test_twelve_native_routes_with_object_lambda_fallback_pass_across_formatting_variants(self):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
