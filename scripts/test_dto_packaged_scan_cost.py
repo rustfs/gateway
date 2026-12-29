@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     repo = base / "repo"
     source = repo / "crates/types/src/lib.rs"
     source.parent.mkdir(parents=True)
-    source.write_text('#[path = "../generated/./ops/../lib.rs"]\nmod dto;\n')
+    source.write_text('#[path = "../generated/./lib.rs"]\nmod dto;\n')
     mount = repo / "crates/types/generated"
     mount.symlink_to("../../generated/dto")
     (repo / "generated/dto").mkdir(parents=True)
@@ -64,6 +64,42 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     check('crates/types/src/nested space/probe.rs: #[path = "../../../../outside.rs"] resolves to outside.rs')
     nested.unlink()  # Preserve the existing unstaged-deletion handling.
     check()
+    # Rustc accepts whitespace around the attribute's tokens; the scanner reads those spellings.
+    for spelling in (
+        '# [path = "../../../outside.rs"]',
+        '#[ path = "../../../outside.rs"]',
+        '#[path = "../../../outside.rs" ]',
+    ):
+        source.write_text(spelling + '\nmod dto;\n')
+        check('crates/types/src/lib.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
+    # Forms the scanner cannot resolve fail closed instead of passing unread.
+    unresolvable_path = 'crates/types/src/lib.rs: #[path] on line 1 cannot be resolved by this guard'
+    for spelling in (
+        '#[path =\n    "../../../outside.rs"]',
+        '#[path = r"../../../outside.rs"]',
+        '#[path = r#"../../../outside.rs"#]',
+        '#[path = "..\\u{2f}..\\u{2f}outside.rs"]',
+        '#[path /* why */ = "../../../outside.rs"]',
+    ):
+        source.write_text(spelling + '\nmod dto;\n')
+        check(unresolvable_path)
+    source.write_text('#[path = "../generated/./lib.rs" ]\nmod dto;\n')
+    check()
+    # A `..` after a segment can climb out of a symlink mount without leaving the crate lexically.
+    parent_climb = 'crates/types/src/lib.rs: #[path = "../generated/./ops/../lib.rs"] contains ".." after a path segment'
+    source.write_text('#[path = "../generated/./ops/../lib.rs"]\nmod dto;\n')
+    check(parent_climb)
+    # An inline module's own `#[path]` names the directory its children resolve under, with or
+    # without an inner `#[path]`.
+    for spelling in (
+        '#[path = "/tmp/outside"]\nmod inline {\n    #[path = "secret.rs"]\n    mod inner;\n}\n',
+        '#[path = "/tmp/outside"]\nmod inline {\n    mod child;\n}\n',
+    ):
+        source.write_text(spelling)
+        check('crates/types/src/lib.rs: #[path = "/tmp/outside"] is an absolute path')
+    source.write_text('#[path = "../../../outside"]\nmod inline {\n    mod child;\n}\n')
+    check('crates/types/src/lib.rs: #[path = "../../../outside"] resolves to outside, outside the crate directory crates/types')
+    source.write_text(valid)
     mount.unlink()
     check("missing; rustfs-gateway-types mounts")
     mount.mkdir()
