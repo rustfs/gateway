@@ -120,14 +120,14 @@ impl AdminOperation for PostV5BucketMetadataExports {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 594,
+    precedence: 595,
     selector: "PathTemplate(\"/rustfs/admin/v5/bucketMetadataExports\") ∧ Method(POST)",
     action: "admin:ExportBucketMetadata",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/62d84438bb12ef71007c4ce2063c637e6d239537/rustfs/src/admin/handlers/artifact_v5/bucket_metadata.rs",
+        "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/handlers/artifact_v5/bucket_metadata.rs",
         record::ADR_0025,
         record::ISSUE,
     ],

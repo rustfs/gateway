@@ -16,7 +16,7 @@
 
 //! New and changed native operation types. Other operations retain their original types in `crate::ops`.
 //!
-//! Responsible for: mounting new or changed native operation modules and re-exporting shared `crate::ops` modules.
+//! Responsible for: mounting native operations and recording native rulings and shadows for shared `crate::ops` modules.
 //! NOT responsible for: declaring route placement (`super::rows`, `super::fold`) or backend execution.
 //! Upstream: `crates/goldens/src/migration_inventory/rustfs_admin_routes_native.json` and `crates/goldens/src/migration_inventory/rustfs_admin_routes_gateway.json`.
 //! Downstream: `super::rows`, `super::fold`, and RustFS native control-plane route registration.
@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/62d84438bb12ef71007c4ce2063c637e6d239537/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -50,6 +50,16 @@ pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core
 pub mod get_media_v5_artifacts_by_artifact;
 pub mod get_v3_bucket_etag_by_bucket;
 pub mod get_v3_decommission_status;
+pub(super) const GET_V3_INSPECT_DATA_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: None,
+    retained: &[],
+    ..get_v3_inspect_data::RECORD
+};
+pub(super) const GET_V3_LIST_REMOTE_TARGETS_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: None,
+    retained: &[],
+    ..get_v3_list_remote_targets::RECORD
+};
 pub mod get_v3_pools_maintenance_status;
 pub mod get_v3_replication_legacy_metadata;
 pub mod get_v3_scanner_config;
@@ -127,6 +137,7 @@ pub mod get_v5_kms_backup_status;
 pub mod get_v5_kms_config;
 pub mod get_v5_kms_keys;
 pub mod get_v5_kms_keys_by_key;
+pub mod get_v5_kms_local_backup_status;
 pub mod get_v5_kms_rekey_status;
 pub mod get_v5_kms_status;
 pub mod get_v5_legacy_replica_metadata;
@@ -222,6 +233,11 @@ pub mod post_v3_account_mfa_disable;
 pub mod post_v3_account_mfa_enroll;
 pub mod post_v3_account_mfa_recovery_codes;
 pub mod post_v3_account_password;
+pub(super) const POST_V3_INSPECT_DATA_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: None,
+    retained: &[],
+    ..post_v3_inspect_data::RECORD
+};
 pub mod post_v3_oidc_backchannel_logout_by_provider_id;
 pub mod post_v3_pools_config_check;
 pub mod post_v3_pools_maintenance_enter;
@@ -231,10 +247,30 @@ pub mod post_v3_pools_reload;
 pub mod post_v3_replication_legacy_metadata;
 pub mod post_v3_replication_replica_metadata_by_bucket;
 pub mod post_v3_replication_replica_tags_by_bucket;
+pub(super) const POST_V3_SERVICE_RESTART_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: Some("MultipleActions"),
+    retained: &[],
+    ..post_v3_service_restart::RECORD
+};
+pub(super) const POST_V3_SERVICE_STOP_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: Some("MultipleActions"),
+    retained: &[],
+    ..post_v3_service_stop::RECORD
+};
+pub(super) const POST_V3_SERVICE_FREEZE_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: Some("MultipleActions"),
+    retained: &[],
+    ..post_v3_service_freeze::RECORD
+};
+pub(super) const POST_V3_SERVICE_UNFREEZE_RECORD: record::RouteRecord = record::RouteRecord {
+    ruled: Some("MultipleActions"),
+    retained: &[],
+    ..post_v3_service_unfreeze::RECORD
+};
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/62d84438bb12ef71007c4ce2063c637e6d239537/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/88f2610fa717daac257c823cc6546a578539c029/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -327,6 +363,10 @@ pub mod post_v5_kms_keys_by_key_generate_data_key;
 pub mod post_v5_kms_keys_by_key_remove_tags;
 pub mod post_v5_kms_keys_by_key_rotate;
 pub mod post_v5_kms_keys_by_key_schedule_deletion;
+pub mod post_v5_kms_local_backups;
+pub mod post_v5_kms_local_restores;
+pub mod post_v5_kms_local_restores_abort;
+pub mod post_v5_kms_local_restores_validate;
 pub mod post_v5_kms_reconfigure;
 pub mod post_v5_kms_rekey;
 pub mod post_v5_kms_reload;

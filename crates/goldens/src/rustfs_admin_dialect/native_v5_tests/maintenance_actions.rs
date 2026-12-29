@@ -45,7 +45,9 @@ use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     post_v5_kms_keys_by_key_destroy as destroy_kms_key, post_v5_kms_keys_by_key_disable as disable_kms_key,
     post_v5_kms_keys_by_key_enable as enable_kms_key, post_v5_kms_keys_by_key_generate_data_key as generate_data_key,
     post_v5_kms_keys_by_key_remove_tags as remove_kms_key_tags, post_v5_kms_keys_by_key_rotate as rotate_kms_key,
-    post_v5_kms_keys_by_key_schedule_deletion as schedule_kms_key_deletion, post_v5_kms_rekey as rekey_kms,
+    post_v5_kms_keys_by_key_schedule_deletion as schedule_kms_key_deletion, post_v5_kms_local_backups as create_local_backup,
+    post_v5_kms_local_restores as create_local_restore, post_v5_kms_local_restores_abort as abort_local_restore,
+    post_v5_kms_local_restores_validate as validate_local_restore, post_v5_kms_rekey as rekey_kms,
     post_v5_kms_reload as reload_kms, post_v5_kms_restores as create_kms_restore,
     post_v5_kms_restores_by_restore_abort as abort_kms_restore, post_v5_kms_restores_validate as validate_kms_restore,
     post_v5_kms_start as start_kms, post_v5_kms_stop as stop_kms, post_v5_locks_by_lock_force_unlock as force_unlock,
@@ -106,6 +108,10 @@ pub(super) fn records_json(operation: &str) -> bool {
             | validate_kms_restore::NAME
             | create_kms_restore::NAME
             | abort_kms_restore::NAME
+            | create_local_backup::NAME
+            | validate_local_restore::NAME
+            | create_local_restore::NAME
+            | abort_local_restore::NAME
             | create_plugin_delegation::NAME
             | issue_plugin_attempt::NAME
             | revoke_plugin_delegation::NAME
@@ -260,6 +266,10 @@ pub(super) fn register_json(builder: ServiceBuilder, admin: &Arc<Admin>) -> Serv
         .register::<validate_kms_restore::PostV5KmsRestoresValidate, _>(recorder())
         .register::<create_kms_restore::PostV5KmsRestores, _>(recorder())
         .register::<abort_kms_restore::PostV5KmsRestoresByRestoreAbort, _>(recorder())
+        .register::<create_local_backup::PostV5KmsLocalBackups, _>(recorder())
+        .register::<validate_local_restore::PostV5KmsLocalRestoresValidate, _>(recorder())
+        .register::<create_local_restore::PostV5KmsLocalRestores, _>(recorder())
+        .register::<abort_local_restore::PostV5KmsLocalRestoresAbort, _>(recorder())
         .register::<create_plugin_delegation::PostV5PluginDelegations, _>(recorder())
         .register::<issue_plugin_attempt::PostV5PluginDelegationsByDelegationIssueAttempt, _>(recorder())
         .register::<revoke_plugin_delegation::PostV5PluginDelegationsByDelegationRevoke, _>(recorder())

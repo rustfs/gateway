@@ -165,7 +165,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
-    check_signed_reads(false, 76);
+    check_signed_reads(false, 77);
 }
 
 #[test]
@@ -316,6 +316,7 @@ fn native_v5_kms_config_backup_and_certificate_reads_keep_separate_actions() {
     for (path, operation, required) in [
         ("/rustfs/admin/v5/kms/config", "rustfs:GetV5KmsConfig", "kms:Configure"),
         ("/rustfs/admin/v5/kms/backupStatus", "rustfs:GetV5KmsBackupStatus", "kms:Backup"),
+        ("/rustfs/admin/v5/kms/localBackupStatus", "rustfs:GetV5KmsLocalBackupStatus", "kms:Backup"),
         (
             "/rustfs/admin/v5/tlsCertificate",
             "rustfs:GetV5TlsCertificate",
