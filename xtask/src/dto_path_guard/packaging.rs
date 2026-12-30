@@ -213,23 +213,40 @@ pub(super) fn audit_package_list(guard: &mut Audit, packages: &[PackageInfo]) {
 }
 
 fn git_tracked_generated_dto(root: &Path) -> Result<Vec<String>, String> {
+    let mut files = BTreeSet::new();
+    git_paths(root, &["ls-files", "-z", "--", "generated/dto"], &mut files)?;
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .map_err(|error| format!("cannot inspect git HEAD: {error}"))?;
+    if head.status.success() {
+        // A staged deletion removes the path from the index, but the tracked file that the
+        // package must still contain is defined by HEAD until that deletion is committed.
+        git_paths(root, &["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "generated/dto"], &mut files)?;
+    } else if head.status.code() != Some(1) {
+        return Err(format!("git HEAD inspection failed: {}", head.status));
+    }
+    Ok(files.into_iter().collect())
+}
+
+fn git_paths(root: &Path, args: &[&str], files: &mut BTreeSet<String>) -> Result<(), String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "generated/dto"])
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
         .output()
         .map_err(|error| format!("cannot run git for generated/dto: {error}"))?;
     if !output.status.success() {
         return Err(format!("git generated/dto enumeration failed: {}", output.status));
     }
-    let mut files = Vec::new();
     for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         let path = std::str::from_utf8(raw)
             .map_err(|_| "tracked generated path is not UTF-8".to_string())?
             .to_string();
-        files.push(path);
+        files.insert(path);
     }
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(())
 }

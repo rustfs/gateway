@@ -219,6 +219,16 @@ for name, files in macro_cases.items():
 spliced = {"crates/types/src/lib.rs": macro_cases["spliced bracket attribute before module"]["crates/types/src/lib.rs"]}
 check_source_case("spliced bracket meta attribute", spliced, meta_attr_error)
 
+cross_file_spliced = {
+    "crates/types/src/lib.rs": (
+        "#[macro_use]\nmod macros;\nemit!(# [path = \"../../../outside.rs\"] mod pwn;);\n"
+    ),
+    "crates/types/src/macros.rs": (
+        "macro_rules! emit { ($h:tt [$k:ident = $v:literal] mod $n:ident;) => { $h [$k = $v] mod $n; }; }\n"
+    ),
+}
+check_source_case("cross-file spliced bracket meta attribute", cross_file_spliced, meta_attr_error)
+
 token_split = {
     "crates/types/src/lib.rs": (
         "macro_rules! m {\n"
@@ -233,6 +243,75 @@ check_source_case(
     token_split,
     "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
 )
+
+# Numeric and string literal suffixes absorb the following `r`; the quoted text is a
+# cooked string, not a raw string, so escaped quotes must not swallow later tokens.
+check_source_case(
+    "literal suffix numeric include",
+    {
+        "crates/types/src/lib.rs": (
+            "macro_rules! noop { ($($t:tt)*) => {}; }\n"
+            "noop!(123r\"a\\\"b\" include!(\"../../../outside.rs\"));\n"
+        )
+    },
+    "include! inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "literal suffix string include",
+    {
+        "crates/types/src/lib.rs": (
+            "macro_rules! noop { ($($t:tt)*) => {}; }\n"
+            "noop!(\"a\"r\"b\\\"c\" include!(\"../../../outside.rs\"));\n"
+        )
+    },
+    "include! inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "literal suffix token split",
+    {
+        "crates/types/src/lib.rs": (
+            "macro_rules! noop { ($($t:tt)*) => {}; }\n"
+            "noop!(123r\"a\\\"b\" # foo);\n"
+        )
+    },
+    "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "literal suffix token split in excluded test",
+    {
+        "crates/types/tests/sneaky.rs": (
+            "const A: &str = 123r\"a\\\"b\";\n"
+            "emit!(# foo);\n"
+            "const B: &str = \"\";\n"
+        )
+    },
+    "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "literal suffix cross-file path attribute",
+    {
+        "crates/types/src/lib.rs": (
+            "#[macro_use]\nmod macros;\n"
+            "m!(123r\"a\\\"b\" #[path = \"../../../outside.rs\"] mod pwn {});\n"
+        ),
+        "crates/types/src/macros.rs": "macro_rules! m { ($($t:tt)*) => {}; }\n",
+    },
+    macro_path_error,
+)
+with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
+    repo = make_fixture(Path(directory))
+    (repo / "crates/types/src/lib.rs").write_text(
+        "#[macro_use]\nmod macros;\n"
+        "macro_rules! dummy { () => { 123r\"a\\\"b\" }; }\n"
+        "foo!();\n"
+    )
+    (repo / "crates/types/src/macros.rs").write_text(
+        "macro_rules! foo { () => { const S: &str = include_str!(\"data.txt\"); }; }\n"
+    )
+    (repo / "crates/types/src/data.txt").write_text("hello\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    result = run_guard("check-dto-packaged-paths", repo)
+    assert result.returncode == 0, f"literal suffix false positive:\n{result.stdout}{result.stderr}"
 
 # Nested cfg_attr gating the module on not(test) must still run the normal probe pass.
 check_source_case(
@@ -303,6 +382,26 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
         run_guard("check-dto-packaged-invariants", repo),
         "outside the audited crates/ tree",
         "workspace member outside crates/ (invariants)",
+    )
+
+# A staged deletion still describes a file tracked at HEAD that the package must contain.
+with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
+    repo = make_fixture(Path(directory))
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+        check=True,
+    )
+    (repo / "generated/dto/flat.rs").unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    assert_fails(
+        run_guard("check-dto-packaged-paths", repo),
+        "cargo package -p rustfs-gateway-types omits generated/flat.rs",
+        "staged omitted generated dto",
+    )
+    assert_fails(
+        run_guard("check-dto-packaged-invariants", repo),
+        "cargo package -p rustfs-gateway-types omits generated/flat.rs",
+        "staged omitted generated dto (invariants)",
     )
 
 # Implicit out-of-line module resolution through an included generated file is a module dependency.

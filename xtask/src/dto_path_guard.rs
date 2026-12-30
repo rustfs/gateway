@@ -36,6 +36,7 @@ mod packaging;
 mod path_targets;
 mod paths;
 mod probe;
+mod source_scan;
 #[cfg(test)]
 mod tests;
 
@@ -155,7 +156,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     }
     let scratch = Scratch::new()?;
     let mut index = 0usize;
-    let plans: HashMap<String, CrateProbePlan> = packages
+    let mut plans: HashMap<String, CrateProbePlan> = packages
         .iter()
         .map(|package| {
             (
@@ -177,10 +178,8 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         }
     }
     for package in &packages {
-        let plan = plans
-            .get(&package.crate_rel)
-            .cloned()
-            .unwrap_or_else(|| CrateProbePlan::default_for(&package.features));
+        let fallback_plan = CrateProbePlan::default_for(&package.features);
+        let plan = plans.get(&package.crate_rel).unwrap_or(&fallback_plan);
         for target in &package.targets {
             let source_path = guard.root.join(&target.src_rel);
             let source = match fs::read_to_string(&source_path) {
@@ -195,7 +194,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 package,
                 target,
                 source: &source,
-                plan: &plan,
+                plan,
                 tag: "probe",
             };
             run_target_probes(&mut guard, &scratch.path, &mut index, &job);
@@ -228,19 +227,22 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 features: Vec::new(),
                 targets: Vec::new(),
             });
-        let plan = plans.get(&package.crate_rel).cloned().unwrap_or_else(|| {
-            crate_probe_plan(
+        if !plans.contains_key(&package.crate_rel) {
+            let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
                 &tracked.generated_sources,
                 &tracked.extra_sources,
                 &package.crate_rel,
                 &package.features,
-            )
-        });
-        for error in &plan.errors {
-            guard.issue(error.clone());
+            );
+            for error in &plan.errors {
+                guard.issue(error.clone());
+            }
+            plans.insert(package.crate_rel.clone(), plan);
         }
+        let fallback_plan = CrateProbePlan::default_for(&package.features);
+        let plan = plans.get(&package.crate_rel).unwrap_or(&fallback_plan);
         let target = TargetInfo {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
@@ -250,7 +252,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             package: &package,
             target: &target,
             source: &source,
-            plan: &plan,
+            plan,
             tag: "unreachable",
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);
@@ -292,19 +294,22 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 features: Vec::new(),
                 targets: Vec::new(),
             });
-        let plan = plans.get(&package.crate_rel).cloned().unwrap_or_else(|| {
-            crate_probe_plan(
+        if !plans.contains_key(&package.crate_rel) {
+            let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
                 &tracked.generated_sources,
                 &tracked.extra_sources,
                 &package.crate_rel,
                 &package.features,
-            )
-        });
-        for error in &plan.errors {
-            guard.issue(error.clone());
+            );
+            for error in &plan.errors {
+                guard.issue(error.clone());
+            }
+            plans.insert(package.crate_rel.clone(), plan);
         }
+        let fallback_plan = CrateProbePlan::default_for(&package.features);
+        let plan = plans.get(&package.crate_rel).unwrap_or(&fallback_plan);
         let target = TargetInfo {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
@@ -314,7 +319,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             package: &package,
             target: &target,
             source: &source,
-            plan: &plan,
+            plan,
             tag: "generated",
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);

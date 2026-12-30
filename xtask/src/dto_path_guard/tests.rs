@@ -610,6 +610,19 @@ fn fails_closed_on_macro_code_include_synthesis() {
         "{:?}",
         plan.errors
     );
+
+    let suffixed = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! noop { ($($t:tt)*) => {}; }\nnoop!(123r\"a\\\"b\" include!(\"../../../outside.rs\"));\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &suffixed);
+    assert!(
+        plan.errors
+            .iter()
+            .any(|error| error.contains("include! inside a macro_rules! body or macro invocation")),
+        "{:?}",
+        plan.errors
+    );
 }
 
 #[test]
@@ -646,4 +659,69 @@ fn fails_closed_on_token_split_attribute_markers_in_macros() {
         "{:?}",
         plan.errors
     );
+}
+
+#[test]
+fn fails_closed_on_token_split_invocations_without_other_hints() {
+    for source in [
+        "emit!(# foo);\n",
+        "try!(# foo);\n",
+        "if !(# foo) {}\n",
+        "noop!(123r\"a\\\"b\" # foo);\n",
+    ] {
+        let sources = vec![("crates/types/src/lib.rs".to_string(), source.to_string())];
+        let plan = plan_for_sources(&[], &sources);
+        assert!(
+            plan.errors
+                .iter()
+                .any(|error| error.contains("token-split attribute marker inside a macro_rules! body or macro invocation")),
+            "{source}: {:?}",
+            plan.errors
+        );
+    }
+}
+
+#[test]
+fn fails_closed_on_cross_file_spliced_hash_module_definition() {
+    let sources = vec![
+        (
+            "crates/types/src/macros.rs".to_string(),
+            "macro_rules! emit { ($h:tt [$k:ident = $v:literal] mod $n:ident;) => { $h [$k = $v] mod $n; }; }\n".to_string(),
+        ),
+        (
+            "crates/types/src/lib.rs".to_string(),
+            "mod macros;\nemit!(# [path = \"../../../outside.rs\"] mod pwn;);\n".to_string(),
+        ),
+    ];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.errors.iter().any(|error| {
+            error.starts_with("crates/types/src/macros.rs:")
+                && error.contains("metavariable-built attribute in a macro_rules! body can attach to a module")
+        }),
+        "{:?}",
+        plan.errors
+    );
+}
+
+#[test]
+fn rewrites_negated_invocations_of_attributed_macros_in_skipped_files() {
+    let sources = vec![
+        (
+            "crates/types/src/macros.rs".to_string(),
+            "macro_rules! apply { ($a:meta) => { #[$a(unix)] struct S; }; }\n".to_string(),
+        ),
+        ("crates/types/src/lib.rs".to_string(), "apply!(not(windows));\n".to_string()),
+    ];
+    let plan = plan_for_sources(&[], &sources);
+    let normal = plan.overrides_for(false)[0]
+        .get("crates/types/src/lib.rs")
+        .cloned()
+        .unwrap_or_default();
+    assert!(normal.contains("apply!(all())"), "{normal}");
+}
+
+#[test]
+fn standalone_probe_filter_keeps_bare_cfg_attribute_sources() {
+    assert!(super::cfg::source_requires_standalone_probe("# cfg(test)"));
 }

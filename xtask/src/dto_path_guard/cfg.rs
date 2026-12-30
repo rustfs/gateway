@@ -37,6 +37,7 @@ use super::cfg_scan::{
     CfgOccurrence, ConflictGroup, collect_occurrences, collect_qualified_macro_edits, ident_name, meta_predicate_occurrence,
     tokens_contain_ident,
 };
+use super::source_scan::SourceHints;
 
 const MAX_OVERLAY_VARIANTS: usize = 64;
 
@@ -140,14 +141,38 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut conservative_normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let attributed_macro_names = collect_attributed_macro_names(sources);
-    let invoked_macro_names = collect_invoked_macro_names(sources);
+    let mut invoked_macro_names = HashSet::new();
+    let mut skipped_macro_sources: Vec<&str> = Vec::new();
+    let mut deferred_definition_errors: Vec<(String, String)> = Vec::new();
     for (relative, source) in sources {
+        let hints = SourceHints::scan(source);
+        let calls_attributed_macro = !attributed_macro_names.is_empty()
+            && hints.macro_invocation
+            && attributed_macro_names.iter().any(|name| source.contains(name.as_str()));
+        if !hints.needs_plan() && !calls_attributed_macro {
+            // A skipped file can still name a macro defined elsewhere; its invocation names
+            // must stay in `invoked_macro_names` so a defined-but-uninvoked check is accurate.
+            if hints.macro_invocation {
+                skipped_macro_sources.push(source);
+            }
+            continue;
+        }
         let Ok(stream) = source.parse::<TokenStream>() else {
             continue;
         };
+        let has_cfg_syntax = hints.has_cfg_syntax();
+        let has_include = hints.include;
+        let has_macro_rules = hints.macro_rules;
         let mut source_text = source.clone();
         let mut tokens: Vec<TokenTree> = stream.into_iter().collect();
-        let qualified_edits = collect_qualified_macro_edits(&tokens);
+        if hints.macro_invocation {
+            collect_macro_invocations(&tokens, &mut invoked_macro_names);
+        }
+        let qualified_edits = if has_include {
+            collect_qualified_macro_edits(&tokens)
+        } else {
+            Vec::new()
+        };
         if !qualified_edits.is_empty()
             && let Some(rewritten) = apply_edits(source, qualified_edits)
             && let Ok(stream) = rewritten.parse::<TokenStream>()
@@ -155,29 +180,35 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
             source_text = rewritten;
             tokens = stream.into_iter().collect();
         }
-        if contains_metavariable_attribute(&tokens) {
+        if (hints.dollar || hints.cfg) && contains_metavariable_attribute(&tokens) {
             macro_cfg_risk = true;
         }
-        if tokens_contain_ident(&tokens, "debug_assertions") {
+        if hints.debug_assertions && tokens_contain_ident(&tokens, "debug_assertions") {
             mentions_debug_assertions = true;
         }
-        collect_feature_mentions(&tokens, features, &mut feature_mentions);
-        collect_cfg_atoms(&tokens, &mut cfg_atoms);
+        if !features.is_empty() {
+            collect_feature_mentions(&tokens, features, &mut feature_mentions);
+        }
         collect_metavariable_macro_invocation_atoms(&tokens, &attributed_macro_names, &mut cfg_atoms);
-        collect_cfg_expressions(&tokens, &mut cfg_expressions);
         let mut occurrences = Vec::new();
         let mut groups = Vec::new();
-        collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
-        collect_macro_conflict_groups(&tokens, &occurrences, &mut groups);
-        collect_macro_path_conflicts(&tokens, &occurrences, &mut groups);
-        for (start, end, predicate, grouped) in collect_metavariable_negated_invocations(&tokens, &attributed_macro_names) {
-            if occurrences
-                .iter()
-                .any(|occurrence| start < occurrence.end && occurrence.start < end)
-            {
-                continue;
+        if has_cfg_syntax {
+            collect_cfg_atoms(&tokens, &mut cfg_atoms);
+            collect_cfg_expressions(&tokens, &mut cfg_expressions);
+            collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+            collect_macro_conflict_groups(&tokens, &occurrences, &mut groups);
+            collect_macro_path_conflicts(&tokens, &occurrences, &mut groups);
+        }
+        if !attributed_macro_names.is_empty() {
+            for (start, end, predicate, grouped) in collect_metavariable_negated_invocations(&tokens, &attributed_macro_names) {
+                if occurrences
+                    .iter()
+                    .any(|occurrence| start < occurrence.end && occurrence.start < end)
+                {
+                    continue;
+                }
+                occurrences.push(meta_predicate_occurrence(start, end, predicate, grouped));
             }
-            occurrences.push(meta_predicate_occurrence(start, end, predicate, grouped));
         }
         if occurrences
             .iter()
@@ -187,7 +218,7 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 "{relative}: path-producing attribute inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the module"
             ));
         }
-        if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens) {
+        if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints) {
             errors.push(format!("{relative}: {detail}"));
         }
         for occurrence in &occurrences {
@@ -198,11 +229,9 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 break;
             }
         }
-        for name in collect_macro_definition_path_names(&tokens, &occurrences) {
-            if !invoked_macro_names.contains(&name) {
-                errors.push(format!(
-                    "{relative}: macro_rules! {name} is never invoked and its body contains a path attribute; remove it or invoke it so the compiler probes its dependency"
-                ));
+        if !occurrences.is_empty() || (has_macro_rules && has_include) {
+            for name in collect_macro_definition_path_names(&tokens, &occurrences) {
+                deferred_definition_errors.push((relative.clone(), name));
             }
         }
         if occurrences.iter().any(|occurrence| occurrence.opaque) {
@@ -214,37 +243,54 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 needs_normal = true;
             }
         }
-        for test_cfg in [false, true] {
-            for conservative in [false, true] {
-                let mut contents = match build_file_variants(&source_text, &occurrences, &groups, test_cfg, conservative) {
-                    Ok(contents) => contents,
-                    Err(error) => {
-                        errors.push(format!("{relative}: {error}"));
-                        continue;
-                    }
-                };
-                if source_text != *source {
-                    for content in &mut contents {
-                        if content.is_none() {
-                            *content = Some(source_text.clone());
+        if !occurrences.is_empty() || !groups.is_empty() || source_text != *source {
+            for test_cfg in [false, true] {
+                for conservative in [false, true] {
+                    let mut contents = match build_file_variants(&source_text, &occurrences, &groups, test_cfg, conservative) {
+                        Ok(contents) => contents,
+                        Err(error) => {
+                            errors.push(format!("{relative}: {error}"));
+                            continue;
+                        }
+                    };
+                    if source_text != *source {
+                        for content in &mut contents {
+                            if content.is_none() {
+                                *content = Some(source_text.clone());
+                            }
                         }
                     }
-                }
-                let (default_map, extras) = match (conservative, test_cfg) {
-                    (false, false) => (&mut normal_default, &mut normal_extras),
-                    (false, true) => (&mut test_default, &mut test_extras),
-                    (true, false) => (&mut conservative_normal_default, &mut conservative_normal_extras),
-                    (true, true) => (&mut conservative_test_default, &mut conservative_test_extras),
-                };
-                let mut contents = contents.into_iter();
-                if let Some(Some(content)) = contents.next() {
-                    default_map.insert(relative.clone(), content);
-                }
-                let alternatives: Vec<Option<String>> = contents.collect();
-                if !alternatives.is_empty() {
-                    extras.push((relative.clone(), alternatives));
+                    let (default_map, extras) = match (conservative, test_cfg) {
+                        (false, false) => (&mut normal_default, &mut normal_extras),
+                        (false, true) => (&mut test_default, &mut test_extras),
+                        (true, false) => (&mut conservative_normal_default, &mut conservative_normal_extras),
+                        (true, true) => (&mut conservative_test_default, &mut conservative_test_extras),
+                    };
+                    let mut contents = contents.into_iter();
+                    if let Some(Some(content)) = contents.next() {
+                        default_map.insert(relative.clone(), content);
+                    }
+                    let alternatives: Vec<Option<String>> = contents.collect();
+                    if !alternatives.is_empty() {
+                        extras.push((relative.clone(), alternatives));
+                    }
                 }
             }
+        }
+    }
+    if !deferred_definition_errors.is_empty() {
+        for source in skipped_macro_sources {
+            if let Ok(stream) = source.parse::<TokenStream>() {
+                let tokens: Vec<TokenTree> = stream.into_iter().collect();
+                collect_macro_invocations(&tokens, &mut invoked_macro_names);
+            }
+        }
+    }
+    for (relative, name) in deferred_definition_errors {
+        if !invoked_macro_names.contains(&name) {
+            errors.push(format!(
+                "{relative}: macro_rules! {name} is never invoked and its body contains a path attribute; remove it or invoke it so the compiler probes its dependency"
+            ));
         }
     }
     let collect_variants = |result: Result<Vec<HashMap<String, String>>, String>, errors: &mut Vec<String>| match result {
@@ -297,20 +343,6 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     }
 }
 
-fn collect_invoked_macro_names(sources: &[(String, String)]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for (_, source) in sources {
-        if !source.contains('!') {
-            continue;
-        }
-        let Ok(stream) = source.parse::<TokenStream>() else {
-            continue;
-        };
-        collect_macro_invocations(&stream.into_iter().collect::<Vec<_>>(), &mut names);
-    }
-    names
-}
-
 fn collect_macro_invocations(tokens: &[TokenTree], names: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
@@ -350,6 +382,14 @@ fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
 }
 
 pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
+    if !source.contains("path")
+        && !source.contains("include")
+        && !source.contains('$')
+        && !source.contains("mod")
+        && !source.contains("cfg")
+    {
+        return false;
+    }
     let Ok(stream) = source.parse::<TokenStream>() else {
         return false;
     };

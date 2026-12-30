@@ -26,22 +26,23 @@ use proc_macro2::{Delimiter, TokenTree};
 
 use super::cfg_risk::tokens_contain_dollar;
 use super::cfg_scan::{attribute_start, ident_is, ident_name};
+use super::source_scan::SourceHints;
 
-pub(super) fn macro_path_synthesis_error(tokens: &[TokenTree]) -> Option<&'static str> {
-    if contains_macro_synthesized_code_include(tokens) {
+pub(super) fn macro_path_synthesis_error(tokens: &[TokenTree], hints: SourceHints) -> Option<&'static str> {
+    if hints.include && contains_macro_synthesized_code_include(tokens) {
         return Some("include! inside a macro_rules! body or macro invocation is not supported; include the file directly");
     }
-    if tokens_contain_module_attribute_synthesis(tokens) {
+    if hints.macro_rules && tokens_contain_module_attribute_synthesis(tokens) {
         return Some(
             "a metavariable-built attribute in a macro_rules! body can attach to a module; write the attribute explicitly",
         );
     }
-    if contains_token_split_attribute_marker(tokens) {
+    if hints.bare_hash && (hints.macro_rules || hints.macro_invocation) && contains_token_split_attribute_marker(tokens) {
         return Some(
             "token-split attribute marker inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the item",
         );
     }
-    if tokens_contain_synthesized_module_item(tokens) {
+    if hints.macro_rules && tokens_contain_synthesized_module_item(tokens) {
         return Some(
             "out-of-line or macro-synthesized module declaration inside a macro_rules! body is not supported; declare the module directly",
         );

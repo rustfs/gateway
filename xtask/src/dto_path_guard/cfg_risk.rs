@@ -626,12 +626,32 @@ fn collect_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
 }
 
 pub(super) fn collect_feature_mentions(tokens: &[TokenTree], package_features: &[String], mentions: &mut HashSet<String>) {
+    if package_features.is_empty() {
+        return;
+    }
     let mut index = 0usize;
     while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#') {
+            let mut group_index = index + 1;
+            if matches!(tokens.get(group_index), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
+                group_index += 1;
+            }
+            if let Some(TokenTree::Group(group)) = tokens.get(group_index)
+                && group.delimiter() == Delimiter::Bracket
+            {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if !matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident == "doc") {
+                    collect_feature_mentions(&inner, package_features, mentions);
+                }
+                index = group_index + 1;
+                continue;
+            }
+        }
         if let TokenTree::Ident(ident) = &tokens[index]
             && ident == "feature"
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
             && let Some(TokenTree::Literal(literal)) = tokens.get(index + 2)
+            && literal_is_string_like(literal)
             && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
         {
             mentions.insert(value.value());
@@ -639,6 +659,7 @@ pub(super) fn collect_feature_mentions(tokens: &[TokenTree], package_features: &
             continue;
         }
         if let TokenTree::Literal(literal) = &tokens[index]
+            && literal_is_string_like(literal)
             && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
             && package_features.contains(&value.value())
         {
@@ -649,6 +670,11 @@ pub(super) fn collect_feature_mentions(tokens: &[TokenTree], package_features: &
         }
         index += 1;
     }
+}
+
+fn literal_is_string_like(literal: &proc_macro2::Literal) -> bool {
+    let text = literal.to_string();
+    text.starts_with('"') || text.starts_with("r\"") || text.starts_with("r#")
 }
 
 pub(super) fn risk_feature_sets(
