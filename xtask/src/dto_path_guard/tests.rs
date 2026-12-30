@@ -630,3 +630,20 @@ fn fails_closed_on_metavariable_attributes_attached_to_modules() {
         );
     }
 }
+
+#[test]
+fn fails_closed_on_token_split_attribute_markers_in_macros() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! m {\n    ($h:tt $name:ident ($p:meta) $k:ident $v:literal $($t:tt)*) => {\n        $h [ $name ($p, $k = $v) ] $($t)*\n    };\n}\nm!(# cfg_attr (not(unix)) path \"../../../outside.rs\" mod pwn;);\n"
+            .to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.errors
+            .iter()
+            .any(|error| error.contains("token-split attribute marker inside a macro_rules! body or macro invocation")),
+        "{:?}",
+        plan.errors
+    );
+}

@@ -219,6 +219,21 @@ for name, files in macro_cases.items():
 spliced = {"crates/types/src/lib.rs": macro_cases["spliced bracket attribute before module"]["crates/types/src/lib.rs"]}
 check_source_case("spliced bracket meta attribute", spliced, meta_attr_error)
 
+token_split = {
+    "crates/types/src/lib.rs": (
+        "macro_rules! m {\n"
+        "    ($h:tt $name:ident ($p:meta) $k:ident $v:literal $($t:tt)*) => {\n"
+        "        $h [ $name ($p, $k = $v) ] $($t)*\n"
+        "    };\n}\n"
+        "m!(# cfg_attr (not(unix)) path \"../../../outside.rs\" mod pwn;);\n"
+    )
+}
+check_source_case(
+    "token-split attribute marker",
+    token_split,
+    "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
+)
+
 # Nested cfg_attr gating the module on not(test) must still run the normal probe pass.
 check_source_case(
     "nested cfg_attr normal probe",
@@ -380,5 +395,39 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
     time.sleep(1.1)
     (repo / "crates/consumer/src/lib.rs").write_text("use fixture_proc::inject;\ninject!();\n// touched\n")
     assert_fails(run_guard("check-dto-build-depinfo", repo, deps), "dep-info is older than", "stale dep-info")
+
+# A cfg(test) item in a non-test source must not exempt a Rust-source data target in test units.
+with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
+    consumer = (
+        "#[cfg(test)] use fixture_proc::inject;\n"
+        "#[cfg(test)] inject!();\n"
+        '#[cfg(test)] pub const DATA: &str = include_str!("../../../outside.rs");\n'
+    )
+    repo, deps = build_proc_repo(
+        Path(directory), consumer, '#[path = "../../../outside.rs"] mod outside;'
+    )
+    test_build = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--no-run",
+            "--manifest-path",
+            str(repo / "Cargo.toml"),
+            "--target-dir",
+            str(deps.parent.parent),
+        ],
+        env=build_env,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert test_build.returncode == 0, test_build.stdout + test_build.stderr
+    assert_fails(
+        run_guard("check-dto-build-depinfo", repo, deps),
+        "loads outside.rs",
+        "test-unit cfg(test) .rs data include with proc-macro path load",
+    )
 
 print("OK: DTO guard fail-closed review fixtures passed")

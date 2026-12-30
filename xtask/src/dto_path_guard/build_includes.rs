@@ -37,19 +37,66 @@ use super::path_targets::{
 };
 use super::paths::{crate_dir_for, normalize_dependency_path};
 
+#[derive(Clone, Copy, Default)]
+struct OwnerFlags {
+    normal: bool,
+    test_source: bool,
+    test_gate: bool,
+}
+
+impl OwnerFlags {
+    fn merge(&mut self, other: OwnerFlags) -> bool {
+        let (normal, test_source, test_gate) = (self.normal, self.test_source, self.test_gate);
+        self.normal |= other.normal;
+        self.test_source |= other.test_source;
+        self.test_gate |= other.test_gate;
+        (normal, test_source, test_gate) != (self.normal, self.test_source, self.test_gate)
+    }
+
+    fn from_edge(test_only: bool, test_source: bool) -> Self {
+        Self {
+            normal: !test_only,
+            test_source,
+            test_gate: test_only && !test_source,
+        }
+    }
+
+    fn combine_edge(self, edge: OwnerFlags) -> Self {
+        let normal = self.normal && edge.normal;
+        let test_source = self.test_source || edge.test_source;
+        let test_gate = !normal && !test_source && (self.test_gate || edge.test_gate);
+        Self {
+            normal,
+            test_source,
+            test_gate,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct IncludeOwners {
-    crates: HashMap<String, bool>,
+    crates: HashMap<String, OwnerFlags>,
 }
 
 impl IncludeOwners {
     fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
-        self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
+        self.crates.get(crate_rel).is_some_and(|flags| flags.normal || test_unit)
     }
 
-    fn merge(&mut self, crate_rel: &str, normal: bool) {
-        let has_normal = self.crates.entry(crate_rel.to_string()).or_insert(false);
-        *has_normal |= normal;
+    fn allows_data(&self, crate_rel: &str, test_unit: bool, rust_source: bool) -> bool {
+        self.crates.get(crate_rel).is_some_and(|flags| {
+            if rust_source {
+                test_unit && flags.test_source
+            } else if test_unit {
+                flags.normal || flags.test_source || flags.test_gate
+            } else {
+                flags.normal
+            }
+        })
+    }
+
+    fn merge(&mut self, crate_rel: &str, flags: OwnerFlags) {
+        self.crates.entry(crate_rel.to_string()).or_default().merge(flags);
     }
 }
 
@@ -72,10 +119,41 @@ pub(super) fn is_include_target(
         .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel, test_unit)))
 }
 
+#[derive(Clone, Copy)]
+struct IncludeEdge {
+    test_only: bool,
+    test_source: bool,
+}
+
+impl IncludeEdge {
+    fn flags(self) -> OwnerFlags {
+        OwnerFlags::from_edge(self.test_only, self.test_source)
+    }
+}
+
 #[derive(Default)]
 struct FileIncludes {
-    code: Vec<(String, bool)>,
-    data: Vec<(String, bool)>,
+    code: Vec<(String, IncludeEdge)>,
+    data: Vec<(String, IncludeEdge)>,
+}
+
+pub(super) fn is_include_data_candidate(targets: &HashMap<String, IncludeOwners>, lexical: &str, actual_rel: &str) -> bool {
+    [lexical, actual_rel].iter().any(|target| targets.contains_key(*target))
+}
+
+pub(super) fn is_include_data_target(
+    targets: &HashMap<String, IncludeOwners>,
+    lexical: &str,
+    actual_rel: &str,
+    crate_rel: &str,
+    test_unit: bool,
+    rust_source: bool,
+) -> bool {
+    [lexical, actual_rel].iter().any(|target| {
+        targets
+            .get(*target)
+            .is_some_and(|owners| owners.allows_data(crate_rel, test_unit, rust_source))
+    })
 }
 
 pub(super) fn collect_include_targets<'a>(
@@ -102,14 +180,14 @@ pub(super) fn collect_include_targets<'a>(
     }
     let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
     for (relative, source) in &files {
-        let test_only = source_is_test_only(relative);
-        per_file.insert(relative.clone(), collect_file_includes(source, relative, test_only));
+        let test_source = source_is_test_only(relative);
+        per_file.insert(relative.clone(), collect_file_includes(source, relative, test_source, test_source));
     }
     let mut targets = IncludeTargets {
         blocked_code_targets,
         ..Default::default()
     };
-    let mut generated_owners: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    let mut generated_owners: HashMap<String, HashMap<String, OwnerFlags>> = HashMap::new();
     let mut queue: Vec<String> = Vec::new();
     for (relative, includes) in &per_file {
         if relative.starts_with("generated/") {
@@ -118,19 +196,19 @@ pub(super) fn collect_include_targets<'a>(
         let Some(owner) = crate_dir_for(relative) else {
             continue;
         };
-        for (target, test_only) in &includes.code {
-            let normal = !*test_only;
-            record_owner(&mut targets.code, root, &root_canon, target, &owner, normal);
+        for (target, edge) in &includes.code {
+            let flags = edge.flags();
+            record_owner(&mut targets.code, root, &root_canon, target, &owner, flags);
             let canonical = canonical_or_lexical(root, &root_canon, target);
             if per_file.contains_key(&canonical) && canonical.starts_with("generated/") {
-                merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, normal);
+                merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, flags);
             }
         }
-        for (target, test_only) in &includes.data {
-            if target.ends_with(".rs") && !*test_only {
+        for (target, edge) in &includes.data {
+            if target.ends_with(".rs") && !edge.test_only {
                 continue;
             }
-            record_owner(&mut targets.data, root, &root_canon, target, &owner, !*test_only);
+            record_owner(&mut targets.data, root, &root_canon, target, &owner, edge.flags());
         }
     }
     let mut cursor = 0usize;
@@ -143,21 +221,21 @@ pub(super) fn collect_include_targets<'a>(
         let Some(includes) = per_file.get(&generated) else {
             continue;
         };
-        for (owner, owner_normal) in owners {
-            for (target, edge_test_only) in &includes.code {
-                let normal = owner_normal && !*edge_test_only;
-                record_owner(&mut targets.code, root, &root_canon, target, &owner, normal);
+        for (owner, owner_flags) in owners {
+            for (target, edge) in &includes.code {
+                let flags = owner_flags.combine_edge(edge.flags());
+                record_owner(&mut targets.code, root, &root_canon, target, &owner, flags);
                 let canonical = canonical_or_lexical(root, &root_canon, target);
                 if per_file.contains_key(&canonical) && canonical.starts_with("generated/") {
-                    merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, normal);
+                    merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, flags);
                 }
             }
-            for (target, edge_test_only) in &includes.data {
-                let normal = owner_normal && !*edge_test_only;
-                if target.ends_with(".rs") && normal {
+            for (target, edge) in &includes.data {
+                let flags = owner_flags.combine_edge(edge.flags());
+                if target.ends_with(".rs") && flags.normal {
                     continue;
                 }
-                record_owner(&mut targets.data, root, &root_canon, target, &owner, normal);
+                record_owner(&mut targets.data, root, &root_canon, target, &owner, flags);
             }
         }
     }
@@ -165,21 +243,17 @@ pub(super) fn collect_include_targets<'a>(
 }
 
 fn merge_generated_owner(
-    generated_owners: &mut HashMap<String, HashMap<String, bool>>,
+    generated_owners: &mut HashMap<String, HashMap<String, OwnerFlags>>,
     queue: &mut Vec<String>,
     generated: &str,
     owner: &str,
-    normal: bool,
+    flags: OwnerFlags,
 ) {
     let owners = generated_owners.entry(generated.to_string()).or_default();
     let changed = match owners.get_mut(owner) {
-        Some(existing) => {
-            let was_normal = *existing;
-            *existing |= normal;
-            !was_normal && *existing
-        }
+        Some(existing) => existing.merge(flags),
         None => {
-            owners.insert(owner.to_string(), normal);
+            owners.insert(owner.to_string(), flags);
             true
         }
     };
@@ -194,11 +268,11 @@ fn record_owner(
     root_canon: &Path,
     target: &str,
     owner: &str,
-    normal: bool,
+    flags: OwnerFlags,
 ) {
     let canonical = canonical_or_lexical(root, root_canon, target);
     for key in [target, canonical.as_str()] {
-        map.entry(key.to_string()).or_default().merge(owner, normal);
+        map.entry(key.to_string()).or_default().merge(owner, flags);
     }
 }
 
@@ -236,10 +310,11 @@ pub(super) fn collect_probe_include_targets(
 }
 
 pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Vec<String> {
-    let mut includes = collect_file_includes(source, source_rel, false);
-    includes.code.sort();
-    includes.code.dedup();
-    includes.code.into_iter().map(|(target, _)| target).collect()
+    let includes = collect_file_includes(source, source_rel, false, false);
+    let mut targets: Vec<String> = includes.code.into_iter().map(|(target, _)| target).collect();
+    targets.sort();
+    targets.dedup();
+    targets
 }
 
 fn source_is_test_only(relative: &str) -> bool {
@@ -249,14 +324,14 @@ fn source_is_test_only(relative: &str) -> bool {
         || relative.ends_with("tests.rs")
 }
 
-fn collect_file_includes(source: &str, source_rel: &str, baseline_test_only: bool) -> FileIncludes {
+fn collect_file_includes(source: &str, source_rel: &str, baseline_test_only: bool, source_test_only: bool) -> FileIncludes {
     let mut includes = FileIncludes::default();
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let Ok(stream) = source.parse::<TokenStream>() else {
         return includes;
     };
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    collect_include_tokens(&tokens, source_rel, baseline_test_only, &HashMap::new(), &mut includes);
+    collect_include_tokens(&tokens, source_rel, baseline_test_only, source_test_only, &HashMap::new(), &mut includes);
     includes
 }
 
@@ -302,6 +377,7 @@ fn collect_include_tokens(
     tokens: &[TokenTree],
     source_rel: &str,
     test_only: bool,
+    source_test_only: bool,
     inherited_aliases: &HashMap<String, String>,
     targets: &mut FileIncludes,
 ) {
@@ -327,7 +403,7 @@ fn collect_include_tokens(
                 let payload_test_only =
                     effective_test_only || matches!(state, GateState::TestOnly) || matches!(inner_gate, GateState::TestOnly);
                 if !matches!(state, GateState::Dead | GateState::Unknown) {
-                    collect_include_tokens(&inner_tokens, source_rel, payload_test_only, &aliases, targets);
+                    collect_include_tokens(&inner_tokens, source_rel, payload_test_only, source_test_only, &aliases, targets);
                 }
                 current = group_index + 1;
             }
@@ -342,10 +418,17 @@ fn collect_include_tokens(
             match effective {
                 GateState::Dead | GateState::Unknown => {}
                 GateState::Normal => {
-                    collect_include_tokens(&tokens[current..end], source_rel, effective_test_only, &aliases, targets);
+                    collect_include_tokens(
+                        &tokens[current..end],
+                        source_rel,
+                        effective_test_only,
+                        source_test_only,
+                        &aliases,
+                        targets,
+                    );
                 }
                 GateState::TestOnly => {
-                    collect_include_tokens(&tokens[current..end], source_rel, true, &aliases, targets);
+                    collect_include_tokens(&tokens[current..end], source_rel, true, source_test_only, &aliases, targets);
                 }
             }
             index = end;
@@ -382,10 +465,14 @@ fn collect_include_tokens(
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
                 if let Some(normalized) = evaluate_include_path(&arguments, source_rel) {
+                    let edge = IncludeEdge {
+                        test_only: effective_test_only,
+                        test_source: source_test_only,
+                    };
                     if resolved_name == "include" {
-                        targets.code.push((normalized, effective_test_only));
+                        targets.code.push((normalized, edge));
                     } else {
-                        targets.data.push((normalized, effective_test_only));
+                        targets.data.push((normalized, edge));
                     }
                 }
                 if qualified {
@@ -402,6 +489,7 @@ fn collect_include_tokens(
                 &group.stream().into_iter().collect::<Vec<_>>(),
                 source_rel,
                 effective_test_only,
+                source_test_only,
                 &child_aliases,
                 targets,
             );
@@ -647,5 +735,31 @@ mod tests {
         assert!(inner.allows("crates/consumer", false));
         assert!(!inner.allows("crates/types", false));
         fs::remove_dir_all(&root).expect("remove generated fixture");
+    }
+
+    #[test]
+    fn tracks_test_source_provenance_for_rust_data_targets() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("dto-build-depinfo-provenance-{}-{nonce}", std::process::id()));
+        let source = root.join("crates/consumer/src/lib.rs");
+        let helper = root.join("crates/consumer/tests/helper.rs");
+        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
+        fs::create_dir_all(helper.parent().expect("tests parent")).expect("create tests directory");
+        fs::write(&source, "#[cfg(test)] const _: &str = include_str!(\"../../../cfg_test.rs\");\n")
+            .expect("write source fixture");
+        fs::write(&helper, "const _: &str = include_str!(\"../../../test_source.rs\");\n").expect("write helper fixture");
+        let files = [
+            "crates/consumer/src/lib.rs".to_string(),
+            "crates/consumer/tests/helper.rs".to_string(),
+        ];
+        let targets = collect_include_targets(&root, files.iter()).expect("collect includes");
+        let cfg_test = targets.data.get("cfg_test.rs").expect("cfg(test) target");
+        assert!(cfg_test.allows_data("crates/consumer", true, false));
+        assert!(!cfg_test.allows_data("crates/consumer", true, true));
+        assert!(!cfg_test.allows_data("crates/consumer", false, true));
+        let test_source = targets.data.get("test_source.rs").expect("test-source target");
+        assert!(test_source.allows_data("crates/consumer", true, true));
+        assert!(!test_source.allows_data("crates/consumer", false, true));
+        fs::remove_dir_all(&root).expect("remove provenance fixture");
     }
 }
