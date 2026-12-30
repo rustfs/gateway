@@ -366,6 +366,35 @@ fn tracks_metavariable_attribute_macros_across_source_files() {
 }
 
 #[test]
+fn rewrites_nested_metavariable_attributes_inside_cfg_attr() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! any_attr { ($m:ident) => { #[cfg_attr(all(), $m(any()))] #[path = \"../../../outside.rs\"] mod pwn; }; }\n"
+            .to_string()
+            + "any_attr!(cfg);\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let normal = plan.overrides_for(false)[0]
+        .get("crates/types/src/lib.rs")
+        .cloned()
+        .unwrap_or_default();
+    assert!(normal.contains("cfg_attr(all(), cfg(all()))"), "{normal}");
+
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! pred_attr { ($m:ident, $p:meta) => { #[cfg_attr(all(), $m($p))] #[path = \"../../../outside.rs\"] mod pwn; }; }\n"
+            .to_string()
+            + "pred_attr!(cfg, not(unix));\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let normal = plan.overrides_for(false)[0]
+        .get("crates/types/src/lib.rs")
+        .cloned()
+        .unwrap_or_default();
+    assert!(normal.contains("pred_attr!(cfg, all())"), "{normal}");
+}
+
+#[test]
 fn probes_cfg_atoms_in_metavariable_headed_attributes() {
     let sources = vec![(
         "crates/types/src/lib.rs".to_string(),

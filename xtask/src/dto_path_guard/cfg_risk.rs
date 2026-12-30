@@ -235,17 +235,7 @@ fn contains_metavariable_attributed_attribute(tokens: &[TokenTree]) -> bool {
                 && group.delimiter() == Delimiter::Bracket
             {
                 let contents: Vec<TokenTree> = group.stream().into_iter().collect();
-                if matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$')
-                    && (contents
-                        .iter()
-                        .skip(2)
-                        .any(|token| matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis))
-                        || contents
-                            .iter()
-                            .filter(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'))
-                            .count()
-                            >= 2)
-                {
+                if attribute_contents_have_metavariable_attributed(&contents) {
                     return true;
                 }
             }
@@ -258,6 +248,53 @@ fn contains_metavariable_attributed_attribute(tokens: &[TokenTree]) -> bool {
         index += 1;
     }
     false
+}
+
+fn attribute_contents_have_metavariable_attributed(contents: &[TokenTree]) -> bool {
+    if matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$')
+        && (contents
+            .iter()
+            .skip(2)
+            .any(|token| matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis))
+            || contents
+                .iter()
+                .filter(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'))
+                .count()
+                >= 2)
+    {
+        return true;
+    }
+    match contents {
+        [TokenTree::Ident(head), TokenTree::Group(arguments)]
+            if head == "cfg_attr" && arguments.delimiter() == Delimiter::Parenthesis =>
+        {
+            let parts = split_commas(&arguments.stream().into_iter().collect::<Vec<_>>());
+            parts
+                .iter()
+                .skip(1)
+                .any(|part| attribute_part_has_metavariable_attributed(part))
+        }
+        _ => false,
+    }
+}
+
+fn attribute_part_has_metavariable_attributed(tokens: &[TokenTree]) -> bool {
+    if matches!(tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$') {
+        return matches!(tokens.get(1), Some(TokenTree::Ident(_)))
+            && matches!(tokens.get(2), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+    }
+    match tokens {
+        [TokenTree::Ident(head), TokenTree::Group(arguments)]
+            if head == "cfg_attr" && arguments.delimiter() == Delimiter::Parenthesis =>
+        {
+            let parts = split_commas(&arguments.stream().into_iter().collect::<Vec<_>>());
+            parts
+                .iter()
+                .skip(1)
+                .any(|part| attribute_part_has_metavariable_attributed(part))
+        }
+        _ => false,
+    }
 }
 
 fn collect_macro_definitions(tokens: &[TokenTree], definitions: &mut Vec<(String, Vec<TokenTree>)>) {

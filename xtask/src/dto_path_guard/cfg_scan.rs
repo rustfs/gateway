@@ -217,6 +217,11 @@ fn normalized_attributes(attributes: &[Vec<TokenTree>]) -> String {
 }
 
 fn normalize_attribute_meta(attribute: &[TokenTree]) -> String {
+    if let Some(predicate) = metavariable_false_predicate(attribute)
+        && parse_cfg_expr(&predicate).as_ref().is_some_and(cfg_always_false)
+    {
+        return "cfg(all())".to_string();
+    }
     if let Some((kind, predicate)) = parse_cfg_meta(attribute) {
         match kind {
             CfgKind::Cfg { .. } => format!("cfg({})", reduced_test_predicate(&predicate)),
