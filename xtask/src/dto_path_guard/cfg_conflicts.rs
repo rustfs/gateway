@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use proc_macro2::TokenTree;
 
-use super::cfg_scan::{CfgOccurrence, ConflictGroup, attribute_start};
+use super::cfg_scan::{CfgOccurrence, ConflictGroup, attribute_start, ident_is, ident_name};
 
 pub(super) fn collect_macro_conflict_groups(
     tokens: &[TokenTree],
@@ -36,7 +36,7 @@ pub(super) fn collect_macro_conflict_groups(
         by_start.insert(occurrence.start, index);
     }
     let mut definitions: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
-    collect_macro_gate_definitions(tokens, &by_start, occurrences, &mut definitions);
+    collect_macro_gate_definitions(tokens, &by_start, occurrences, &[], &mut definitions);
     for gates in definitions.into_values() {
         if gates.len() >= 2 {
             groups.push(ConflictGroup {
@@ -92,14 +92,14 @@ fn collect_macro_definition_include_names(tokens: &[TokenTree], names: &mut std:
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "macro_rules"
+            && ident_is(ident, "macro_rules")
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
             && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
         {
             let body: Vec<TokenTree> = group.stream().into_iter().collect();
             if tokens_contain_include_macro(&body) {
-                names.insert(name.to_string());
+                names.insert(ident_name(name));
             }
             collect_macro_definition_include_names(&body, names);
             index += 4;
@@ -116,7 +116,7 @@ fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident.to_string();
+            let name = ident_name(ident);
             if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
                 && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             {
@@ -126,7 +126,7 @@ fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
                 && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
                 && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
                 && let Some(TokenTree::Ident(macro_name)) = tokens.get(index + 3)
-                && matches!(macro_name.to_string().as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(ident_name(macro_name).as_str(), "include" | "include_str" | "include_bytes")
                 && matches!(tokens.get(index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             {
                 return true;
@@ -151,7 +151,7 @@ fn collect_macro_path_uses(
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "macro_rules"
+            && ident_is(ident, "macro_rules")
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
             && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
@@ -159,7 +159,7 @@ fn collect_macro_path_uses(
             let range = group.span().byte_range();
             let found = occurrences_within(occurrences, range.start, range.end, true);
             if !found.is_empty() {
-                definitions.entry(name.to_string()).or_default().extend(found);
+                definitions.entry(ident_name(name)).or_default().extend(found);
             }
             index += 4;
             continue;
@@ -171,7 +171,7 @@ fn collect_macro_path_uses(
             let range = group.span().byte_range();
             let found = occurrences_within(occurrences, range.start, range.end, true);
             if !found.is_empty() {
-                invocations.entry(ident.to_string()).or_default().extend(found);
+                invocations.entry(ident_name(ident)).or_default().extend(found);
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
@@ -185,12 +185,13 @@ fn collect_macro_gate_definitions(
     tokens: &[TokenTree],
     by_start: &HashMap<usize, usize>,
     occurrences: &[CfgOccurrence],
+    inherited_gates: &[usize],
     definitions: &mut HashMap<String, Vec<Vec<usize>>>,
 ) {
     let mut index = 0usize;
     while index < tokens.len() {
         if attribute_start(tokens, index).is_some() {
-            let mut gates = Vec::new();
+            let mut gates = inherited_gates.to_vec();
             let mut current = index;
             while let Some((group_index, _, start)) = attribute_start(tokens, current) {
                 if let Some(occurrence_index) = by_start.get(&start)
@@ -200,28 +201,77 @@ fn collect_macro_gate_definitions(
                 }
                 current = group_index + 1;
             }
-            if !gates.is_empty()
-                && matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident == "macro_rules")
+            if matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
                 && matches!(tokens.get(current + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Ident(name)) = tokens.get(current + 2)
+                && matches!(tokens.get(current + 3), Some(TokenTree::Group(_)))
             {
-                definitions.entry(name.to_string()).or_default().push(gates);
+                if !gates.is_empty() {
+                    definitions.entry(ident_name(name)).or_default().push(gates);
+                }
+                index = current + 4;
+                continue;
+            }
+            if let Some(brace_index) = inline_module_brace(tokens, current) {
+                if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
+                    collect_macro_gate_definitions(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        by_start,
+                        occurrences,
+                        &gates,
+                        definitions,
+                    );
+                }
+                index = brace_index + 1;
+                continue;
             }
             index = current;
             continue;
         }
         if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "macro_rules"
+            && ident_is(ident, "macro_rules")
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
             && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
         {
+            if !inherited_gates.is_empty() {
+                definitions
+                    .entry(ident_name(name))
+                    .or_default()
+                    .push(inherited_gates.to_vec());
+            }
             index += 4;
             continue;
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_macro_gate_definitions(&group.stream().into_iter().collect::<Vec<_>>(), by_start, occurrences, definitions);
+            collect_macro_gate_definitions(
+                &group.stream().into_iter().collect::<Vec<_>>(),
+                by_start,
+                occurrences,
+                inherited_gates,
+                definitions,
+            );
         }
         index += 1;
     }
+}
+
+fn inline_module_brace(tokens: &[TokenTree], mut index: usize) -> Option<usize> {
+    if matches!(tokens.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
+        index += 1;
+        if matches!(tokens.get(index), Some(TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Parenthesis)
+        {
+            index += 1;
+        }
+    }
+    if !matches!(tokens.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "mod")) {
+        return None;
+    }
+    index += 1;
+    if !matches!(tokens.get(index), Some(TokenTree::Ident(_))) {
+        return None;
+    }
+    index += 1;
+    matches!(tokens.get(index), Some(TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Brace)
+        .then_some(index)
 }

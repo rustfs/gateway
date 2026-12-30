@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, parse_cfg_expr, split_commas};
+use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas};
 
 const MAX_EXHAUSTIVE_RISK_FEATURES: usize = 8;
 const MAX_SOLVED_RISK_FEATURES: usize = 12;
@@ -114,16 +114,15 @@ pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<Strin
     }
 }
 
-pub(super) fn collect_attributed_macro_names(sources: &[(String, String)]) -> BTreeSet<String> {
+pub(super) fn collect_attributed_macro_names(sources: &[(String, String)]) -> Result<BTreeSet<String>, String> {
     let mut definitions: Vec<(String, Vec<TokenTree>)> = Vec::new();
-    for (_, source) in sources {
+    for (relative, source) in sources {
         if !source.contains("macro_rules") || !source.contains('$') {
             continue;
         }
-        let Ok(stream) = source.parse::<TokenStream>() else {
-            continue;
-        };
-        collect_macro_definitions(&stream.into_iter().collect::<Vec<_>>(), &mut definitions);
+        let tokens =
+            super::rust_source::tokenize(source).map_err(|error| format!("{relative}: cannot tokenize Rust source: {error}"))?;
+        collect_macro_definitions(&tokens, &mut definitions);
     }
     let mut attributed: BTreeSet<String> = definitions
         .iter()
@@ -131,7 +130,7 @@ pub(super) fn collect_attributed_macro_names(sources: &[(String, String)]) -> BT
         .map(|(name, _)| name.clone())
         .collect();
     if attributed.is_empty() {
-        return attributed;
+        return Ok(attributed);
     }
     loop {
         let mut changed = false;
@@ -148,7 +147,7 @@ pub(super) fn collect_attributed_macro_names(sources: &[(String, String)]) -> BT
             break;
         }
     }
-    attributed
+    Ok(attributed)
 }
 
 pub(super) fn collect_metavariable_macro_invocation_atoms(
@@ -190,7 +189,7 @@ fn collect_negated_invocations_of(
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && names.contains(&ident.to_string())
+            && names.contains(&ident_name(ident))
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
@@ -267,6 +266,12 @@ fn attribute_contents_have_metavariable_attributed(contents: &[TokenTree]) -> bo
     {
         return true;
     }
+    if let Some(TokenTree::Ident(head)) = contents.first()
+        && (ident_is(head, "cfg") || ident_is(head, "cfg_attr"))
+        && tokens_contain_dollar(contents)
+    {
+        return true;
+    }
     match contents {
         [TokenTree::Ident(head), TokenTree::Group(arguments)]
             if ident_is(head, "cfg_attr") && arguments.delimiter() == Delimiter::Parenthesis =>
@@ -309,7 +314,7 @@ fn collect_macro_definitions(tokens: &[TokenTree], definitions: &mut Vec<(String
             && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
             && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
         {
-            definitions.push((name.to_string(), group.stream().into_iter().collect()));
+            definitions.push((ident_name(name), group.stream().into_iter().collect()));
             index += 4;
             continue;
         }
@@ -324,7 +329,7 @@ fn tokens_invoke_any(tokens: &[TokenTree], names: &BTreeSet<String>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && names.contains(&ident.to_string())
+            && names.contains(&ident_name(ident))
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
         {
@@ -352,7 +357,7 @@ fn collect_invocations_of(tokens: &[TokenTree], names: &BTreeSet<String>, atoms:
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && names.contains(&ident.to_string())
+            && names.contains(&ident_name(ident))
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
@@ -424,7 +429,7 @@ fn evaluate_cfg(expression: &CfgExpr, active: &HashSet<&str>) -> Truth {
                 Truth::False
             }
         }
-        CfgExpr::Test | CfgExpr::Other => Truth::Both,
+        CfgExpr::Test | CfgExpr::Other | CfgExpr::Atom { .. } => Truth::Both,
         CfgExpr::Not(child) => match evaluate_cfg(child, active) {
             Truth::False => Truth::True,
             Truth::True => Truth::False,
@@ -470,7 +475,7 @@ fn expression_features(expression: &CfgExpr, features: &mut HashSet<String>) {
                 expression_features(child, features);
             }
         }
-        CfgExpr::Test | CfgExpr::Other => {}
+        CfgExpr::Test | CfgExpr::Other | CfgExpr::Atom { .. } => {}
     }
 }
 
@@ -640,7 +645,7 @@ pub(super) fn collect_feature_mentions(tokens: &[TokenTree], package_features: &
                 && group.delimiter() == Delimiter::Bracket
             {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                if !matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident == "doc") {
+                if !matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "doc")) {
                     collect_feature_mentions(&inner, package_features, mentions);
                 }
                 index = group_index + 1;
@@ -648,7 +653,7 @@ pub(super) fn collect_feature_mentions(tokens: &[TokenTree], package_features: &
             }
         }
         if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "feature"
+            && ident_is(ident, "feature")
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
             && let Some(TokenTree::Literal(literal)) = tokens.get(index + 2)
             && literal_is_string_like(literal)

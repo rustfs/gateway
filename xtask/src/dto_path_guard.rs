@@ -23,6 +23,8 @@
 //! and `cargo package --list`. Downstream: `scripts/check_generated_dto_packaged.sh` and the CI
 //! workspace-test jobs.
 
+mod alias_paths;
+mod attribute_includes;
 mod build_depinfo;
 mod build_includes;
 mod cfg;
@@ -30,12 +32,18 @@ mod cfg_conflicts;
 mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
+mod include_aliases;
+mod macro_expand;
 mod macro_guard;
+mod macro_rewrite;
+mod module_scope;
 mod package_scan;
 mod packaging;
 mod path_targets;
 mod paths;
 mod probe;
+mod probe_targets;
+mod rust_source;
 mod source_scan;
 #[cfg(test)]
 mod tests;
@@ -47,7 +55,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cfg::{CrateProbePlan, crate_probe_plan};
-use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files, validate_packages};
+use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files};
 use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
 use paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_dependency_path,
@@ -142,6 +150,12 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     let tracked = tracked_files(&root)?;
     let tracked_sources = tracked.sources;
     let all_sources: Vec<String> = tracked_sources.iter().chain(tracked.excluded.iter()).cloned().collect();
+    let extra_sources: Vec<String> = tracked
+        .extra_sources
+        .iter()
+        .filter(|relative| fs::read_to_string(root.join(relative)).is_ok_and(|source| rust_source::is_rust_source(&source)))
+        .cloned()
+        .collect();
     let mut guard = Audit {
         root: root.clone(),
         root_canon: root,
@@ -165,7 +179,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &guard.root,
                     &all_sources,
                     &tracked.generated_sources,
-                    &tracked.extra_sources,
+                    &extra_sources,
                     &package.crate_rel,
                     &package.features,
                 ),
@@ -232,7 +246,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &guard.root,
                 &all_sources,
                 &tracked.generated_sources,
-                &tracked.extra_sources,
+                &extra_sources,
                 &package.crate_rel,
                 &package.features,
             );
@@ -272,8 +286,13 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
         };
-        if !cfg::source_requires_standalone_probe(&source) {
-            continue;
+        match cfg::source_requires_standalone_probe(&source) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(detail) => {
+                guard.issue(format!("{relative}: {detail}"));
+                continue;
+            }
         }
         let crate_rel = if relative.starts_with("generated/dto/") {
             "generated/dto".to_string()
@@ -299,7 +318,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &guard.root,
                 &all_sources,
                 &tracked.generated_sources,
-                &tracked.extra_sources,
+                &extra_sources,
                 &package.crate_rel,
                 &package.features,
             );
@@ -446,20 +465,32 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
     if tentative.is_empty() {
         return;
     }
-    let include_targets = build_includes::collect_probe_include_targets(
+    let include_targets = match probe_targets::collect_probe_include_targets(
         &guard.root,
         &guard.root_canon,
         &outcome.mirror,
         context.source_rel,
         &outcome.dependencies,
-    );
-    let path_targets = build_includes::collect_probe_path_targets(
+    ) {
+        Ok(targets) => targets,
+        Err(detail) => {
+            guard.issue(format!("{}: {detail}", context.source_rel));
+            return;
+        }
+    };
+    let path_targets = match probe_targets::collect_probe_path_targets(
         &guard.root,
         &guard.root_canon,
         &outcome.mirror,
         context.source_rel,
         &outcome.dependencies,
-    );
+    ) {
+        Ok(targets) => targets,
+        Err(detail) => {
+            guard.issue(format!("{}: {detail}", context.source_rel));
+            return;
+        }
+    };
     let shadow_index = *index;
     *index += 1;
     let shadow_tag = format!("{}-no-include", request.tag);

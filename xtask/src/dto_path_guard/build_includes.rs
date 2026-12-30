@@ -21,21 +21,32 @@
 //! tracked source files and rustc dep-info dependency lists. Downstream: `build_depinfo.rs` and
 //! `dto_path_guard.rs`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::TokenTree;
 
-use super::cfg_polarity::{GateState, combine_gate_states, gate_state};
-use super::cfg_scan::{
-    attribute_start, collect_include_aliases, ident_is, ident_name, is_preceded_by_double_colon, parse_cfg_expr,
+use super::attribute_includes::collect_attribute_includes;
+use super::cfg_polarity::{GateState, TargetCfg, combine_gate_states};
+use super::cfg_scan::{attribute_start, ident_is, ident_name, is_preceded_by_double_colon, tokens_contain_ident};
+use super::include_aliases::{
+    GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_gate_state, child_module_aliases, collect_include_aliases_with_gate,
+    collect_macro_export_names, collect_macro_rules_names, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
+    macro_use_module_macro_names, merge_alias_maps, out_of_line_macro_use_module, preceding_attribute_gate,
+    resolve_include_macro_path, shadow_all_include_macros, shadow_local_macro,
+};
+use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
+use super::module_scope::{
+    ModuleEdge, ScanEnv, base_export_aliases, file_module_dir, item_out_of_line_mod_name, join_module_dir, macro_export_scope,
+    macro_use_names_for_module, module_file_candidates,
 };
 use super::path_targets::{
     canonical_or_lexical, collect_path_attribute_targets_with_bases, compute_include_bases, evaluate_include_path, item_end,
-    split_commas,
 };
-use super::paths::{crate_dir_for, normalize_dependency_path};
+use super::paths::crate_dir_for;
+use super::rust_source::{is_rust_source, tokenize};
 
 #[derive(Default)]
 pub(super) struct IncludeOwners {
@@ -43,7 +54,7 @@ pub(super) struct IncludeOwners {
 }
 
 impl IncludeOwners {
-    fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
+    pub(super) fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
         self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
     }
 
@@ -73,37 +84,237 @@ pub(super) fn is_include_target(
 }
 
 #[derive(Default)]
-struct FileIncludes {
-    code: Vec<(String, bool)>,
-    data: Vec<(String, bool)>,
+pub(super) struct FileIncludes {
+    pub(super) code: Vec<(String, bool)>,
+    pub(super) data: Vec<(String, bool)>,
 }
 
+#[cfg(test)]
 pub(super) fn collect_include_targets<'a>(
     root: &Path,
     sources: impl Iterator<Item = &'a String>,
 ) -> Result<IncludeTargets, String> {
+    collect_include_targets_for_target(root, sources, &TargetCfg::default())
+}
+
+fn collect_top_level_macro_defs(tokens: &[TokenTree], mode: IncludeGateMode<'_>, defs: &mut HashMap<String, MacroDef>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let Some((name, def)) = parse_macro_rules_definition(tokens, index)
+            && preceding_attribute_gate(tokens, index, mode) != GateState::Dead
+        {
+            defs.insert(name, def);
+            index += 4;
+            continue;
+        }
+        index += 1;
+    }
+}
+
+fn source_contains_word(source: &str, word: &str) -> bool {
+    let bytes = source.as_bytes();
+    let word = word.as_bytes();
+    if bytes.len() < word.len() {
+        return false;
+    }
+    for index in 0..=bytes.len() - word.len() {
+        if &bytes[index..index + word.len()] != word {
+            continue;
+        }
+        let before_ok = index == 0 || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+        let after = index + word.len();
+        let after_ok = after == bytes.len() || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<String, HashMap<String, String>> {
+    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
+    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
+    for (relative, source) in files {
+        if !source_contains_word(source, "macro_rules") {
+            file_macro_names.insert(relative.clone(), Vec::new());
+            continue;
+        }
+        if let Ok(tokens) = tokenize(source) {
+            let mut names = HashSet::new();
+            collect_macro_rules_names(&tokens, &mut names);
+            let mut names: Vec<String> = names.into_iter().collect();
+            names.sort();
+            file_macro_names.insert(relative.clone(), names);
+        }
+    }
+    let mut envs: HashMap<String, HashMap<String, String>> =
+        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
+    for _ in 0..=files.len() {
+        let mut edges: Vec<ModuleEdge> = Vec::new();
+        for (relative, source) in files {
+            if !source_contains_word(source, "mod") {
+                continue;
+            }
+            let mut file_edges = Vec::new();
+            if collect_file_includes_scan(
+                source,
+                relative,
+                false,
+                IncludeGateMode::ProbeWidened,
+                Some(&sources_map),
+                Some(&file_macro_names),
+                None,
+                HashMap::new(),
+                HashMap::new(),
+                &mut file_edges,
+            )
+            .is_ok()
+            {
+                edges.extend(file_edges);
+            }
+        }
+        let mut changed = false;
+        for edge in edges {
+            for candidate in edge.candidates {
+                if let Some(inherited) = envs.get_mut(&candidate) {
+                    changed |= merge_alias_maps(inherited, &edge.aliases);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    envs
+}
+
+pub(super) fn collect_include_targets_for_target<'a>(
+    root: &Path,
+    sources: impl Iterator<Item = &'a String>,
+    target: &TargetCfg,
+) -> Result<IncludeTargets, String> {
     let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut files = Vec::new();
     for relative in sources {
-        if !relative.ends_with(".rs") {
+        let Ok(source) = fs::read_to_string(root.join(relative)) else {
+            continue;
+        };
+        if !relative.ends_with(".rs") && !is_rust_source(&source) {
             continue;
         }
-        if let Ok(source) = fs::read_to_string(root.join(relative)) {
-            files.push((relative.clone(), source));
-        }
+        files.push((relative.clone(), source));
     }
-    let bases = compute_include_bases(root, &root_canon, &files);
+    let bases = compute_include_bases(root, &root_canon, &files)?;
     let mut blocked_code_targets = HashSet::new();
     for (relative, source) in &files {
         let file_bases = bases.get(relative).cloned().unwrap_or_default();
-        for target in collect_path_attribute_targets_with_bases(source, relative, &file_bases) {
+        for target in collect_path_attribute_targets_with_bases(source, relative, &file_bases)? {
             blocked_code_targets.insert(target);
         }
     }
-    let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
+    let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
     for (relative, source) in &files {
-        let test_only = source_is_test_only(relative);
-        per_file.insert(relative.clone(), collect_file_includes(source, relative, test_only));
+        if !source_contains_word(source, "macro_export") {
+            continue;
+        }
+        if let Ok(tokens) = tokenize(source) {
+            let scope = macro_export_scope(relative);
+            let crate_rel = scope.as_deref();
+            let mode = IncludeGateMode::Actual { target, crate_rel };
+            let mut file_exports = HashSet::new();
+            collect_macro_export_names(&tokens, &mut file_exports, mode);
+            macro_exports_by_scope.entry(scope).or_default().extend(file_exports);
+        }
+    }
+    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
+    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
+    for (relative, source) in &files {
+        if !source_contains_word(source, "macro_rules") {
+            file_macro_names.insert(relative.clone(), Vec::new());
+            continue;
+        }
+        if let Ok(tokens) = tokenize(source) {
+            let mut names = HashSet::new();
+            collect_macro_rules_names(&tokens, &mut names);
+            let mut names: Vec<String> = names.into_iter().collect();
+            names.sort();
+            file_macro_names.insert(relative.clone(), names);
+            let scope = macro_export_scope(relative);
+            let mode = IncludeGateMode::Actual {
+                target,
+                crate_rel: scope.as_deref(),
+            };
+            let mut defs = HashMap::new();
+            collect_top_level_macro_defs(&tokens, mode, &mut defs);
+            if !defs.is_empty() {
+                file_macro_defs.insert(relative.clone(), defs);
+            }
+        }
+    }
+    let mut inherited_envs: HashMap<String, HashMap<String, String>> =
+        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
+    let mut inherited_defs: HashMap<String, HashMap<String, MacroDef>> =
+        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
+    let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
+    let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    for _ in 0..=files.len() {
+        if dirty.is_empty() {
+            break;
+        }
+        let mut edges = Vec::new();
+        for (relative, source) in &files {
+            if !dirty.contains(relative) {
+                continue;
+            }
+            let test_only = source_is_test_only(relative);
+            let crate_rel = crate_dir_for(relative);
+            let mode = IncludeGateMode::Actual {
+                target,
+                crate_rel: crate_rel.as_deref(),
+            };
+            let mut initial_aliases = base_export_aliases(relative, &macro_exports_by_scope);
+            if let Some(inherited) = inherited_envs.get(relative) {
+                merge_alias_maps(&mut initial_aliases, inherited);
+            }
+            let mut file_edges = Vec::new();
+            let initial_defs = inherited_defs.get(relative).cloned().unwrap_or_default();
+            let includes = collect_file_includes_scan(
+                source,
+                relative,
+                test_only,
+                mode,
+                Some(&sources_map),
+                Some(&file_macro_names),
+                Some(&file_macro_defs),
+                initial_aliases,
+                initial_defs,
+                &mut file_edges,
+            )?;
+            per_file.insert(relative.clone(), includes);
+            edges.extend(file_edges);
+        }
+        let mut next_dirty = HashSet::new();
+        for edge in edges {
+            for candidate in edge.candidates {
+                let mut changed = false;
+                if let Some(inherited) = inherited_envs.get_mut(&candidate) {
+                    changed |= merge_alias_maps(inherited, &edge.aliases);
+                }
+                if let Some(inherited) = inherited_defs.get_mut(&candidate) {
+                    for (name, def) in &edge.macro_defs {
+                        if !inherited.contains_key(name) {
+                            inherited.insert(name.clone(), def.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    next_dirty.insert(candidate);
+                }
+            }
+        }
+        dirty = next_dirty;
     }
     let mut targets = IncludeTargets {
         blocked_code_targets,
@@ -202,47 +413,6 @@ fn record_owner(
     }
 }
 
-pub(super) fn collect_probe_include_targets(
-    root: &Path,
-    root_canon: &Path,
-    mirror: &Path,
-    source_rel: &str,
-    dependencies: &[String],
-) -> BTreeSet<String> {
-    let mut targets = BTreeSet::new();
-    let mut pending = vec![source_rel.to_string()];
-    for dependency in dependencies {
-        if let Ok(relative) = normalize_dependency_path(dependency, mirror, root_canon)
-            && root.join(&relative).is_file()
-        {
-            pending.push(relative);
-        }
-    }
-    let mut scanned = HashSet::new();
-    while let Some(relative) = pending.pop() {
-        if !scanned.insert(relative.clone()) {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
-            continue;
-        };
-        for target in collect_code_include_targets(&source, &relative) {
-            if targets.insert(target.clone()) {
-                pending.push(target);
-            }
-        }
-    }
-    targets
-}
-
-pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Vec<String> {
-    let mut includes = collect_file_includes(source, source_rel, false);
-    let mut targets: Vec<String> = includes.code.drain(..).map(|(target, _)| target).collect();
-    targets.sort();
-    targets.dedup();
-    targets
-}
-
 fn source_is_test_only(relative: &str) -> bool {
     relative
         .split('/')
@@ -250,435 +420,377 @@ fn source_is_test_only(relative: &str) -> bool {
         || relative.ends_with("tests.rs")
 }
 
-fn collect_file_includes(source: &str, source_rel: &str, baseline_test_only: bool) -> FileIncludes {
-    let mut includes = FileIncludes::default();
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let Ok(stream) = source.parse::<TokenStream>() else {
-        return includes;
-    };
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    collect_include_tokens(&tokens, source_rel, baseline_test_only, &HashMap::new(), &mut includes);
-    includes
-}
-
-fn attribute_tokens_gate_state(tokens: &[TokenTree]) -> GateState {
-    match tokens.first() {
-        Some(TokenTree::Punct(punct)) if punct.as_char() == '$' => GateState::Unknown,
-        Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg") => {
-            let Some(TokenTree::Group(group)) = tokens.get(1) else {
-                return GateState::Unknown;
-            };
-            if group.delimiter() != Delimiter::Parenthesis {
-                return GateState::Unknown;
-            }
-            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-            parse_cfg_expr(&arguments).map_or(GateState::Unknown, |expression| gate_state(&expression))
-        }
-        Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg_attr") => {
-            let Some(TokenTree::Group(group)) = tokens.get(1) else {
-                return GateState::Unknown;
-            };
-            if group.delimiter() != Delimiter::Parenthesis {
-                return GateState::Unknown;
-            }
-            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-            let parts = split_commas(&arguments);
-            let Some(predicate) = parts.first() else {
-                return GateState::Unknown;
-            };
-            let mut state = parse_cfg_expr(predicate).map_or(GateState::Unknown, |expression| gate_state(&expression));
-            for attribute in parts.iter().skip(1) {
-                if attribute.is_empty() {
-                    continue;
-                }
-                state = combine_gate_states(state, attribute_tokens_gate_state(attribute));
-            }
-            state
-        }
-        _ => GateState::Normal,
+pub(super) fn collect_file_includes(
+    source: &str,
+    source_rel: &str,
+    baseline_test_only: bool,
+    mode: IncludeGateMode<'_>,
+    macro_exports: &HashSet<String>,
+) -> Result<FileIncludes, String> {
+    let mut initial_aliases = HashMap::new();
+    for name in macro_exports {
+        shadow_local_macro(&mut initial_aliases, name);
     }
+    let mut edges = Vec::new();
+    collect_file_includes_scan(
+        source,
+        source_rel,
+        baseline_test_only,
+        mode,
+        None,
+        None,
+        None,
+        initial_aliases,
+        HashMap::new(),
+        &mut edges,
+    )
 }
 
-fn collect_include_tokens(
+#[allow(clippy::too_many_arguments)] // Per-file scan threads module context explicitly.
+fn collect_file_includes_scan(
+    source: &str,
+    source_rel: &str,
+    baseline_test_only: bool,
+    mode: IncludeGateMode<'_>,
+    sources: Option<&HashMap<String, String>>,
+    file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
+    initial_aliases: HashMap<String, String>,
+    initial_macro_defs: HashMap<String, MacroDef>,
+    edges: &mut Vec<ModuleEdge>,
+) -> Result<FileIncludes, String> {
+    let mut includes = FileIncludes::default();
+    let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
+    let context = if baseline_test_only {
+        GateState::TestOnly
+    } else {
+        GateState::Normal
+    };
+    let module_dir = file_module_dir(source_rel);
+    let env = ScanEnv {
+        mode,
+        _sources: sources,
+        file_macro_names,
+        file_macro_defs,
+    };
+    collect_include_tokens(
+        &tokens,
+        source_rel,
+        &module_dir,
+        context,
+        &initial_aliases,
+        None,
+        &Rc::new(initial_macro_defs),
+        0,
+        &env,
+        edges,
+        &mut includes,
+    );
+    Ok(includes)
+}
+
+#[allow(clippy::too_many_arguments)] // Recursive token scan threads lexical scope explicitly.
+pub(super) fn collect_include_tokens(
     tokens: &[TokenTree],
     source_rel: &str,
-    test_only: bool,
+    module_dir: &str,
+    context: GateState,
     inherited_aliases: &HashMap<String, String>,
+    inherited_module_aliases: Option<&HashMap<String, String>>,
+    inherited_macro_defs: &Rc<HashMap<String, MacroDef>>,
+    expansion_depth: usize,
+    env: &ScanEnv<'_>,
+    edges: &mut Vec<ModuleEdge>,
     targets: &mut FileIncludes,
 ) {
+    let is_module_scope = inherited_module_aliases.is_none();
+    let mode = env.mode;
     let mut aliases = inherited_aliases.clone();
-    collect_include_aliases(tokens, &mut aliases);
+    let mut macro_defs = Rc::clone(inherited_macro_defs);
+    collect_include_aliases_with_gate(tokens, &mut aliases, mode);
+    let mut module_aliases = match inherited_module_aliases {
+        Some(parent) => parent.clone(),
+        None => aliases.clone(),
+    };
     let mut inner_gate = GateState::Normal;
-    let mut effective_test_only = test_only;
+    let mut context = context;
     let mut index = 0usize;
     while index < tokens.len() {
         if attribute_start(tokens, index).is_some() {
             let mut current = index;
-            let mut item_state = GateState::Normal;
+            let mut attributes = Vec::new();
             while let Some((group_index, inner, _)) = attribute_start(tokens, current) {
                 let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
                     break;
                 };
-                let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                let state = attribute_tokens_gate_state(&inner_tokens);
-                if inner {
-                    inner_gate = combine_gate_states(inner_gate, state);
-                }
-                item_state = combine_gate_states(item_state, state);
-                let payload_test_only =
-                    effective_test_only || matches!(state, GateState::TestOnly) || matches!(inner_gate, GateState::TestOnly);
-                if !matches!(state, GateState::Dead | GateState::Unknown) {
-                    collect_include_tokens(&inner_tokens, source_rel, payload_test_only, &aliases, targets);
-                }
+                attributes.push((group.stream().into_iter().collect::<Vec<_>>(), inner));
                 current = group_index + 1;
+            }
+            let mut outer_gate = GateState::Normal;
+            for (inner_tokens, inner) in &attributes {
+                let state = attribute_gate_state(inner_tokens, mode);
+                if *inner {
+                    inner_gate = combine_gate_states(inner_gate, state);
+                } else {
+                    outer_gate = combine_gate_states(outer_gate, state);
+                }
             }
             if matches!(inner_gate, GateState::Dead | GateState::Unknown) {
                 return;
             }
-            if inner_gate == GateState::TestOnly {
-                effective_test_only = true;
+            let inner_state = combine_gate_states(context, inner_gate);
+            if matches!(inner_state, GateState::Dead | GateState::Unknown) {
+                return;
             }
-            let effective = combine_gate_states(inner_gate, item_state);
-            let end = item_end(tokens, current);
-            match effective {
-                GateState::Dead | GateState::Unknown => {}
-                GateState::Normal => {
-                    collect_include_tokens(&tokens[current..end], source_rel, effective_test_only, &aliases, targets);
+            context = inner_state;
+            let effective = combine_gate_states(inner_state, outer_gate);
+            if !matches!(effective, GateState::Dead | GateState::Unknown) {
+                for (inner_tokens, _) in &attributes {
+                    collect_attribute_includes(
+                        inner_tokens,
+                        effective,
+                        GateState::Normal,
+                        &aliases,
+                        &module_aliases,
+                        module_dir,
+                        &macro_defs,
+                        expansion_depth,
+                        env,
+                        edges,
+                        source_rel,
+                        targets,
+                    );
                 }
-                GateState::TestOnly => {
-                    collect_include_tokens(&tokens[current..end], source_rel, true, &aliases, targets);
+            }
+            let end = item_end(tokens, current);
+            if !matches!(effective, GateState::Dead | GateState::Unknown) {
+                collect_include_tokens(
+                    &tokens[current..end],
+                    source_rel,
+                    module_dir,
+                    effective,
+                    &aliases,
+                    Some(&module_aliases),
+                    &macro_defs,
+                    expansion_depth,
+                    env,
+                    edges,
+                    targets,
+                );
+            }
+            if !matches!(effective, GateState::Dead)
+                && let Some(name) = defined_macro_name(&tokens[current..end])
+            {
+                shadow_local_macro(&mut aliases, &name);
+                if is_module_scope {
+                    shadow_local_macro(&mut module_aliases, &name);
+                }
+                if let Some((name, def)) = parse_macro_rules_item(&tokens[current..end]) {
+                    Rc::make_mut(&mut macro_defs).insert(name, def);
+                }
+            }
+            let has_macro_use = attributes
+                .iter()
+                .any(|(inner_tokens, inner)| !inner && tokens_contain_ident(inner_tokens, "macro_use"));
+            if has_macro_use && !matches!(effective, GateState::Dead) {
+                if let Some(names) = inline_module_macro_names(&tokens[current..end]) {
+                    for name in names {
+                        shadow_local_macro(&mut aliases, &name);
+                        if is_module_scope {
+                            shadow_local_macro(&mut module_aliases, &name);
+                        }
+                    }
+                } else if let Some(module_name) = item_out_of_line_mod_name(&tokens[current..end])
+                    && let Some(names) = macro_use_names_for_module(module_dir, &module_name, env.file_macro_names)
+                {
+                    for name in names {
+                        shadow_local_macro(&mut aliases, &name);
+                        if is_module_scope {
+                            shadow_local_macro(&mut module_aliases, &name);
+                        }
+                    }
+                    if let Some(defs_by_file) = env.file_macro_defs {
+                        for candidate in module_file_candidates(module_dir, &module_name) {
+                            if let Some(defs) = defs_by_file.get(&candidate) {
+                                for (name, def) in defs {
+                                    if aliases.get(name).is_some_and(|value| value.as_str() == LOCAL_SHADOW) {
+                                        Rc::make_mut(&mut macro_defs).insert(name.clone(), def.clone());
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    aliases.clear();
+                    shadow_all_include_macros(&mut aliases);
+                    if is_module_scope {
+                        module_aliases.clear();
+                        shadow_all_include_macros(&mut module_aliases);
+                    }
                 }
             }
             index = end;
             continue;
         }
         if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident_name(ident);
-            if name == "macro_rules"
+            if ident_is(ident, "mod")
+                && let Some(TokenTree::Ident(module_ident)) = tokens.get(index + 1)
+                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
+            {
+                let module_name = ident_name(module_ident);
+                let snapshot = child_module_aliases(&module_aliases, &aliases);
+                edges.push(ModuleEdge {
+                    candidates: module_file_candidates(module_dir, &module_name),
+                    aliases: snapshot,
+                    macro_defs: (*macro_defs).clone(),
+                });
+                if out_of_line_macro_use_module(tokens, index) {
+                    if let Some(names) = macro_use_names_for_module(module_dir, &module_name, env.file_macro_names) {
+                        for name in names {
+                            shadow_local_macro(&mut aliases, &name);
+                            if is_module_scope {
+                                shadow_local_macro(&mut module_aliases, &name);
+                            }
+                        }
+                        if let Some(defs_by_file) = env.file_macro_defs {
+                            for candidate in module_file_candidates(module_dir, &module_name) {
+                                if let Some(defs) = defs_by_file.get(&candidate) {
+                                    for (name, def) in defs {
+                                        if aliases.get(name).is_some_and(|value| value.as_str() == LOCAL_SHADOW) {
+                                            Rc::make_mut(&mut macro_defs).insert(name.clone(), def.clone());
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        aliases.clear();
+                        shadow_all_include_macros(&mut aliases);
+                        if is_module_scope {
+                            module_aliases.clear();
+                            shadow_all_include_macros(&mut module_aliases);
+                        }
+                    }
+                }
+                index += 3;
+                continue;
+            }
+            if ident_is(ident, "macro_rules")
                 && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Ident(macro_name)) = tokens.get(index + 2)
             {
-                aliases.remove(&ident_name(macro_name));
+                let name = ident_name(macro_name);
+                shadow_local_macro(&mut aliases, &name);
+                if is_module_scope {
+                    shadow_local_macro(&mut module_aliases, &name);
+                }
+                if let Some((defined_name, def)) = parse_macro_rules_definition(tokens, index) {
+                    Rc::make_mut(&mut macro_defs).insert(defined_name, def);
+                }
+                if matches!(tokens.get(index + 3), Some(TokenTree::Group(_))) {
+                    index += 4;
+                    continue;
+                }
             }
-            let mut resolved_name = name;
-            let mut macro_offset = 0usize;
-            let mut qualified = false;
-            if matches!(resolved_name.as_str(), "std" | "core")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-                && let Some(TokenTree::Ident(macro_name)) = tokens.get(index + 3)
-            {
-                resolved_name = ident_name(macro_name);
-                macro_offset = 3;
-                qualified = true;
-            } else if let Some(original) = aliases.get(&resolved_name)
-                && !is_preceded_by_double_colon(tokens, index)
-            {
-                resolved_name = original.clone();
-            }
-            if matches!(resolved_name.as_str(), "include" | "include_str" | "include_bytes")
-                && matches!(tokens.get(index + macro_offset + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(group)) = tokens.get(index + macro_offset + 2)
-                && group.delimiter() == Delimiter::Parenthesis
+            if let Some(resolved) = resolve_include_macro_path(tokens, index, &aliases, &module_aliases)
+                && matches!(tokens.get(index + resolved.name_offset + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(index + resolved.name_offset + 2)
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
                 if let Some(normalized) = evaluate_include_path(&arguments, source_rel) {
-                    if resolved_name == "include" {
-                        targets.code.push((normalized, effective_test_only));
+                    let test_only = context == GateState::TestOnly;
+                    if resolved.resolved == "include" {
+                        targets.code.push((normalized, test_only));
                     } else {
-                        targets.data.push((normalized, effective_test_only));
+                        targets.data.push((normalized, test_only));
                     }
                 }
-                if qualified {
-                    index += macro_offset;
+                index += resolved.name_offset + 3;
+                continue;
+            }
+            if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            {
+                let name = ident_name(ident);
+                let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                if !is_preceded_by_double_colon(tokens, index)
+                    && let Some(def) = macro_defs.get(&name)
+                    && !aliases.get(&name).is_some_and(|value| value.as_str() != LOCAL_SHADOW)
+                {
+                    if expansion_depth < 16
+                        && let Some(expanded) = def.expand(&arguments)
+                    {
+                        collect_include_tokens(
+                            &expanded,
+                            source_rel,
+                            module_dir,
+                            context,
+                            &aliases,
+                            Some(&module_aliases),
+                            &macro_defs,
+                            expansion_depth + 1,
+                            env,
+                            edges,
+                            targets,
+                        );
+                    }
+                    index += 3;
+                    continue;
                 }
+                if is_evaluating_macro(&name) && !aliases.contains_key(&name) && !is_preceded_by_double_colon(tokens, index) {
+                    collect_include_tokens(
+                        &arguments,
+                        source_rel,
+                        module_dir,
+                        context,
+                        &aliases,
+                        Some(&module_aliases),
+                        &macro_defs,
+                        expansion_depth,
+                        env,
+                        edges,
+                        targets,
+                    );
+                }
+                index += 3;
+                continue;
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
             let module_body = index >= 2
-                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == "mod")
+                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident_is(ident, "mod"))
                 && matches!(&tokens[index - 1], TokenTree::Ident(_));
-            let child_aliases = if module_body { HashMap::new() } else { aliases.clone() };
+            let mut next_module_dir = module_dir.to_string();
+            if module_body {
+                if let Some(TokenTree::Ident(module_name)) = tokens.get(index - 1) {
+                    next_module_dir = join_module_dir(module_dir, &ident_name(module_name));
+                }
+                for name in macro_use_module_macro_names(tokens, index) {
+                    shadow_local_macro(&mut aliases, &name);
+                }
+            }
+            let child_aliases = if module_body {
+                child_module_aliases(&module_aliases, &aliases)
+            } else {
+                aliases.clone()
+            };
+            let child_module_aliases_arg = if module_body { None } else { Some(&module_aliases) };
             collect_include_tokens(
                 &group.stream().into_iter().collect::<Vec<_>>(),
                 source_rel,
-                effective_test_only,
+                &next_module_dir,
+                context,
                 &child_aliases,
+                child_module_aliases_arg,
+                &macro_defs,
+                expansion_depth,
+                env,
+                edges,
                 targets,
             );
         }
         index += 1;
-    }
-}
-
-pub(super) fn collect_probe_path_targets(
-    root: &Path,
-    root_canon: &Path,
-    mirror: &Path,
-    source_rel: &str,
-    dependencies: &[String],
-) -> BTreeSet<String> {
-    let mut targets = BTreeSet::new();
-    let mut pending = vec![source_rel.to_string()];
-    for dependency in dependencies {
-        if let Ok(relative) = normalize_dependency_path(dependency, mirror, root_canon) {
-            pending.push(relative);
-        }
-    }
-    let mut scanned = HashSet::new();
-    let mut files = Vec::new();
-    while let Some(relative) = pending.pop() {
-        if !scanned.insert(relative.clone()) {
-            continue;
-        }
-        if let Ok(source) = fs::read_to_string(root.join(&relative)) {
-            files.push((relative, source));
-        }
-    }
-    let bases = compute_include_bases(root, root_canon, &files);
-    for (relative, source) in &files {
-        let file_bases = bases.get(relative).cloned().unwrap_or_default();
-        for target in collect_path_attribute_targets_with_bases(source, relative, &file_bases) {
-            targets.insert(target);
-        }
-    }
-    targets
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use proc_macro2::TokenStream;
-
-    use super::super::path_targets::{collect_path_attribute_targets, evaluate_include_path};
-    use super::collect_include_targets;
-
-    fn evaluate(expression: &str, source: &str) -> Option<String> {
-        let stream: TokenStream = expression.parse().ok()?;
-        evaluate_include_path(&stream.into_iter().collect::<Vec<_>>(), source)
-    }
-
-    #[test]
-    fn evaluates_literal_concat_env_and_chained_include_paths() {
-        assert_eq!(
-            evaluate(r#""../../../conformance/case.schema.json""#, "crates/conformance/src/schema.rs").as_deref(),
-            Some("conformance/case.schema.json")
-        );
-        assert_eq!(
-            evaluate(
-                r#"concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/case.schema.json")"#,
-                "crates/conformance/src/schema.rs"
-            )
-            .as_deref(),
-            Some("conformance/case.schema.json")
-        );
-        assert_eq!(
-            evaluate(
-                r#"concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/contract.rs")"#,
-                "crates/types/src/lib.rs"
-            )
-            .as_deref(),
-            Some("generated/contract.rs")
-        );
-        assert_eq!(
-            evaluate(r#""nested.rs""#, "generated/contract.rs").as_deref(),
-            Some("generated/nested.rs")
-        );
-        assert!(evaluate(r#"concat!(env!("UNKNOWN_VAR"), "/../x.rs")"#, "crates/types/src/lib.rs").is_none());
-        assert!(evaluate(r#"concat!("a", "b")"#, "crates/types/src/lib.rs").is_some());
-    }
-
-    #[test]
-    fn excludes_dead_cfg_and_test_only_include_targets() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let root = std::env::temp_dir().join(format!("dto-build-depinfo-includes-{}-{nonce}", std::process::id()));
-        let source = root.join("crates/consumer/src/lib.rs");
-        let tests = root.join("crates/consumer/tests/clean.rs");
-        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
-        fs::create_dir_all(tests.parent().expect("tests parent")).expect("create tests directory");
-        fs::write(
-            &source,
-            "#[cfg(any())] const _: &str = include_str!(\"../../../dead.txt\");\n".to_string()
-                + "const _: &str = include_str!(\"../../../active.txt\");\n",
-        )
-        .expect("write source fixture");
-        fs::write(&tests, "const _: &str = include_str!(\"../../../test_only.txt\");\n").expect("write test fixture");
-        let relative = "crates/consumer/src/lib.rs".to_string();
-        let targets = collect_include_targets(&root, std::iter::once(&relative)).expect("collect includes");
-        assert!(!targets.data.contains_key("dead.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-        assert!(targets.data.contains_key("active.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-        let active = targets.data.get("active.txt").expect("active target");
-        assert!(active.allows("crates/consumer", false));
-        assert!(!active.allows("crates/types", false));
-
-        let test_relative = "crates/consumer/tests/clean.rs".to_string();
-        let test_targets = collect_include_targets(&root, std::iter::once(&test_relative)).expect("collect test includes");
-        let test_only = test_targets.data.get("test_only.txt").expect("test target");
-        assert!(!test_only.allows("crates/consumer", false));
-        assert!(test_only.allows("crates/consumer", true));
-        fs::remove_dir_all(&root).expect("remove include fixture");
-    }
-
-    #[test]
-    fn skips_pub_dead_items_without_swallowing_following_includes() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let root = std::env::temp_dir().join(format!("dto-build-depinfo-deadpub-{}-{nonce}", std::process::id()));
-        let source = root.join("crates/consumer/src/lib.rs");
-        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
-        fs::write(
-            &source,
-            "#[cfg(any())] pub fn dead() {}\n#[cfg(any())] pub const fn dead_const() -> u8 { 0 }\nconst _: &str = include_str!(\"../../../active.txt\");\n",
-        )
-        .expect("write dead pub fixture");
-        let relative = "crates/consumer/src/lib.rs".to_string();
-        let targets = collect_include_targets(&root, std::iter::once(&relative)).expect("collect includes");
-        assert!(targets.data.contains_key("active.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-        fs::remove_dir_all(&root).expect("remove dead pub fixture");
-    }
-
-    #[test]
-    fn collects_literal_path_attribute_targets() {
-        let targets = collect_path_attribute_targets(
-            "#[path = \"../outside.rs\"] mod pwn;\n#[cfg_attr(unix, path = \"../../gen.rs\")] mod gen;\n",
-            "crates/types/src/lib.rs",
-        );
-        assert!(targets.contains(&"crates/types/outside.rs".to_string()), "{targets:?}");
-        assert!(targets.contains(&"crates/gen.rs".to_string()), "{targets:?}");
-    }
-
-    #[test]
-    fn collects_implicit_out_of_line_module_targets() {
-        let targets = collect_path_attribute_targets("mod child;\nmod outer {\n    mod nested;\n}\n", "crates/types/src/lib.rs");
-        assert!(targets.contains(&"crates/types/src/child.rs".to_string()), "{targets:?}");
-        assert!(targets.contains(&"crates/types/src/outer/nested.rs".to_string()), "{targets:?}");
-    }
-
-    #[test]
-    fn inline_module_path_bases_are_directory_prefixes() {
-        let targets = collect_path_attribute_targets(
-            "#[path = \"../../../generated\"] mod g { pub mod contract; }\n",
-            "crates/consumer/src/indirect.rs",
-        );
-        assert!(targets.contains(&"generated/".to_string()), "{targets:?}");
-        assert!(!targets.contains(&"generated".to_string()), "{targets:?}");
-    }
-
-    #[test]
-    fn root_inline_module_path_base_matches_any_target() {
-        let targets = collect_path_attribute_targets(
-            "#[path = \"../../..\"] mod g { pub mod contract; }\n",
-            "crates/consumer/src/indirect.rs",
-        );
-        assert!(targets.contains(&"/".to_string()), "{targets:?}");
-        let set: std::collections::BTreeSet<String> = targets.into_iter().collect();
-        assert!(super::super::paths::sorted_target_matches(&set, "outside.rs"));
-    }
-
-    #[test]
-    fn rejects_dead_test_only_and_unknown_gated_include_targets() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let root = std::env::temp_dir().join(format!("dto-build-depinfo-gates-{}-{nonce}", std::process::id()));
-        let source = root.join("crates/consumer/src/lib.rs");
-        let dead = root.join("crates/consumer/src/dead.rs");
-        let inner_test = root.join("crates/consumer/src/inner_test.rs");
-        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
-        fs::write(
-            &source,
-            "#[cfg(false)] const _: &str = include_str!(\"../../../false.txt\");\n".to_string()
-                + "#[cfg(test)] const _: &str = include_str!(\"../../../test_only.txt\");\n"
-                + "#[cfg(windows)] const _: &str = include_str!(\"../../../windows.txt\");\n"
-                + "#[cfg_attr(all(), cfg(any()))] const _: &str = include_str!(\"../../../dead_attr.txt\");\n"
-                + "const _: &str = include_str!(\"../../../live.txt\");\n"
-                + "const _: &str = include_str!(\"../../../data.rs\");\n",
-        )
-        .expect("write source fixture");
-        fs::write(
-            &dead,
-            "#![cfg(any())]\nconst _: () = ();\nconst _: &str = include_str!(\"../../../inner_dead.txt\");\n",
-        )
-        .expect("write dead fixture");
-        fs::write(
-            &inner_test,
-            "#![cfg(test)]\nconst _: () = ();\nconst _: &str = include_str!(\"../../../inner_test.txt\");\n",
-        )
-        .expect("write inner test fixture");
-        let files = [
-            "crates/consumer/src/lib.rs".to_string(),
-            "crates/consumer/src/dead.rs".to_string(),
-            "crates/consumer/src/inner_test.rs".to_string(),
-        ];
-        let targets = collect_include_targets(&root, files.iter()).expect("collect includes");
-        for rejected in ["false.txt", "windows.txt", "dead_attr.txt", "inner_dead.txt", "data.rs"] {
-            assert!(
-                !targets.data.contains_key(rejected),
-                "{rejected} in {:?}",
-                targets.data.keys().collect::<Vec<_>>()
-            );
-        }
-        let test_only = targets.data.get("test_only.txt").expect("test-only target");
-        assert!(!test_only.allows("crates/consumer", false));
-        assert!(test_only.allows("crates/consumer", true));
-        let inner_test = targets.data.get("inner_test.txt").expect("inner cfg(test) target");
-        assert!(!inner_test.allows("crates/consumer", false));
-        assert!(inner_test.allows("crates/consumer", true));
-        assert!(
-            targets
-                .data
-                .get("live.txt")
-                .expect("live target")
-                .allows("crates/consumer", false)
-        );
-        fs::remove_dir_all(&root).expect("remove gate fixture");
-    }
-
-    #[test]
-    fn propagates_generated_file_include_ownership() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let root = std::env::temp_dir().join(format!("dto-build-depinfo-generated-{}-{nonce}", std::process::id()));
-        let source = root.join("crates/consumer/src/lib.rs");
-        let outer = root.join("generated/outer.rs");
-        let inner = root.join("generated/inner.rs");
-        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
-        fs::create_dir_all(outer.parent().expect("generated parent")).expect("create generated directory");
-        fs::write(&source, "include!(\"../../../generated/outer.rs\");\n").expect("write source fixture");
-        fs::write(&outer, "include!(\"inner.rs\");\n").expect("write outer fixture");
-        fs::write(&inner, "pub fn inner() {}\n").expect("write inner fixture");
-        let files = [
-            "crates/consumer/src/lib.rs".to_string(),
-            "generated/outer.rs".to_string(),
-            "generated/inner.rs".to_string(),
-        ];
-        let targets = collect_include_targets(&root, files.iter()).expect("collect includes");
-        let inner = targets.code.get("generated/inner.rs").expect("generated inner target");
-        assert!(inner.allows("crates/consumer", false));
-        assert!(!inner.allows("crates/types", false));
-        fs::remove_dir_all(&root).expect("remove generated fixture");
-    }
-
-    #[test]
-    fn does_not_record_rust_source_data_targets() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let root = std::env::temp_dir().join(format!("dto-build-depinfo-rust-data-{}-{nonce}", std::process::id()));
-        let source = root.join("crates/consumer/src/lib.rs");
-        let helper = root.join("crates/consumer/tests/helper.rs");
-        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
-        fs::create_dir_all(helper.parent().expect("tests parent")).expect("create tests directory");
-        fs::write(&source, "#[cfg(test)] const _: &str = include_str!(\"../../../cfg_test.rs\");\n")
-            .expect("write source fixture");
-        fs::write(&helper, "const _: &str = include_str!(\"../../../test_source.rs\");\n").expect("write helper fixture");
-        let files = [
-            "crates/consumer/src/lib.rs".to_string(),
-            "crates/consumer/tests/helper.rs".to_string(),
-        ];
-        let targets = collect_include_targets(&root, files.iter()).expect("collect includes");
-        assert!(!targets.data.contains_key("cfg_test.rs"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-        assert!(
-            !targets.data.contains_key("test_source.rs"),
-            "{:?}",
-            targets.data.keys().collect::<Vec<_>>()
-        );
-        fs::remove_dir_all(&root).expect("remove rust data fixture");
     }
 }

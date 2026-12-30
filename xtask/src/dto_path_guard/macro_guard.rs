@@ -20,24 +20,69 @@
 //! attribute/cfg scanning, overlay rewriting, or rustc invocation. Upstream: source token streams.
 //! Downstream: `cfg.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
 use super::cfg_risk::tokens_contain_dollar;
 use super::cfg_scan::{attribute_start, ident_is, ident_name};
+use super::include_aliases::collect_include_aliases;
 use super::source_scan::SourceHints;
 
-pub(super) fn macro_path_synthesis_error(tokens: &[TokenTree], hints: SourceHints) -> Option<&'static str> {
+#[derive(Default)]
+pub(super) struct MacroGuardFacts {
+    pub(super) shadowed_template_macros: HashSet<String>,
+    pub(super) metavariable_macros: HashSet<String>,
+    pub(super) errors: Vec<String>,
+}
+
+pub(super) fn collect_macro_guard_facts(sources: &[(String, String)]) -> MacroGuardFacts {
+    let mut facts = MacroGuardFacts::default();
+    for (relative, source) in sources {
+        let template_candidate = source.contains("quote");
+        let metavariable_candidate = source.contains("macro_rules") && source.contains('$');
+        if !template_candidate && !metavariable_candidate {
+            continue;
+        }
+        let tokens = match super::rust_source::tokenize(source) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                facts.errors.push(format!("{relative}: cannot tokenize Rust source: {error}"));
+                continue;
+            }
+        };
+        if template_candidate {
+            collect_template_shadowing(&tokens, &mut facts.shadowed_template_macros);
+        }
+        if metavariable_candidate {
+            collect_metavariable_macro_names(&tokens, &mut facts.metavariable_macros);
+        }
+    }
+    facts
+}
+
+pub(super) fn macro_path_synthesis_error(
+    tokens: &[TokenTree],
+    hints: SourceHints,
+    facts: &MacroGuardFacts,
+) -> Option<&'static str> {
     if hints.include && contains_macro_synthesized_code_include(tokens) {
         return Some("include! inside a macro_rules! body or macro invocation is not supported; include the file directly");
+    }
+    if !facts.metavariable_macros.is_empty() && metavariable_macro_include_error(tokens, facts) {
+        return Some(
+            "include! inside a macro_rules! body or macro invocation is not supported (metavariable macro expansion); include the file directly",
+        );
     }
     if hints.macro_rules && tokens_contain_module_attribute_synthesis(tokens) {
         return Some(
             "a metavariable-built attribute in a macro_rules! body can attach to a module; write the attribute explicitly",
         );
     }
-    if hints.bare_hash && (hints.macro_rules || hints.macro_invocation) && contains_token_split_attribute_marker(tokens) {
+    if hints.bare_hash
+        && (hints.macro_rules || hints.macro_invocation)
+        && contains_token_split_attribute_marker(tokens, &facts.shadowed_template_macros)
+    {
         return Some(
             "token-split attribute marker inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the item",
         );
@@ -48,6 +93,124 @@ pub(super) fn macro_path_synthesis_error(tokens: &[TokenTree], hints: SourceHint
         );
     }
     None
+}
+
+fn collect_metavariable_macro_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_is(ident, "macro_rules")
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+            && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
+        {
+            let body_tokens: Vec<TokenTree> = body.stream().into_iter().collect();
+            if tokens_contain_metavariable_macro_invocation(&body_tokens) {
+                names.insert(ident_name(name));
+            }
+            collect_metavariable_macro_names(&body_tokens, names);
+            index += 4;
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_metavariable_macro_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        }
+        index += 1;
+    }
+}
+
+fn tokens_contain_metavariable_macro_invocation(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '$') {
+            let after = if matches!(tokens.get(index + 1), Some(TokenTree::Ident(_) | TokenTree::Group(_))) {
+                Some(index + 2)
+            } else {
+                None
+            };
+            if let Some(bang) = after
+                && matches!(tokens.get(bang), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && matches!(tokens.get(bang + 1), Some(TokenTree::Group(_)))
+            {
+                return true;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_metavariable_macro_invocation(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn metavariable_macro_include_error(tokens: &[TokenTree], facts: &MacroGuardFacts) -> bool {
+    let mut alias_names = HashSet::new();
+    let mut aliases = HashMap::new();
+    collect_alias_names(tokens, &mut aliases, &mut alias_names);
+    scan_risky_macro_invocations(tokens, &facts.metavariable_macros, &HashSet::new(), &alias_names)
+}
+
+fn collect_alias_names(tokens: &[TokenTree], aliases: &mut HashMap<String, String>, alias_names: &mut HashSet<String>) {
+    collect_include_aliases(tokens, aliases);
+    for (name, original) in aliases.iter() {
+        if original == "include" {
+            alias_names.insert(name.clone());
+        }
+    }
+    for group in tokens {
+        if let TokenTree::Group(group) = group {
+            let mut child_aliases = aliases.clone();
+            collect_alias_names(&group.stream().into_iter().collect::<Vec<_>>(), &mut child_aliases, alias_names);
+        }
+    }
+}
+
+fn scan_risky_macro_invocations(
+    tokens: &[TokenTree],
+    risky: &HashSet<String>,
+    inherited_macros: &HashSet<String>,
+    alias_names: &HashSet<String>,
+) -> bool {
+    let mut local_macros = inherited_macros.clone();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_is(ident, "macro_rules")
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+        {
+            local_macros.insert(ident_name(name));
+        }
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && risky.contains(&ident_name(ident))
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(arguments)) = tokens.get(index + 2)
+            && risky_arguments(&arguments.stream().into_iter().collect::<Vec<_>>(), &local_macros, alias_names)
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && scan_risky_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), risky, &local_macros, alias_names)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn risky_arguments(tokens: &[TokenTree], local_macros: &HashSet<String>, alias_names: &HashSet<String>) -> bool {
+    tokens.iter().any(|token| match token {
+        TokenTree::Punct(punct) if punct.as_char() == '$' => true,
+        TokenTree::Ident(ident) => {
+            let name = ident_name(ident);
+            !local_macros.contains(&name) || alias_names.contains(&name)
+        }
+        TokenTree::Group(group) => risky_arguments(&group.stream().into_iter().collect::<Vec<_>>(), local_macros, alias_names),
+        _ => false,
+    })
 }
 
 fn tokens_contain_synthesized_module_item(tokens: &[TokenTree]) -> bool {
@@ -144,8 +307,9 @@ fn transcriber_has_unsupported_module_item(tokens: &[TokenTree]) -> bool {
 
 const TEMPLATE_MACROS: [&str; 4] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned"];
 
-fn contains_token_split_attribute_marker(tokens: &[TokenTree]) -> bool {
-    let shadowed = shadowed_template_macros(tokens);
+fn contains_token_split_attribute_marker(tokens: &[TokenTree], global_shadowed: &HashSet<String>) -> bool {
+    let mut shadowed = global_shadowed.clone();
+    shadowed.extend(shadowed_template_macros(tokens));
     contains_token_split_marker_in(tokens, &shadowed)
 }
 
@@ -206,7 +370,6 @@ fn tokens_have_bare_hash(tokens: &[TokenTree], shadowed: &HashSet<String>) -> bo
             };
             match tokens.get(next) {
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {}
-                Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '*' | '+' | '?') => {}
                 _ => return true,
             }
         }
@@ -422,9 +585,9 @@ fn macro_body_risks_metavariable_module_attribute(body: &[TokenTree]) -> bool {
 fn transcriber_risks_metavariable_module_attribute(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
-        let (end, has_metavariable) = attribute_sequence(tokens, index);
+        let (end, has_metavariable, has_inner_metavariable) = attribute_sequence(tokens, index);
         if end > index {
-            if has_metavariable && attribute_target_risks_module(tokens, end) {
+            if has_metavariable && (has_inner_metavariable || attribute_target_risks_module(tokens, end)) {
                 return true;
             }
             index = end;
@@ -465,17 +628,19 @@ fn transcriber_has_spliced_module_item(tokens: &[TokenTree]) -> bool {
     false
 }
 
-fn attribute_sequence(tokens: &[TokenTree], start: usize) -> (usize, bool) {
+fn attribute_sequence(tokens: &[TokenTree], start: usize) -> (usize, bool, bool) {
     let mut index = start;
     let mut has_metavariable = false;
+    let mut has_inner_metavariable = false;
     let mut progressed = false;
     loop {
-        if let Some((group_index, _, _)) = attribute_start(tokens, index) {
+        if let Some((group_index, inner, _)) = attribute_start(tokens, index) {
             progressed = true;
             if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                 let contents: Vec<TokenTree> = group.stream().into_iter().collect();
                 if attribute_contents_metavariable_built(&contents) {
                     has_metavariable = true;
+                    has_inner_metavariable |= inner;
                 }
             }
             index = group_index + 1;
@@ -486,7 +651,7 @@ fn attribute_sequence(tokens: &[TokenTree], start: usize) -> (usize, bool) {
             && group.delimiter() == Delimiter::Parenthesis
         {
             let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            let (inner_end, inner_metavariable) = attribute_sequence(&inner, 0);
+            let (inner_end, inner_metavariable, inner_inner_metavariable) = attribute_sequence(&inner, 0);
             if inner_end == inner.len() && inner_end > 0 {
                 let mut after = index + 2;
                 if matches!(tokens.get(after), Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '*' | '+' | '?')) {
@@ -499,6 +664,7 @@ fn attribute_sequence(tokens: &[TokenTree], start: usize) -> (usize, bool) {
                 }
                 progressed = true;
                 has_metavariable |= inner_metavariable;
+                has_inner_metavariable |= inner_inner_metavariable;
                 index = after;
                 continue;
             }
@@ -507,9 +673,9 @@ fn attribute_sequence(tokens: &[TokenTree], start: usize) -> (usize, bool) {
         break;
     }
     if progressed {
-        (index, has_metavariable)
+        (index, has_metavariable, has_inner_metavariable)
     } else {
-        (start, false)
+        (start, false, false)
     }
 }
 

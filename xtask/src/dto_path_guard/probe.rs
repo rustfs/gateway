@@ -364,7 +364,8 @@ fn symlink_entry(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 pub(super) fn inject_include_shadows(source: &str, source_rel: &str, shadow_include: bool) -> Result<String, String> {
-    let file = syn::parse_file(source).map_err(|error| format!("{source_rel}: cannot parse Rust source: {error}"))?;
+    let file = super::rust_source::parse_masked_file(source)
+        .map_err(|error| format!("{source_rel}: cannot parse Rust source: {error}"))?;
     let offset = leading_inner_attribute_end(&file, source);
     let shadows = if shadow_include {
         format!("{INCLUDE_SHADOWS}{INCLUDE_MACRO_SHADOW}")
@@ -375,23 +376,19 @@ pub(super) fn inject_include_shadows(source: &str, source_rel: &str, shadow_incl
 }
 
 fn leading_inner_attribute_end(file: &File, source: &str) -> usize {
-    let mut offset = 0usize;
-    if file.shebang.is_some() {
-        offset = source.find('\n').map_or(source.len(), |end| end + 1);
-    }
-    if source.starts_with('\u{feff}') {
-        offset = offset.max('\u{feff}'.len_utf8());
-    }
+    let bom_len = source.strip_prefix('\u{feff}').map_or(0, |_| '\u{feff}'.len_utf8());
+    let shebang_len = super::rust_source::prefix_offset(source).saturating_sub(bom_len);
+    let mut relative = shebang_len;
     if let Some(frontmatter) = &file.frontmatter {
         let _ = frontmatter;
     }
     for attr in &file.attrs {
         if matches!(attr.style, AttrStyle::Inner(_)) {
             let end = attr.span().byte_range().end;
-            if end <= source.len() {
-                offset = offset.max(end);
+            if end <= source.len().saturating_sub(bom_len) {
+                relative = relative.max(end);
             }
         }
     }
-    offset
+    bom_len + relative
 }

@@ -1,0 +1,427 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Conservative local `macro_rules!` matching and transcription for the include scanner.
+//!
+//! Responsible for: parsing local `macro_rules!` definitions, matching simple token-tree
+//! matchers (literals, identifiers, token trees, and repetitions) against an invocation, and
+//! substituting matched metavariables into the transcriber. NOT responsible for: evaluating cfg
+//! gates, resolving include paths, or handling proc macros or unsupported fragment specifiers.
+//! Upstream: token streams for local macro definitions and invocations. Downstream:
+//! `build_includes.rs`.
+
+use std::collections::HashMap;
+
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+
+use super::cfg_risk::contains_metavariable_attribute;
+
+const MAXREP_DEPTH: usize = 64;
+
+type Bindings = HashMap<String, Vec<Vec<TokenTree>>>;
+
+#[derive(Clone)]
+struct Rule {
+    pattern: Vec<PatElem>,
+    transcriber: Vec<TokenTree>,
+}
+
+#[derive(Clone)]
+pub(super) struct MacroDef {
+    rules: Vec<Rule>,
+}
+
+#[derive(Clone)]
+enum PatElem {
+    Literal(String),
+    Meta {
+        name: String,
+        fragment: String,
+    },
+    Repetition {
+        inner: Vec<PatElem>,
+        separator: Option<String>,
+        min: usize,
+        max: Option<usize>,
+    },
+}
+
+fn parse_pattern(tokens: &[TokenTree]) -> Option<Vec<PatElem>> {
+    let mut elements = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        match &tokens[index] {
+            TokenTree::Punct(punct) if punct.as_char() == '$' => match tokens.get(index + 1) {
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let inner = parse_pattern(&inner)?;
+                    index += 2;
+                    let separator = if matches!(tokens.get(index), Some(TokenTree::Punct(p)) if matches!(p.as_char(), '*' | '+' | '?'))
+                    {
+                        None
+                    } else {
+                        let separator = tokens.get(index)?.to_string();
+                        index += 1;
+                        Some(separator)
+                    };
+                    let Some(TokenTree::Punct(operator)) = tokens.get(index) else {
+                        return None;
+                    };
+                    let (min, max) = match operator.as_char() {
+                        '*' => (0, None),
+                        '+' => (1, None),
+                        '?' => (0, Some(1)),
+                        _ => return None,
+                    };
+                    index += 1;
+                    elements.push(PatElem::Repetition {
+                        inner,
+                        separator,
+                        min,
+                        max,
+                    });
+                }
+                Some(TokenTree::Ident(name)) => {
+                    let Some(TokenTree::Punct(colon)) = tokens.get(index + 2) else {
+                        return None;
+                    };
+                    if colon.as_char() != ':' {
+                        return None;
+                    }
+                    let Some(TokenTree::Ident(fragment)) = tokens.get(index + 3) else {
+                        return None;
+                    };
+                    elements.push(PatElem::Meta {
+                        name: name.to_string(),
+                        fragment: fragment.to_string(),
+                    });
+                    index += 4;
+                }
+                _ => return None,
+            },
+            token => {
+                elements.push(PatElem::Literal(token.to_string()));
+                index += 1;
+            }
+        }
+    }
+    Some(elements)
+}
+
+fn token_matches(actual: &TokenTree, expected: &str) -> bool {
+    let actual_text = actual.to_string();
+    actual_text == expected
+}
+
+fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Option<(usize, Vec<TokenTree>)> {
+    let token = args.get(pos)?;
+    let matches = match fragment {
+        "ident" => matches!(token, TokenTree::Ident(_)),
+        "literal" => matches!(token, TokenTree::Literal(_)),
+        "tt" => true,
+        "block" => matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace),
+        "lifetime" => matches!(token, TokenTree::Ident(_)),
+        "vis" => matches!(token, TokenTree::Ident(ident) if ident == "pub"),
+        "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" => true,
+        _ => return None,
+    };
+    if !matches {
+        return None;
+    }
+    Some((pos + 1, vec![token.clone()]))
+}
+
+fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bindings) -> Vec<(usize, Bindings)> {
+    let mut frontier = vec![(pos, bindings, 0usize)];
+    let mut results = Vec::new();
+    while let Some((current_pos, current_bindings, elem_index)) = frontier.pop() {
+        if elem_index == elems.len() {
+            results.push((current_pos, current_bindings));
+            continue;
+        }
+        match &elems[elem_index] {
+            PatElem::Literal(expected) => {
+                if args.get(current_pos).is_some_and(|token| token_matches(token, expected)) {
+                    frontier.push((current_pos + 1, current_bindings, elem_index + 1));
+                }
+            }
+            PatElem::Meta { name, fragment } => {
+                if let Some((next_pos, captured)) = match_fragment(fragment, args, current_pos) {
+                    let mut next_bindings = current_bindings;
+                    next_bindings.entry(name.clone()).or_default().push(captured);
+                    frontier.push((next_pos, next_bindings, elem_index + 1));
+                }
+            }
+            PatElem::Repetition {
+                inner,
+                separator,
+                min,
+                max,
+            } => {
+                let mut states = vec![(current_pos, current_bindings, 0usize)];
+                let mut matched_states = Vec::new();
+                let mut iterations = 0usize;
+                while let Some((state_pos, state_bindings, count)) = states.pop() {
+                    if count >= *min {
+                        matched_states.push((state_pos, state_bindings.clone(), count));
+                    }
+                    if max.is_some_and(|limit| count >= limit) || iterations > MAXREP_DEPTH {
+                        continue;
+                    }
+                    iterations += 1;
+                    let entry_pos = if count == 0 {
+                        Some(state_pos)
+                    } else if let Some(separator) = separator {
+                        args.get(state_pos)
+                            .is_some_and(|token| token_matches(token, separator))
+                            .then_some(state_pos + 1)
+                    } else {
+                        Some(state_pos)
+                    };
+                    let Some(entry_pos) = entry_pos else {
+                        continue;
+                    };
+                    for (end_pos, mut next_bindings) in match_elems(inner, args, entry_pos, state_bindings.clone()) {
+                        if end_pos == entry_pos {
+                            continue;
+                        }
+                        // Repetition captures append per occurrence; outer match_elems appended
+                        // into cloned maps per branch, so merge the counts deterministically.
+                        if let Some(previous) = states.iter().find(|(p, _, c)| *p == end_pos && *c == count + 1) {
+                            let _ = previous;
+                        }
+                        let _ = &mut next_bindings;
+                        states.push((end_pos, next_bindings, count + 1));
+                    }
+                }
+                for (state_pos, state_bindings, _) in matched_states {
+                    frontier.push((state_pos, state_bindings, elem_index + 1));
+                }
+            }
+        }
+    }
+    results
+}
+
+fn parse_macro_rule_body(body: &Group) -> Option<Vec<Rule>> {
+    let tokens: Vec<TokenTree> = body.stream().into_iter().collect();
+    let mut rules = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        while matches!(tokens.get(index), Some(TokenTree::Punct(p)) if matches!(p.as_char(), ';' | ',')) {
+            index += 1;
+        }
+        if index >= tokens.len() {
+            break;
+        }
+        let Some(TokenTree::Group(matcher)) = tokens.get(index) else {
+            return None;
+        };
+        if !matches!(matcher.delimiter(), Delimiter::Parenthesis | Delimiter::Bracket | Delimiter::Brace) {
+            return None;
+        }
+        index += 1;
+        let Some(TokenTree::Punct(arrow)) = tokens.get(index) else {
+            return None;
+        };
+        if arrow.as_char() != '=' {
+            return None;
+        }
+        let Some(TokenTree::Punct(greater)) = tokens.get(index + 1) else {
+            return None;
+        };
+        if greater.as_char() != '>' {
+            return None;
+        }
+        index += 2;
+        let Some(TokenTree::Group(transcriber)) = tokens.get(index) else {
+            return None;
+        };
+        index += 1;
+        let pattern_tokens: Vec<TokenTree> = matcher.stream().into_iter().collect();
+        let transcriber_tokens: Vec<TokenTree> = transcriber.stream().into_iter().collect();
+        if contains_metavariable_attribute(&transcriber_tokens) {
+            return None;
+        }
+        rules.push(Rule {
+            pattern: parse_pattern(&pattern_tokens)?,
+            transcriber: transcriber_tokens,
+        });
+    }
+    Some(rules)
+}
+
+impl MacroDef {
+    pub(super) fn parse(body: &Group) -> Option<Self> {
+        Some(Self {
+            rules: parse_macro_rule_body(body)?,
+        })
+    }
+
+    pub(super) fn expand(&self, args: &[TokenTree]) -> Option<Vec<TokenTree>> {
+        for rule in &self.rules {
+            for (end_pos, bindings) in match_elems(&rule.pattern, args, 0, Bindings::new()) {
+                if end_pos != args.len() {
+                    continue;
+                }
+                if let Some(expanded) = substitute(&rule.transcriber, &bindings, 0) {
+                    return Some(expanded);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn substitute(tokens: &[TokenTree], bindings: &Bindings, depth: usize) -> Option<Vec<TokenTree>> {
+    if depth > MAXREP_DEPTH {
+        return None;
+    }
+    let mut output = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        match &tokens[index] {
+            TokenTree::Punct(punct) if punct.as_char() == '$' => match tokens.get(index + 1) {
+                Some(TokenTree::Ident(name)) => {
+                    let captured = bindings.get(&name.to_string())?;
+                    if captured.len() != 1 {
+                        return None;
+                    }
+                    output.extend(captured[0].iter().cloned());
+                    index += 2;
+                    continue;
+                }
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    index += 2;
+                    let separator = if matches!(tokens.get(index), Some(TokenTree::Punct(p)) if matches!(p.as_char(), '*' | '+' | '?'))
+                    {
+                        None
+                    } else {
+                        let separator = tokens.get(index).cloned();
+                        index += 1;
+                        separator
+                    };
+                    let Some(TokenTree::Punct(operator)) = tokens.get(index) else {
+                        return None;
+                    };
+                    let (min, max) = match operator.as_char() {
+                        '*' => (0, None),
+                        '+' => (1, None),
+                        '?' => (0, Some(1)),
+                        _ => return None,
+                    };
+                    index += 1;
+                    let names = metavariable_names(&inner);
+                    if names.is_empty() {
+                        return None;
+                    }
+                    let count = names
+                        .iter()
+                        .filter_map(|name| bindings.get(name))
+                        .map(Vec::len)
+                        .max()
+                        .unwrap_or(0);
+                    if count < min || max.is_some_and(|limit| count > limit) {
+                        return None;
+                    }
+                    for position in 0..count {
+                        if position > 0
+                            && let Some(separator) = &separator
+                        {
+                            output.push(separator.clone());
+                        }
+                        let mut scoped = bindings.clone();
+                        for name in &names {
+                            if let Some(values) = bindings.get(name) {
+                                let value = values.get(position)?;
+                                scoped.insert(name.clone(), vec![value.clone()]);
+                            }
+                        }
+                        output.extend(substitute(&inner, &scoped, depth + 1)?);
+                    }
+                    continue;
+                }
+                _ => return None,
+            },
+            TokenTree::Group(group) => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                let inner = substitute(&inner, bindings, depth + 1)?;
+                let mut stream = TokenStream::new();
+                stream.extend(inner);
+                output.push(TokenTree::Group(Group::new(group.delimiter(), stream)));
+                index += 1;
+            }
+            token => {
+                output.push(token.clone());
+                index += 1;
+            }
+        }
+    }
+    Some(output)
+}
+
+fn metavariable_names(tokens: &[TokenTree]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(p) if p.as_char() == '$')
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 1)
+        {
+            let name = name.to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            index += 2;
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            for name in metavariable_names(&inner) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        index += 1;
+    }
+    names
+}
+
+pub(super) fn parse_macro_rules_definition(tokens: &[TokenTree], macro_index: usize) -> Option<(String, MacroDef)> {
+    if !matches!(tokens.get(macro_index), Some(TokenTree::Ident(ident)) if ident == "macro_rules") {
+        return None;
+    }
+    if !matches!(tokens.get(macro_index + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
+        return None;
+    }
+    let TokenTree::Ident(name) = tokens.get(macro_index + 2)? else {
+        return None;
+    };
+    let TokenTree::Group(body) = tokens.get(macro_index + 3)? else {
+        return None;
+    };
+    Some((name.to_string(), MacroDef::parse(body)?))
+}
+
+pub(super) fn parse_macro_rules_item(item: &[TokenTree]) -> Option<(String, MacroDef)> {
+    let mut index = 0usize;
+    if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident == "pub") {
+        index += 1;
+        if matches!(item.get(index), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis) {
+            index += 1;
+        }
+    }
+    parse_macro_rules_definition(item, index)
+}

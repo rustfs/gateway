@@ -54,10 +54,6 @@ pub(super) struct TrackedFiles {
     pub(super) symlinks: Vec<String>,
 }
 
-pub(super) fn validate_packages(root: &Path) -> Result<(), String> {
-    load_packages(root).map(|_| ())
-}
-
 pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
     let root_canon = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let output = Command::new("cargo")

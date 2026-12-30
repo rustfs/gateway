@@ -22,12 +22,14 @@
 //! observes what proc macros and the actual build configuration really expanded into. Upstream:
 //! `target/**/deps/*.d` from a Cargo build or test. Downstream: `check-dto-build-depinfo`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::build_includes::{collect_include_targets, is_include_target};
+use super::build_includes::{collect_include_targets_for_target, is_include_target};
+use super::cfg_polarity::TargetCfg;
+use super::package_scan::{PackageInfo, load_packages};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
     path_to_slash, target_matches,
@@ -60,17 +62,29 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     if !deps_dir.is_dir() {
         return Err(format!("{} is not a directory", deps_dir.display()));
     }
-    super::validate_packages(&root)?;
+    let packages = load_packages(&root)?;
     let tracked = super::tracked_files(&root)?;
-    let includes = collect_include_targets(
-        &root,
-        tracked
-            .sources
-            .iter()
-            .chain(tracked.excluded.iter())
-            .chain(tracked.generated_sources.iter())
-            .chain(tracked.extra_sources.iter()),
-    )?;
+    let facts = package_feature_facts(&deps_dir, &packages);
+    let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir).as_deref())?;
+    let mut baseline_cfg = base_target_cfg;
+    for (crate_rel, features) in &facts.by_crate {
+        baseline_cfg.set_crate_features(crate_rel, features.clone());
+    }
+    let sources: Vec<String> = tracked
+        .sources
+        .iter()
+        .chain(tracked.excluded.iter())
+        .chain(tracked.generated_sources.iter())
+        .chain(tracked.extra_sources.iter())
+        .cloned()
+        .collect();
+    type IncludeCacheKey = (Option<String>, Option<Vec<String>>);
+    let baseline_key: IncludeCacheKey = (None, None);
+    let mut include_cache: HashMap<IncludeCacheKey, super::build_includes::IncludeTargets> = HashMap::new();
+    include_cache.insert(
+        baseline_key.clone(),
+        collect_include_targets_for_target(&root, sources.iter(), &baseline_cfg)?,
+    );
     let mut dep_files = Vec::new();
     for entry in
         fs::read_dir(&deps_dir).map_err(|error| format!("cannot read Cargo deps directory {}: {error}", deps_dir.display()))?
@@ -128,6 +142,21 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         let Some(crate_rel) = crate_dir_for(unit_root_lexical) else {
             continue;
         };
+        let unit_key = unit_include_key(&dep_file, &crate_rel, &facts);
+        if let Some(key) = &unit_key
+            && !include_cache.contains_key(key)
+        {
+            let unit_features = dep_file_hash(&dep_file)
+                .and_then(|hash| facts.by_hash.get(hash))
+                .and_then(|(_, features)| features.clone());
+            let mut unit_cfg = baseline_cfg.clone();
+            unit_cfg.set_crate_features(&crate_rel, unit_features);
+            include_cache.insert(key.clone(), collect_include_targets_for_target(&root, sources.iter(), &unit_cfg)?);
+        }
+        let selected_key = unit_key.unwrap_or_else(|| baseline_key.clone());
+        let includes = include_cache
+            .get(&selected_key)
+            .ok_or_else(|| format!("missing include target cache for {name}"))?;
         if is_excluded_crate_subpath(unit_root_lexical, &crate_rel) {
             continue;
         }
@@ -267,6 +296,137 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     Ok(issues)
 }
 
+struct FeatureFacts {
+    by_crate: HashMap<String, Option<HashSet<String>>>,
+    by_hash: HashMap<String, (String, Option<HashSet<String>>)>,
+}
+
+fn feature_sets_by_crate_hash(
+    deps_dir: &Path,
+    packages: &[PackageInfo],
+) -> HashMap<String, HashMap<String, BTreeSet<BTreeSet<String>>>> {
+    let package_crates: HashMap<&str, &str> = packages
+        .iter()
+        .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
+        .collect();
+    let mut observed: HashMap<String, HashMap<String, BTreeSet<BTreeSet<String>>>> = HashMap::new();
+    let Some(fingerprint_dir) = deps_dir.parent().map(|profile| profile.join(".fingerprint")) else {
+        return observed;
+    };
+    let Ok(entries) = fs::read_dir(&fingerprint_dir) else {
+        return observed;
+    };
+    for entry in entries.flatten() {
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let Some((package_name, hash)) = dir_name.rsplit_once('-') else {
+            continue;
+        };
+        if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Some(crate_rel) = package_crates.get(package_name) else {
+            continue;
+        };
+        let Ok(json_entries) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for json_entry in json_entries.flatten() {
+            let path = json_entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let features = match value.get("features") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(serde_json::Value::as_str)
+                    .map(|feature| feature.map(str::to_string))
+                    .collect::<Option<BTreeSet<String>>>(),
+                Some(serde_json::Value::String(text)) => serde_json::from_str::<Vec<String>>(text)
+                    .ok()
+                    .map(|features| features.into_iter().collect::<BTreeSet<String>>()),
+                _ => None,
+            };
+            let Some(features) = features else {
+                continue;
+            };
+            observed
+                .entry(crate_rel.to_string())
+                .or_default()
+                .entry(hash.to_string())
+                .or_default()
+                .insert(features);
+        }
+    }
+    observed
+}
+
+fn package_feature_facts(deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
+    let observed = feature_sets_by_crate_hash(deps_dir, packages);
+    let mut by_crate: HashMap<String, Option<HashSet<String>>> = HashMap::new();
+    let mut by_hash: HashMap<String, (String, Option<HashSet<String>>)> = HashMap::new();
+    for (crate_rel, hashes) in observed {
+        let mut all_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+        for (hash, sets) in &hashes {
+            all_sets.extend(sets.iter().cloned());
+            let features = if sets.len() == 1 {
+                sets.iter().next().map(|set| set.iter().cloned().collect::<HashSet<String>>())
+            } else {
+                None
+            };
+            if by_hash.insert(hash.clone(), (crate_rel.clone(), features)).is_some() {
+                by_hash.insert(hash.clone(), (crate_rel.clone(), None));
+            }
+        }
+        let features = if all_sets.len() == 1 {
+            all_sets
+                .into_iter()
+                .next()
+                .map(|set| set.into_iter().collect::<HashSet<String>>())
+        } else {
+            None
+        };
+        by_crate.insert(crate_rel, features);
+    }
+    FeatureFacts { by_crate, by_hash }
+}
+
+fn dep_file_hash(dep_file: &Path) -> Option<&str> {
+    let stem = dep_file.file_stem()?.to_str()?;
+    let (_, hash) = stem.rsplit_once('-')?;
+    (hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
+}
+
+fn unit_include_key(dep_file: &Path, crate_rel: &str, facts: &FeatureFacts) -> Option<(Option<String>, Option<Vec<String>>)> {
+    if facts.by_crate.get(crate_rel) != Some(&None) {
+        return None;
+    }
+    let hash = dep_file_hash(dep_file)?;
+    let (unit_crate, features) = facts.by_hash.get(hash)?;
+    if unit_crate != crate_rel {
+        return None;
+    }
+    let features = features.as_ref()?;
+    let mut sorted: Vec<String> = features.iter().cloned().collect();
+    sorted.sort();
+    Some((Some(crate_rel.to_string()), Some(sorted)))
+}
+
+fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {
+    let parts: Vec<String> = deps_dir
+        .components()
+        .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
+        .collect();
+    let target_index = parts.iter().rposition(|part| part == "target")?;
+    let between: Vec<&String> = parts.get(target_index + 1..parts.len().saturating_sub(2))?.iter().collect();
+    (between.len() == 1).then(|| between[0].clone())
+}
+
 fn collect_build_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {
     if depth > 2 {
         return;
@@ -356,7 +516,7 @@ fn is_rust_module_source(path: &Path) -> bool {
     let Ok(content) = fs::read_to_string(path) else {
         return false;
     };
-    syn::parse_file(&content).is_ok()
+    super::rust_source::is_rust_source(&content)
 }
 
 fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: String) {

@@ -1,0 +1,221 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Use-tree parsing and module-qualified alias resolution for the DTO path guard.
+//!
+//! Responsible for: parsing use bindings and globs, resolving root/std aliases and module export
+//! tables, and collecting inline module macro exports. NOT responsible for: include path
+//! evaluation, scanning tokens, or cfg gate widening. Upstream: token streams in one lexical
+//! scope. Downstream: `include_aliases.rs`.
+
+use std::collections::{HashMap, HashSet};
+
+use proc_macro2::{Delimiter, TokenTree};
+
+use super::cfg_polarity::GateState;
+use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
+use super::include_aliases::{
+    GateMode, LOCAL_PATH_SHADOW, ROOT_ALIAS_PREFIX, child_module_aliases, collect_include_aliases_with_gate,
+    collect_macro_rules_names, is_include_macro_alias, preceding_attribute_gate, shadow_local_macro,
+};
+
+pub(super) fn shadow_local_path(aliases: &mut HashMap<String, String>, name: &str) {
+    aliases.insert(name.to_string(), LOCAL_PATH_SHADOW.to_string());
+}
+
+pub(super) fn path_root_blocked(aliases: &HashMap<String, String>, root: &str) -> bool {
+    aliases
+        .get(root)
+        .is_some_and(|value| value.is_empty() || value.as_str() == LOCAL_PATH_SHADOW)
+}
+
+pub(super) fn expand_root_alias_path(path: &[String], aliases: &HashMap<String, String>) -> Option<Vec<String>> {
+    let mut expanded = path.to_vec();
+    for _ in 0..4 {
+        let first = expanded.first()?;
+        let Some(value) = aliases.get(first) else {
+            break;
+        };
+        let Some(target) = value.strip_prefix(ROOT_ALIAS_PREFIX) else {
+            break;
+        };
+        if target.is_empty() || expanded.len() > 8 {
+            return None;
+        }
+        expanded[0] = target.to_string();
+    }
+    Some(expanded)
+}
+
+pub(super) fn collect_inline_module_aliases(
+    tokens: &[TokenTree],
+    parent_aliases: &HashMap<String, String>,
+    mode: GateMode<'_>,
+    out: &mut HashMap<String, String>,
+) {
+    let mut index = 0usize;
+    while index + 2 < tokens.len() {
+        let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
+            (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
+        else {
+            index += 1;
+            continue;
+        };
+        if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
+            index += 1;
+            continue;
+        }
+        if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
+            index += 3;
+            continue;
+        }
+        let module_name = ident_name(name);
+        let mut child = child_module_aliases(parent_aliases, parent_aliases);
+        let body: Vec<TokenTree> = group.stream().into_iter().collect();
+        collect_include_aliases_with_gate(&body, &mut child, mode);
+        let mut local_macros = HashSet::new();
+        collect_macro_rules_names(&body, &mut local_macros);
+        for macro_name in local_macros {
+            shadow_local_macro(&mut child, &macro_name);
+        }
+        for (name, value) in &child {
+            if name.starts_with("super::") {
+                continue;
+            }
+            out.insert(format!("{module_name}::{name}"), value.clone());
+        }
+        index += 3;
+    }
+}
+
+pub(super) fn parse_use_tree(
+    tokens: &[TokenTree],
+    index: &mut usize,
+    prefix: &[String],
+    explicit: &mut HashMap<String, Option<String>>,
+    globs: &mut Vec<Vec<String>>,
+    conditional: bool,
+    inherited_aliases: &HashMap<String, String>,
+) {
+    while is_double_colon(tokens, *index) {
+        *index += 2;
+    }
+    if let Some(TokenTree::Group(group)) = tokens.get(*index) {
+        if group.delimiter() == Delimiter::Brace {
+            for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
+                if part.is_empty() {
+                    continue;
+                }
+                let mut part_index = 0usize;
+                parse_use_tree(&part, &mut part_index, prefix, explicit, globs, conditional, inherited_aliases);
+            }
+        }
+        *index += 1;
+        return;
+    }
+    if matches!(tokens.get(*index), Some(TokenTree::Punct(punct)) if punct.as_char() == '*') {
+        globs.push(prefix.to_vec());
+        *index += 1;
+        return;
+    }
+    let Some(TokenTree::Ident(ident)) = tokens.get(*index) else {
+        return;
+    };
+    let name = ident_name(ident);
+    *index += 1;
+    let mut path = prefix.to_vec();
+    if name != "self" {
+        path.push(name.clone());
+    }
+    if is_double_colon(tokens, *index) {
+        *index += 2;
+        parse_use_tree(tokens, index, &path, explicit, globs, conditional, inherited_aliases);
+        return;
+    }
+    let binding = if matches!(tokens.get(*index), Some(TokenTree::Ident(ident)) if ident_is(ident, "as"))
+        && let Some(TokenTree::Ident(alias)) = tokens.get(*index + 1)
+    {
+        *index += 2;
+        ident_name(alias)
+    } else if name == "self" {
+        prefix.last().cloned().unwrap_or_else(|| "self".to_string())
+    } else {
+        name
+    };
+    explicit.insert(
+        binding.clone(),
+        if conditional {
+            None
+        } else {
+            resolve_use_binding(&binding, &path, inherited_aliases)
+        },
+    );
+}
+
+fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
+    let path_root_blocked = path
+        .first()
+        .is_some_and(|root| matches!(root.as_str(), "std" | "core") && path_root_blocked(inherited_aliases, root));
+    if !path_root_blocked
+        && let Some(alias) =
+            expand_root_alias_path(path, inherited_aliases).and_then(|expanded| trusted_std_include_path(&expanded))
+    {
+        return Some(alias);
+    }
+    if matches!(binding, "std" | "core") && path.first().is_some_and(|root| root == binding) {
+        return Some(format!("{ROOT_ALIAS_PREFIX}{binding}"));
+    }
+    if path.len() == 1 && matches!(path[0].as_str(), "std" | "core") {
+        return Some(format!("{ROOT_ALIAS_PREFIX}{}", path[0]));
+    }
+    resolve_use_tree_alias(path, inherited_aliases)
+}
+
+fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
+    if path.len() == 1 {
+        let original = inherited_aliases.get(&path[0])?;
+        return is_include_macro_alias(original)
+            .then(|| original.clone())
+            .or_else(|| original.starts_with(ROOT_ALIAS_PREFIX).then(|| original.clone()));
+    }
+    if path.len() >= 2 && path[..path.len() - 1].iter().all(|segment| segment == "super") {
+        let key = format!("{}{}", "super::".repeat(path.len() - 1), path.last()?);
+        let original = inherited_aliases.get(&key)?;
+        return is_include_macro_alias(original).then(|| original.clone());
+    }
+    let joined = path.join("::");
+    let original = inherited_aliases.get(&joined)?;
+    is_include_macro_alias(original).then(|| original.clone())
+}
+
+pub(super) fn trusted_std_include_path(path: &[String]) -> Option<String> {
+    let root = path.first()?;
+    if !matches!(root.as_str(), "std" | "core") {
+        return None;
+    }
+    let name = path.last()?;
+    if !matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
+        return None;
+    }
+    if path.len() == 2 {
+        return Some(name.clone());
+    }
+    if path.len() == 4
+        && path[1] == "prelude"
+        && matches!(path[2].as_str(), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
+    {
+        return Some(name.clone());
+    }
+    None
+}

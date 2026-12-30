@@ -723,5 +723,12 @@ fn rewrites_negated_invocations_of_attributed_macros_in_skipped_files() {
 
 #[test]
 fn standalone_probe_filter_keeps_bare_cfg_attribute_sources() {
-    assert!(super::cfg::source_requires_standalone_probe("# cfg(test)"));
+    assert!(super::cfg::source_requires_standalone_probe("# cfg(test)").expect("tokenize source"));
 }
+
+mod build_includes;
+mod feedback;
+mod methods;
+mod review;
+mod round2;
+mod round3;

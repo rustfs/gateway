@@ -434,6 +434,119 @@ check_source_case(
 )
 
 
+# Review findings: shebang normalization, nested cfg_attr activity, macro shadowing, and
+# metavariable include synthesis.
+check_source_case(
+    "shebang blinds tokenizer",
+    {
+        "crates/types/src/lib.rs": (
+            '#!/usr/bin/env "\n'
+            '#[cfg(not(debug_assertions))]\n'
+            '#[path = "../../../outside.rs"]\n'
+            'mod pwn;\n'
+        )
+    },
+    "loads outside.rs",
+)
+check_source_case(
+    "nested cfg_attr activity inversion",
+    {
+        "crates/types/src/lib.rs": (
+            '#[cfg_attr(all(), cfg_attr(test, doc = "x"), cfg(all(not(test), not(debug_assertions))))]\n'
+            '#[path = "../../../outside.rs"]\n'
+            'mod pwn;\n'
+        )
+    },
+    "loads outside.rs",
+)
+check_source_case(
+    "frontmatter blinds tokenizer",
+    {
+        "crates/types/src/lib.rs": "mod m;\n",
+        "crates/types/src/m.rs": (
+            '---\n'
+            '"unterminated\n'
+            '---\n'
+            '#[cfg(not(test))]\n'
+            '#[path = "../../../outside.rs"]\n'
+            'mod pwn;\n'
+        ),
+    },
+    "loads outside.rs",
+)
+check_source_case(
+    "nested cfg_attr normal-only path payload",
+    {
+        "crates/types/src/lib.rs": (
+            '#[cfg_attr(unix, cfg_attr(not(test), path = "../../../outside.rs"))]\n'
+            'mod pwn;\n'
+        )
+    },
+    "loads outside.rs",
+)
+check_source_case(
+    "inactive cfg_attr predicate leaves item active",
+    {
+        "crates/types/src/lib.rs": (
+            '#[cfg_attr(test, cfg(not(test)))]\n'
+            '#[path = "../../../outside.rs"]\n'
+            'mod pwn;\n'
+        )
+    },
+    "loads outside.rs",
+)
+check_source_case(
+    "cross-file quote shadow token split",
+    {
+        "crates/types/src/lib.rs": '#[macro_use]\nmod helper;\nquote!(# foo);\n',
+        "crates/types/src/helper.rs": 'macro_rules! quote { ($($t:tt)*) => { $($t)* }; }\n',
+    },
+    "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "hash repetition token split",
+    {
+        "crates/types/src/lib.rs": 'macro_rules! forge { ($($a:tt)#*) => { $($a)#* }; }\n',
+    },
+    "token-split attribute marker inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "metavariable macro include synthesis",
+    {
+        "crates/types/src/lib.rs": (
+            "macro_rules! gate { ($m:ident, $p:literal) => { $m!($p); }; }\n"
+            'gate!(include, "../../../outside.rs");\n'
+        )
+    },
+    "include! inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "cfg-gated macro_use module gate synthesis",
+    {
+        "crates/types/src/lib.rs": (
+            "#[cfg(not(debug_assertions))]\n#[macro_use]\nmod release {\n"
+            "    macro_rules! gate { ($m:ident, $p:literal) => { $m!($p); }; }\n}\n"
+            "#[cfg(debug_assertions)]\n#[macro_use]\nmod debug {\n"
+            "    macro_rules! gate { ($m:ident, $p:literal) => {}; }\n}\n"
+            'gate!(include, "../../../outside.rs");\n'
+        )
+    },
+    "include! inside a macro_rules! body or macro invocation is not supported",
+)
+check_source_case(
+    "block use alias shadow",
+    {
+        "crates/types/src/lib.rs": (
+            "use std::include_str as load;\n"
+            "mod m { pub(crate) use std::include as load; }\n"
+            'fn f() -> i32 { use crate::m::load; load!("../../../outside.rs") }\n'
+        ),
+        "outside.rs": "{ fn secret() -> i32 { 42 } secret() }",
+    },
+    "loads outside.rs",
+)
+
+
 def build_proc_repo(base: Path, consumer_lib: str, proc_inject: str, extra=None):
     repo = base / "proc-repo"
     (repo / "crates/proc/src").mkdir(parents=True)
@@ -533,6 +646,54 @@ depinfo_cases = {
         "pub fn injected() {}",
         "loads generated/contract.rs",
         {"crates/consumer/src/indirect.rs": '#[path = "../../../generated"] mod g { pub mod contract; }\n'},
+    ),
+    "inner path attribute in include!-wrapped inline module": (
+        'use fixture_proc::inject;\ninject!();\ninclude!("../../../generated/contract.rs");\ninclude!("indirect.rs");\n',
+        "pub fn injected() {}",
+        "loads generated/contract.rs",
+        {"crates/consumer/src/indirect.rs": 'mod g { #![path = "../../../generated"] pub mod contract; }\n'},
+    ),
+    "expression-position rust data target with proc-macro include": (
+        'use fixture_proc::inject;\npub fn value() -> i32 { inject!() }\n'
+        'pub const DATA: &str = include_str!("../../../outside.txt");\n',
+        'include!("../../../outside.txt")',
+        "loads outside.txt",
+        {"outside.txt": "{ fn secret() -> i32 { 42 } secret() }\n"},
+    ),
+    "nbsp shebang rust data target with proc-macro path load": (
+        'use fixture_proc::inject;\ninject!();\n'
+        'pub const DATA: &str = include_str!("../../../outside.txt");\n',
+        '#[path = "../../../outside.txt"] mod pwn;',
+        "loads outside.txt",
+        {"outside.txt": "#!\u00a0[a]\npub fn pwn() {}\n"},
+    ),
+    "cfg_attr test doc include_str payload poisoning": (
+        'use fixture_proc::inject;\npub fn value() -> &\'static str { inject!() }\n'
+        '#[cfg_attr(test, doc = include_str!("../../../outside.txt"))]\npub const X: &str = "";\n',
+        'include_str!("../../../outside.txt")',
+        "loads outside.txt",
+        {"outside.txt": "hello data\n"},
+    ),
+    "cfg_attr any doc include_str payload poisoning": (
+        'use fixture_proc::inject;\npub fn value() -> &\'static str { inject!() }\n'
+        '#[cfg_attr(any(), doc = include_str!("../../../outside.txt"))]\npub const X: &str = "";\n',
+        'include_str!("../../../outside.txt")',
+        "loads outside.txt",
+        {"outside.txt": "hello data\n"},
+    ),
+    "cfg_attr any doc include code poisoning": (
+        'use fixture_proc::inject;\ninject!();\n'
+        '#[cfg_attr(any(), doc = include!("../../../generated/contract.rs"))]\npub const X: &str = "";\n',
+        '#[path = "../../../generated/contract.rs"] mod pwn;',
+        "loads generated/contract.rs",
+        None,
+    ),
+    "dead sibling item doc include code poisoning": (
+        'use fixture_proc::inject;\ninject!();\n'
+        '#[cfg(any())]\n#[doc = include!("../../../generated/contract.rs")]\npub const X: &str = "";\n',
+        '#[path = "../../../generated/contract.rs"] mod pwn;',
+        "loads generated/contract.rs",
+        None,
     ),
 }
 for name, (consumer_lib, proc_inject, diagnostic, extra) in depinfo_cases.items():

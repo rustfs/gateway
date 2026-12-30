@@ -19,6 +19,9 @@
 //! polarity. NOT responsible for: token scanning, overlay rewriting, or rustc invocation. Upstream:
 //! parsed cfg expressions from `cfg_scan`. Downstream: `cfg_scan` overlay decisions.
 
+use std::collections::{HashMap, HashSet};
+use std::process::Command;
+
 use super::cfg_scan::CfgExpr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +40,7 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
                 CfgTruth::False
             }
         }
-        CfgExpr::Other | CfgExpr::Feature(_) => CfgTruth::Unknown,
+        CfgExpr::Other | CfgExpr::Atom { .. } | CfgExpr::Feature(_) => CfgTruth::Unknown,
         CfgExpr::Not(child) => match evaluate_cfg(child, test_cfg) {
             CfgTruth::False => CfgTruth::True,
             CfgTruth::True => CfgTruth::False,
@@ -78,7 +81,7 @@ fn expression_test_polarity(expression: &CfgExpr) -> (bool, bool) {
                     (true, false)
                 }
             }
-            CfgExpr::Other | CfgExpr::Feature(_) => (false, false),
+            CfgExpr::Other | CfgExpr::Atom { .. } | CfgExpr::Feature(_) => (false, false),
             CfgExpr::Not(child) => walk(child, !negated),
             CfgExpr::Any(children) | CfgExpr::All(children) => {
                 let mut positive = false;
@@ -110,10 +113,11 @@ pub(super) fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GateState {
     Dead,
     Normal,
+    NormalOnly,
     TestOnly,
     Unknown,
 }
@@ -125,7 +129,141 @@ enum Definite {
     Unknown,
 }
 
-fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
+pub(super) fn combine_gate_states(left: GateState, right: GateState) -> GateState {
+    use GateState::{Dead, Normal, NormalOnly, TestOnly, Unknown};
+    match (left, right) {
+        (Dead, _) | (_, Dead) => Dead,
+        (Normal, state) | (state, Normal) => state,
+        (NormalOnly, NormalOnly) => NormalOnly,
+        (NormalOnly, TestOnly) | (TestOnly, NormalOnly) => Dead,
+        (TestOnly, TestOnly) => TestOnly,
+        _ => Unknown,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct TargetCfg {
+    initialized: bool,
+    flags: HashSet<String>,
+    flag_keys: HashSet<String>,
+    values: HashSet<String>,
+    value_keys: HashSet<String>,
+    features: HashMap<String, Option<HashSet<String>>>,
+}
+
+const KNOWN_BOOLEAN_FLAGS: [&str; 4] = ["unix", "windows", "debug_assertions", "proc_macro"];
+const KNOWN_TARGET_VALUE_KEYS: [&str; 14] = [
+    "panic",
+    "target_abi",
+    "target_arch",
+    "target_endian",
+    "target_env",
+    "target_family",
+    "target_feature",
+    "target_has_atomic",
+    "target_has_atomic_equal_alignment",
+    "target_has_atomic_load_store",
+    "target_os",
+    "target_pointer_width",
+    "target_thread_local",
+    "target_vendor",
+];
+
+impl TargetCfg {
+    pub(super) fn parse(output: &str) -> Self {
+        let mut cfg = Self {
+            initialized: true,
+            ..Self::default()
+        };
+        for raw_line in output.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let value = value.trim();
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or(value);
+                let key = key.trim();
+                cfg.value_keys.insert(key.to_string());
+                cfg.values.insert(format!("{key}={value}"));
+            } else {
+                cfg.flag_keys.insert(line.to_string());
+                cfg.flags.insert(line.to_string());
+            }
+        }
+        cfg
+    }
+
+    pub(super) fn from_rustc_target(target: Option<&str>) -> Result<Self, String> {
+        let mut command = Command::new("rustc");
+        command.arg("--print").arg("cfg");
+        if let Some(target) = target {
+            command.arg("--target").arg(target);
+        }
+        let output = command
+            .output()
+            .map_err(|error| format!("cannot run rustc --print cfg: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("rustc --print cfg failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let stdout = String::from_utf8(output.stdout).map_err(|error| format!("rustc --print cfg is not UTF-8: {error}"))?;
+        Ok(Self::parse(&stdout))
+    }
+
+    pub(super) fn set_crate_features(&mut self, crate_rel: &str, features: Option<HashSet<String>>) {
+        self.features.insert(crate_rel.to_string(), features);
+    }
+
+    fn feature_truth(&self, crate_rel: Option<&str>, feature: &str) -> CfgTruth {
+        if !self.initialized {
+            return CfgTruth::Unknown;
+        }
+        let Some(crate_rel) = crate_rel else {
+            return CfgTruth::Unknown;
+        };
+        match self.features.get(crate_rel) {
+            Some(Some(features)) => {
+                if features.contains(feature) {
+                    CfgTruth::True
+                } else {
+                    CfgTruth::False
+                }
+            }
+            _ => CfgTruth::Unknown,
+        }
+    }
+
+    fn atom_truth(&self, name: &str, value: Option<&str>) -> CfgTruth {
+        if !self.initialized {
+            return CfgTruth::Unknown;
+        }
+        match value {
+            None => {
+                if self.flags.contains(name) {
+                    CfgTruth::True
+                } else if self.flag_keys.contains(name) || KNOWN_BOOLEAN_FLAGS.contains(&name) {
+                    CfgTruth::False
+                } else {
+                    CfgTruth::Unknown
+                }
+            }
+            Some(value) => {
+                if self.values.contains(&format!("{name}={value}")) {
+                    CfgTruth::True
+                } else if self.value_keys.contains(name) || KNOWN_TARGET_VALUE_KEYS.contains(&name) {
+                    CfgTruth::False
+                } else {
+                    CfgTruth::Unknown
+                }
+            }
+        }
+    }
+}
+
+fn evaluate_target(expression: &CfgExpr, test_cfg: bool, target: &TargetCfg, crate_rel: Option<&str>) -> Definite {
     match expression {
         CfgExpr::Test => {
             if test_cfg {
@@ -134,8 +272,18 @@ fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
                 Definite::False
             }
         }
-        CfgExpr::Other | CfgExpr::Feature(_) => Definite::Unknown,
-        CfgExpr::Not(child) => match evaluate_definite(child, test_cfg) {
+        CfgExpr::Atom { name, value } => match target.atom_truth(name, value.as_deref()) {
+            CfgTruth::True => Definite::True,
+            CfgTruth::False => Definite::False,
+            CfgTruth::Unknown => Definite::Unknown,
+        },
+        CfgExpr::Feature(feature) => match target.feature_truth(crate_rel, feature) {
+            CfgTruth::True => Definite::True,
+            CfgTruth::False => Definite::False,
+            CfgTruth::Unknown => Definite::Unknown,
+        },
+        CfgExpr::Other => Definite::Unknown,
+        CfgExpr::Not(child) => match evaluate_target(child, test_cfg, target, crate_rel) {
             Definite::False => Definite::True,
             Definite::True => Definite::False,
             Definite::Unknown => Definite::Unknown,
@@ -143,7 +291,7 @@ fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
         CfgExpr::Any(children) => {
             let mut result = Definite::False;
             for child in children {
-                result = match (result, evaluate_definite(child, test_cfg)) {
+                result = match (result, evaluate_target(child, test_cfg, target, crate_rel)) {
                     (Definite::True, _) | (_, Definite::True) => Definite::True,
                     (Definite::Unknown, _) | (_, Definite::Unknown) => Definite::Unknown,
                     _ => Definite::False,
@@ -154,7 +302,7 @@ fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
         CfgExpr::All(children) => {
             let mut result = Definite::True;
             for child in children {
-                result = match (result, evaluate_definite(child, test_cfg)) {
+                result = match (result, evaluate_target(child, test_cfg, target, crate_rel)) {
                     (Definite::False, _) | (_, Definite::False) => Definite::False,
                     (Definite::Unknown, _) | (_, Definite::Unknown) => Definite::Unknown,
                     _ => Definite::True,
@@ -165,21 +313,41 @@ fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
     }
 }
 
-pub(super) fn gate_state(expression: &CfgExpr) -> GateState {
-    match (evaluate_definite(expression, false), evaluate_definite(expression, true)) {
+#[cfg(test)]
+pub(super) fn gate_state_with_target(expression: &CfgExpr, target: &TargetCfg) -> GateState {
+    gate_state_with_crate(expression, target, None)
+}
+
+pub(super) fn gate_state_with_crate(expression: &CfgExpr, target: &TargetCfg, crate_rel: Option<&str>) -> GateState {
+    match (
+        evaluate_target(expression, false, target, crate_rel),
+        evaluate_target(expression, true, target, crate_rel),
+    ) {
         (Definite::False, Definite::False) => GateState::Dead,
-        (Definite::True, _) => GateState::Normal,
+        (Definite::True, Definite::True) => GateState::Normal,
+        (Definite::True, Definite::False) => GateState::NormalOnly,
         (Definite::False, Definite::True) => GateState::TestOnly,
         _ => GateState::Unknown,
     }
 }
 
-pub(super) fn combine_gate_states(left: GateState, right: GateState) -> GateState {
-    use GateState::{Dead, Normal, TestOnly, Unknown};
-    match (left, right) {
-        (Dead, _) | (_, Dead) => Dead,
-        (Normal, Normal) => Normal,
-        (TestOnly, Normal) | (Normal, TestOnly) | (TestOnly, TestOnly) => TestOnly,
-        _ => Unknown,
+pub(super) fn probe_gate_state(expression: &CfgExpr) -> GateState {
+    match (expression_active_at(expression, false), expression_active_at(expression, true)) {
+        (true, true) => GateState::Normal,
+        (true, false) => GateState::NormalOnly,
+        (false, true) => GateState::TestOnly,
+        (false, false) => GateState::Dead,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn apply_gate_test_context(state: GateState, test_only_context: bool) -> GateState {
+    if !test_only_context {
+        return state;
+    }
+    match state {
+        GateState::Normal | GateState::TestOnly => GateState::TestOnly,
+        GateState::NormalOnly | GateState::Dead => GateState::Dead,
+        GateState::Unknown => GateState::Unknown,
     }
 }

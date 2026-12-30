@@ -22,6 +22,8 @@
 
 use std::str;
 
+use super::rust_source::strip_bom_and_shebang;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommentKind {
     Line,
@@ -40,11 +42,26 @@ pub(super) struct SourceHints {
     pub(super) debug_assertions: bool,
     pub(super) macro_invocation: bool,
     pub(super) bare_hash: bool,
+    pub(super) qualified_macro_invocation: bool,
 }
 
 impl SourceHints {
+    pub(super) fn all() -> Self {
+        Self {
+            cfg: true,
+            path: true,
+            include: true,
+            dollar: true,
+            macro_rules: true,
+            debug_assertions: true,
+            macro_invocation: true,
+            bare_hash: true,
+            qualified_macro_invocation: true,
+        }
+    }
+
     pub(super) fn scan(source: &str) -> Self {
-        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let source = strip_bom_and_shebang(source);
         let bytes = source.as_bytes();
         let mut hints = Self::default();
         let mut index = 0usize;
@@ -82,7 +99,7 @@ impl SourceHints {
             if byte == b'\'' {
                 index = match char_literal_end(bytes, index) {
                     Some(end) => consume_literal_suffix(bytes, end),
-                    None => index + 1,
+                    None => lifetime_end(source, bytes, index),
                 };
                 continue;
             }
@@ -155,6 +172,13 @@ impl SourceHints {
                     let delimiter = skip_trivia(source, bytes, bang + 1);
                     if matches!(bytes.get(delimiter), Some(&b'(' | &b'[' | &b'{')) {
                         hints.macro_invocation = true;
+                        let mut before = index;
+                        while before > 0 && matches!(bytes[before - 1], b' ' | b'\t' | b'\r' | b'\n') {
+                            before -= 1;
+                        }
+                        if before >= 2 && bytes[before - 1] == b':' && bytes[before - 2] == b':' {
+                            hints.qualified_macro_invocation = true;
+                        }
                     }
                 }
                 index = name_end.max(index + 1);
@@ -166,13 +190,7 @@ impl SourceHints {
     }
 
     pub(super) fn needs_plan(&self) -> bool {
-        self.cfg
-            || self.path
-            || self.include
-            || self.dollar
-            || self.macro_rules
-            || self.debug_assertions
-            || (self.macro_invocation && self.bare_hash)
+        self.cfg || self.path || self.include || self.dollar || self.macro_rules || self.debug_assertions || self.macro_invocation
     }
 
     pub(super) fn has_cfg_syntax(&self) -> bool {
@@ -287,6 +305,44 @@ fn consume_literal_suffix(bytes: &[u8], mut index: usize) -> usize {
         }
     }
     index
+}
+
+fn lifetime_end(source: &str, bytes: &[u8], index: usize) -> usize {
+    let mut cursor = index + 1;
+    let raw_lifetime = bytes.get(cursor) == Some(&b'r') && bytes.get(cursor + 1) == Some(&b'#');
+    if raw_lifetime {
+        cursor += 2;
+    }
+    let Some(first) = source.get(cursor..).and_then(|rest| rest.chars().next()) else {
+        return index + 1;
+    };
+    if raw_lifetime && !(first.is_ascii_alphabetic() || first == '_' || (!first.is_ascii() && !is_unicode_trivia(first))) {
+        return index + 1;
+    }
+    if !raw_lifetime
+        && !(first.is_ascii_alphabetic() || first == b'_' as char || (!first.is_ascii() && !is_unicode_trivia(first)))
+    {
+        return index + 1;
+    }
+    cursor += first.len_utf8();
+    while cursor < bytes.len() {
+        let next = bytes[cursor];
+        if next.is_ascii_alphanumeric() || next == b'_' {
+            cursor += 1;
+            continue;
+        }
+        if next < 0x80 {
+            break;
+        }
+        let Some(ch) = source.get(cursor..).and_then(|rest| rest.chars().next()) else {
+            break;
+        };
+        if is_unicode_trivia(ch) {
+            break;
+        }
+        cursor += ch.len_utf8();
+    }
+    cursor
 }
 
 fn raw_string_end(bytes: &[u8], index: usize) -> Option<usize> {

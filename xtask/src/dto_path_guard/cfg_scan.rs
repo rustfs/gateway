@@ -19,120 +19,20 @@
 //! include macro rewriting. NOT responsible for: overlay variant assembly, rustc invocation, or
 //! path classification. Upstream: token streams of tracked sources. Downstream: `cfg.rs`.
 
-use std::collections::HashMap;
-
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::cfg_polarity::expression_active_at;
 use super::cfg_risk::tokens_contain_dollar;
 
-pub(super) fn collect_qualified_macro_edits(tokens: &[TokenTree]) -> Vec<(usize, usize, String)> {
-    let mut edits = Vec::new();
-    let aliases = HashMap::new();
-    collect_qualified_macro_edits_into(tokens, &aliases, &mut edits);
-    edits
-}
-
-fn collect_qualified_macro_edits_into(
-    tokens: &[TokenTree],
-    inherited_aliases: &HashMap<String, String>,
-    edits: &mut Vec<(usize, usize, String)>,
-) {
-    let mut aliases = inherited_aliases.clone();
-    collect_include_aliases(tokens, &mut aliases);
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "macro_rules"
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-        {
-            // A local macro_rules definition shadows an imported include alias textually.
-            aliases.remove(&ident_name(name));
-        }
-        let (start_index, root_index) = if is_double_colon(tokens, index) {
-            (index, index + 2)
-        } else {
-            (index, index)
-        };
-        if let Some(TokenTree::Ident(root)) = tokens.get(root_index)
-            && (root == "std" || root == "core")
-            && is_double_colon(tokens, root_index + 1)
-            && let Some(TokenTree::Ident(name)) = tokens.get(root_index + 3)
-            && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
-            && matches!(tokens.get(root_index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-        {
-            let start = tokens[start_index].span().byte_range().start;
-            let end = tokens[root_index + 3].span().byte_range().end;
-            edits.push((start, end, name.to_string()));
-            index = root_index + 5;
-            continue;
-        }
-        if let Some(TokenTree::Ident(ident)) = tokens.get(index)
-            && let Some(original) = aliases.get(&ident_name(ident))
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && !is_preceded_by_double_colon(tokens, index)
-        {
-            let start = ident.span().byte_range().start;
-            let end = ident.span().byte_range().end;
-            edits.push((start, end, original.clone()));
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            let module_body = index >= 2
-                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == "mod")
-                && matches!(&tokens[index - 1], TokenTree::Ident(_));
-            let child_aliases = if module_body { HashMap::new() } else { aliases.clone() };
-            collect_qualified_macro_edits_into(&group.stream().into_iter().collect::<Vec<_>>(), &child_aliases, edits);
-        }
-        index += 1;
-    }
-}
-
 pub(super) fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
     index >= 2 && is_double_colon(tokens, index - 2)
 }
 
-pub(super) fn collect_include_aliases(tokens: &[TokenTree], aliases: &mut HashMap<String, String>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "use"
-        {
-            let mut cursor = index + 1;
-            if is_double_colon(tokens, cursor) {
-                cursor += 2;
-            }
-            if !matches!(tokens.get(cursor), Some(TokenTree::Ident(root)) if root == "std" || root == "core") {
-                index += 1;
-                continue;
-            }
-            if is_double_colon(tokens, cursor + 1)
-                && let Some(TokenTree::Ident(name)) = tokens.get(cursor + 3)
-                && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
-                && matches!(tokens.get(cursor + 4), Some(TokenTree::Ident(ident)) if ident == "as")
-                && let Some(TokenTree::Ident(alias)) = tokens.get(cursor + 5)
-                && matches!(tokens.get(cursor + 6), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
-            {
-                aliases.insert(ident_name(alias), name.to_string());
-            } else if is_double_colon(tokens, cursor + 1)
-                && let Some(TokenTree::Group(group)) = tokens.get(cursor + 3)
-                && group.delimiter() == Delimiter::Brace
-            {
-                for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
-                    if let [TokenTree::Ident(name), TokenTree::Ident(ident_as), TokenTree::Ident(alias)] = part.as_slice()
-                        && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
-                        && ident_as == "as"
-                    {
-                        aliases.insert(ident_name(alias), name.to_string());
-                    }
-                }
-            }
-        }
-        index += 1;
-    }
+pub(super) fn is_preceded_by_ident_path(tokens: &[TokenTree], index: usize) -> bool {
+    index >= 3 && is_preceded_by_double_colon(tokens, index) && matches!(tokens.get(index - 3), Some(TokenTree::Ident(_)))
 }
 
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
+pub(super) fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
     matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
         && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
@@ -147,6 +47,7 @@ pub(super) struct ConflictGroup {
 pub(super) enum CfgExpr {
     Test,
     Other,
+    Atom { name: String, value: Option<String> },
     Feature(String),
     Any(Vec<CfgExpr>),
     All(Vec<CfgExpr>),
@@ -178,8 +79,8 @@ pub(super) fn attribute_gate_allows_activity(attribute: &[TokenTree], test_cfg: 
     match kind {
         CfgKind::Cfg { .. } => active,
         CfgKind::CfgAttr { attributes, .. } => {
-            active
-                && attributes
+            !active
+                || attributes
                     .iter()
                     .all(|attribute| attribute_gate_allows_activity(attribute, test_cfg))
         }
@@ -238,14 +139,14 @@ impl CfgOccurrence {
             .expr
             .as_ref()
             .is_none_or(|expression| expression_active_at(expression, test_cfg));
-        if !predicate_active {
-            return false;
-        }
         match &self.kind {
-            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => attributes
-                .iter()
-                .all(|attribute| attribute_gate_allows_activity(attribute, test_cfg)),
-            _ => true,
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => {
+                !predicate_active
+                    || attributes
+                        .iter()
+                        .all(|attribute| attribute_gate_allows_activity(attribute, test_cfg))
+            }
+            _ => predicate_active,
         }
     }
 
@@ -255,6 +156,18 @@ impl CfgOccurrence {
                 .iter()
                 .any(|attribute| attribute_meta_effective(attribute, test_cfg)),
             _ => true,
+        }
+    }
+
+    pub(super) fn requires_normal_probe(&self) -> bool {
+        if self.can_be_active(false) && !self.can_be_active(true) {
+            return true;
+        }
+        match &self.kind {
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => {
+                attributes.iter().any(|attribute| attribute_needs_normal_probe(attribute))
+            }
+            _ => false,
         }
     }
 
@@ -288,6 +201,26 @@ impl CfgOccurrence {
             }
         }
     }
+}
+
+fn attribute_needs_normal_probe(attribute: &[TokenTree]) -> bool {
+    let Some((kind, predicate)) = parse_cfg_meta(attribute) else {
+        return false;
+    };
+    let CfgKind::CfgAttr { attributes, .. } = kind else {
+        return false;
+    };
+    let Some(expression) = parse_cfg_expr(&predicate) else {
+        return false;
+    };
+    let active_normal = expression_active_at(&expression, false);
+    if !active_normal {
+        return false;
+    }
+    if !expression_active_at(&expression, true) {
+        return true;
+    }
+    attributes.iter().any(|attribute| attribute_needs_normal_probe(attribute))
 }
 
 fn normalized_attributes(attributes: &[Vec<TokenTree>], test_cfg: bool) -> String {
@@ -706,7 +639,10 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
             "test" => CfgExpr::Test,
             "true" => CfgExpr::All(Vec::new()),
             "false" => CfgExpr::Any(Vec::new()),
-            _ => CfgExpr::Other,
+            _ => CfgExpr::Atom {
+                name: name.to_string(),
+                value: None,
+            },
         });
     }
     if tokens.len() == 3
@@ -714,10 +650,14 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         && matches!(tokens[1], TokenTree::Punct(punct) if punct.as_char() == '=')
         && let TokenTree::Literal(literal) = tokens[2]
     {
-        if ident_is(ident, "feature")
-            && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
-        {
-            return Some(CfgExpr::Feature(value.value()));
+        if let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))) {
+            if ident_is(ident, "feature") {
+                return Some(CfgExpr::Feature(value.value()));
+            }
+            return Some(CfgExpr::Atom {
+                name: ident_name(ident),
+                value: Some(value.value()),
+            });
         }
         return Some(CfgExpr::Other);
     }
@@ -764,7 +704,7 @@ pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
 
 pub(super) fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {
     tokens.iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == name,
+        TokenTree::Ident(ident) => ident_is(ident, name),
         TokenTree::Group(group) => tokens_contain_ident(&group.stream().into_iter().collect::<Vec<_>>(), name),
         _ => false,
     })

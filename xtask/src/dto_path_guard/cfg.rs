@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenTree;
 
 use super::cfg_conflicts::{collect_macro_conflict_groups, collect_macro_definition_path_names, collect_macro_path_conflicts};
 use super::cfg_risk::{
@@ -34,14 +34,14 @@ use super::cfg_risk::{
     risk_feature_sets,
 };
 use super::cfg_scan::{
-    CfgOccurrence, ConflictGroup, collect_occurrences, collect_qualified_macro_edits, ident_name, meta_predicate_occurrence,
-    tokens_contain_ident,
+    CfgOccurrence, ConflictGroup, collect_occurrences, ident_is, ident_name, meta_predicate_occurrence, tokens_contain_ident,
 };
+use super::macro_rewrite::collect_qualified_macro_edits_with_env;
 use super::source_scan::SourceHints;
 
 const MAX_OVERLAY_VARIANTS: usize = 64;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CrateProbePlan {
     pub(super) needs_normal: bool,
     pub(super) feature_sets: Vec<Vec<String>>,
@@ -124,6 +124,15 @@ pub(super) fn crate_probe_plan(
 }
 
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
+    plan_for_sources_with(features, sources, false)
+}
+
+#[cfg(test)]
+pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
+    plan_for_sources_with(features, sources, true)
+}
+
+fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forced: bool) -> CrateProbePlan {
     let mut needs_normal = false;
     let mut macro_cfg_risk = false;
     let mut feature_mentions = HashSet::new();
@@ -140,45 +149,78 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut conservative_test_default = HashMap::new();
     let mut conservative_normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
-    let attributed_macro_names = collect_attributed_macro_names(sources);
+    let attributed_macro_names = match collect_attributed_macro_names(sources) {
+        Ok(names) => names,
+        Err(error) => {
+            errors.push(error);
+            BTreeSet::new()
+        }
+    };
+    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(sources);
+    for error in &macro_guard_facts.errors {
+        if !errors.contains(error) {
+            errors.push(error.clone());
+        }
+    }
     let mut invoked_macro_names = HashSet::new();
-    let mut skipped_macro_sources: Vec<&str> = Vec::new();
+    let mut skipped_macro_sources: Vec<(&str, &str)> = Vec::new();
     let mut deferred_definition_errors: Vec<(String, String)> = Vec::new();
+    let module_alias_envs = super::build_includes::module_alias_environments(sources);
+    let empty_alias_env = HashMap::new();
     for (relative, source) in sources {
-        let hints = SourceHints::scan(source);
+        let hints = if forced {
+            SourceHints::all()
+        } else {
+            SourceHints::scan(source)
+        };
         let calls_attributed_macro = !attributed_macro_names.is_empty()
             && hints.macro_invocation
             && attributed_macro_names.iter().any(|name| source.contains(name.as_str()));
-        if !hints.needs_plan() && !calls_attributed_macro {
+        let calls_risky_macro = hints.macro_invocation
+            && macro_guard_facts
+                .metavariable_macros
+                .iter()
+                .any(|name| source.contains(name.as_str()));
+        if !forced && !hints.needs_plan() && !hints.qualified_macro_invocation && !calls_attributed_macro && !calls_risky_macro {
             // A skipped file can still name a macro defined elsewhere; its invocation names
             // must stay in `invoked_macro_names` so a defined-but-uninvoked check is accurate.
             if hints.macro_invocation {
-                skipped_macro_sources.push(source);
+                skipped_macro_sources.push((relative.as_str(), source.as_str()));
             }
             continue;
         }
-        let Ok(stream) = source.parse::<TokenStream>() else {
-            continue;
+        let mut tokens = match super::rust_source::tokenize(source) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                errors.push(format!("{relative}: cannot tokenize Rust source: {error}"));
+                continue;
+            }
         };
         let has_cfg_syntax = hints.has_cfg_syntax();
         let has_include = hints.include;
         let has_macro_rules = hints.macro_rules;
         let mut source_text = source.clone();
-        let mut tokens: Vec<TokenTree> = stream.into_iter().collect();
         if hints.macro_invocation {
             collect_macro_invocations(&tokens, &mut invoked_macro_names);
         }
-        let qualified_edits = if has_include {
-            collect_qualified_macro_edits(&tokens)
+        let qualified_edits = if has_include || hints.qualified_macro_invocation {
+            collect_qualified_macro_edits_with_env(&tokens, module_alias_envs.get(relative).unwrap_or(&empty_alias_env))
         } else {
             Vec::new()
         };
         if !qualified_edits.is_empty()
             && let Some(rewritten) = apply_edits(source, qualified_edits)
-            && let Ok(stream) = rewritten.parse::<TokenStream>()
         {
-            source_text = rewritten;
-            tokens = stream.into_iter().collect();
+            match super::rust_source::tokenize(&rewritten) {
+                Ok(rewritten_tokens) => {
+                    source_text = rewritten;
+                    tokens = rewritten_tokens;
+                }
+                Err(error) => {
+                    errors.push(format!("{relative}: cannot tokenize rewritten Rust source: {error}"));
+                    continue;
+                }
+            }
         }
         if (hints.dollar || hints.cfg) && contains_metavariable_attribute(&tokens) {
             macro_cfg_risk = true;
@@ -218,7 +260,7 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 "{relative}: path-producing attribute inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the module"
             ));
         }
-        if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints) {
+        if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints, &macro_guard_facts) {
             errors.push(format!("{relative}: {detail}"));
         }
         for occurrence in &occurrences {
@@ -239,7 +281,7 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
             macro_cfg_risk = true;
         }
         for occurrence in &occurrences {
-            if occurrence.can_be_active(false) && !occurrence.can_be_active(true) {
+            if occurrence.requires_normal_probe() {
                 needs_normal = true;
             }
         }
@@ -279,10 +321,10 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         }
     }
     if !deferred_definition_errors.is_empty() {
-        for source in skipped_macro_sources {
-            if let Ok(stream) = source.parse::<TokenStream>() {
-                let tokens: Vec<TokenTree> = stream.into_iter().collect();
-                collect_macro_invocations(&tokens, &mut invoked_macro_names);
+        for (relative, source) in skipped_macro_sources {
+            match super::rust_source::tokenize(source) {
+                Ok(tokens) => collect_macro_invocations(&tokens, &mut invoked_macro_names),
+                Err(error) => errors.push(format!("{relative}: cannot tokenize Rust source: {error}")),
             }
         }
     }
@@ -350,8 +392,8 @@ fn collect_macro_invocations(tokens: &[TokenTree], names: &mut HashSet<String>) 
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
-            if ident != "macro_rules" {
-                names.insert(ident.to_string());
+            if !ident_is(ident, "macro_rules") {
+                names.insert(ident_name(ident));
             }
             collect_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), names);
         } else if let TokenTree::Group(group) = &tokens[index] {
@@ -381,33 +423,30 @@ fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
     false
 }
 
-pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
+pub(super) fn source_requires_standalone_probe(source: &str) -> Result<bool, String> {
     if !source.contains("path")
         && !source.contains("include")
         && !source.contains('$')
         && !source.contains("mod")
         && !source.contains("cfg")
     {
-        return false;
+        return Ok(false);
     }
-    let Ok(stream) = source.parse::<TokenStream>() else {
-        return false;
-    };
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let tokens = super::rust_source::tokenize(source)?;
     let mut occurrences = Vec::new();
     let mut groups = Vec::new();
     collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
     if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
-        return true;
+        return Ok(true);
     }
-    contains_metavariable_attribute(&tokens)
+    Ok(contains_metavariable_attribute(&tokens)
         || tokens_contain_include_macro(&tokens, &HashMap::new())
-        || tokens_contain_out_of_line_mod(&tokens)
+        || tokens_contain_out_of_line_mod(&tokens))
 }
 
 fn tokens_contain_include_macro(tokens: &[TokenTree], inherited_aliases: &HashMap<String, String>) -> bool {
     let mut aliases = inherited_aliases.clone();
-    super::cfg_scan::collect_include_aliases(tokens, &mut aliases);
+    super::include_aliases::collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
