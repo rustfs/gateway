@@ -24264,7 +24264,8 @@ expect_fail check_generated_dto_packaged.sh \
 
 cases=$((cases + 1))
 if guard_case_owned "$cases"; then
-    if python3 "${SCRIPT_DIR}/test_dto_packaged_scan_cost.py"; then
+    if python3 "${SCRIPT_DIR}/test_dto_packaged_scan_cost.py" &&
+        python3 "${SCRIPT_DIR}/test_dto_packaged_guard_review_cases.py"; then
         pass_msg 'DTO compiler-observed guard and packaging fixtures passed'
     else
         fail_msg 'DTO compiler-observed guard fixture cases failed'

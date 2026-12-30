@@ -34,7 +34,7 @@ use super::cfg_risk::{
     risk_feature_sets,
 };
 use super::cfg_scan::{
-    CfgOccurrence, ConflictGroup, collect_occurrences, collect_qualified_macro_edits, meta_predicate_occurrence,
+    CfgOccurrence, ConflictGroup, collect_occurrences, collect_qualified_macro_edits, ident_name, meta_predicate_occurrence,
     tokens_contain_ident,
 };
 
@@ -142,9 +142,6 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let attributed_macro_names = collect_attributed_macro_names(sources);
     let invoked_macro_names = collect_invoked_macro_names(sources);
     for (relative, source) in sources {
-        if !source.contains("cfg") && !source.contains("path") && !source.contains("include") && !source.contains('$') {
-            continue;
-        }
         let Ok(stream) = source.parse::<TokenStream>() else {
             continue;
         };
@@ -181,6 +178,17 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 continue;
             }
             occurrences.push(meta_predicate_occurrence(start, end, predicate, grouped));
+        }
+        if occurrences
+            .iter()
+            .any(|occurrence| occurrence.opaque && occurrence.produces_path())
+        {
+            errors.push(format!(
+                "{relative}: path-producing attribute inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the module"
+            ));
+        }
+        if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens) {
+            errors.push(format!("{relative}: {detail}"));
         }
         for occurrence in &occurrences {
             if occurrence.multiple_path_attributes() {
@@ -321,23 +329,6 @@ fn collect_macro_invocations(tokens: &[TokenTree], names: &mut HashSet<String>) 
     }
 }
 
-pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
-    if !source.contains("path") && !source.contains("include") && !source.contains('$') {
-        return false;
-    }
-    let Ok(stream) = source.parse::<TokenStream>() else {
-        return false;
-    };
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut occurrences = Vec::new();
-    let mut groups = Vec::new();
-    collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
-    if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
-        return true;
-    }
-    contains_metavariable_attribute(&tokens) || tokens_contain_include_macro(&tokens) || tokens_contain_out_of_line_mod(&tokens)
-}
-
 fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
@@ -358,12 +349,37 @@ fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
     false
 }
 
-fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
+pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
+    let Ok(stream) = source.parse::<TokenStream>() else {
+        return false;
+    };
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut occurrences = Vec::new();
+    let mut groups = Vec::new();
+    collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+    if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
+        return true;
+    }
+    let mut aliases = HashMap::new();
+    super::cfg_scan::collect_include_aliases(&tokens, &mut aliases);
+    contains_metavariable_attribute(&tokens)
+        || tokens_contain_include_macro(&tokens, &aliases)
+        || tokens_contain_out_of_line_mod(&tokens)
+}
+
+fn tokens_contain_include_macro(tokens: &[TokenTree], aliases: &HashMap<String, String>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident.to_string();
+            let name = ident_name(ident);
             if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+            if aliases
+                .get(&name)
+                .is_some_and(|original| matches!(original.as_str(), "include" | "include_str" | "include_bytes"))
                 && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             {
                 return true;
@@ -372,14 +388,14 @@ fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
                 && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
                 && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
                 && matches!(tokens.get(index + 3), Some(TokenTree::Ident(macro_name))
-                    if matches!(macro_name.to_string().as_str(), "include" | "include_str" | "include_bytes"))
+                    if matches!(ident_name(macro_name).as_str(), "include" | "include_str" | "include_bytes"))
                 && matches!(tokens.get(index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             {
                 return true;
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>())
+            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>(), aliases)
         {
             return true;
         }

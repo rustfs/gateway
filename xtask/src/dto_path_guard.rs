@@ -30,7 +30,10 @@ mod cfg_conflicts;
 mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
+mod macro_guard;
+mod package_scan;
 mod packaging;
+mod path_targets;
 mod paths;
 mod probe;
 #[cfg(test)]
@@ -39,17 +42,17 @@ mod tests;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cfg::{CrateProbePlan, crate_probe_plan};
+use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files, validate_packages};
 use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
 use paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_excluded_source,
-    normalize_dependency_path, path_to_slash,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_dependency_path,
+    path_to_slash, sorted_target_matches,
 };
 use probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
-use serde_json::Value;
 
 pub(crate) fn command(args: &[String]) -> ExitCode {
     let [root] = args else {
@@ -113,22 +116,6 @@ fn run_invariants(root: &Path) -> Result<Vec<String>, String> {
     }
     audit_package_list(&mut guard, &packages);
     Ok(guard.issues)
-}
-
-#[derive(Clone)]
-struct PackageInfo {
-    crate_rel: String,
-    name: String,
-    version: String,
-    edition: String,
-    features: Vec<String>,
-    targets: Vec<TargetInfo>,
-}
-
-#[derive(Clone)]
-struct TargetInfo {
-    src_rel: String,
-    crate_type: String,
 }
 
 struct Audit {
@@ -495,7 +482,9 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
                 .filter_map(|dependency| normalize_dependency_path(dependency, &shadowed.mirror, &guard.root_canon).ok())
                 .collect();
             for dependency in tentative {
-                if remaining.contains(&dependency) || !include_targets.contains(&dependency) || path_targets.contains(&dependency)
+                if remaining.contains(&dependency)
+                    || !include_targets.contains(&dependency)
+                    || sorted_target_matches(&path_targets, &dependency)
                 {
                     guard.issue(format!(
                         "{}: loads {dependency} as a path or module dependency, outside crate directory {} and the allowed generated mounts",
@@ -540,10 +529,6 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
         }
     };
     guard.observed.insert(lexical.clone());
-    if lexical == context.source_rel {
-        guard.loaded.insert(lexical);
-        return;
-    }
     let filesystem_path = if raw_path.is_absolute() {
         raw_path.to_path_buf()
     } else {
@@ -576,7 +561,9 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
         }
     };
     guard.observed.insert(actual_rel.clone());
-    if dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg) {
+    if (lexical == context.source_rel && actual_rel == context.source_rel)
+        || dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg)
+    {
         guard.loaded.insert(actual_rel);
     } else if direct_generated_non_dto(&lexical, &actual_rel) {
         tentative.insert(lexical);
@@ -586,197 +573,6 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
             context.source_rel, context.crate_rel
         ));
     }
-}
-
-pub(super) fn validate_packages(root: &Path) -> Result<(), String> {
-    load_packages(root).map(|_| ())
-}
-fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
-    let output = Command::new("cargo")
-        .current_dir(root)
-        .args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"])
-        .arg(root.join("Cargo.toml"))
-        .output()
-        .map_err(|error| format!("cannot run cargo metadata: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let value: Value = serde_json::from_slice(&output.stdout).map_err(|error| format!("cannot parse cargo metadata: {error}"))?;
-    let Some(packages) = value.get("packages").and_then(Value::as_array) else {
-        return Err("cargo metadata reported no packages".to_string());
-    };
-    let mut result = Vec::new();
-    for package in packages {
-        let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) else {
-            continue;
-        };
-        let manifest_path = Path::new(manifest);
-        let relative = manifest_path
-            .strip_prefix(root)
-            .ok()
-            .and_then(path_to_slash)
-            .unwrap_or_default();
-        if !relative.starts_with("crates/") {
-            continue;
-        }
-        let Some((crate_rel, _)) = relative.rsplit_once('/') else {
-            continue;
-        };
-        if crate_rel.split('/').count() != 2 || !crate_rel.starts_with("crates/") {
-            continue;
-        }
-        let name = package.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-        let version = package.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_string();
-        let edition = package.get("edition").and_then(Value::as_str).unwrap_or("2024").to_string();
-        let mut features: Vec<String> = package
-            .get("features")
-            .and_then(Value::as_object)
-            .map(|features| features.keys().cloned().collect())
-            .unwrap_or_default();
-        features.sort();
-        let mut targets = Vec::new();
-        if let Some(target_values) = package.get("targets").and_then(Value::as_array) {
-            for target in target_values {
-                let kinds: Vec<&str> = target
-                    .get("kind")
-                    .and_then(Value::as_array)
-                    .map(|kinds| kinds.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                if kinds.iter().any(|kind| matches!(*kind, "example" | "test" | "bench")) {
-                    continue;
-                }
-                let Some(src_path) = target.get("src_path").and_then(Value::as_str) else {
-                    continue;
-                };
-                let target_name = target.get("name").and_then(Value::as_str).unwrap_or("target");
-                let Some(src_rel) = Path::new(src_path).strip_prefix(root).ok().and_then(path_to_slash) else {
-                    return Err(format!(
-                        "{relative}: package {name} target {target_name} source {src_path} is outside the repository"
-                    ));
-                };
-                if !src_rel.starts_with(&format!("{crate_rel}/")) {
-                    return Err(format!(
-                        "{relative}: package {name} target {target_name} source {src_rel} is outside crate directory {crate_rel}"
-                    ));
-                }
-                if is_excluded_crate_subpath(&src_rel, crate_rel) {
-                    return Err(format!(
-                        "{relative}: package {name} target {target_name} source {src_rel} is under an excluded test/bench/example directory"
-                    ));
-                }
-                let crate_type = if kinds.contains(&"proc-macro") {
-                    "proc-macro"
-                } else if kinds.iter().any(|kind| matches!(*kind, "bin" | "custom-build")) {
-                    "bin"
-                } else {
-                    "lib"
-                };
-                targets.push(TargetInfo {
-                    src_rel,
-                    crate_type: crate_type.to_string(),
-                });
-            }
-        }
-        result.push(PackageInfo {
-            crate_rel: crate_rel.to_string(),
-            name,
-            version,
-            edition,
-            features,
-            targets,
-        });
-    }
-    Ok(result)
-}
-
-struct TrackedFiles {
-    sources: Vec<String>,
-    excluded: Vec<String>,
-    generated_sources: Vec<String>,
-    extra_sources: Vec<String>,
-    symlinks: Vec<String>,
-}
-
-fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
-    let sources_output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates", "generated"])
-        .output()
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    if !sources_output.status.success() {
-        return Err(format!("git source enumeration failed: {}", sources_output.status));
-    }
-    let mut sources = Vec::new();
-    let mut excluded_sources = Vec::new();
-    let mut generated_sources = Vec::new();
-    let mut extra_sources = Vec::new();
-    for raw in sources_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
-        let relative = std::str::from_utf8(raw)
-            .map_err(|_| "tracked source path is not UTF-8".to_string())?
-            .to_string();
-        if !relative.ends_with(".rs") {
-            extra_sources.push(relative);
-            continue;
-        }
-        if relative.starts_with("crates/") {
-            if is_excluded_source(&relative) {
-                excluded_sources.push(relative);
-            } else {
-                sources.push(relative);
-            }
-        } else if relative.starts_with("generated/") {
-            generated_sources.push(relative);
-        }
-    }
-    sources.sort();
-    sources.dedup();
-    excluded_sources.sort();
-    excluded_sources.dedup();
-    generated_sources.sort();
-    generated_sources.dedup();
-
-    let symlink_output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "-c",
-            "core.quotepath=false",
-            "ls-files",
-            "--stage",
-            "-z",
-            "--",
-            "crates",
-            "generated",
-        ])
-        .output()
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    if !symlink_output.status.success() {
-        return Err(format!("git symlink enumeration failed: {}", symlink_output.status));
-    }
-    let mut symlinks = Vec::new();
-    for raw in symlink_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
-        let entry = std::str::from_utf8(raw).map_err(|_| "tracked source path is not UTF-8".to_string())?;
-        let Some((metadata, path)) = entry.split_once('\t') else {
-            return Err(format!("unexpected git ls-files entry: {entry}"));
-        };
-        if metadata.split(' ').next() == Some("120000") {
-            symlinks.push(path.to_string());
-        }
-    }
-    symlinks.sort();
-    symlinks.dedup();
-    let symlink_set: HashSet<&str> = symlinks.iter().map(String::as_str).collect();
-    extra_sources.retain(|relative| !symlink_set.contains(relative.as_str()));
-    extra_sources.sort();
-    extra_sources.dedup();
-    Ok(TrackedFiles {
-        sources,
-        excluded: excluded_sources,
-        generated_sources,
-        extra_sources,
-        symlinks,
-    })
 }
 
 struct Scratch {

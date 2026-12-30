@@ -19,6 +19,7 @@
 //! reading dep-info files, or reporting issues. Upstream: rustc dep-info and the repository root.
 //! Downstream: the DTO path guard.
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 // ADR-0005 mounts the generated dto through `crates/types/generated -> generated/dto`;
@@ -30,6 +31,20 @@ pub(super) const ALLOWED_MOUNTS: &[(&str, &str)] = &[
 
 pub(super) fn is_under(path: &str, prefix: &str) -> bool {
     path == prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub(super) fn target_matches(entries: &HashSet<String>, path: &str) -> bool {
+    entries.contains(path)
+        || entries
+            .iter()
+            .any(|entry| entry.strip_suffix('/').is_some_and(|directory| is_under(path, directory)))
+}
+
+pub(super) fn sorted_target_matches(entries: &BTreeSet<String>, path: &str) -> bool {
+    entries.contains(path)
+        || entries
+            .iter()
+            .any(|entry| entry.strip_suffix('/').is_some_and(|directory| is_under(path, directory)))
 }
 
 pub(super) fn crate_dir_for(relative: &str) -> Option<String> {

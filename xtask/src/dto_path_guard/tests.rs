@@ -556,3 +556,77 @@ fn skips_nested_dead_test_branch_in_normal_overlay() {
     let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test branch is widened");
     assert!(test.contains("#[cfg(all())]"), "{test}");
 }
+
+#[test]
+fn nested_cfg_attr_payload_gate_triggers_normal_overlay() {
+    let sources = vec![
+        (
+            "crates/types/src/lib.rs".to_string(),
+            "#[cfg_attr(all(), cfg(all(not(test), not(debug_assertions))))]\n#[path = \"../tests/clean.rs\"]\nmod sneaky;\n"
+                .to_string(),
+        ),
+        (
+            "crates/types/tests/clean.rs".to_string(),
+            "#[path = \"../../../outside.rs\"] mod pwn;\n".to_string(),
+        ),
+    ];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(plan.needs_normal);
+    let normal = overlay(&plan, false, "crates/types/src/lib.rs").expect("normal overlay rewrites the nested gate");
+    assert!(normal.contains("#[cfg_attr(all(), cfg(not(test)))]"), "{normal}");
+}
+
+#[test]
+fn fails_closed_on_macro_path_synthesis() {
+    let cases = [
+        "use std::include_str as load;\nfn f() { macro_rules! load { () => { #[path = \"../../../outside.rs\"] mod pwn; }; } load!(); }\n",
+        "macro_rules! emit { ($h:tt ($pred:ident) $name:ident $($t:tt)*) => { #[$name($pred)] $($t)* }; }\nemit!(# (windows) cfg #[path = \"../../../outside.rs\"] mod pwn;);\n",
+        "macro_rules! wrap { ($($t:tt)*) => { #[cfg_attr(unix, path = \"safe.rs\")] $($t)* }; }\nwrap!(#[cfg_attr(windows, path = \"../../../outside.rs\")] mod platform;);\n",
+    ];
+    for source in cases {
+        let sources = vec![("crates/types/src/lib.rs".to_string(), source.to_string())];
+        let plan = plan_for_sources(&[], &sources);
+        assert!(
+            plan.errors
+                .iter()
+                .any(|error| error.contains("path-producing attribute inside a macro_rules!")),
+            "{source}: {:?}",
+            plan.errors
+        );
+    }
+}
+
+#[test]
+fn fails_closed_on_macro_code_include_synthesis() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! inc { ($f:literal) => { include!($f); }; }\ninc!(\"../../../outside.rs\");\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.errors
+            .iter()
+            .any(|error| error.contains("include! inside a macro_rules! body")),
+        "{:?}",
+        plan.errors
+    );
+}
+
+#[test]
+fn fails_closed_on_metavariable_attributes_attached_to_modules() {
+    let cases = [
+        "macro_rules! mk { ($m:ident) => { #[$m(not(unix))] #[path = \"../../../outside.rs\"] mod pwn; }; }\nmk!(cfg);\n",
+        "macro_rules! emit { ($h:tt [$k:ident = $v:literal] mod $n:ident;) => { $h [$k = $v] mod $n; }; }\nemit!(# [path = \"../../../outside.rs\"] mod pwn;);\n",
+    ];
+    for source in cases {
+        let sources = vec![("crates/types/src/lib.rs".to_string(), source.to_string())];
+        let plan = plan_for_sources(&[], &sources);
+        assert!(
+            plan.errors
+                .iter()
+                .any(|error| error.contains("metavariable-built attribute in a macro_rules! body can attach to a module")),
+            "{source}: {:?}",
+            plan.errors
+        );
+    }
+}

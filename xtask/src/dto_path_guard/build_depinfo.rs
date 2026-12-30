@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use super::build_includes::{collect_include_targets, is_include_target};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
-    path_to_slash,
+    path_to_slash, target_matches,
 };
 use super::probe::parse_dep_info;
 
@@ -145,14 +145,41 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         if let Ok(dep_modified) = fs::metadata(&dep_file).and_then(|metadata| metadata.modified())
-            && resolved_dependencies.iter().flatten().any(|dependency| {
+            && let Some(stale) = resolved_dependencies.iter().flatten().find(|dependency| {
                 fs::metadata(&dependency.filesystem)
                     .and_then(|metadata| metadata.modified())
                     .is_ok_and(|modified| modified > dep_modified)
             })
         {
             // Source files changed after this cached dep-info was written; Cargo has not rebuilt it
-            // in this configuration, so it cannot describe the current tree.
+            // in this configuration, so it cannot describe the current tree. Fail closed instead
+            // of silently skipping a crate unit.
+            push_issue(
+                &mut issues,
+                &mut seen,
+                format!(
+                    "{name}: {unit_root_lexical}: dep-info is older than {}; rebuild before auditing",
+                    stale.raw
+                ),
+            );
+            continue;
+        }
+        let Some(unit_root_actual_rel) = unit_root
+            .actual
+            .as_deref()
+            .and_then(|actual| actual.strip_prefix(&root).ok())
+            .and_then(path_to_slash)
+        else {
+            continue;
+        };
+        if !dependency_allowed(&crate_rel, unit_root_lexical, &unit_root_actual_rel, false) {
+            push_issue(
+                &mut issues,
+                &mut seen,
+                format!(
+                    "{name}: {unit_root_lexical}: target source resolves to {unit_root_actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
+                ),
+            );
             continue;
         }
         audited_units += 1;
@@ -177,11 +204,15 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 }
             };
             let lexical = dependency.lexical.clone().unwrap_or_else(|| dependency.raw.clone());
-            if lexical == unit_root_lexical {
+            if lexical == unit_root_lexical && actual_rel == unit_root_actual_rel {
                 continue;
             }
-            let data_target = !is_under(&lexical, "generated/dto")
+            let rust_source_data = test_unit || (!lexical.ends_with(".rs") && !actual_rel.ends_with(".rs"));
+            let data_target = rust_source_data
+                && !is_under(&lexical, "generated/dto")
                 && !is_under(&actual_rel, "generated/dto")
+                && !target_matches(&includes.blocked_code_targets, &lexical)
+                && !target_matches(&includes.blocked_code_targets, &actual_rel)
                 && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit);
             if Path::new(&dependency.raw).is_absolute() {
                 let raw_has_parent = Path::new(&dependency.raw)
@@ -209,8 +240,8 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             }
             if direct_generated_non_dto(&lexical, &actual_rel)
                 && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_unit)
-                && !includes.blocked_code_targets.contains(&lexical)
-                && !includes.blocked_code_targets.contains(&actual_rel)
+                && !target_matches(&includes.blocked_code_targets, &lexical)
+                && !target_matches(&includes.blocked_code_targets, &actual_rel)
             {
                 continue;
             }

@@ -109,3 +109,77 @@ pub(super) fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool
         negative_test || !positive_test
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GateState {
+    Dead,
+    Normal,
+    TestOnly,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Definite {
+    False,
+    True,
+    Unknown,
+}
+
+fn evaluate_definite(expression: &CfgExpr, test_cfg: bool) -> Definite {
+    match expression {
+        CfgExpr::Test => {
+            if test_cfg {
+                Definite::True
+            } else {
+                Definite::False
+            }
+        }
+        CfgExpr::Other | CfgExpr::Feature(_) => Definite::Unknown,
+        CfgExpr::Not(child) => match evaluate_definite(child, test_cfg) {
+            Definite::False => Definite::True,
+            Definite::True => Definite::False,
+            Definite::Unknown => Definite::Unknown,
+        },
+        CfgExpr::Any(children) => {
+            let mut result = Definite::False;
+            for child in children {
+                result = match (result, evaluate_definite(child, test_cfg)) {
+                    (Definite::True, _) | (_, Definite::True) => Definite::True,
+                    (Definite::Unknown, _) | (_, Definite::Unknown) => Definite::Unknown,
+                    _ => Definite::False,
+                };
+            }
+            result
+        }
+        CfgExpr::All(children) => {
+            let mut result = Definite::True;
+            for child in children {
+                result = match (result, evaluate_definite(child, test_cfg)) {
+                    (Definite::False, _) | (_, Definite::False) => Definite::False,
+                    (Definite::Unknown, _) | (_, Definite::Unknown) => Definite::Unknown,
+                    _ => Definite::True,
+                };
+            }
+            result
+        }
+    }
+}
+
+pub(super) fn gate_state(expression: &CfgExpr) -> GateState {
+    match (evaluate_definite(expression, false), evaluate_definite(expression, true)) {
+        (Definite::False, Definite::False) => GateState::Dead,
+        (Definite::True, _) => GateState::Normal,
+        (Definite::False, Definite::True) => GateState::TestOnly,
+        _ => GateState::Unknown,
+    }
+}
+
+pub(super) fn combine_gate_states(left: GateState, right: GateState) -> GateState {
+    use GateState::{Dead, Normal, TestOnly, Unknown};
+    match (left, right) {
+        (Dead, _) | (_, Dead) => Dead,
+        (Normal, Normal) => Normal,
+        (TestOnly, Normal) | (Normal, TestOnly) | (TestOnly, TestOnly) => TestOnly,
+        _ => Unknown,
+    }
+}

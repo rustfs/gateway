@@ -42,6 +42,14 @@ fn collect_qualified_macro_edits_into(
     collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "macro_rules"
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+        {
+            // A local macro_rules definition shadows an imported include alias textually.
+            aliases.remove(&ident_name(name));
+        }
         let (start_index, root_index) = if is_double_colon(tokens, index) {
             (index, index + 2)
         } else {
@@ -61,7 +69,7 @@ fn collect_qualified_macro_edits_into(
             continue;
         }
         if let Some(TokenTree::Ident(ident)) = tokens.get(index)
-            && let Some(original) = aliases.get(&ident.to_string())
+            && let Some(original) = aliases.get(&ident_name(ident))
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && !is_preceded_by_double_colon(tokens, index)
         {
@@ -105,7 +113,7 @@ pub(super) fn collect_include_aliases(tokens: &[TokenTree], aliases: &mut HashMa
                 && let Some(TokenTree::Ident(alias)) = tokens.get(cursor + 5)
                 && matches!(tokens.get(cursor + 6), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
             {
-                aliases.insert(alias.to_string(), name.to_string());
+                aliases.insert(ident_name(alias), name.to_string());
             } else if is_double_colon(tokens, cursor + 1)
                 && let Some(TokenTree::Group(group)) = tokens.get(cursor + 3)
                 && group.delimiter() == Delimiter::Brace
@@ -115,7 +123,7 @@ pub(super) fn collect_include_aliases(tokens: &[TokenTree], aliases: &mut HashMa
                         && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
                         && ident_as == "as"
                     {
-                        aliases.insert(alias.to_string(), name.to_string());
+                        aliases.insert(ident_name(alias), name.to_string());
                     }
                 }
             }
@@ -146,6 +154,37 @@ pub(super) enum CfgExpr {
 }
 pub(super) fn ident_is(ident: &proc_macro2::Ident, expected: &str) -> bool {
     ident == expected || ident.to_string().strip_prefix("r#") == Some(expected)
+}
+
+pub(super) fn ident_name(ident: &proc_macro2::Ident) -> String {
+    let raw = ident.to_string();
+    raw.strip_prefix("r#").unwrap_or(&raw).to_string()
+}
+
+pub(super) fn attribute_gate_allows_activity(attribute: &[TokenTree], test_cfg: bool) -> bool {
+    if let Some(predicate) = metavariable_false_predicate(attribute)
+        && let Some(expression) = parse_cfg_expr(&predicate)
+        && cfg_always_false(&expression)
+    {
+        return expression_active_at(&expression, test_cfg);
+    }
+    let Some((kind, predicate)) = parse_cfg_meta(attribute) else {
+        return true;
+    };
+    let expression = parse_cfg_expr(&predicate);
+    let active = expression
+        .as_ref()
+        .is_none_or(|expression| expression_active_at(expression, test_cfg));
+    match kind {
+        CfgKind::Cfg { .. } => active,
+        CfgKind::CfgAttr { attributes, .. } => {
+            active
+                && attributes
+                    .iter()
+                    .all(|attribute| attribute_gate_allows_activity(attribute, test_cfg))
+        }
+        _ => true,
+    }
 }
 
 #[derive(Clone)]
@@ -195,9 +234,18 @@ impl CfgOccurrence {
         if self.is_path_attribute() {
             return true;
         }
-        match &self.expr {
-            Some(expression) => expression_active_at(expression, test_cfg),
-            None => true,
+        let predicate_active = self
+            .expr
+            .as_ref()
+            .is_none_or(|expression| expression_active_at(expression, test_cfg));
+        if !predicate_active {
+            return false;
+        }
+        match &self.kind {
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => attributes
+                .iter()
+                .all(|attribute| attribute_gate_allows_activity(attribute, test_cfg)),
+            _ => true,
         }
     }
 
@@ -552,22 +600,6 @@ fn cfg_always_true(expression: &CfgExpr) -> bool {
     }
 }
 
-pub(super) enum CfgAttributeGate {
-    Cfg,
-    CfgAttr,
-}
-
-pub(super) fn cfg_attribute_gate(tokens: &[TokenTree]) -> Option<(CfgAttributeGate, bool)> {
-    let (kind, predicate) = parse_cfg_meta(tokens)?;
-    let gate = match kind {
-        CfgKind::Cfg { .. } => CfgAttributeGate::Cfg,
-        CfgKind::CfgAttr { .. } => CfgAttributeGate::CfgAttr,
-        _ => return None,
-    };
-    let always_false = parse_cfg_expr(&predicate).as_ref().is_some_and(cfg_always_false);
-    Some((gate, always_false))
-}
-
 fn cfg_attribute(inner_tokens: &[TokenTree], inner_attr: bool) -> Option<(CfgKind, Vec<TokenTree>)> {
     if is_path_attribute(inner_tokens) {
         return Some((CfgKind::PathAttr, Vec::new()));
@@ -672,6 +704,8 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         let name = raw.strip_prefix("r#").unwrap_or(&raw);
         return Some(match name {
             "test" => CfgExpr::Test,
+            "true" => CfgExpr::All(Vec::new()),
+            "false" => CfgExpr::Any(Vec::new()),
             _ => CfgExpr::Other,
         });
     }
