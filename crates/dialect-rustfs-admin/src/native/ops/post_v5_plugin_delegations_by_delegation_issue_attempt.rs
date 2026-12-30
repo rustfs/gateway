@@ -121,14 +121,14 @@ impl AdminOperation for PostV5PluginDelegationsByDelegationIssueAttempt {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 698,
+    precedence: 699,
     selector: "PathTemplate(\"/rustfs/admin/v5/pluginDelegations/{delegation}:issueAttempt\") ∧ Method(POST)",
     action: "admin:IssuePluginAttempt",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/53f25679eb4e95f3444e02ecfdbd54c0b2f7e146/rustfs/src/admin/handlers/plugin_attempt.rs",
+        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/plugin_attempt.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

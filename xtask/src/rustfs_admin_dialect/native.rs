@@ -123,6 +123,16 @@ const NATIVE_STAYS: &[(&str, &str, &str)] = &[
     ),
     (
         "GET",
+        "/rustfs/admin/media/v5/replicaRepair",
+        "The host checks the source deployment and previews one replica version.",
+    ),
+    (
+        "POST",
+        "/rustfs/admin/media/v5/replicaRepair",
+        "The host validates the signed historical evidence for one replica version.",
+    ),
+    (
+        "GET",
         "/rustfs/admin/media/v5/objectZipDownloads/{id}.zip",
         "The host verifies the short-lived download ticket and reauthorizes its object selection.",
     ),
