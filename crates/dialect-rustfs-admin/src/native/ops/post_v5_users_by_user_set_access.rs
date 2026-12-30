@@ -131,14 +131,14 @@ impl AdminOperation for PostV5UsersByUserSetAccess {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 751,
+    precedence: 753,
     selector: "PathTemplate(\"/rustfs/admin/v5/users/{user}:setAccess\") ∧ Method(POST)",
     action: "anyOf(admin:AttachUserOrGroupPolicy, admin:AddUserToGroup, admin:RemoveUserFromGroup)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/users_v5/access.rs",
+        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/users_v5/access.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

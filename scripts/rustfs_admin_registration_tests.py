@@ -294,3 +294,33 @@ class ClientRegistrationTests(unittest.TestCase):
                 v5.check_route("GET", body.replace(old, new), inventory.fail)
         with self.assertRaises(inventory.InventoryError):
             v5.check_route("POST", body, inventory.fail)
+
+    def test_engine_reads_require_both_scopes_and_exact_get_routes(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        reads = {
+            "get_v5_bucket_engines": ("GetV5BucketEngines", "bucketEngines", "Service",
+                                      ("s3:ListAllMyBuckets", "s3:ListBucket", "s3:GetBucketLocation")),
+            "get_v5_buckets_by_bucket_engine": ("GetV5BucketsByBucketEngine", "buckets/{bucket}/engine", "Bucket",
+                                                ("s3:GetBucketLocation",)),
+        }
+        previous = {key: value for key, value in v5.OPS.items() if key not in reads}
+        self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
+        for module, (name, suffix, scope, actions) in reads.items():
+            with self.subTest(module=module):
+                self.assertEqual(v5.ROUTES.get(name), ("GET", f"/rustfs/admin/v5/{suffix}"))
+                self.assertEqual(v5.OPS.get(module), (name, actions, scope, False))
+                with self.assertRaises(inventory.InventoryError):
+                    v5.enabled({**previous, module: v5.OPS[module]}, inventory.fail)
+                other = "Service" if scope == "Bucket" else "Bucket"
+                for invalid in [(name, actions, other, False), (name, ("s3:GetObject",), scope, False),
+                                (name, actions, scope, True)]:
+                    with self.assertRaises(inventory.InventoryError):
+                        v5.enabled({**v5.OPS, module: invalid}, inventory.fail)
+                source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+                body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+                v5.check_route("GET", body, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("POST", body, inventory.fail)
+                with self.assertRaises(inventory.InventoryError):
+                    v5.check_route("GET", body.replace("/v5/", "/v4/"), inventory.fail)

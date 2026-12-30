@@ -165,12 +165,12 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
-    check_signed_reads(false, 79);
+    check_signed_reads(false, 80);
 }
 
 #[test]
 fn native_v5_parameterized_reads_require_the_original_header_signed_request() {
-    check_signed_reads(true, 55);
+    check_signed_reads(true, 56);
 }
 
 fn check_signed_reads(parameterized: bool, expected: usize) {
@@ -189,6 +189,7 @@ fn check_signed_reads(parameterized: bool, expected: usize) {
             "usage" if path.ends_with("/account/usage") => "view=SNAPSHOT",
             "quota" => "view=CONFIG",
             "kvOverview" => "includeSample=true",
+            "bucketEngines" => "engine=kv-cache&prefix=app-&pageSize=2&pageToken=x%2Fy",
             "bucketSummaries" => "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D",
             "objectEntries" => {
                 "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
@@ -466,9 +467,14 @@ fn native_v5_snapshot_rejects_changed_section_values_and_counts_before_policy() 
 fn native_v5_listing_rejects_changed_scope_and_duplicate_page_parameters_before_policy() {
     let service = assemble(true);
     let host = "admin.example.org:9001";
+    let engines = "/rustfs/admin/v5/bucketEngines";
     let summaries = "/rustfs/admin/v5/bucketSummaries";
     let entries = "/rustfs/admin/v5/buckets/photos/objectEntries";
     for (path, signed_query, target, changed, status) in [
+        (engines, "engine=object", engines, "engine=kv-cache", 403),
+        (engines, "engine=object", engines, "engine=object&%65ngine=object", 400),
+        (engines, "prefix=a", engines, "prefix=b", 403),
+        (engines, "pageToken=a", engines, "pageToken=a&pageToken=b", 400),
         (summaries, "view=BASIC", summaries, "view=FULL", 403),
         (summaries, "pageToken=a%2Bb", summaries, "pageToken=a%20b", 403),
         (summaries, "pageSize=1", summaries, "pageSize=1&pageSize=2", 400),

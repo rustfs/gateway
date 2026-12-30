@@ -24,7 +24,7 @@
 use super::ops;
 use crate::record::{FormRouteRecord, PendingGroup, StayingRoute};
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e";
+pub const RUSTFS_SOURCE_COMMIT: &str = "86323f84737559534e740c2b9dc8c692e3fa5e18";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 

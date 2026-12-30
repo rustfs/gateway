@@ -130,14 +130,14 @@ impl AdminOperation for GetV5BucketsByBucketQuota {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 324,
+    precedence: 326,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/quota\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(s3:GetBucketQuota, admin:SetBucketQuota)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/quota.rs",
+        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/quota.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

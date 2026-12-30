@@ -18,14 +18,23 @@
 //! NOT responsible for: choosing the required actions for a particular job.
 //! Upstream: the RustFS operation handlers. Downstream: native authorization rulings.
 
-use super::{Retained, Ruling, any_of, ruling};
+use super::{Retained, Ruling, any_of, one, ruling};
 
+const V5_BUCKET_ENGINES: &str = "/rustfs/admin/v5/bucketEngines";
+const V5_BUCKET_ENGINE: &str = "/rustfs/admin/v5/buckets/{bucket}/engine";
 const V5_OPERATION: &str = "/rustfs/admin/v5/operations/{operation}";
 const V5_OPERATION_CANCEL: &str = "/rustfs/admin/v5/operations/{operation}:cancel";
 const V5_OPERATION_RESULTS: &str = "/rustfs/admin/v5/operations/{operation}/results";
 const V5_OPERATIONS: &str = "/rustfs/admin/v5/operations";
 
 pub(super) const ACTIONS: &[Ruling] = &[
+    ruling(
+        "GET",
+        V5_BUCKET_ENGINES,
+        "S3Action",
+        &[any_of(&["s3:ListAllMyBuckets", "s3:ListBucket", "s3:GetBucketLocation"])],
+    ),
+    ruling("GET", V5_BUCKET_ENGINE, "S3Action", &[one("s3:GetBucketLocation")]),
     ruling(
         "POST",
         "/rustfs/admin/v5/policyBindings:search",
@@ -166,6 +175,20 @@ pub(super) const ACTIONS: &[Ruling] = &[
 ];
 
 pub(super) const CHECKS: &[Retained] = &[
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_ENGINES,
+        checks: &["bucket-engine-visibility"],
+        hand_on_body: false,
+        note: "Check global discovery and filter each page by live bucket visibility before returning bindings.",
+    },
+    Retained {
+        method: "GET",
+        path: V5_BUCKET_ENGINE,
+        checks: &["bucket-engine-authorization"],
+        hand_on_body: false,
+        note: "Authorise the named bucket against the settings revision used to read the engine binding.",
+    },
     Retained {
         method: "GET",
         path: "/rustfs/admin/v5/batchJobs",
