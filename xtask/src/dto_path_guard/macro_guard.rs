@@ -29,6 +29,7 @@ use super::cfg_scan::{attribute_start, ident_is, ident_name};
 use super::include_aliases::collect_include_aliases;
 use super::macro_expand::{MacroDef, collect_macro_definitions};
 use super::macro_invocations::collect_macro_use_requests;
+use super::macro_template::{collect_template_shadowing, contains_token_split_attribute_marker};
 use super::source_scan::SourceHints;
 
 #[derive(Default)]
@@ -40,8 +41,14 @@ pub(super) struct MacroGuardFacts {
     pub(super) errors: Vec<String>,
 }
 
-pub(super) fn collect_macro_guard_facts(sources: &[(String, String)]) -> MacroGuardFacts {
-    let mut facts = MacroGuardFacts::default();
+pub(super) fn collect_macro_guard_facts(
+    sources: &[(String, String)],
+    external_template_shadows: &HashSet<String>,
+) -> MacroGuardFacts {
+    let mut facts = MacroGuardFacts {
+        shadowed_template_macros: external_template_shadows.clone(),
+        ..Default::default()
+    };
     let mut file_defined_macros: HashMap<String, HashSet<String>> = HashMap::new();
     let mut inline_imported: HashSet<String> = HashSet::new();
     let mut out_of_line_uses: Vec<(String, String)> = Vec::new();
@@ -77,15 +84,15 @@ pub(super) fn collect_macro_guard_facts(sources: &[(String, String)]) -> MacroGu
             );
         }
         if use_candidate {
-            collect_macro_use_requests(&tokens, relative, &mut inline_imported, &mut out_of_line_uses);
+            let module_dir = super::module_scope::file_module_dir(relative);
+            collect_macro_use_requests(&tokens, &module_dir, &mut inline_imported, &mut out_of_line_uses);
         }
         if metavariable_candidate {
             collect_metavariable_macro_names(&tokens, &mut facts.metavariable_macros);
         }
     }
     facts.imported_macros.extend(inline_imported);
-    for (parent_relative, module_name) in out_of_line_uses {
-        let module_dir = super::module_scope::file_module_dir(&parent_relative);
+    for (module_dir, module_name) in out_of_line_uses {
         for candidate in super::module_scope::module_file_candidates(&module_dir, &module_name) {
             if let Some(names) = file_defined_macros.get(&candidate) {
                 facts.imported_macros.extend(names.iter().cloned());
@@ -338,171 +345,6 @@ fn transcriber_has_unsupported_module_item(tokens: &[TokenTree]) -> bool {
         index += 1;
     }
     false
-}
-
-const TEMPLATE_MACROS: [&str; 5] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
-
-fn contains_token_split_attribute_marker(tokens: &[TokenTree], global_shadowed: &HashSet<String>) -> bool {
-    let mut shadowed = global_shadowed.clone();
-    shadowed.extend(shadowed_template_macros(tokens));
-    contains_token_split_marker_in(tokens, &shadowed)
-}
-
-fn contains_token_split_marker_in(tokens: &[TokenTree], shadowed: &HashSet<String>) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident_name(ident);
-            if name == "macro_rules"
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-                && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
-            {
-                if tokens_have_bare_hash(&body.stream().into_iter().collect::<Vec<_>>(), shadowed) {
-                    return true;
-                }
-                index += 4;
-                continue;
-            }
-            if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(arguments)) = tokens.get(index + 2)
-            {
-                let exempt = TEMPLATE_MACROS.contains(&name.as_str()) && !shadowed.contains(&name);
-                if !exempt && tokens_have_bare_hash(&arguments.stream().into_iter().collect::<Vec<_>>(), shadowed) {
-                    return true;
-                }
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && contains_token_split_marker_in(&group.stream().into_iter().collect::<Vec<_>>(), shadowed)
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-fn tokens_have_bare_hash(tokens: &[TokenTree], shadowed: &HashSet<String>) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident_name(ident);
-            if TEMPLATE_MACROS.contains(&name.as_str())
-                && !shadowed.contains(&name)
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
-            {
-                index += 3;
-                continue;
-            }
-        }
-        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#') {
-            let next = if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
-                index + 2
-            } else {
-                index + 1
-            };
-            match tokens.get(next) {
-                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {}
-                _ => return true,
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && tokens_have_bare_hash(&group.stream().into_iter().collect::<Vec<_>>(), shadowed)
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-fn shadowed_template_macros(tokens: &[TokenTree]) -> HashSet<String> {
-    let mut shadowed = HashSet::new();
-    collect_template_shadowing(tokens, &mut shadowed);
-    shadowed
-}
-
-fn collect_template_shadowing(tokens: &[TokenTree], shadowed: &mut HashSet<String>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident_name(ident);
-            match name.as_str() {
-                "macro_rules" => {
-                    if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                        && let Some(TokenTree::Ident(target)) = tokens.get(index + 2)
-                    {
-                        let target = ident_name(target);
-                        if TEMPLATE_MACROS.contains(&target.as_str()) {
-                            shadowed.insert(target);
-                        }
-                    }
-                }
-                "mod" | "as" => {
-                    if let Some(TokenTree::Ident(target)) = tokens.get(index + 1) {
-                        let target = ident_name(target);
-                        if TEMPLATE_MACROS.contains(&target.as_str()) {
-                            shadowed.insert(target);
-                        }
-                    }
-                }
-                "use" => collect_use_template_shadowing(tokens, index, shadowed),
-                _ => {}
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            collect_template_shadowing(&group.stream().into_iter().collect::<Vec<_>>(), shadowed);
-        }
-        index += 1;
-    }
-}
-
-fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: &mut HashSet<String>) {
-    let mut end = start + 1;
-    let mut collected = Vec::new();
-    while end < tokens.len() {
-        if matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
-            break;
-        }
-        collected.push(tokens[end].clone());
-        end += 1;
-    }
-    let Some(root) = collected.iter().find_map(|token| match token {
-        TokenTree::Ident(ident) => Some(ident_name(ident)),
-        _ => None,
-    }) else {
-        return;
-    };
-    let mut names = Vec::new();
-    collect_ident_names(&collected, &mut names);
-    for name in names {
-        if name == "stringify" {
-            shadowed.insert(name);
-            continue;
-        }
-        let trusted = match name.as_str() {
-            "quote" | "quote_spanned" => root == "quote",
-            "parse_quote" | "parse_quote_spanned" => root == "syn",
-            _ => continue,
-        };
-        if !trusted {
-            shadowed.insert(name);
-        }
-    }
-}
-
-fn collect_ident_names(tokens: &[TokenTree], names: &mut Vec<String>) {
-    for token in tokens {
-        match token {
-            TokenTree::Ident(ident) => names.push(ident_name(ident)),
-            TokenTree::Group(group) => {
-                collect_ident_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn contains_macro_synthesized_code_include(tokens: &[TokenTree]) -> bool {

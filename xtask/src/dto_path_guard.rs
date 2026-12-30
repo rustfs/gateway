@@ -37,6 +37,7 @@ mod macro_expand;
 mod macro_guard;
 mod macro_invocations;
 mod macro_rewrite;
+mod macro_template;
 mod module_scope;
 mod package_scan;
 mod packaging;
@@ -47,6 +48,7 @@ mod probe_targets;
 mod profile_cfgs;
 mod rust_source;
 mod source_scan;
+mod static_targets;
 #[cfg(test)]
 mod tests;
 
@@ -61,7 +63,7 @@ use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files};
 use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
 use paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_dependency_path,
-    path_to_slash, sorted_target_matches,
+    path_to_slash, sorted_target_matches, test_support_allowed,
 };
 use probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
 
@@ -172,6 +174,11 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     }
     let scratch = Scratch::new()?;
     let mut index = 0usize;
+    let mut template_scan_sources = all_sources.clone();
+    template_scan_sources.extend(tracked.generated_sources.iter().cloned());
+    let package_names: Vec<String> = packages.iter().map(|package| package.name.clone()).collect();
+    let workspace_template_shadows =
+        macro_template::workspace_template_shadows(&guard.root, &package_names, &template_scan_sources);
     let mut plans: HashMap<String, CrateProbePlan> = packages
         .iter()
         .map(|package| {
@@ -184,6 +191,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &extra_sources,
                     &package.crate_rel,
                     &package.features,
+                    &workspace_template_shadows,
                 ),
             )
         })
@@ -197,6 +205,9 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         let fallback_plan = CrateProbePlan::default_for(&package.features);
         let plan = plans.get(&package.crate_rel).unwrap_or(&fallback_plan);
         for target in &package.targets {
+            if target.test_target {
+                continue;
+            }
             let source_path = guard.root.join(&target.src_rel);
             let source = match fs::read_to_string(&source_path) {
                 Ok(source) => source,
@@ -251,6 +262,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &extra_sources,
                 &package.crate_rel,
                 &package.features,
+                &workspace_template_shadows,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());
@@ -262,6 +274,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         let target = TargetInfo {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
+            test_target: false,
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -323,6 +336,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &extra_sources,
                 &package.crate_rel,
                 &package.features,
+                &workspace_template_shadows,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());
@@ -334,6 +348,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         let target = TargetInfo {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
+            test_target: false,
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -345,8 +360,43 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);
     }
+    audit_excluded_sources(&mut guard, &tracked.excluded)?;
     audit_package_list(&mut guard, &packages);
     Ok(guard.issues)
+}
+
+fn audit_excluded_sources(guard: &mut Audit, excluded: &[String]) -> Result<(), String> {
+    for relative in excluded {
+        let Ok(source) = fs::read_to_string(guard.root.join(relative)) else {
+            continue;
+        };
+        let Some(crate_rel) = crate_dir_for(relative) else {
+            continue;
+        };
+        let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string();
+        let mut bases = BTreeSet::new();
+        bases.insert(parent);
+        for target in path_targets::collect_path_attribute_targets_with_bases(&source, relative, &bases)? {
+            audit_excluded_target(guard, relative, &crate_rel, &target);
+        }
+        for target in probe_targets::collect_code_include_targets(&source, relative)? {
+            audit_excluded_target(guard, relative, &crate_rel, &target);
+        }
+    }
+    Ok(())
+}
+
+fn audit_excluded_target(guard: &mut Audit, relative: &str, crate_rel: &str, target: &str) {
+    let actual_rel = fs::canonicalize(guard.root.join(target))
+        .ok()
+        .and_then(|actual| actual.strip_prefix(&guard.root).ok().and_then(path_to_slash))
+        .unwrap_or_else(|| target.to_string());
+    if dependency_allowed(crate_rel, target, &actual_rel, true) || test_support_allowed(target, &actual_rel) {
+        return;
+    }
+    guard.issue(format!(
+        "{relative}: loads {target}, which resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
+    ));
 }
 
 struct TargetJob<'a> {

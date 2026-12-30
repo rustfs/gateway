@@ -32,7 +32,7 @@ use super::cfg_polarity::TargetCfg;
 use super::package_scan::{PackageInfo, load_packages};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
-    path_to_slash, target_matches,
+    path_to_slash, target_matches, test_support_allowed,
 };
 use super::probe::parse_dep_info;
 use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions};
@@ -184,9 +184,10 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         let includes = include_cache
             .get(&selected_key)
             .ok_or_else(|| format!("missing include target cache for {name}"))?;
-        if is_excluded_crate_subpath(unit_root_lexical, &crate_rel) {
-            continue;
-        }
+        let excluded_root = is_excluded_crate_subpath(unit_root_lexical, &crate_rel);
+        let test_unit = is_test_unit(&dep_file);
+        let allow_excluded = test_unit || excluded_root;
+        let test_context = test_unit || excluded_root;
         if !unit_root.filesystem.exists() {
             // A Cargo target cache can retain dep-info for a source removed in a later revision.
             continue;
@@ -228,7 +229,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         else {
             continue;
         };
-        if !dependency_allowed(&crate_rel, unit_root_lexical, &unit_root_actual_rel, false) {
+        if !dependency_allowed(&crate_rel, unit_root_lexical, &unit_root_actual_rel, allow_excluded) {
             push_issue(
                 &mut issues,
                 &mut seen,
@@ -239,7 +240,6 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         audited_units += 1;
-        let test_unit = is_test_unit(&dep_file);
         for dependency in resolved_dependencies.into_iter().flatten() {
             let Some(actual) = dependency.actual else {
                 continue;
@@ -267,7 +267,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 && !is_under(&actual_rel, "generated/dto")
                 && !target_matches(&includes.blocked_code_targets, &lexical)
                 && !target_matches(&includes.blocked_code_targets, &actual_rel)
-                && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit);
+                && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_context);
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
             let data_target = data_candidate && !rust_module_source;
@@ -296,13 +296,15 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
             if direct_generated_non_dto(&lexical, &actual_rel)
-                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_unit)
+                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_context)
                 && !target_matches(&includes.blocked_code_targets, &lexical)
                 && !target_matches(&includes.blocked_code_targets, &actual_rel)
             {
                 continue;
             }
-            if dependency_allowed(&crate_rel, &lexical, &actual_rel, test_unit) {
+            if dependency_allowed(&crate_rel, &lexical, &actual_rel, allow_excluded)
+                || (excluded_root && test_support_allowed(&lexical, &actual_rel))
+            {
                 continue;
             }
             push_issue(

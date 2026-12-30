@@ -361,6 +361,24 @@ pub(super) fn gate_state_with_crate(expression: &CfgExpr, target: &TargetCfg, cr
     }
 }
 
+pub(super) fn gate_state_at_polarity(
+    expression: &CfgExpr,
+    target: &TargetCfg,
+    crate_rel: Option<&str>,
+    test_build: bool,
+) -> GateState {
+    let current = evaluate_target(expression, test_build, target, crate_rel);
+    let other = evaluate_target(expression, !test_build, target, crate_rel);
+    match (current, other) {
+        (Definite::False, _) => GateState::Dead,
+        (Definite::Unknown, _) => GateState::Unknown,
+        (Definite::True, Definite::True) => GateState::Normal,
+        (Definite::True, Definite::False) if test_build => GateState::TestOnly,
+        (Definite::True, Definite::False) => GateState::NormalOnly,
+        (Definite::True, Definite::Unknown) => GateState::Unknown,
+    }
+}
+
 pub(super) fn probe_gate_state(expression: &CfgExpr) -> GateState {
     match (expression_active_at(expression, false), expression_active_at(expression, true)) {
         (true, true) => GateState::Normal,

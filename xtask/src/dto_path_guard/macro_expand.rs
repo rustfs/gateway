@@ -124,6 +124,23 @@ fn token_matches(actual: &TokenTree, expected: &str) -> bool {
     actual_text == expected
 }
 
+const MAX_FRAGMENT_TOKENS: usize = 512;
+
+fn parses_fragment(fragment: &str, tokens: &[TokenTree]) -> bool {
+    let stream: TokenStream = tokens.iter().cloned().collect();
+    match fragment {
+        "expr" | "expr_2021" => syn::parse2::<syn::Expr>(stream).is_ok(),
+        "ty" => syn::parse2::<syn::Type>(stream).is_ok(),
+        "path" => syn::parse2::<syn::Path>(stream).is_ok(),
+        "meta" => syn::parse2::<syn::Meta>(stream).is_ok(),
+        "pat" => syn::parse::Parser::parse2(syn::Pat::parse_multi_with_leading_vert, stream).is_ok(),
+        "pat_param" => syn::parse::Parser::parse2(syn::Pat::parse_single, stream).is_ok(),
+        "item" => syn::parse2::<syn::Item>(stream).is_ok(),
+        "stmt" => syn::parse2::<syn::Stmt>(stream).is_ok(),
+        _ => false,
+    }
+}
+
 fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize, Vec<TokenTree>)> {
     if matches!(fragment, "vis") {
         if matches!(args.get(pos), Some(TokenTree::Ident(ident)) if ident == "pub") {
@@ -138,29 +155,42 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
     let Some(token) = args.get(pos) else {
         return Vec::new();
     };
-    let matches_token = match fragment {
-        "ident" => matches!(token, TokenTree::Ident(_)),
-        "literal" => matches!(token, TokenTree::Literal(_)),
-        "tt" => true,
-        "block" => matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace),
-        "lifetime" => matches!(token, TokenTree::Ident(_)),
-        "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" => true,
-        _ => return Vec::new(),
-    };
-    if !matches_token {
-        return Vec::new();
-    }
-    if matches!(fragment, "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item") {
-        let limit = args[pos..]
-            .iter()
-            .position(|token| matches!(token, TokenTree::Punct(punct) if matches!(punct.as_char(), ',' | ';')))
-            .map_or(args.len(), |offset| pos + offset);
-        if limit <= pos {
+    if matches!(
+        fragment,
+        "expr" | "expr_2021" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" | "stmt"
+    ) {
+        if args.len().saturating_sub(pos) > MAX_FRAGMENT_TOKENS {
             return Vec::new();
         }
-        return (pos + 1..=limit).map(|end| (end, args[pos..end].to_vec())).collect();
+        return (pos + 1..=args.len())
+            .filter(|end| parses_fragment(fragment, &args[pos..*end]))
+            .map(|end| (end, args[pos..end].to_vec()))
+            .collect();
     }
-    vec![(pos + 1, vec![token.clone()])]
+    let end = match fragment {
+        "ident" => matches!(token, TokenTree::Ident(_)).then_some(pos + 1),
+        "literal" => match token {
+            TokenTree::Literal(_) => Some(pos + 1),
+            TokenTree::Punct(punct) if punct.as_char() == '-' && matches!(args.get(pos + 1), Some(TokenTree::Literal(_))) => {
+                Some(pos + 2)
+            }
+            _ => None,
+        },
+        "tt" => Some(pos + 1),
+        "block" => matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace).then_some(pos + 1),
+        "lifetime" => match token {
+            TokenTree::Punct(punct) if punct.as_char() == '\'' && matches!(args.get(pos + 1), Some(TokenTree::Ident(_))) => {
+                Some(pos + 2)
+            }
+            TokenTree::Ident(_) => Some(pos + 1),
+            _ => None,
+        },
+        _ => None,
+    };
+    match end {
+        Some(end) => vec![(end, args[pos..end].to_vec())],
+        None => Vec::new(),
+    }
 }
 
 fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bindings) -> Vec<(usize, Bindings)> {

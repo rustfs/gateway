@@ -44,6 +44,7 @@ pub(super) struct PackageInfo {
 pub(super) struct TargetInfo {
     pub(super) src_rel: String,
     pub(super) crate_type: String,
+    pub(super) test_target: bool,
 }
 
 pub(super) struct TrackedFiles {
@@ -116,9 +117,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     .and_then(Value::as_array)
                     .map(|kinds| kinds.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
-                if kinds.iter().any(|kind| matches!(*kind, "example" | "test" | "bench")) {
-                    continue;
-                }
+                let test_target = kinds.iter().any(|kind| matches!(*kind, "example" | "test" | "bench"));
                 let Some(src_path) = target.get("src_path").and_then(Value::as_str) else {
                     continue;
                 };
@@ -148,7 +147,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                         actual.display()
                     ));
                 };
-                if !dependency_allowed(crate_rel, &src_rel, &actual_rel, false) {
+                if !dependency_allowed(crate_rel, &src_rel, &actual_rel, test_target) {
                     return Err(format!(
                         "{relative}: package {name} target {target_name} source {src_rel} resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
                     ));
@@ -163,6 +162,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                 targets.push(TargetInfo {
                     src_rel,
                     crate_type: crate_type.to_string(),
+                    test_target,
                 });
             }
         }

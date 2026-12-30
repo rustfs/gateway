@@ -110,6 +110,10 @@ pub(super) fn is_excluded_crate_subpath(path: &str, crate_rel: &str) -> bool {
     matches!(rest.split('/').next(), Some("tests" | "benches" | "examples"))
 }
 
+pub(super) fn test_support_allowed(lexical: &str, actual_rel: &str) -> bool {
+    is_under(lexical, "fuzz/support") && is_under(actual_rel, "fuzz/support")
+}
+
 pub(super) fn dependency_allowed(crate_rel: &str, lexical: &str, actual_rel: &str, allow_excluded: bool) -> bool {
     if !allow_excluded && (is_excluded_crate_subpath(lexical, crate_rel) || is_excluded_crate_subpath(actual_rel, crate_rel)) {
         return false;

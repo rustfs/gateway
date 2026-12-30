@@ -22,35 +22,28 @@
 //! `dto_path_guard.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 
 use proc_macro2::TokenTree;
 
 use super::alias_paths::resolve_local_macro_invocation;
 use super::attribute_includes::collect_attribute_includes;
-use super::cfg_polarity::{GateState, TargetCfg, combine_gate_states};
+use super::cfg_polarity::{GateState, combine_gate_states};
 use super::cfg_scan::{attribute_start, ident_is, ident_name, is_preceded_by_double_colon};
 use super::include_aliases::MACRO_ALIAS_PREFIX;
 use super::include_aliases::{
     GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_emits_ident, attribute_gate_state, child_module_aliases,
-    collect_include_aliases_with_gate, collect_macro_export_names, collect_macro_use_export_names, defined_macro_name,
-    inline_module_macro_names, is_evaluating_macro, macro_use_module_macro_names, merge_alias_maps, out_of_line_macro_use_module,
-    resolve_include_macro_path, shadow_all_include_macros, shadow_local_macro,
+    collect_include_aliases_with_gate, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
+    macro_use_module_macro_names, merge_alias_maps, out_of_line_macro_use_module, resolve_include_macro_path,
+    shadow_all_include_macros, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
 use super::module_scope::{
-    ModuleEdge, ScanEnv, base_export_aliases, collect_inline_module_macro_defs, collect_top_level_macro_defs, file_module_dir,
-    is_crate_root_file, item_out_of_line_mod_name, join_module_dir, macro_export_scope, macro_use_names_for_module,
-    merge_generated_owner, module_file_candidates, record_owner, source_contains_word,
+    ModuleEdge, ScanEnv, collect_inline_module_macro_defs, file_module_dir, is_crate_root_file, item_out_of_line_mod_name,
+    join_module_dir, macro_use_names_for_module, module_file_candidates,
 };
-use super::path_targets::{
-    canonical_or_lexical, collect_path_attribute_targets_with_bases, compute_include_bases, evaluate_include_path, item_end,
-    path_attribute_targets,
-};
-use super::paths::crate_dir_for;
-use super::rust_source::{is_rust_source, tokenize};
+use super::path_targets::{evaluate_include_path, item_end, path_attribute_targets};
+use super::rust_source::tokenize;
 
 #[derive(Default)]
 pub(super) struct IncludeOwners {
@@ -87,7 +80,7 @@ pub(super) fn is_include_target(
         .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel, test_unit)))
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct FileIncludes {
     pub(super) code: Vec<(String, bool)>,
     pub(super) data: Vec<(String, bool)>,
@@ -95,222 +88,24 @@ pub(super) struct FileIncludes {
 }
 
 #[cfg(test)]
-pub(super) fn collect_include_targets<'a>(
-    root: &Path,
-    sources: impl Iterator<Item = &'a String>,
-) -> Result<IncludeTargets, String> {
-    collect_include_targets_for_target(root, sources, &TargetCfg::default())
-}
-
-pub(super) fn collect_include_targets_for_target<'a>(
-    root: &Path,
-    sources: impl Iterator<Item = &'a String>,
-    target: &TargetCfg,
-) -> Result<IncludeTargets, String> {
-    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut files = Vec::new();
-    for relative in sources {
-        let Ok(source) = fs::read_to_string(root.join(relative)) else {
-            continue;
-        };
-        if !relative.ends_with(".rs") && !is_rust_source(&source) {
-            continue;
-        }
-        files.push((relative.clone(), source));
-    }
-    let bases = compute_include_bases(root, &root_canon, &files)?;
-    let mut blocked_code_targets = HashSet::new();
-    for (relative, source) in &files {
-        let file_bases = bases.get(relative).cloned().unwrap_or_default();
-        for target in collect_path_attribute_targets_with_bases(source, relative, &file_bases)? {
-            blocked_code_targets.insert(target);
-        }
-    }
-    let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
-    for (relative, source) in &files {
-        if !source_contains_word(source, "macro_export") {
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
-            let scope = macro_export_scope(relative);
-            let crate_rel = scope.as_deref();
-            let mode = IncludeGateMode::Actual { target, crate_rel };
-            let mut file_exports = HashSet::new();
-            collect_macro_export_names(&tokens, &mut file_exports, mode);
-            macro_exports_by_scope.entry(scope).or_default().extend(file_exports);
-        }
-    }
-    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
-    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
-    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
-    for (relative, source) in &files {
-        if !source_contains_word(source, "macro_rules") {
-            file_macro_names.insert(relative.clone(), Vec::new());
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
-            let scope = macro_export_scope(relative);
-            let mode = IncludeGateMode::Actual {
-                target,
-                crate_rel: scope.as_deref(),
-            };
-            let names = collect_macro_use_export_names(&tokens, mode);
-            file_macro_names.insert(relative.clone(), names);
-            let mut defs = HashMap::new();
-            collect_top_level_macro_defs(&tokens, mode, &mut defs);
-            if !defs.is_empty() {
-                file_macro_defs.insert(relative.clone(), defs);
-            }
-        }
-    }
-    let mut inherited_envs: HashMap<String, HashMap<String, String>> =
-        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
-    let mut inherited_defs: HashMap<String, HashMap<String, MacroDef>> =
-        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
-    let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
-    let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
-    for _ in 0..=files.len() {
-        if dirty.is_empty() {
-            break;
-        }
-        let mut edges = Vec::new();
-        for (relative, source) in &files {
-            if !dirty.contains(relative) {
-                continue;
-            }
-            let test_only = source_is_test_only(relative);
-            let crate_rel = crate_dir_for(relative);
-            let mode = IncludeGateMode::Actual {
-                target,
-                crate_rel: crate_rel.as_deref(),
-            };
-            let mut initial_aliases = base_export_aliases(relative, &macro_exports_by_scope);
-            if let Some(inherited) = inherited_envs.get(relative) {
-                merge_alias_maps(&mut initial_aliases, inherited);
-            }
-            let mut file_edges = Vec::new();
-            let initial_defs = inherited_defs.get(relative).cloned().unwrap_or_default();
-            let includes = collect_file_includes_scan(
-                source,
-                relative,
-                test_only,
-                mode,
-                Some(&sources_map),
-                Some(&file_macro_names),
-                Some(&file_macro_defs),
-                initial_aliases,
-                initial_defs,
-                &mut file_edges,
-            )?;
-            per_file.insert(relative.clone(), includes);
-            edges.extend(file_edges);
-        }
-        let mut next_dirty = HashSet::new();
-        for edge in edges {
-            for candidate in &edge.candidates {
-                let mut changed = false;
-                if let Some(inherited) = inherited_envs.get_mut(candidate) {
-                    changed |= merge_alias_maps(inherited, &edge.aliases);
-                }
-                if let Some(inherited) = inherited_defs.get_mut(candidate) {
-                    for (name, def) in &edge.macro_defs {
-                        if !inherited.contains_key(name) {
-                            inherited.insert(name.clone(), def.clone());
-                            changed = true;
-                        }
-                    }
-                }
-                if let Some(child) = per_file.get(candidate) {
-                    let child_inherited = inherited_envs.get(candidate);
-                    let mut exports = HashMap::new();
-                    for (name, value) in &child.top_aliases {
-                        if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
-                            continue;
-                        }
-                        if child_inherited.is_some_and(|env| env.get(name) == Some(value)) {
-                            continue;
-                        }
-                        exports.insert(format!("{}::{name}", edge.module_name), value.clone());
-                    }
-                    if !exports.is_empty()
-                        && let Some(inherited) = inherited_envs.get_mut(&edge.parent)
-                        && merge_alias_maps(inherited, &exports)
-                    {
-                        changed = true;
-                        next_dirty.insert(edge.parent.clone());
-                    }
-                }
-                if changed {
-                    next_dirty.insert(candidate.clone());
-                }
-            }
-        }
-        dirty = next_dirty;
-    }
-    let mut targets = IncludeTargets {
-        blocked_code_targets,
-        ..Default::default()
-    };
-    let mut generated_owners: HashMap<String, HashMap<String, bool>> = HashMap::new();
-    let mut queue: Vec<String> = Vec::new();
-    for (relative, includes) in &per_file {
-        if relative.starts_with("generated/") {
-            continue;
-        }
-        let Some(owner) = crate_dir_for(relative) else {
-            continue;
-        };
-        for (target, test_only) in &includes.code {
-            let normal = !*test_only;
-            record_owner(&mut targets.code, root, &root_canon, target, &owner, normal);
-            let canonical = canonical_or_lexical(root, &root_canon, target);
-            if per_file.contains_key(&canonical) && canonical.starts_with("generated/") {
-                merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, normal);
-            }
-        }
-        for (target, test_only) in &includes.data {
-            if target.ends_with(".rs") {
-                continue;
-            }
-            record_owner(&mut targets.data, root, &root_canon, target, &owner, !*test_only);
-        }
-    }
-    let mut cursor = 0usize;
-    while cursor < queue.len() {
-        let generated = queue[cursor].clone();
-        cursor += 1;
-        let Some(owners) = generated_owners.get(&generated).cloned() else {
-            continue;
-        };
-        let Some(includes) = per_file.get(&generated) else {
-            continue;
-        };
-        for (owner, owner_normal) in owners {
-            for (target, edge_test_only) in &includes.code {
-                let normal = owner_normal && !*edge_test_only;
-                record_owner(&mut targets.code, root, &root_canon, target, &owner, normal);
-                let canonical = canonical_or_lexical(root, &root_canon, target);
-                if per_file.contains_key(&canonical) && canonical.starts_with("generated/") {
-                    merge_generated_owner(&mut generated_owners, &mut queue, &canonical, &owner, normal);
-                }
-            }
-            for (target, edge_test_only) in &includes.data {
-                if target.ends_with(".rs") {
-                    continue;
-                }
-                let normal = owner_normal && !*edge_test_only;
-                record_owner(&mut targets.data, root, &root_canon, target, &owner, normal);
-            }
-        }
-    }
-    Ok(targets)
-}
+pub(super) use super::static_targets::collect_include_targets;
+pub(super) use super::static_targets::collect_include_targets_for_target;
 
 fn source_is_test_only(relative: &str) -> bool {
     relative
         .split('/')
         .any(|part| matches!(part, "tests" | "benches" | "examples"))
         || relative.ends_with("tests.rs")
+}
+
+fn path_attribute_base(source_rel: &str, module_dir: &str) -> String {
+    if module_dir == file_module_dir(source_rel) {
+        source_rel
+            .rsplit_once('/')
+            .map_or(String::new(), |(parent, _)| parent.to_string())
+    } else {
+        module_dir.to_string()
+    }
 }
 
 pub(super) fn collect_file_includes_with_env(
@@ -482,7 +277,8 @@ pub(super) fn collect_include_tokens(
             if !matches!(effective, GateState::Dead | GateState::Unknown)
                 && let Some(module_name) = item_out_of_line_mod_name(&tokens[current..end])
             {
-                let candidates = path_attribute_targets(&attributes, module_dir);
+                let path_base = path_attribute_base(source_rel, module_dir);
+                let candidates = path_attribute_targets(&attributes, &path_base);
                 if !candidates.is_empty() {
                     edges.push(ModuleEdge {
                         parent: source_rel.to_string(),
@@ -509,11 +305,14 @@ pub(super) fn collect_include_tokens(
                     None,
                 );
             }
-            let shadow_active = match effective {
-                GateState::Dead => false,
-                GateState::Normal | GateState::Unknown => true,
-                GateState::TestOnly => source_is_test_only(source_rel),
-                GateState::NormalOnly => !source_is_test_only(source_rel),
+            let shadow_active = match mode {
+                IncludeGateMode::ActualPolarity { .. } => !matches!(effective, GateState::Dead | GateState::Unknown),
+                _ => match effective {
+                    GateState::Dead => false,
+                    GateState::Normal | GateState::Unknown => true,
+                    GateState::TestOnly => source_is_test_only(source_rel),
+                    GateState::NormalOnly => !source_is_test_only(source_rel),
+                },
             };
             if shadow_active && let Some(name) = defined_macro_name(&tokens[current..end]) {
                 shadow_local_macro(&mut aliases, &name);

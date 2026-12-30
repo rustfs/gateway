@@ -33,6 +33,62 @@ fn parse_cfg_argument(argument: &str, flags: &mut HashSet<String>, values: &mut 
     }
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..index],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+fn toml_string_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+        let mut value = String::new();
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                value.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('"') => value.push('"'),
+                Some('\\') => value.push('\\'),
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some(other) => value.push(other),
+                None => break,
+            }
+        }
+        return value;
+    }
+    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
+        return inner.to_string();
+    }
+    trimmed.to_string()
+}
+
 pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     let dir_profile = deps_dir
         .parent()
@@ -46,7 +102,7 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     let mut profiles: HashMap<String, (Option<String>, Option<bool>)> = HashMap::new();
     let mut table = String::new();
     for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or(raw_line).trim();
+        let line = strip_toml_comment(raw_line).trim();
         if line.starts_with('[') && line.ends_with(']') {
             table = line[1..line.len() - 1].trim().to_string();
             continue;
@@ -57,11 +113,11 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
         let Some(name) = table.strip_prefix("profile.") else {
             continue;
         };
-        let entry = profiles.entry(name.to_string()).or_default();
+        let entry = profiles.entry(toml_string_value(name)).or_default();
         match key.trim() {
-            "inherits" => entry.0 = Some(value.trim().trim_matches('"').to_string()),
+            "inherits" => entry.0 = Some(toml_string_value(value)),
             "debug-assertions" => {
-                entry.1 = match value.trim() {
+                entry.1 = match toml_string_value(value).as_str() {
                     "true" => Some(true),
                     "false" => Some(false),
                     _ => entry.1,

@@ -102,25 +102,34 @@ fn collect_macro_invocations_inner(
 ) {
     let mut index = 0usize;
     while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Ident(ident) if ident_is(ident, "macro_rules"))
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
+            && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
+        {
+            index += 4;
+            continue;
+        }
         if let TokenTree::Ident(ident) = &tokens[index]
             && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
-            if !ident_is(ident, "macro_rules") {
-                let raw_name = ident_name(ident);
-                let resolved = resolve_macro_alias(&raw_name, aliases);
-                names.insert(raw_name.clone());
-                names.insert(resolved.clone());
-                if depth < 8
-                    && let Some(def) = macro_defs.get(&resolved).or_else(|| macro_defs.get(&raw_name))
-                {
-                    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if let Some(expanded) = def.expand(&arguments) {
-                        collect_macro_invocations_inner(&expanded, aliases, macro_defs, names, depth + 1);
-                    }
-                }
+            let raw_name = ident_name(ident);
+            let resolved = resolve_macro_alias(&raw_name, aliases);
+            names.insert(raw_name.clone());
+            names.insert(resolved.clone());
+            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+            let mut expanded_selected = false;
+            if depth < 8
+                && let Some(def) = macro_defs.get(&resolved).or_else(|| macro_defs.get(&raw_name))
+                && let Some(expanded) = def.expand(&arguments)
+            {
+                expanded_selected = true;
+                collect_macro_invocations_inner(&expanded, aliases, macro_defs, names, depth + 1);
             }
-            collect_macro_invocations_inner(&group.stream().into_iter().collect::<Vec<_>>(), aliases, macro_defs, names, depth);
+            if !expanded_selected {
+                collect_macro_invocations_inner(&arguments, aliases, macro_defs, names, depth);
+            }
         } else if let TokenTree::Group(group) = &tokens[index] {
             collect_macro_invocations_inner(&group.stream().into_iter().collect::<Vec<_>>(), aliases, macro_defs, names, depth);
         }
@@ -139,7 +148,7 @@ pub(super) fn collect_macro_invocations(
 
 pub(super) fn collect_macro_use_requests(
     tokens: &[TokenTree],
-    parent_relative: &str,
+    module_dir: &str,
     inline_imported: &mut HashSet<String>,
     out_of_line_uses: &mut Vec<(String, String)>,
 ) {
@@ -150,10 +159,12 @@ pub(super) fn collect_macro_use_requests(
             continue;
         };
         if !ident_is(ident, "mod") {
-            index += 1;
-            continue;
-        }
-        if !item_has_macro_use(tokens, index) {
+            if let TokenTree::Group(group) = &tokens[index]
+                && group.delimiter() == Delimiter::Brace
+            {
+                let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                collect_macro_use_requests(&body, module_dir, inline_imported, out_of_line_uses);
+            }
             index += 1;
             continue;
         }
@@ -162,14 +173,27 @@ pub(super) fn collect_macro_use_requests(
             continue;
         };
         let module_name = ident_name(name);
+        if !item_has_macro_use(tokens, index) {
+            if let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                && group.delimiter() == Delimiter::Brace
+            {
+                let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                let child_dir = super::module_scope::join_module_dir(module_dir, &module_name);
+                collect_macro_use_requests(&body, &child_dir, inline_imported, out_of_line_uses);
+            }
+            index += 3;
+            continue;
+        }
         match tokens.get(index + 2) {
             Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
                 let body: Vec<TokenTree> = group.stream().into_iter().collect();
                 let names = collect_macro_use_export_names(&body, GateMode::ProbeWidened);
                 inline_imported.extend(names);
+                let child_dir = super::module_scope::join_module_dir(module_dir, &module_name);
+                collect_macro_use_requests(&body, &child_dir, inline_imported, out_of_line_uses);
             }
             Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => {
-                out_of_line_uses.push((parent_relative.to_string(), module_name));
+                out_of_line_uses.push((module_dir.to_string(), module_name));
             }
             _ => {}
         }

@@ -28,7 +28,9 @@ use super::alias_paths::{
     collect_inline_module_aliases, expand_root_alias_path, parse_use_tree, path_root_blocked, shadow_local_path,
     trusted_std_include_path,
 };
-use super::cfg_polarity::{GateState, TargetCfg, combine_gate_states, gate_state_with_crate, probe_gate_state};
+use super::cfg_polarity::{
+    GateState, TargetCfg, combine_gate_states, gate_state_at_polarity, gate_state_with_crate, probe_gate_state,
+};
 use super::cfg_scan::{
     CfgExpr, attribute_start, cfg_always_false, ident_is, ident_name, is_double_colon, is_preceded_by_double_colon,
     is_preceded_by_ident_path, parse_cfg_expr, split_commas, tokens_contain_ident,
@@ -40,6 +42,11 @@ pub(super) enum GateMode<'a> {
         target: &'a TargetCfg,
         crate_rel: Option<&'a str>,
     },
+    ActualPolarity {
+        target: &'a TargetCfg,
+        crate_rel: Option<&'a str>,
+        test_build: bool,
+    },
     ProbeWidened,
 }
 
@@ -47,6 +54,11 @@ impl GateMode<'_> {
     fn expression_state(self, expression: &CfgExpr) -> GateState {
         match self {
             Self::Actual { target, crate_rel } => gate_state_with_crate(expression, target, crate_rel),
+            Self::ActualPolarity {
+                target,
+                crate_rel,
+                test_build,
+            } => gate_state_at_polarity(expression, target, crate_rel, test_build),
             Self::ProbeWidened => probe_gate_state(expression),
         }
     }

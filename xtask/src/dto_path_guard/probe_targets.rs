@@ -117,7 +117,6 @@ pub(super) fn collect_probe_include_targets(
     Ok(targets)
 }
 
-#[cfg(test)]
 pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Result<Vec<String>, String> {
     let mut macro_exports = HashSet::new();
     if let Ok(tokens) = tokenize(source) {

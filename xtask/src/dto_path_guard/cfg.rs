@@ -95,6 +95,7 @@ pub(super) fn crate_probe_plan(
     extra_sources: &[String],
     crate_rel: &str,
     features: &[String],
+    external_template_shadows: &HashSet<String>,
 ) -> CrateProbePlan {
     let prefix = format!("{crate_rel}/");
     let mut sources = Vec::new();
@@ -122,19 +123,25 @@ pub(super) fn crate_probe_plan(
             sources.push((relative.clone(), source));
         }
     }
-    plan_for_sources(features, &sources)
+    plan_for_sources_with(features, &sources, false, external_template_shadows)
 }
 
+#[cfg(test)]
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, false)
+    plan_for_sources_with(features, sources, false, &HashSet::new())
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, true)
+    plan_for_sources_with(features, sources, true, &HashSet::new())
 }
 
-fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forced: bool) -> CrateProbePlan {
+fn plan_for_sources_with(
+    features: &[String],
+    sources: &[(String, String)],
+    forced: bool,
+    external_template_shadows: &HashSet<String>,
+) -> CrateProbePlan {
     let mut needs_normal = false;
     let mut macro_cfg_risk = false;
     let mut feature_mentions = HashSet::new();
@@ -158,7 +165,7 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
             BTreeSet::new()
         }
     };
-    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(sources);
+    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(sources, external_template_shadows);
     for error in &macro_guard_facts.errors {
         if !errors.contains(error) {
             errors.push(error.clone());
