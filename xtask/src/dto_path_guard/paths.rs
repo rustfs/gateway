@@ -188,6 +188,11 @@ pub(super) fn check_symlink_traversal(root: &Path, crate_dir: &str, path: &str) 
     if final_path == ".." || final_path.starts_with("../") || final_path.is_empty() {
         return Err("resolves outside the repository through symlinks".to_string());
     }
+    if !is_under(&final_path, crate_dir) && !is_under(&final_path, "generated") {
+        return Err(format!(
+            "resolves through symlinks to {final_path}, outside the crate directory {crate_dir} and the generated tree"
+        ));
+    }
     Ok(final_path)
 }
 

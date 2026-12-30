@@ -20,7 +20,7 @@
 //! resolution, or reporting issues. Upstream: parsed files and repository-local `macro_rules!`
 //! names. Downstream: `FileWalker` and `check_file`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -37,21 +37,31 @@ pub(super) struct QuoteImportAudit {
     ambiguous_quotes: HashSet<String>,
     trusted_glob: bool,
     untrusted_glob: bool,
+    shadowed_roots: HashSet<String>,
     scope_depth: usize,
     pub(super) public_reexport_line: Option<usize>,
     pub(super) include_alias_line: Option<usize>,
 }
 
 impl QuoteImportAudit {
-    pub(super) fn new(local_macros: &HashSet<String>) -> Self {
+    pub(super) fn new(local_macros: &HashSet<String>, shadowed_roots: &HashSet<String>) -> Self {
         Self {
             local_macros: local_macros.clone(),
+            shadowed_roots: shadowed_roots.clone(),
             ..Self::default()
         }
     }
 
     pub(super) fn audit_file(&mut self, file: &syn::File) {
+        collect_shadowed_roots(file, &mut self.shadowed_roots);
         self.visit_file(file);
+    }
+
+    fn root_trusted(&self, root: Option<&str>) -> bool {
+        matches!(
+            root,
+            Some(root) if matches!(root, "quote" | "syn") && !self.shadowed_roots.contains(root)
+        )
     }
 
     pub(super) fn quote_allowed(&self, name: &str) -> bool {
@@ -111,7 +121,7 @@ impl QuoteImportAudit {
             }
             syn::UseTree::Name(name) => {
                 let ident = ident_text(&name.ident);
-                let trusted = !untrusted_scope && matches!(root, Some("quote" | "syn"));
+                let trusted = !untrusted_scope && self.root_trusted(root);
                 let definite = untrusted_scope || self.local_macros.contains(&ident) || matches!(root, Some("std" | "core"));
                 self.record_quote_binding(&ident, trusted, definite, public, line);
                 self.record_alias(&ident, trusted, definite);
@@ -119,7 +129,7 @@ impl QuoteImportAudit {
             syn::UseTree::Rename(rename) => {
                 let original = ident_text(&rename.ident);
                 let bound = ident_text(&rename.rename);
-                let trusted = !untrusted_scope && matches!(root, Some("quote" | "syn"));
+                let trusted = !untrusted_scope && self.root_trusted(root);
                 let definite = untrusted_scope || self.local_macros.contains(&original) || matches!(root, Some("std" | "core"));
                 self.record_quote_binding(&bound, trusted, definite, public, line);
                 self.record_alias(&bound, trusted, definite);
@@ -128,13 +138,85 @@ impl QuoteImportAudit {
                 }
             }
             syn::UseTree::Glob(_) => {
-                if !untrusted_scope && matches!(root, Some("quote" | "syn")) {
+                if !untrusted_scope && self.root_trusted(root) {
                     self.trusted_glob = true;
                 } else {
                     self.untrusted_glob = true;
                 }
             }
         }
+    }
+}
+
+fn collect_shadowed_roots(file: &syn::File, roots: &mut HashSet<String>) {
+    struct Collect<'a>(&'a mut HashSet<String>);
+
+    impl<'ast> Visit<'ast> for Collect<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            match item {
+                syn::Item::Mod(module) => {
+                    let name = ident_text(&module.ident);
+                    if matches!(name.as_str(), "quote" | "syn") {
+                        self.0.insert(name);
+                    }
+                }
+                syn::Item::ExternCrate(item_extern) => {
+                    let original = ident_text(&item_extern.ident);
+                    let bound = item_extern
+                        .rename
+                        .as_ref()
+                        .map(|(_, ident)| ident_text(ident))
+                        .unwrap_or_else(|| original.clone());
+                    if matches!(bound.as_str(), "quote" | "syn") && (original == "self" || original != bound) {
+                        self.0.insert(bound);
+                    }
+                }
+                syn::Item::Use(item_use) => collect_use_shadowed_roots(&item_use.tree, None, self.0),
+                _ => {}
+            }
+            visit::visit_item(self, item);
+        }
+    }
+
+    Collect(roots).visit_file(file);
+}
+
+fn collect_use_shadowed_roots(tree: &syn::UseTree, root: Option<&str>, roots: &mut HashSet<String>) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            let ident = ident_text(&path.ident);
+            let root = root.or(Some(ident.as_str()));
+            collect_use_shadowed_roots(&path.tree, root, roots);
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_use_shadowed_roots(item, root, roots);
+            }
+        }
+        syn::UseTree::Name(name) => {
+            let ident = ident_text(&name.ident);
+            if !matches!(ident.as_str(), "quote" | "syn") {
+                return;
+            }
+            if let Some(root_name) = root
+                && root_name != ident
+                && !(root_name == "super" && ident == "quote")
+            {
+                roots.insert(ident);
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            let original = ident_text(&rename.ident);
+            let bound = ident_text(&rename.rename);
+            if !matches!(bound.as_str(), "quote" | "syn") {
+                return;
+            }
+            let source_differs = root.map_or(original != bound, |root_name| root_name != bound);
+            if original != bound || source_differs {
+                roots.insert(bound);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
     }
 }
 
@@ -195,6 +277,31 @@ pub(super) fn collect_file_macro_names(file: &syn::File, names: &mut HashSet<Str
     }
 
     Collect(names).visit_file(file);
+}
+
+pub(super) fn collect_repository_shadowed_roots(
+    root: &Path,
+    sources: &[String],
+) -> Result<HashMap<String, HashSet<String>>, String> {
+    let mut roots: HashMap<String, HashSet<String>> = HashMap::new();
+    for relative in sources {
+        let path = root.join(relative);
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !source.contains("syn") && !source.contains("quote") {
+            continue;
+        }
+        let Ok(file) = syn::parse_file(&source) else {
+            continue;
+        };
+        let key = relative.split('/').take(2).collect::<Vec<_>>().join("/");
+        collect_shadowed_roots(&file, roots.entry(key).or_default());
+    }
+    Ok(roots)
 }
 
 pub(super) fn collect_local_macro_names(root: &Path, sources: &[String]) -> Result<HashSet<String>, String> {

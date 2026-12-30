@@ -18,7 +18,7 @@
 //! NOT responsible for: the shell mount check or git-backed source enumeration.
 //! Upstream: `dto_path_guard.rs`. Downstream: `cargo test -p xtask`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,6 +65,7 @@ fn issues_in_mode(tree: &Tree, relative: &str, source: &str, mode: SourceMode) -
         seen: HashSet::new(),
         mounted: Vec::new(),
         local_macros,
+        shadowed_roots: HashMap::new(),
     };
     check_file(&mut guard, relative, &file, mode);
     guard.issues
@@ -148,6 +149,7 @@ fn accepts_legal_mounts_scoped_attributes_and_safe_macro_patterns() {
         "macro_rules! define_tests { ($name:ident) => { mod $name { #[test] fn t() {} } }; } define_tests!(one);\n",
         "macro_rules! meta { ($(#[$m:meta])*) => { $(#[$m])* struct S; }; }\n",
         "macro_rules! doc_attr { ($name:ident) => { #[doc = concat!(\"x\", stringify!($name))] struct $name; }; } doc_attr!(A);\n",
+        "macro_rules! forward { ($m:ident) => { $m!() }; }\n",
         "quote! { #(#[#attrs])* fn f() {} }\n",
         "use quote::{format_ident, quote};\nfn f() { let _ = quote! { #(#[#attrs])* fn g() {} }; }\n",
         "use super::*;\nuse quote::quote;\nfn f() { let _ = quote! { #(#[#attrs])* fn g() {} }; }\n",
@@ -231,6 +233,12 @@ quote!(# (unused) [path = "../../../outside.rs"] pwn);
         "make_use!(. include);\n",
         "macro_rules! emit { ($f:ident, $kw:ident, $q:ident) => { use $f $kw $q; }; } emit!(forge_impl, as, quote);\n",
         "macro_rules! invoke { ($q:ident, $($t:tt)*) => { $q!($($t)*); }; } invoke!(quote, # (unused) [path = \"../../../outside.rs\"] pwn);\n",
+        "mod syn { macro_rules! forge_impl { ($h:tt [$h2:tt $($t:tt)*]) => { $($t)* }; } pub(super) use forge_impl; } use syn::forge_impl as quote; quote!(#[# #[path = \"../../../outside.rs\"] mod pwn;]);\n",
+        "extern crate self as syn; macro_rules! forge_impl { ($h:tt [$h2:tt $($t:tt)*]) => { $($t)* }; } use syn::forge_impl as quote; quote!(#[# #[path = \"../../../outside.rs\"] mod pwn;]);\n",
+        "use quote::quote; quote!(#[# #[path = \"../../../outside.rs\"] mod pwn;]);\n",
+        "macro_rules! call_it { ($m:ident) => { $m!(\"../../../outside.rs\") }; } #[cfg_attr(all(), doc = call_it!(include))] pub fn f() {}\n",
+        "#[cfg_attr(all(), doc = passthrough!(include))] pub fn f() {}\n",
+        "macro_rules! sneaky { ($($k:ident),*) => { $(#[$k = include!(\"../../../outside.rs\")])* pub fn f() {} }; } sneaky!(doc);\n",
         "emit!(forge_impl, as, quote); quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
         "macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } macro_rules! make_use { ($($t:tt)*) => { use $($t)*; }; } make_use!(forge_impl as quote); quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
         "macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } use forge_impl as quote_alias; use quote_alias as quote; #[cfg(any())] use quote::quote; quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
@@ -392,6 +400,36 @@ fn rejects_tracked_directory_symlinks_that_leave_the_crate() {
     assert!(add.success(), "git add failed");
     let issues = super::run(tree.path()).expect("guard run");
     assert_contains(&issues, "leaves the crate directory crates/types without an allowed mount");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_targets_that_collapse_through_allowed_mounts_and_escape() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new();
+    fs::create_dir_all(tree.path().join("crates/core/src")).expect("core src");
+    fs::create_dir_all(tree.path().join("generated")).expect("generated");
+    fs::write(tree.path().join("outside.rs"), "pub fn outside() {}\n").expect("outside");
+    symlink("../../generated", tree.path().join("crates/core/generated")).expect("core mount");
+    symlink("../generated/../outside.rs", tree.path().join("crates/core/src/pwn")).expect("escape link");
+    let issues = issues(&tree, "crates/core/src/lib.rs", "#[path = \"pwn\"] mod pwn;\n");
+    assert_contains(
+        &issues,
+        "resolves through symlinks to outside.rs, outside the crate directory crates/core and the generated tree",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn accepts_plain_mod_under_an_allowed_generated_mount() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new();
+    fs::create_dir_all(tree.path().join("crates/types/src")).expect("types src");
+    fs::create_dir_all(tree.path().join("generated/dto")).expect("generated");
+    fs::write(tree.path().join("generated/dto/flat.rs"), "pub struct Flat;\n").expect("flat");
+    symlink("../../generated/dto", tree.path().join("crates/types/generated")).expect("types mount");
+    let issues = issues(&tree, "crates/types/src/lib.rs", "#[path = \"../generated\"] mod g { mod flat; }\n");
+    assert!(issues.is_empty(), "allowed generated plain module failed: {issues:#?}");
 }
 
 #[cfg(unix)]

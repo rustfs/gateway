@@ -23,7 +23,7 @@
 //! mount check (owned by `scripts/check_generated_dto_packaged.sh`). Upstream: Git and `syn`.
 //! Downstream: `scripts/check_generated_dto_packaged.sh`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -43,7 +43,7 @@ use paths::{
     check_symlink_traversal, is_absolute_path, is_excluded_crate_subpath, is_under, is_under_allowed_mount, join_path,
     tracked_symlink_paths, validate_generated_route, walk_path,
 };
-use quote_audit::{QuoteImportAudit, collect_local_macro_names};
+use quote_audit::{QuoteImportAudit, collect_local_macro_names, collect_repository_shadowed_roots};
 
 pub(crate) fn command(args: &[String]) -> ExitCode {
     let [root] = args else {
@@ -69,6 +69,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     let sources = tracked_sources(root)?;
     let symlinks = tracked_symlink_paths(root)?;
     let local_macros = collect_local_macro_names(root, &sources)?;
+    let shadowed_roots = collect_repository_shadowed_roots(root, &sources)?;
     let mut queue: Vec<(String, SourceMode)> = sources
         .into_iter()
         .map(|relative| {
@@ -82,6 +83,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         seen: HashSet::new(),
         mounted: Vec::new(),
         local_macros,
+        shadowed_roots,
     };
     for symlink in symlinks {
         let crate_dir = crate_dir_for_source(&symlink);
@@ -180,6 +182,7 @@ struct Guard {
     seen: HashSet<String>,
     mounted: Vec<(String, SourceMode)>,
     local_macros: HashSet<String>,
+    shadowed_roots: HashMap<String, HashSet<String>>,
 }
 
 impl Guard {
@@ -209,7 +212,9 @@ fn check_file(guard: &mut Guard, relative: &str, file: &syn::File, mode: SourceM
     } else {
         ""
     };
-    let mut audit = QuoteImportAudit::new(&guard.local_macros);
+    let empty_shadowed = HashSet::new();
+    let shadowed = guard.shadowed_roots.get(&crate_dir).unwrap_or(&empty_shadowed);
+    let mut audit = QuoteImportAudit::new(&guard.local_macros, shadowed);
     audit.audit_file(file);
     if let Some(line) = audit.public_reexport_line {
         guard.issue(format!(
@@ -422,14 +427,14 @@ impl FileWalker<'_> {
                 self.guard.issue(format!("{}: module {name} {detail}", self.relative));
                 continue;
             }
+            if is_under(&actual, "generated") {
+                continue;
+            }
             if !is_under(&actual, &self.crate_dir) {
                 self.guard.issue(format!(
                     "{}: module {name} resolves to {actual}, outside the crate directory {}",
                     self.relative, self.crate_dir
                 ));
-                continue;
-            }
-            if is_under(&actual, "generated") {
                 continue;
             }
             if is_excluded_crate_subpath(&actual, &self.crate_dir) && !is_excluded_crate_subpath(&self.relative, &self.crate_dir)

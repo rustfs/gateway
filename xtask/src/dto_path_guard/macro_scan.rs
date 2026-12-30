@@ -138,12 +138,17 @@ impl FileWalker<'_> {
         while i < tokens.len() {
             if let TokenTree::Ident(ident) = &tokens[i]
                 && ident_text(ident) == "include"
-                && matches!(tokens.get(i + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(group)) = tokens.get(i + 2)
             {
                 let line = token_line(&tokens[i], fallback_line);
-                self.check_include_tokens(&group.stream(), line);
-                i += 3;
+                if matches!(tokens.get(i + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                    && let Some(TokenTree::Group(group)) = tokens.get(i + 2)
+                {
+                    self.check_include_tokens(&group.stream(), line);
+                    i += 3;
+                    continue;
+                }
+                self.issue_include_token(line);
+                i += 1;
                 continue;
             }
             if let TokenTree::Group(group) = &tokens[i] {
@@ -305,7 +310,10 @@ impl FileWalker<'_> {
                         && matches!(tokens.get(i + 1), Some(TokenTree::Ident(_)))
                         && matches!(tokens.get(i + 2), Some(TokenTree::Punct(next)) if next.as_char() == '!')
                         && let Some(TokenTree::Group(group)) = tokens.get(i + 3)
-                        && tokens_contain_dollar(&stream_trees(group.stream())) =>
+                        && {
+                            let inner = stream_trees(group.stream());
+                            tokens_contain_dollar(&inner) || (!inner.is_empty() && !tokens_contain_ident(&inner))
+                        } =>
                 {
                     let line = token_line(&tokens[i], context.fallback_line);
                     self.issue_macro_invocation(line);
@@ -386,12 +394,11 @@ impl FileWalker<'_> {
             return;
         };
         if !matches!(first, TokenTree::Ident(_)) {
-            if context.allow_interpolation && matches!(first, TokenTree::Punct(punct) if punct.as_char() == '#') {
-                return;
-            }
-            if !(context.definition && !context.has_mod && context.in_repetition) {
+            let interpolated = context.allow_interpolation && matches!(first, TokenTree::Punct(punct) if punct.as_char() == '#');
+            if !interpolated && !(context.definition && !context.has_mod && context.in_repetition) {
                 self.issue_macro_metavariable(line);
             }
+            self.scan_macro_stream(&tokens, depth + 1, context);
             return;
         }
         let TokenTree::Ident(ident) = first else {
@@ -449,6 +456,14 @@ fn tokens_contain_mod(tokens: &[TokenTree]) -> bool {
     tokens.iter().any(|token| match token {
         TokenTree::Ident(ident) => is_mod_keyword(ident),
         TokenTree::Group(group) => tokens_contain_mod(&stream_trees(group.stream())),
+        _ => false,
+    })
+}
+
+fn tokens_contain_ident(tokens: &[TokenTree]) -> bool {
+    tokens.iter().any(|token| match token {
+        TokenTree::Ident(_) => true,
+        TokenTree::Group(group) => tokens_contain_ident(&stream_trees(group.stream())),
         _ => false,
     })
 }

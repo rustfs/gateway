@@ -380,6 +380,36 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
             "quote-like identifier on line 1",
         ),
         (
+            'mod syn { macro_rules! forge_impl { ($h:tt [$h2:tt $($t:tt)*]) => { $($t)* }; } '
+            'pub(super) use forge_impl; } use syn::forge_impl as quote; '
+            'quote!(#[# #[path = "../../../outside.rs"] mod pwn;]);\n',
+            "cannot be resolved by this guard",
+        ),
+        (
+            'extern crate self as syn; '
+            'macro_rules! forge_impl { ($h:tt [$h2:tt $($t:tt)*]) => { $($t)* }; } '
+            'use syn::forge_impl as quote; quote!(#[# #[path = "../../../outside.rs"] mod pwn;]);\n',
+            "cannot be resolved by this guard",
+        ),
+        (
+            'use quote::quote; quote!(#[# #[path = "../../../outside.rs"] mod pwn;]);\n',
+            "cannot be resolved by this guard",
+        ),
+        (
+            'macro_rules! call_it { ($m:ident) => { $m!("../../../outside.rs") }; } '
+            '#[cfg_attr(all(), doc = call_it!(include))] pub fn f() {}\n',
+            "cannot be resolved by this guard",
+        ),
+        (
+            '#[cfg_attr(all(), doc = passthrough!(include))] pub fn f() {}\n',
+            "cannot be resolved by this guard",
+        ),
+        (
+            'macro_rules! sneaky { ($($k:ident),*) => { '
+            '$(#[$k = include!("../../../outside.rs")])* pub fn f() {} }; } sneaky!(doc);\n',
+            "cannot be resolved by this guard",
+        ),
+        (
             'macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } '
             'use forge_impl as quote_alias; use quote_alias as quote; #[cfg(any())] use quote::quote; '
             'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
@@ -491,6 +521,27 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     assert large <= small + 4, f"scanner process growth: {small} -> {large} for 100 irrelevant sources"
     for candidate in source.parent.rglob("*.rs"):
         candidate.unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    (repo / "generated/dto/flat.rs").write_text("pub struct Flat;\n")
+    source.write_text('#[path = "../generated"] mod g { mod flat; }\n')
+    check_paths()
+    (repo / "generated/dto/flat.rs").unlink()
+    core_source = repo / "crates/core/src/lib.rs"
+    core_source.parent.mkdir(parents=True)
+    core_source.write_text('#[path = "pwn"] mod pwn;\n')
+    (repo / "crates/core/generated").symlink_to("../../generated")
+    (repo / "crates/core/src/pwn").symlink_to("../generated/../outside.rs")
+    (repo / "outside.rs").write_text("pub fn outside() {}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths("outside the crate directory crates/core and the generated tree")
+    (repo / "crates/core/src/pwn").unlink()
+    (repo / "crates/core/generated").unlink()
+    core_source.unlink()
+    core_source.parent.rmdir()
+    core_source.parent.parent.rmdir()
+    (repo / "outside.rs").unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    source.write_text(valid)
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     check()  # An empty source census must still validate the mount, without waiting for stdin.
     mount.unlink()
