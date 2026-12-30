@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 
-use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
 
 use super::cfg_risk::contains_metavariable_attribute;
 
@@ -124,24 +124,82 @@ fn token_matches(actual: &TokenTree, expected: &str) -> bool {
     actual_text == expected
 }
 
-const MAX_FRAGMENT_TOKENS: usize = 512;
+fn parses_stmt(tokens: &[TokenTree]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    if tokens.len() == 1 && matches!(&tokens[0], TokenTree::Punct(punct) if punct.as_char() == ';') {
+        return true;
+    }
+    let ends_semicolon = matches!(tokens.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == ';');
+    let stream: TokenStream = tokens.iter().cloned().collect();
+    if ends_semicolon {
+        return matches!(syn::parse2::<syn::Item>(stream), Ok(item) if !matches!(item, syn::Item::Macro(_)));
+    }
+    if syn::parse2::<syn::Item>(stream.clone()).is_ok() || syn::parse2::<syn::Expr>(stream).is_ok() {
+        return true;
+    }
+    let mut extended: Vec<TokenTree> = tokens.to_vec();
+    extended.push(TokenTree::Punct(Punct::new(';', Spacing::Alone)));
+    let extended_stream: TokenStream = extended.into_iter().collect();
+    matches!(syn::parse2::<syn::Stmt>(extended_stream), Ok(syn::Stmt::Local(_)))
+}
 
 fn parses_fragment(fragment: &str, tokens: &[TokenTree]) -> bool {
     let stream: TokenStream = tokens.iter().cloned().collect();
     match fragment {
-        "expr" | "expr_2021" => syn::parse2::<syn::Expr>(stream).is_ok(),
+        "expr" | "expr_2021" => {
+            if tokens.len() == 1 && matches!(&tokens[0], TokenTree::Ident(ident) if ident == "_") {
+                return false;
+            }
+            syn::parse2::<syn::Expr>(stream).is_ok()
+        }
         "ty" => syn::parse2::<syn::Type>(stream).is_ok(),
         "path" => syn::parse2::<syn::Path>(stream).is_ok(),
         "meta" => syn::parse2::<syn::Meta>(stream).is_ok(),
         "pat" => syn::parse::Parser::parse2(syn::Pat::parse_multi_with_leading_vert, stream).is_ok(),
         "pat_param" => syn::parse::Parser::parse2(syn::Pat::parse_single, stream).is_ok(),
         "item" => syn::parse2::<syn::Item>(stream).is_ok(),
-        "stmt" => syn::parse2::<syn::Stmt>(stream).is_ok(),
+        "stmt" => parses_stmt(tokens),
         _ => false,
     }
 }
 
-fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize, Vec<TokenTree>)> {
+fn fragment_candidate_ends(
+    args: &[TokenTree],
+    pos: usize,
+    remainder: &[PatElem],
+    in_repetition: bool,
+    separator: Option<&str>,
+) -> Vec<usize> {
+    if let Some(PatElem::Literal(expected)) = remainder.first() {
+        return (pos + 1..args.len())
+            .filter(|end| args.get(*end).is_some_and(|token| token_matches(token, expected)))
+            .collect();
+    }
+    if !remainder.is_empty() {
+        return (pos + 1..=args.len()).collect();
+    }
+    if in_repetition {
+        if let Some(separator) = separator {
+            return (pos + 1..args.len())
+                .filter(|end| args.get(*end).is_some_and(|token| token_matches(token, separator)))
+                .chain(std::iter::once(args.len()))
+                .collect();
+        }
+        return (pos + 1..=args.len()).collect();
+    }
+    vec![args.len()]
+}
+
+fn match_fragment(
+    fragment: &str,
+    args: &[TokenTree],
+    pos: usize,
+    remainder: &[PatElem],
+    in_repetition: bool,
+    separator: Option<&str>,
+) -> Vec<(usize, Vec<TokenTree>)> {
     if matches!(fragment, "vis") {
         if matches!(args.get(pos), Some(TokenTree::Ident(ident)) if ident == "pub") {
             let mut end = pos + 1;
@@ -150,7 +208,7 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
             }
             return vec![(end, args[pos..end].to_vec())];
         }
-        return vec![(pos, Vec::new())];
+        return Vec::new();
     }
     let Some(token) = args.get(pos) else {
         return Vec::new();
@@ -159,18 +217,20 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
         fragment,
         "expr" | "expr_2021" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" | "stmt"
     ) {
-        if args.len().saturating_sub(pos) > MAX_FRAGMENT_TOKENS {
-            return Vec::new();
-        }
-        return (pos + 1..=args.len())
+        return fragment_candidate_ends(args, pos, remainder, in_repetition, separator)
+            .into_iter()
             .filter(|end| parses_fragment(fragment, &args[pos..*end]))
             .map(|end| (end, args[pos..end].to_vec()))
             .collect();
     }
     let end = match fragment {
-        "ident" => matches!(token, TokenTree::Ident(_)).then_some(pos + 1),
+        "ident" => match token {
+            TokenTree::Ident(ident) if ident != "_" => Some(pos + 1),
+            _ => None,
+        },
         "literal" => match token {
             TokenTree::Literal(_) => Some(pos + 1),
+            TokenTree::Ident(ident) if ident == "true" || ident == "false" => Some(pos + 1),
             TokenTree::Punct(punct) if punct.as_char() == '-' && matches!(args.get(pos + 1), Some(TokenTree::Literal(_))) => {
                 Some(pos + 2)
             }
@@ -182,7 +242,6 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
             TokenTree::Punct(punct) if punct.as_char() == '\'' && matches!(args.get(pos + 1), Some(TokenTree::Ident(_))) => {
                 Some(pos + 2)
             }
-            TokenTree::Ident(_) => Some(pos + 1),
             _ => None,
         },
         _ => None,
@@ -193,7 +252,14 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
     }
 }
 
-fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bindings) -> Vec<(usize, Bindings)> {
+fn match_elems(
+    elems: &[PatElem],
+    args: &[TokenTree],
+    pos: usize,
+    bindings: Bindings,
+    in_repetition: bool,
+    separator: Option<&str>,
+) -> Vec<(usize, Bindings)> {
     let mut frontier = vec![(pos, bindings, 0usize)];
     let mut results = Vec::new();
     while let Some((current_pos, current_bindings, elem_index)) = frontier.pop() {
@@ -208,7 +274,8 @@ fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bind
                 }
             }
             PatElem::Meta { name, fragment } => {
-                for (next_pos, captured) in match_fragment(fragment, args, current_pos) {
+                let remainder = &elems[elem_index + 1..];
+                for (next_pos, captured) in match_fragment(fragment, args, current_pos, remainder, in_repetition, separator) {
                     let mut next_bindings = current_bindings.clone();
                     next_bindings.entry(name.clone()).or_default().push(captured);
                     frontier.push((next_pos, next_bindings, elem_index + 1));
@@ -223,11 +290,12 @@ fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bind
                 let mut states = vec![(current_pos, current_bindings, 0usize)];
                 let mut matched_states = Vec::new();
                 let mut iterations = 0usize;
+                let max_iterations = args.len().saturating_mul(16).max(MAXREP_DEPTH);
                 while let Some((state_pos, state_bindings, count)) = states.pop() {
                     if count >= *min {
                         matched_states.push((state_pos, state_bindings.clone(), count));
                     }
-                    if max.is_some_and(|limit| count >= limit) || iterations > MAXREP_DEPTH {
+                    if max.is_some_and(|limit| count >= limit) || iterations > max_iterations {
                         continue;
                     }
                     iterations += 1;
@@ -243,16 +311,12 @@ fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bind
                     let Some(entry_pos) = entry_pos else {
                         continue;
                     };
-                    for (end_pos, mut next_bindings) in match_elems(inner, args, entry_pos, state_bindings.clone()) {
+                    for (end_pos, next_bindings) in
+                        match_elems(inner, args, entry_pos, state_bindings.clone(), true, separator.as_deref())
+                    {
                         if end_pos == entry_pos {
                             continue;
                         }
-                        // Repetition captures append per occurrence; outer match_elems appended
-                        // into cloned maps per branch, so merge the counts deterministically.
-                        if let Some(previous) = states.iter().find(|(p, _, c)| *p == end_pos && *c == count + 1) {
-                            let _ = previous;
-                        }
-                        let _ = &mut next_bindings;
                         states.push((end_pos, next_bindings, count + 1));
                     }
                 }
@@ -322,7 +386,7 @@ impl MacroDef {
 
     pub(super) fn expand(&self, args: &[TokenTree]) -> Option<Vec<TokenTree>> {
         for rule in &self.rules {
-            for (end_pos, bindings) in match_elems(&rule.pattern, args, 0, Bindings::new()) {
+            for (end_pos, bindings) in match_elems(&rule.pattern, args, 0, Bindings::new(), false, None) {
                 if end_pos != args.len() {
                     continue;
                 }

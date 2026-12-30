@@ -61,7 +61,13 @@ pub(super) fn file_module_dir(source_rel: &str) -> String {
         return String::new();
     };
     let stem = file.strip_suffix(".rs").unwrap_or(file);
-    if matches!(stem, "lib" | "main" | "mod") {
+    if matches!(stem, "lib" | "main" | "mod")
+        || file == "build.rs"
+        || parent.ends_with("/tests")
+        || parent.ends_with("/benches")
+        || parent.ends_with("/examples")
+        || parent.ends_with("/src/bin")
+    {
         parent.to_string()
     } else {
         format!("{parent}/{stem}")
@@ -153,10 +159,14 @@ pub(super) fn collect_top_level_macro_defs(
 }
 
 pub(super) fn is_crate_root_file(relative: &str) -> bool {
-    relative
-        .rsplit('/')
-        .next()
-        .is_some_and(|file| matches!(file, "lib.rs" | "main.rs"))
+    let Some((parent, file)) = relative.rsplit_once('/') else {
+        return matches!(relative, "lib.rs" | "main.rs" | "build.rs");
+    };
+    matches!(file, "lib.rs" | "main.rs" | "build.rs")
+        || parent.ends_with("/tests")
+        || parent.ends_with("/benches")
+        || parent.ends_with("/examples")
+        || parent.ends_with("/src/bin")
 }
 
 pub(super) fn source_contains_word(source: &str, word: &str) -> bool {

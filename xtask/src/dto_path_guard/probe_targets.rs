@@ -39,6 +39,7 @@ pub(super) fn collect_probe_include_targets(
     mirror: &Path,
     source_rel: &str,
     dependencies: &[String],
+    test_cfg: bool,
 ) -> Result<BTreeSet<String>, String> {
     let mut targets = BTreeSet::new();
     let mut pending = vec![source_rel.to_string()];
@@ -70,7 +71,7 @@ pub(super) fn collect_probe_include_targets(
             collect_macro_export_names(
                 &tokens,
                 macro_exports_by_scope.entry(macro_export_scope(relative)).or_default(),
-                IncludeGateMode::ProbeWidened,
+                IncludeGateMode::ProbePolarity { test_build: test_cfg },
             );
         }
     }
@@ -89,7 +90,13 @@ pub(super) fn collect_probe_include_targets(
             .get(&macro_export_scope(&relative))
             .unwrap_or(&empty_exports);
         let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
-        for target in collect_code_include_targets_inner(source, &relative, exports, aliases)? {
+        for target in collect_code_include_targets_inner(
+            source,
+            &relative,
+            exports,
+            aliases,
+            IncludeGateMode::ProbePolarity { test_build: test_cfg },
+        )? {
             if !reachable.contains(&target) {
                 scan.push(target);
             }
@@ -108,7 +115,13 @@ pub(super) fn collect_probe_include_targets(
             .get(&macro_export_scope(&relative))
             .unwrap_or(&empty_exports);
         let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
-        for target in collect_code_include_targets_inner(source, &relative, exports, aliases)? {
+        for target in collect_code_include_targets_inner(
+            source,
+            &relative,
+            exports,
+            aliases,
+            IncludeGateMode::ProbePolarity { test_build: test_cfg },
+        )? {
             if targets.insert(target.clone()) {
                 pending.push(target);
             }
@@ -122,7 +135,7 @@ pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Re
     if let Ok(tokens) = tokenize(source) {
         collect_macro_export_names(&tokens, &mut macro_exports, IncludeGateMode::ProbeWidened);
     }
-    collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new())
+    collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new(), IncludeGateMode::ProbeWidened)
 }
 
 fn collect_code_include_targets_inner(
@@ -130,15 +143,9 @@ fn collect_code_include_targets_inner(
     source_rel: &str,
     macro_exports: &HashSet<String>,
     inherited_aliases: &HashMap<String, String>,
+    mode: IncludeGateMode<'_>,
 ) -> Result<Vec<String>, String> {
-    let mut includes = collect_file_includes_with_env(
-        source,
-        source_rel,
-        false,
-        IncludeGateMode::ProbeWidened,
-        macro_exports,
-        inherited_aliases,
-    )?;
+    let mut includes = collect_file_includes_with_env(source, source_rel, false, mode, macro_exports, inherited_aliases)?;
     let mut targets: Vec<String> = includes.code.drain(..).map(|(target, _)| target).collect();
     targets.sort();
     targets.dedup();

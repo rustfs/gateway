@@ -29,6 +29,12 @@ use proc_macro2::{Delimiter, TokenTree};
 use super::cfg_scan::ident_name;
 
 const TEMPLATE_MACROS: [&str; 5] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
+const TEMPLATE_ROOTS: [&str; 4] = ["quote", "syn", "std", "core"];
+const ROOT_SHADOW_PREFIX: &str = "root::";
+
+fn root_shadow_key(root: &str) -> String {
+    format!("{ROOT_SHADOW_PREFIX}{root}")
+}
 
 pub(super) fn workspace_template_shadows(root: &Path, package_names: &[String], sources: &[String]) -> HashSet<String> {
     let mut shadows = HashSet::new();
@@ -49,7 +55,9 @@ pub(super) fn workspace_template_shadows(root: &Path, package_names: &[String], 
         let Ok(source) = fs::read_to_string(root.join(relative)) else {
             continue;
         };
-        if !source.contains("macro_export") || !TEMPLATE_MACROS.iter().any(|name| source.contains(name)) {
+        let candidate = (source.contains("macro_export") || source.contains("proc_macro"))
+            && TEMPLATE_MACROS.iter().any(|name| source.contains(name));
+        if !candidate {
             continue;
         }
         let Ok(tokens) = super::rust_source::tokenize(&source) else {
@@ -60,6 +68,7 @@ pub(super) fn workspace_template_shadows(root: &Path, package_names: &[String], 
         };
         let mut exports = HashSet::new();
         super::include_aliases::collect_macro_export_names(&tokens, &mut exports, super::include_aliases::GateMode::ProbeWidened);
+        collect_proc_macro_export_names(&tokens, &mut exports);
         for name in exports {
             if TEMPLATE_MACROS.contains(&name.as_str()) {
                 shadows.insert(name);
@@ -67,6 +76,56 @@ pub(super) fn workspace_template_shadows(root: &Path, package_names: &[String], 
         }
     }
     shadows
+}
+
+fn collect_proc_macro_export_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
+            && attribute.delimiter() == Delimiter::Bracket
+        {
+            let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
+            let is_proc_macro = matches!(contents.as_slice(), [TokenTree::Ident(ident)] if ident_name(ident) == "proc_macro");
+            if is_proc_macro {
+                let mut cursor = index + 2;
+                while cursor < tokens.len() {
+                    match &tokens[cursor] {
+                        TokenTree::Ident(ident) => {
+                            let name = ident_name(ident);
+                            if matches!(name.as_str(), "pub" | "unsafe" | "const" | "async" | "extern" | "default") {
+                                cursor += 1;
+                                if matches!(tokens.get(cursor), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+                                {
+                                    cursor += 1;
+                                }
+                                continue;
+                            }
+                            if name == "fn"
+                                && let Some(TokenTree::Ident(fn_name)) = tokens.get(cursor + 1)
+                            {
+                                names.insert(ident_name(fn_name));
+                            }
+                            break;
+                        }
+                        TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                            cursor += 1;
+                            if let Some(TokenTree::Group(group)) = tokens.get(cursor)
+                                && group.delimiter() == Delimiter::Bracket
+                            {
+                                cursor += 1;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_proc_macro_export_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        }
+        index += 1;
+    }
 }
 
 fn qualified_macro_root(tokens: &[TokenTree], index: usize) -> Option<String> {
@@ -97,6 +156,9 @@ fn trusted_template_invocation(tokens: &[TokenTree], index: usize, name: &str, s
     let Some(root) = qualified_macro_root(tokens, index) else {
         return true;
     };
+    if shadowed.contains(&root_shadow_key(&root)) {
+        return false;
+    }
     match name {
         "stringify" => matches!(root.as_str(), "std" | "core"),
         "quote" | "quote_spanned" => root == "quote",
@@ -206,7 +268,10 @@ pub(super) fn collect_template_shadowing(tokens: &[TokenTree], shadowed: &mut Ha
                     if let Some(TokenTree::Ident(target)) = tokens.get(index + 1) {
                         let target = ident_name(target);
                         if TEMPLATE_MACROS.contains(&target.as_str()) {
-                            shadowed.insert(target);
+                            shadowed.insert(target.clone());
+                        }
+                        if TEMPLATE_ROOTS.contains(&target.as_str()) {
+                            shadowed.insert(root_shadow_key(&target));
                         }
                     }
                 }
@@ -245,6 +310,23 @@ fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: 
             shadowed.insert(name.to_string());
         }
         return;
+    }
+    let mut explicit = std::collections::HashMap::new();
+    let mut globs = Vec::new();
+    let mut clause_index = 0usize;
+    super::alias_paths::parse_use_tree(
+        &collected,
+        &mut clause_index,
+        &[],
+        &mut explicit,
+        &mut globs,
+        false,
+        &std::collections::HashMap::new(),
+    );
+    for binding in explicit.keys() {
+        if TEMPLATE_ROOTS.contains(&binding.as_str()) && root != *binding {
+            shadowed.insert(root_shadow_key(binding));
+        }
     }
     let mut names = Vec::new();
     collect_ident_names(&collected, &mut names);

@@ -52,6 +52,7 @@ pub(super) struct TrackedFiles {
     pub(super) excluded: Vec<String>,
     pub(super) generated_sources: Vec<String>,
     pub(super) extra_sources: Vec<String>,
+    pub(super) support_sources: Vec<String>,
     pub(super) symlinks: Vec<String>,
 }
 
@@ -182,7 +183,16 @@ pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     let sources_output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates", "generated"])
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "-z",
+            "--",
+            "crates",
+            "generated",
+            "fuzz/support",
+        ])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !sources_output.status.success() {
@@ -192,10 +202,15 @@ pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     let mut excluded_sources = Vec::new();
     let mut generated_sources = Vec::new();
     let mut extra_sources = Vec::new();
+    let mut support_sources = Vec::new();
     for raw in sources_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         let relative = std::str::from_utf8(raw)
             .map_err(|_| "tracked source path is not UTF-8".to_string())?
             .to_string();
+        if relative.starts_with("fuzz/support/") {
+            support_sources.push(relative);
+            continue;
+        }
         if !relative.ends_with(".rs") {
             extra_sources.push(relative);
             continue;
@@ -216,6 +231,8 @@ pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     excluded_sources.dedup();
     generated_sources.sort();
     generated_sources.dedup();
+    support_sources.sort();
+    support_sources.dedup();
 
     let symlink_output = Command::new("git")
         .arg("-C")
@@ -229,6 +246,7 @@ pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
             "--",
             "crates",
             "generated",
+            "fuzz/support",
         ])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
@@ -256,6 +274,7 @@ pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
         excluded: excluded_sources,
         generated_sources,
         extra_sources,
+        support_sources,
         symlinks,
     })
 }

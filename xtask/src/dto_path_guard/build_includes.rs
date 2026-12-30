@@ -38,6 +38,7 @@ use super::include_aliases::{
     shadow_all_include_macros, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
+use super::macro_invocations::collect_local_macro_aliases;
 use super::module_scope::{
     ModuleEdge, ScanEnv, collect_inline_module_macro_defs, file_module_dir, is_crate_root_file, item_out_of_line_mod_name,
     join_module_dir, macro_use_names_for_module, module_file_candidates,
@@ -95,7 +96,6 @@ fn source_is_test_only(relative: &str) -> bool {
     relative
         .split('/')
         .any(|part| matches!(part, "tests" | "benches" | "examples"))
-        || relative.ends_with("tests.rs")
 }
 
 fn path_attribute_base(source_rel: &str, module_dir: &str) -> String {
@@ -201,6 +201,10 @@ pub(super) fn collect_include_tokens(
     let mode = env.mode;
     let mut aliases = inherited_aliases.clone();
     let mut macro_defs = Rc::clone(inherited_macro_defs);
+    let mut local_macro_aliases: Option<HashMap<String, String>> = None;
+    let has_use = tokens
+        .iter()
+        .any(|token| matches!(token, TokenTree::Ident(ident) if ident_is(ident, "use")));
     {
         let mut inline_defs = HashMap::new();
         collect_inline_module_macro_defs(tokens, mode, "", &mut inline_defs);
@@ -306,7 +310,9 @@ pub(super) fn collect_include_tokens(
                 );
             }
             let shadow_active = match mode {
-                IncludeGateMode::ActualPolarity { .. } => !matches!(effective, GateState::Dead | GateState::Unknown),
+                IncludeGateMode::ActualPolarity { .. } | IncludeGateMode::ProbePolarity { .. } => {
+                    !matches!(effective, GateState::Dead | GateState::Unknown)
+                }
                 _ => match effective {
                     GateState::Dead => false,
                     GateState::Normal | GateState::Unknown => true,
@@ -435,10 +441,12 @@ pub(super) fn collect_include_tokens(
                 && let Some(TokenTree::Group(group)) = tokens.get(index + name_offset + 2)
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                let mut expanded_ok = false;
                 if expansion_depth < 16
                     && let Some(def) = macro_defs.get(&target)
                     && let Some(expanded) = def.expand(&arguments)
                 {
+                    expanded_ok = true;
                     collect_include_tokens(
                         &expanded,
                         source_rel,
@@ -448,6 +456,22 @@ pub(super) fn collect_include_tokens(
                         Some(&module_aliases),
                         &macro_defs,
                         expansion_depth + 1,
+                        env,
+                        edges,
+                        targets,
+                        None,
+                    );
+                }
+                if !expanded_ok {
+                    collect_include_tokens(
+                        &arguments,
+                        source_rel,
+                        module_dir,
+                        context,
+                        &aliases,
+                        Some(&module_aliases),
+                        &macro_defs,
+                        expansion_depth,
                         env,
                         edges,
                         targets,
@@ -478,20 +502,45 @@ pub(super) fn collect_include_tokens(
             {
                 let name = ident_name(ident);
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-                let expansion_name = aliases
+                let alias_target = aliases
                     .get(&name)
                     .and_then(|value| value.strip_prefix(MACRO_ALIAS_PREFIX))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| name.clone());
+                    .map(str::to_string);
+                let mut expansion_name = alias_target.unwrap_or_else(|| name.clone());
+                let alias_allows = aliases
+                    .get(&name)
+                    .is_none_or(|value| value.as_str() == LOCAL_SHADOW || value.starts_with(MACRO_ALIAS_PREFIX));
+                let mut has_def = alias_allows && macro_defs.contains_key(&expansion_name);
+                if !has_def && !macro_defs.is_empty() && !is_preceded_by_double_colon(tokens, index) && has_use {
+                    let aliases_map = local_macro_aliases.get_or_insert_with(|| collect_local_macro_aliases(tokens));
+                    if let Some(original) = aliases_map.get(&name).cloned()
+                        && aliases.get(&name).is_none_or(|value| {
+                            value.is_empty() || value.as_str() == LOCAL_SHADOW || value.starts_with(MACRO_ALIAS_PREFIX)
+                        })
+                    {
+                        let resolved = if macro_defs.contains_key(&original) {
+                            Some(original)
+                        } else {
+                            macro_defs
+                                .keys()
+                                .find(|key| key.rsplit_once("::").is_some_and(|(_, leaf)| leaf == original))
+                                .cloned()
+                        };
+                        if let Some(resolved) = resolved {
+                            expansion_name = resolved;
+                            has_def = true;
+                        }
+                    }
+                }
                 if !is_preceded_by_double_colon(tokens, index)
+                    && has_def
                     && let Some(def) = macro_defs.get(&expansion_name)
-                    && aliases
-                        .get(&name)
-                        .is_none_or(|value| value.as_str() == LOCAL_SHADOW || value.starts_with(MACRO_ALIAS_PREFIX))
                 {
+                    let mut expanded_ok = false;
                     if expansion_depth < 16
                         && let Some(expanded) = def.expand(&arguments)
                     {
+                        expanded_ok = true;
                         collect_include_tokens(
                             &expanded,
                             source_rel,
@@ -501,6 +550,22 @@ pub(super) fn collect_include_tokens(
                             Some(&module_aliases),
                             &macro_defs,
                             expansion_depth + 1,
+                            env,
+                            edges,
+                            targets,
+                            None,
+                        );
+                    }
+                    if !expanded_ok {
+                        collect_include_tokens(
+                            &arguments,
+                            source_rel,
+                            module_dir,
+                            context,
+                            &aliases,
+                            Some(&module_aliases),
+                            &macro_defs,
+                            expansion_depth,
                             env,
                             edges,
                             targets,

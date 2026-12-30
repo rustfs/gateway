@@ -89,6 +89,49 @@ fn toml_string_value(raw: &str) -> String {
     trimmed.to_string()
 }
 
+fn split_dotted_key(key: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in key.chars() {
+        if in_double {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            current.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_double = true;
+                    current.push(ch);
+                }
+                '\'' => {
+                    in_single = true;
+                    current.push(ch);
+                }
+                '.' => {
+                    parts.push(toml_string_value(current.trim()));
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+    parts.push(toml_string_value(current.trim()));
+    parts
+}
+
 pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     let dir_profile = deps_dir
         .parent()
@@ -100,21 +143,36 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
         return !matches!(dir_profile, "release");
     };
     let mut profiles: HashMap<String, (Option<String>, Option<bool>)> = HashMap::new();
-    let mut table = String::new();
+    let mut table_profile: Option<String> = None;
     for raw_line in text.lines() {
         let line = strip_toml_comment(raw_line).trim();
         if line.starts_with('[') && line.ends_with(']') {
-            table = line[1..line.len() - 1].trim().to_string();
+            let header = split_dotted_key(line[1..line.len() - 1].trim());
+            table_profile = if header.first().map(String::as_str) == Some("profile") && header.len() >= 2 {
+                Some(header[1].clone())
+            } else {
+                None
+            };
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let Some(name) = table.strip_prefix("profile.") else {
+        let key_parts = split_dotted_key(key.trim());
+        let (profile_name, field) = if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() >= 3 {
+            (Some(key_parts[1].clone()), key_parts[2..].join("."))
+        } else if key_parts.len() == 1
+            && let Some(profile) = table_profile.clone()
+        {
+            (Some(profile), key_parts[0].clone())
+        } else {
             continue;
         };
-        let entry = profiles.entry(toml_string_value(name)).or_default();
-        match key.trim() {
+        let Some(profile_name) = profile_name else {
+            continue;
+        };
+        let entry = profiles.entry(profile_name).or_default();
+        match field.as_str() {
             "inherits" => entry.0 = Some(toml_string_value(value)),
             "debug-assertions" => {
                 entry.1 = match toml_string_value(value).as_str() {

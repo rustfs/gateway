@@ -348,6 +348,7 @@ pub(super) fn gate_state_with_target(expression: &CfgExpr, target: &TargetCfg) -
     gate_state_with_crate(expression, target, None)
 }
 
+#[cfg(test)]
 pub(super) fn gate_state_with_crate(expression: &CfgExpr, target: &TargetCfg, crate_rel: Option<&str>) -> GateState {
     match (
         evaluate_target(expression, false, target, crate_rel),

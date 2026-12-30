@@ -70,47 +70,60 @@ pub(super) fn collect_include_targets_for_target<'a>(
             blocked_code_targets.insert(target);
         }
     }
-    let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
-    for (relative, source) in &files {
-        if !source_contains_word(source, "macro_export") {
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
+    let mut macro_exports_by_scope: [HashMap<Option<String>, HashSet<String>>; 2] = Default::default();
+    let mut file_macro_names: [HashMap<String, Vec<String>>; 2] = Default::default();
+    let mut file_macro_defs: [HashMap<String, HashMap<String, MacroDef>>; 2] = Default::default();
+    for test_build in [false, true] {
+        let pass = test_build as usize;
+        for (relative, source) in &files {
             let scope = macro_export_scope(relative);
-            let crate_rel = scope.as_deref();
-            let mode = IncludeGateMode::Actual { target, crate_rel };
-            let mut file_exports = HashSet::new();
-            collect_macro_export_names(&tokens, &mut file_exports, mode);
-            macro_exports_by_scope.entry(scope).or_default().extend(file_exports);
-        }
-    }
-    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
-    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
-    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
-    for (relative, source) in &files {
-        if !source_contains_word(source, "macro_rules") {
-            file_macro_names.insert(relative.clone(), Vec::new());
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
-            let scope = macro_export_scope(relative);
-            let mode = IncludeGateMode::Actual {
+            let mode = IncludeGateMode::ActualPolarity {
                 target,
                 crate_rel: scope.as_deref(),
+                test_build,
             };
-            let names = collect_macro_use_export_names(&tokens, mode);
-            file_macro_names.insert(relative.clone(), names);
-            let mut defs = HashMap::new();
-            collect_top_level_macro_defs(&tokens, mode, &mut defs);
-            if !defs.is_empty() {
-                file_macro_defs.insert(relative.clone(), defs);
+            if source_contains_word(source, "macro_export")
+                && let Ok(tokens) = tokenize(source)
+            {
+                let mut file_exports = HashSet::new();
+                collect_macro_export_names(&tokens, &mut file_exports, mode);
+                macro_exports_by_scope[pass]
+                    .entry(scope.clone())
+                    .or_default()
+                    .extend(file_exports);
+            }
+            if !source_contains_word(source, "macro_rules") {
+                file_macro_names[pass].insert(relative.clone(), Vec::new());
+                continue;
+            }
+            if let Ok(tokens) = tokenize(source) {
+                let names = collect_macro_use_export_names(&tokens, mode);
+                file_macro_names[pass].insert(relative.clone(), names);
+                let mut defs = HashMap::new();
+                collect_top_level_macro_defs(&tokens, mode, &mut defs);
+                if !defs.is_empty() {
+                    file_macro_defs[pass].insert(relative.clone(), defs);
+                }
+            } else {
+                file_macro_names[pass].insert(relative.clone(), Vec::new());
             }
         }
     }
-    let mut inherited_envs: HashMap<String, HashMap<String, String>> =
-        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
-    let mut inherited_defs: HashMap<String, HashMap<String, MacroDef>> =
-        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
+    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
+    let empty_envs = || {
+        files
+            .iter()
+            .map(|(relative, _)| (relative.clone(), HashMap::new()))
+            .collect::<HashMap<String, HashMap<String, String>>>()
+    };
+    let empty_defs = || {
+        files
+            .iter()
+            .map(|(relative, _)| (relative.clone(), HashMap::new()))
+            .collect::<HashMap<String, HashMap<String, MacroDef>>>()
+    };
+    let mut inherited_envs = [empty_envs(), empty_envs()];
+    let mut inherited_defs = [empty_defs(), empty_defs()];
     let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
     let mut per_file_passes: HashMap<(String, bool), FileIncludes> = HashMap::new();
     let mut reach_edges: Vec<(bool, String, String)> = Vec::new();
@@ -129,25 +142,26 @@ pub(super) fn collect_include_targets_for_target<'a>(
             let passes: &[bool] = if excluded_source { &[true] } else { &[false, true] };
             let mut combined = FileIncludes::default();
             for &test_build in passes {
+                let pass = test_build as usize;
                 let mode = IncludeGateMode::ActualPolarity {
                     target,
                     crate_rel: crate_rel.as_deref(),
                     test_build,
                 };
-                let mut initial_aliases = base_export_aliases(relative, &macro_exports_by_scope);
-                if let Some(inherited) = inherited_envs.get(relative) {
+                let mut initial_aliases = base_export_aliases(relative, &macro_exports_by_scope[pass]);
+                if let Some(inherited) = inherited_envs[pass].get(relative) {
                     merge_alias_maps(&mut initial_aliases, inherited);
                 }
                 let mut file_edges = Vec::new();
-                let initial_defs = inherited_defs.get(relative).cloned().unwrap_or_default();
+                let initial_defs = inherited_defs[pass].get(relative).cloned().unwrap_or_default();
                 let includes = collect_file_includes_scan(
                     source,
                     relative,
                     test_build,
                     mode,
                     Some(&sources_map),
-                    Some(&file_macro_names),
-                    Some(&file_macro_defs),
+                    Some(&file_macro_names[pass]),
+                    Some(&file_macro_defs[pass]),
                     initial_aliases,
                     initial_defs,
                     &mut file_edges,
@@ -169,13 +183,14 @@ pub(super) fn collect_include_targets_for_target<'a>(
             per_file.insert(relative.clone(), combined);
         }
         let mut next_dirty = HashSet::new();
-        for (_, edge) in edges {
+        for (test_build, edge) in edges {
+            let pass = test_build as usize;
             for candidate in &edge.candidates {
                 let mut changed = false;
-                if let Some(inherited) = inherited_envs.get_mut(candidate) {
+                if let Some(inherited) = inherited_envs[pass].get_mut(candidate) {
                     changed |= merge_alias_maps(inherited, &edge.aliases);
                 }
-                if let Some(inherited) = inherited_defs.get_mut(candidate) {
+                if let Some(inherited) = inherited_defs[pass].get_mut(candidate) {
                     for (name, def) in &edge.macro_defs {
                         if !inherited.contains_key(name) {
                             inherited.insert(name.clone(), def.clone());
@@ -183,8 +198,8 @@ pub(super) fn collect_include_targets_for_target<'a>(
                         }
                     }
                 }
-                if let Some(child) = per_file.get(candidate) {
-                    let child_inherited = inherited_envs.get(candidate);
+                if let Some(child) = per_file_passes.get(&(candidate.clone(), test_build)) {
+                    let child_inherited = inherited_envs[pass].get(candidate);
                     let mut exports = HashMap::new();
                     for (name, value) in &child.top_aliases {
                         if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
@@ -196,7 +211,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
                         exports.insert(format!("{}::{name}", edge.module_name), value.clone());
                     }
                     if !exports.is_empty()
-                        && let Some(inherited) = inherited_envs.get_mut(&edge.parent)
+                        && let Some(inherited) = inherited_envs[pass].get_mut(&edge.parent)
                         && merge_alias_maps(inherited, &exports)
                     {
                         changed = true;

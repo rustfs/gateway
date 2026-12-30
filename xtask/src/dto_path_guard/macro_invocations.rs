@@ -44,27 +44,7 @@ fn collect_local_macro_aliases_in(tokens: &[TokenTree], aliases: &mut HashMap<St
                 cursor += 1;
             }
             let clause = &tokens[index + 1..cursor];
-            let mut last_ident = None;
-            let mut as_alias = None;
-            let mut position = 0usize;
-            while position < clause.len() {
-                if let TokenTree::Ident(ident) = &clause[position] {
-                    if ident_is(ident, "as") {
-                        if let Some(TokenTree::Ident(alias)) = clause.get(position + 1) {
-                            as_alias = Some(ident_name(alias));
-                        }
-                        position += 2;
-                        continue;
-                    }
-                    if !ident_is(ident, "self") {
-                        last_ident = Some(ident_name(ident));
-                    }
-                }
-                position += 1;
-            }
-            if let (Some(original), Some(alias)) = (last_ident, as_alias) {
-                aliases.insert(alias, original);
-            }
+            collect_use_clause_aliases(clause, aliases);
             index = cursor.saturating_add(1);
             continue;
         }
@@ -76,6 +56,46 @@ fn collect_local_macro_aliases_in(tokens: &[TokenTree], aliases: &mut HashMap<St
             }
         }
         index += 1;
+    }
+}
+
+fn collect_use_clause_aliases(clause: &[TokenTree], aliases: &mut HashMap<String, String>) {
+    let mut parts: Vec<Vec<TokenTree>> = vec![Vec::new()];
+    for token in clause {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == ',' => parts.push(Vec::new()),
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                collect_use_clause_aliases(&group.stream().into_iter().collect::<Vec<_>>(), aliases);
+            }
+            other => {
+                if let Some(part) = parts.last_mut() {
+                    part.push(other.clone());
+                }
+            }
+        }
+    }
+    for part in parts {
+        let mut last_ident = None;
+        let mut as_alias = None;
+        let mut position = 0usize;
+        while position < part.len() {
+            if let TokenTree::Ident(ident) = &part[position] {
+                if ident_is(ident, "as") {
+                    if let Some(TokenTree::Ident(alias)) = part.get(position + 1) {
+                        as_alias = Some(ident_name(alias));
+                    }
+                    position += 2;
+                    continue;
+                }
+                if !ident_is(ident, "self") {
+                    last_ident = Some(ident_name(ident));
+                }
+            }
+            position += 1;
+        }
+        if let (Some(original), Some(alias)) = (last_ident, as_alias) {
+            aliases.insert(alias, original);
+        }
     }
 }
 

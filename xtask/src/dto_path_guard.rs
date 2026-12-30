@@ -176,6 +176,8 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     let mut index = 0usize;
     let mut template_scan_sources = all_sources.clone();
     template_scan_sources.extend(tracked.generated_sources.iter().cloned());
+    template_scan_sources.extend(extra_sources.iter().cloned());
+    template_scan_sources.extend(tracked.support_sources.iter().cloned());
     let package_names: Vec<String> = packages.iter().map(|package| package.name.clone()).collect();
     let workspace_template_shadows =
         macro_template::workspace_template_shadows(&guard.root, &package_names, &template_scan_sources);
@@ -360,12 +362,28 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);
     }
-    audit_excluded_sources(&mut guard, &tracked.excluded)?;
+    audit_excluded_sources(&mut guard, &tracked.excluded, &tracked.support_sources)?;
     audit_package_list(&mut guard, &packages);
     Ok(guard.issues)
 }
 
-fn audit_excluded_sources(guard: &mut Audit, excluded: &[String]) -> Result<(), String> {
+fn audit_excluded_sources(guard: &mut Audit, excluded: &[String], support_sources: &[String]) -> Result<(), String> {
+    let mut file_macro_names = HashMap::new();
+    for relative in excluded.iter().chain(support_sources.iter()) {
+        let Ok(file_source) = fs::read_to_string(guard.root.join(relative)) else {
+            continue;
+        };
+        if !module_scope::source_contains_word(&file_source, "macro_rules") {
+            file_macro_names.insert(relative.clone(), Vec::new());
+            continue;
+        }
+        if let Ok(tokens) = rust_source::tokenize(&file_source) {
+            file_macro_names.insert(
+                relative.clone(),
+                include_aliases::collect_macro_use_export_names(&tokens, include_aliases::GateMode::ProbeWidened),
+            );
+        }
+    }
     for relative in excluded {
         let Ok(source) = fs::read_to_string(guard.root.join(relative)) else {
             continue;
@@ -373,24 +391,53 @@ fn audit_excluded_sources(guard: &mut Audit, excluded: &[String]) -> Result<(), 
         let Some(crate_rel) = crate_dir_for(relative) else {
             continue;
         };
-        let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string();
-        let mut bases = BTreeSet::new();
-        bases.insert(parent);
-        for target in path_targets::collect_path_attribute_targets_with_bases(&source, relative, &bases)? {
-            audit_excluded_target(guard, relative, &crate_rel, &target);
-        }
-        for target in probe_targets::collect_code_include_targets(&source, relative)? {
-            audit_excluded_target(guard, relative, &crate_rel, &target);
-        }
+        audit_excluded_file(guard, relative, &crate_rel, &source, &file_macro_names)?;
+    }
+    for relative in support_sources {
+        let Ok(source) = fs::read_to_string(guard.root.join(relative)) else {
+            continue;
+        };
+        audit_excluded_file(guard, relative, "fuzz/support", &source, &file_macro_names)?;
+    }
+    Ok(())
+}
+
+fn audit_excluded_file(
+    guard: &mut Audit,
+    relative: &str,
+    crate_rel: &str,
+    source: &str,
+    file_macro_names: &HashMap<String, Vec<String>>,
+) -> Result<(), String> {
+    let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string();
+    let mut bases = BTreeSet::new();
+    bases.insert(parent);
+    for target in path_targets::collect_path_attribute_targets_with_bases(source, relative, &bases)? {
+        audit_excluded_target(guard, relative, crate_rel, &target);
+    }
+    for target in probe_targets::collect_code_include_targets(source, relative)? {
+        audit_excluded_target(guard, relative, crate_rel, &target);
+    }
+    for target in path_targets::raw_code_include_targets(source, relative, Some(file_macro_names))? {
+        audit_excluded_target(guard, relative, crate_rel, &target);
     }
     Ok(())
 }
 
 fn audit_excluded_target(guard: &mut Audit, relative: &str, crate_rel: &str, target: &str) {
-    let actual_rel = fs::canonicalize(guard.root.join(target))
-        .ok()
-        .and_then(|actual| actual.strip_prefix(&guard.root).ok().and_then(path_to_slash))
-        .unwrap_or_else(|| target.to_string());
+    let actual_rel = match fs::canonicalize(guard.root.join(target)) {
+        Ok(actual) => match actual.strip_prefix(&guard.root).ok().and_then(path_to_slash) {
+            Some(actual_rel) => actual_rel,
+            None => {
+                guard.issue(format!(
+                    "{relative}: loads {target}, which resolves outside the repository to {}",
+                    actual.display()
+                ));
+                return;
+            }
+        },
+        Err(_) => target.to_string(),
+    };
     if dependency_allowed(crate_rel, target, &actual_rel, true) || test_support_allowed(target, &actual_rel) {
         return;
     }
@@ -523,6 +570,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         &outcome.mirror,
         context.source_rel,
         &outcome.dependencies,
+        request.test_cfg,
     ) {
         Ok(targets) => targets,
         Err(detail) => {
