@@ -24,6 +24,7 @@
 //! workspace-test jobs.
 
 mod build_depinfo;
+mod build_includes;
 mod cfg;
 mod cfg_conflicts;
 mod cfg_risk;
@@ -452,7 +453,14 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
     if tentative.is_empty() {
         return;
     }
-    let include_targets = build_depinfo::collect_probe_include_targets(
+    let include_targets = build_includes::collect_probe_include_targets(
+        &guard.root,
+        &guard.root_canon,
+        &outcome.mirror,
+        context.source_rel,
+        &outcome.dependencies,
+    );
+    let path_targets = build_includes::collect_probe_path_targets(
         &guard.root,
         &guard.root_canon,
         &outcome.mirror,
@@ -486,7 +494,8 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
                 .filter_map(|dependency| normalize_dependency_path(dependency, &shadowed.mirror, &guard.root_canon).ok())
                 .collect();
             for dependency in tentative {
-                if remaining.contains(&dependency) || !include_targets.contains(&dependency) {
+                if remaining.contains(&dependency) || !include_targets.contains(&dependency) || path_targets.contains(&dependency)
+                {
                     guard.issue(format!(
                         "{}: loads {dependency} as a path or module dependency, outside crate directory {} and the allowed generated mounts",
                         context.source_rel, context.crate_rel
@@ -513,7 +522,6 @@ fn audit_probe_dependencies(
     }
     tentative
 }
-
 fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>, raw: &str, tentative: &mut BTreeSet<String>) {
     let raw_path = Path::new(raw);
     if raw_path.is_absolute() && !raw_path.starts_with(mirror) {

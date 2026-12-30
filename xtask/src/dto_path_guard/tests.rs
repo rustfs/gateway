@@ -532,3 +532,15 @@ fn rejects_uninvoked_macro_definition_with_path_attribute() {
         plan.errors
     );
 }
+
+#[test]
+fn skips_dead_test_only_branch_in_normal_overlay() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg(all(test, any()))]\n#[path = \"../tests/clean.rs\"]\nmod clean;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(no_overrides(&plan, false), "{:?}", plan.overrides_for(false));
+    let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test branch is widened");
+    assert!(test.contains("#[cfg(all())]"), "{test}");
+}

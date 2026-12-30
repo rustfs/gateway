@@ -167,6 +167,9 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
             CfgTruth::Unknown => CfgTruth::Unknown,
         },
         CfgExpr::Any(children) => {
+            if children.is_empty() {
+                return CfgTruth::Unknown;
+            }
             let mut result = CfgTruth::False;
             for child in children {
                 result = match (result, evaluate_cfg(child, test_cfg)) {
@@ -178,6 +181,9 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
             result
         }
         CfgExpr::All(children) => {
+            if children.is_empty() {
+                return CfgTruth::Unknown;
+            }
             let mut result = CfgTruth::True;
             for child in children {
                 result = match (result, evaluate_cfg(child, test_cfg)) {
@@ -724,7 +730,9 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         let TokenTree::Ident(ident) = tokens[0] else {
             return None;
         };
-        return Some(match ident.to_string().as_str() {
+        let raw = ident.to_string();
+        let name = raw.strip_prefix("r#").unwrap_or(&raw);
+        return Some(match name {
             "test" => CfgExpr::Test,
             _ => CfgExpr::Other,
         });
@@ -734,7 +742,7 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         && matches!(tokens[1], TokenTree::Punct(punct) if punct.as_char() == '=')
         && let TokenTree::Literal(literal) = tokens[2]
     {
-        if ident == "feature"
+        if ident_is(ident, "feature")
             && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
         {
             return Some(CfgExpr::Feature(value.value()));
@@ -746,7 +754,8 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         && let TokenTree::Group(group) = tokens[1]
         && group.delimiter() == Delimiter::Parenthesis
     {
-        let name = ident.to_string();
+        let raw = ident.to_string();
+        let name = raw.strip_prefix("r#").unwrap_or(&raw).to_string();
         if !matches!(name.as_str(), "all" | "any" | "not") {
             return Some(CfgExpr::Other);
         }
