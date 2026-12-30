@@ -160,24 +160,29 @@ fn record_include_target(owners: &mut HashMap<String, IncludeOwners>, target: St
 
 fn skip_gated_item(tokens: &[TokenTree], start: usize) -> usize {
     let mut brace_item = false;
-    for token in &tokens[start..] {
-        match token {
+    let mut index = start;
+    while index < tokens.len() {
+        match &tokens[index] {
             TokenTree::Ident(ident) => {
                 let name = ident.to_string();
                 if matches!(
                     name.as_str(),
-                    "pub" | "crate" | "self" | "super" | "default" | "unsafe" | "async" | "extern"
+                    "pub" | "crate" | "self" | "super" | "default" | "unsafe" | "async" | "extern" | "const"
                 ) {
+                    index += 1;
                     continue;
                 }
-                brace_item = matches!(
-                    name.as_str(),
-                    "mod" | "fn" | "impl" | "trait" | "struct" | "enum" | "union" | "macro_rules"
-                );
+                brace_item = matches!(name.as_str(), "mod" | "fn" | "impl" | "trait" | "struct" | "enum" | "union");
                 break;
             }
-            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => continue,
-            TokenTree::Literal(_) => continue,
+            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => {
+                index += 1;
+                continue;
+            }
+            TokenTree::Literal(_) => {
+                index += 1;
+                continue;
+            }
             _ => break,
         }
     }
@@ -535,7 +540,7 @@ mod tests {
         fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
         fs::write(
             &source,
-            "#[cfg(any())] pub fn dead() {}\nconst _: &str = include_str!(\"../../../active.txt\");\n",
+            "#[cfg(any())] pub fn dead() {}\n#[cfg(any())] pub const fn dead_const() -> u8 { 0 }\nconst _: &str = include_str!(\"../../../active.txt\");\n",
         )
         .expect("write dead pub fixture");
         let relative = "crates/consumer/src/lib.rs".to_string();
