@@ -269,7 +269,7 @@ fn attribute_contents_have_metavariable_attributed(contents: &[TokenTree]) -> bo
     }
     match contents {
         [TokenTree::Ident(head), TokenTree::Group(arguments)]
-            if head == "cfg_attr" && arguments.delimiter() == Delimiter::Parenthesis =>
+            if ident_is(head, "cfg_attr") && arguments.delimiter() == Delimiter::Parenthesis =>
         {
             let parts = split_commas(&arguments.stream().into_iter().collect::<Vec<_>>());
             parts
@@ -288,7 +288,7 @@ fn attribute_part_has_metavariable_attributed(tokens: &[TokenTree]) -> bool {
     }
     match tokens {
         [TokenTree::Ident(head), TokenTree::Group(arguments)]
-            if head == "cfg_attr" && arguments.delimiter() == Delimiter::Parenthesis =>
+            if ident_is(head, "cfg_attr") && arguments.delimiter() == Delimiter::Parenthesis =>
         {
             let parts = split_commas(&arguments.stream().into_iter().collect::<Vec<_>>());
             parts

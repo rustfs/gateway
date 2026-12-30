@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use super::cfg_polarity::expression_active_at;
 use super::cfg_risk::tokens_contain_dollar;
 
 pub(super) fn collect_qualified_macro_edits(tokens: &[TokenTree]) -> Vec<(usize, usize, String)> {
@@ -134,13 +135,6 @@ pub(super) struct ConflictGroup {
     pub(super) disable_with_cfg: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CfgTruth {
-    False,
-    Unknown,
-    True,
-}
-
 #[derive(Clone)]
 pub(super) enum CfgExpr {
     Test,
@@ -150,62 +144,6 @@ pub(super) enum CfgExpr {
     All(Vec<CfgExpr>),
     Not(Box<CfgExpr>),
 }
-
-fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
-    match expression {
-        CfgExpr::Test => {
-            if test_cfg {
-                CfgTruth::True
-            } else {
-                CfgTruth::False
-            }
-        }
-        CfgExpr::Other | CfgExpr::Feature(_) => CfgTruth::Unknown,
-        CfgExpr::Not(child) => match evaluate_cfg(child, test_cfg) {
-            CfgTruth::False => CfgTruth::True,
-            CfgTruth::True => CfgTruth::False,
-            CfgTruth::Unknown => CfgTruth::Unknown,
-        },
-        CfgExpr::Any(children) => {
-            if children.is_empty() {
-                return CfgTruth::Unknown;
-            }
-            let mut result = CfgTruth::False;
-            for child in children {
-                result = match (result, evaluate_cfg(child, test_cfg)) {
-                    (CfgTruth::True, _) | (_, CfgTruth::True) => CfgTruth::True,
-                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
-                    _ => CfgTruth::False,
-                };
-            }
-            result
-        }
-        CfgExpr::All(children) => {
-            if children.is_empty() {
-                return CfgTruth::Unknown;
-            }
-            let mut result = CfgTruth::True;
-            for child in children {
-                result = match (result, evaluate_cfg(child, test_cfg)) {
-                    (CfgTruth::False, _) | (_, CfgTruth::False) => CfgTruth::False,
-                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
-                    _ => CfgTruth::True,
-                };
-            }
-            result
-        }
-    }
-}
-
-fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool {
-    if evaluate_cfg(expression, test_cfg) != CfgTruth::False {
-        return true;
-    }
-    // Dead cfg branches (for example `cfg(any())`) are widened too; skip only predicates that
-    // are false solely because of the current `test` value, such as `cfg(test)` in a normal build.
-    evaluate_cfg(expression, !test_cfg) == CfgTruth::False
-}
-
 pub(super) fn ident_is(ident: &proc_macro2::Ident, expected: &str) -> bool {
     ident == expected || ident.to_string().strip_prefix("r#") == Some(expected)
 }

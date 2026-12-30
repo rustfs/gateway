@@ -27,6 +27,7 @@ mod build_depinfo;
 mod build_includes;
 mod cfg;
 mod cfg_conflicts;
+mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
 mod packaging;
@@ -590,7 +591,6 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
 pub(super) fn validate_packages(root: &Path) -> Result<(), String> {
     load_packages(root).map(|_| ())
 }
-
 fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
     let output = Command::new("cargo")
         .current_dir(root)

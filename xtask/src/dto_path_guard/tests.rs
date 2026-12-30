@@ -544,3 +544,15 @@ fn skips_dead_test_only_branch_in_normal_overlay() {
     let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test branch is widened");
     assert!(test.contains("#[cfg(all())]"), "{test}");
 }
+
+#[test]
+fn skips_nested_dead_test_branch_in_normal_overlay() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg(any(test, all(any())))]\n#[path = \"../tests/clean.rs\"]\nmod clean;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(no_overrides(&plan, false), "{:?}", plan.overrides_for(false));
+    let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test branch is widened");
+    assert!(test.contains("#[cfg(all())]"), "{test}");
+}

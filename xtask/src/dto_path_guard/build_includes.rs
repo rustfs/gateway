@@ -159,17 +159,28 @@ fn record_include_target(owners: &mut HashMap<String, IncludeOwners>, target: St
 }
 
 fn skip_gated_item(tokens: &[TokenTree], start: usize) -> usize {
-    let brace_item = tokens[start..]
-        .iter()
-        .find_map(|token| match token {
-            TokenTree::Ident(ident) => Some(matches!(
-                ident.to_string().as_str(),
-                "mod" | "fn" | "impl" | "trait" | "struct" | "enum" | "union" | "extern" | "macro_rules"
-            )),
-            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => None,
-            _ => Some(false),
-        })
-        .unwrap_or(false);
+    let mut brace_item = false;
+    for token in &tokens[start..] {
+        match token {
+            TokenTree::Ident(ident) => {
+                let name = ident.to_string();
+                if matches!(
+                    name.as_str(),
+                    "pub" | "crate" | "self" | "super" | "default" | "unsafe" | "async" | "extern"
+                ) {
+                    continue;
+                }
+                brace_item = matches!(
+                    name.as_str(),
+                    "mod" | "fn" | "impl" | "trait" | "struct" | "enum" | "union" | "macro_rules"
+                );
+                break;
+            }
+            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => continue,
+            TokenTree::Literal(_) => continue,
+            _ => break,
+        }
+    }
     let mut index = start;
     while index < tokens.len() {
         match &tokens[index] {
@@ -514,6 +525,23 @@ mod tests {
         assert!(!test_only.allows("crates/consumer", false));
         assert!(test_only.allows("crates/consumer", true));
         fs::remove_dir_all(&root).expect("remove include fixture");
+    }
+
+    #[test]
+    fn skips_pub_dead_items_without_swallowing_following_includes() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("dto-build-depinfo-deadpub-{}-{nonce}", std::process::id()));
+        let source = root.join("crates/consumer/src/lib.rs");
+        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
+        fs::write(
+            &source,
+            "#[cfg(any())] pub fn dead() {}\nconst _: &str = include_str!(\"../../../active.txt\");\n",
+        )
+        .expect("write dead pub fixture");
+        let relative = "crates/consumer/src/lib.rs".to_string();
+        let targets = collect_include_targets(&root, std::iter::once(&relative)).expect("collect includes");
+        assert!(targets.data.contains_key("active.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
+        fs::remove_dir_all(&root).expect("remove dead pub fixture");
     }
 
     #[test]
