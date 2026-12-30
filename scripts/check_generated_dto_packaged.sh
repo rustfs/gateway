@@ -7,21 +7,23 @@ set -euo pipefail
 # check_generated_dto_packaged.sh
 #
 # WHAT THIS CHECKS
-#   Two things:
+#   Three things:
 #
-#     1. No `#[path = "..."]` in tracked `crates/**/*.rs` outside `tests/`,
-#        `benches/` and `examples/` resolves to a location outside its own
-#        crate directory, and no literal `include!` escapes the crate or
-#        generated tree. `cargo xtask check-dto-packaged-paths` parses every
-#        source with `syn`, follows mounted sources, rejects absolute paths,
-#        symlink-stepping, disallowed symlink mounts and above-crate climbs,
-#        and fails closed on path/module synthesis inside macro token trees.
-#     2. `crates/types/generated` is a symlink, and it resolves to the
+#     1. `crates/types/generated` is a symlink, and it resolves to the
 #        top-level `generated/dto`.
+#     2. `cargo xtask check-dto-packaged-paths` asks rustc for the dependency
+#        graph of every workspace target and every unmounted tracked source.
+#        Any loaded file outside its crate directory or the allowed generated
+#        mounts fails, tracked symlinks are audited, and the generated dto must
+#        be reached through the allowed mount. Macro expansion, name
+#        resolution, includes, and symlink traversal are therefore observed
+#        by rustc instead of being re-implemented by the guard.
+#     3. `cargo package --list -p rustfs-gateway-types` lists exactly the
+#        tracked generated/dto tree under its `generated/` package prefix.
 #
-#   A third check — that `cargo package --list` contains the dto tree — was
-#   removed when the project decided not to publish to crates.io. Nothing calls
-#   `cargo package`, so the assertion had no failure mode left to catch.
+#   The package-list assertion from the original ADR measurement is restored:
+#   it is the cheapest end-to-end check that the symlink puts the generated dto
+#   tree inside the crate package boundary.
 #
 # WHY
 #   ADR-0005. `rustfs-gateway-types` does not declare its dto: the tree is
@@ -71,12 +73,10 @@ PACKAGE="rustfs-gateway-types"
 
 status=0
 
-# Lexical path normalisation: resolve `.` and `..` textually, without touching
-# the filesystem. Textual is the correct model here — it is what rustc does to
-# a `#[path]`, and it is what stays true inside an extracted tarball where the
-# symlink has already been replaced by a real directory. The path scanner
-# itself walks every segment so symlink steps and above-crate climbs are also
-# rejected.
+# Lexical path normalisation for the mount-symlink check: resolve `.` and `..`
+# textually, without touching the filesystem, to compare the configured target
+# with `generated/dto`. Compiler-observed source dependencies are checked by
+# `xtask check-dto-packaged-paths`.
 #
 # Written against bash 3.2, which is what macOS ships: no negative array
 # subscripts, and `set -u` makes empty-array expansion an error. A string
@@ -103,19 +103,7 @@ normalize() {
 }
 
 # -----------------------------------------------------------------------------
-# 1. No `#[path]` escapes its own crate directory.
-# -----------------------------------------------------------------------------
-target_dir="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/../target}"
-build_output="$(CARGO_TARGET_DIR="$target_dir" cargo build --quiet --locked \
-    --manifest-path "${SCRIPT_DIR}/../xtask/Cargo.toml" 2>&1)" || status=1
-if [[ "$status" -eq 0 ]]; then
-    "$target_dir/debug/xtask" check-dto-packaged-paths "$ROOT_DIR" || status=1
-elif [[ -n "$build_output" ]]; then
-    printf '%s\n' "$build_output" >&2
-fi
-
-# -----------------------------------------------------------------------------
-# 2. The mount point is a symlink onto the generated dto tree.
+# 1. The mount point is a symlink onto the generated dto tree.
 # -----------------------------------------------------------------------------
 if [[ ! -L "$LINK_PATH" ]]; then
     if [[ -d "$LINK_PATH" ]]; then
@@ -136,6 +124,20 @@ else
         printf '%s -> %s resolves to %s, expected %s\n' \
             "$LINK_PATH" "$link_dest" "$resolved" "$LINK_TARGET" >&2
         status=1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 2. Compiler-observed source dependencies and package file list.
+# -----------------------------------------------------------------------------
+if [[ "$status" -eq 0 ]]; then
+    target_dir="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/../target}"
+    build_output="$(CARGO_TARGET_DIR="$target_dir" cargo build --quiet --locked \
+        --manifest-path "${SCRIPT_DIR}/../xtask/Cargo.toml" 2>&1)" || status=1
+    if [[ "$status" -eq 0 ]]; then
+        "$target_dir/debug/xtask" check-dto-packaged-paths "$ROOT_DIR" || status=1
+    elif [[ -n "$build_output" ]]; then
+        printf '%s\n' "$build_output" >&2
     fi
 fi
 

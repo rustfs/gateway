@@ -12,38 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Rust-parsed enforcement of ADR-0005's `#[path]` package boundary.
+//! Compiler-observed enforcement of ADR-0005's DTO package boundary.
 //!
-//! Responsible for: parsing every tracked crate source with `syn`/`proc-macro2`, tracking
-//! inline-module path bases and mounted sources, rejecting escaping/absolute/symlink-stepping paths
-//! and disallowed symlink mounts, auditing tracked symlinks under `crates/`, checking literal
-//! `include!` targets (including attributes), and failing closed on module/path synthesis or
-//! quote/include shadowing inside macro token trees. NOT responsible for: macro expansion
-//! (including proc-macro AST construction), type checking, or the `crates/types/generated` symlink
-//! mount check (owned by `scripts/check_generated_dto_packaged.sh`). Upstream: Git and `syn`.
-//! Downstream: `scripts/check_generated_dto_packaged.sh`.
+//! Responsible for: invoking rustc dep-info probes for every workspace target and unreachable
+//! tracked source, rejecting dependencies that resolve outside their crate or allowed generated
+//! mounts, auditing tracked symlinks under `crates/`, and checking `cargo package --list` includes
+//! the tracked generated dto tree. NOT responsible for: macro expansion semantics (rustc owns
+//! them), package compilation, or dependency resolution. Upstream: `cargo metadata`, rustc
+//! dep-info, git, and `cargo package --list`. Downstream: `scripts/check_generated_dto_packaged.sh`.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::spanned::Spanned as _;
-use syn::visit::{self, Visit};
-use syn::{AttrStyle, Attribute, Expr, Item, ItemMod, Lit, Meta};
-
-mod macro_scan;
 mod paths;
-mod quote_audit;
+mod probe;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use serde_json::Value;
+
 use paths::{
-    check_symlink_traversal, is_absolute_path, is_excluded_crate_subpath, is_under, is_under_allowed_mount, join_path,
-    tracked_symlink_paths, validate_generated_route, walk_path,
+    allowed_mount_target, crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_source, is_under,
+    normalize_components, normalize_dependency_path, path_to_slash, symlink_target_inside_crate,
 };
-use quote_audit::{QuoteImportAudit, collect_local_macro_names, collect_repository_shadowed_roots};
+use probe::{ProbeContext, ProbeMode, probe};
 
 pub(crate) fn command(args: &[String]) -> ExitCode {
     let [root] = args else {
@@ -65,705 +61,648 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn run(root: &Path) -> Result<Vec<String>, String> {
-    let sources = tracked_sources(root)?;
-    let symlinks = tracked_symlink_paths(root)?;
-    let local_macros = collect_local_macro_names(root, &sources)?;
-    let shadowed_roots = collect_repository_shadowed_roots(root, &sources)?;
-    let mut queue: Vec<(String, SourceMode)> = sources
-        .into_iter()
-        .map(|relative| {
-            let mode = source_mode_for(&relative);
-            (relative, mode)
-        })
-        .collect();
-    let mut guard = Guard {
-        root: root.to_path_buf(),
-        issues: Vec::new(),
-        seen: HashSet::new(),
-        mounted: Vec::new(),
-        local_macros,
-        shadowed_roots,
-    };
-    for symlink in symlinks {
-        let crate_dir = crate_dir_for_source(&symlink);
-        if let Err(detail) = check_symlink_traversal(root, &crate_dir, &symlink) {
-            guard.issue(format!("{symlink}: {detail}"));
-        }
-    }
-    let mut processed: HashSet<(String, SourceMode)> = HashSet::new();
-    let mut cursor = 0;
-    while cursor < queue.len() {
-        let (relative, mode) = queue[cursor].clone();
-        cursor += 1;
-        if !processed.insert((relative.clone(), mode)) {
-            continue;
-        }
-        let path = root.join(&relative);
-        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            guard.issue(format!(
-                "{relative}: tracked Rust source is a symlink; symlinked sources can escape the package boundary"
-            ));
-            continue;
-        }
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("cannot read {relative}: {error}")),
-        };
-        let file = syn::parse_file(&source).map_err(|error| format!("{relative}: cannot parse Rust source: {error}"))?;
-        check_file(&mut guard, &relative, &file, mode);
-        queue.append(&mut guard.mounted);
-    }
-    Ok(guard.issues)
+#[derive(Clone)]
+struct PackageInfo {
+    crate_rel: String,
+    name: String,
+    version: String,
+    edition: String,
+    features: Vec<String>,
+    targets: Vec<TargetInfo>,
 }
 
-fn tracked_sources(root: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates"])
-        .output()
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("git source enumeration failed: {}", output.status));
-    }
-    let mut sources = Vec::new();
-    for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
-        let relative = std::str::from_utf8(raw)
-            .map_err(|_| "tracked source path is not UTF-8".to_string())?
-            .to_string();
-        if !relative.ends_with(".rs") {
-            continue;
-        }
-        let components: Vec<&str> = relative.split('/').collect();
-        if components.len() < 2 || components[0] != "crates" {
-            continue;
-        }
-        if components.len() > 3 && matches!(components[2], "tests" | "benches" | "examples") {
-            continue;
-        }
-        sources.push(relative);
-    }
-    Ok(sources)
+#[derive(Clone)]
+struct TargetInfo {
+    src_rel: String,
+    crate_type: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum SourceMode {
-    Default,
-    Root,
-    PathMounted,
-}
-
-fn source_mode_for(relative: &str) -> SourceMode {
-    let Some(tail) = relative
-        .strip_prefix("crates/")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(_, tail)| tail)
-    else {
-        return SourceMode::Default;
-    };
-    let filename = tail.rsplit('/').next().unwrap_or(tail);
-    if matches!(filename, "lib.rs" | "main.rs" | "mod.rs") || matches!(tail, "build.rs" | "src/lib.rs" | "src/main.rs") {
-        return SourceMode::Root;
-    }
-    if let Some(sub) = tail.strip_prefix("src/bin/") {
-        let dir = sub.split('/').next().unwrap_or("");
-        if !sub.contains('/') || sub == format!("{dir}/main.rs") {
-            return SourceMode::Root;
-        }
-    }
-    SourceMode::Default
-}
-
-struct Guard {
+struct Audit {
     root: PathBuf,
+    root_canon: PathBuf,
     issues: Vec<String>,
     seen: HashSet<String>,
-    mounted: Vec<(String, SourceMode)>,
-    local_macros: HashSet<String>,
-    shadowed_roots: HashMap<String, HashSet<String>>,
+    loaded: HashSet<String>,
 }
 
-impl Guard {
+impl Audit {
     fn issue(&mut self, message: String) {
         if self.seen.insert(message.clone()) {
             self.issues.push(message);
         }
     }
-
-    fn record_mounted(&mut self, relative: &str, mode: SourceMode) {
-        if is_under_allowed_mount(relative) || is_under(relative, "generated") {
-            return;
-        }
-        if self.root.join(relative).is_file() {
-            self.mounted.push((relative.to_string(), mode));
-        }
-    }
 }
 
-fn check_file(guard: &mut Guard, relative: &str, file: &syn::File, mode: SourceMode) {
-    let crate_dir = crate_dir_for_source(relative);
-    let source_dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
-    let filename = relative.rsplit('/').next().unwrap_or(relative);
-    let stem = filename.strip_suffix(".rs").unwrap_or(filename);
-    let module_dir = if mode == SourceMode::Default && !matches!(stem, "lib" | "main" | "mod") {
-        stem
-    } else {
-        ""
+fn run(root: &Path) -> Result<Vec<String>, String> {
+    let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
+    let packages = load_packages(&root)?;
+    let (tracked_sources, tracked_symlinks) = tracked_files(&root)?;
+    let mut guard = Audit {
+        root: root.clone(),
+        root_canon: root,
+        issues: Vec::new(),
+        seen: HashSet::new(),
+        loaded: HashSet::new(),
     };
-    let empty_shadowed = HashSet::new();
-    let shadowed = guard.shadowed_roots.get(&crate_dir).unwrap_or(&empty_shadowed);
-    let mut audit = QuoteImportAudit::new(&guard.local_macros, shadowed);
-    audit.audit_file(file);
-    if let Some(line) = audit.public_reexport_line {
-        guard.issue(format!(
-            "{relative}: quote-like public re-export on line {line} cannot be resolved by this guard; local quote macros can synthesize attributes"
-        ));
+    for symlink in &tracked_symlinks {
+        audit_tracked_symlink(&mut guard, symlink);
     }
-    if let Some(line) = audit.include_alias_line {
-        guard.issue(format!(
-            "{relative}: include! alias on line {line} cannot be resolved by this guard; invoke include! directly"
-        ));
-    }
-    let mut walker = FileWalker {
-        guard,
-        relative: relative.to_string(),
-        crate_dir,
-        source_dir,
-        module_dir: module_dir.to_string(),
-        depth: 0,
-        base: String::new(),
-        quote_audit: audit,
-    };
-    for attr in &file.attrs {
-        walker.check_attribute(attr);
-    }
-    for item in &file.items {
-        walker.visit_item(item);
-    }
-}
-
-fn crate_dir_for_source(source: &str) -> String {
-    let components: Vec<&str> = source.split('/').collect();
-    if components.first() == Some(&"crates") && components.get(1).is_some_and(|name| !name.is_empty()) {
-        return format!("crates/{}", components[1]);
-    }
-    if let Some((crate_dir, _)) = source.split_once("/src/") {
-        return crate_dir.to_string();
-    }
-    let normalized = if source.starts_with('/') {
-        source.to_string()
-    } else {
-        format!("/{source}")
-    };
-    if let Some(index) = normalized.find("/crates/") {
-        let tail = &normalized[index + "/crates/".len()..];
-        let crate_name = tail.split('/').next().unwrap_or("");
-        if !crate_name.is_empty() {
-            let crate_dir = format!("{}{}", &normalized[..index + "/crates/".len()], crate_name);
-            return if source.starts_with('/') {
-                crate_dir
-            } else {
-                crate_dir.trim_start_matches('/').to_string()
-            };
-        }
-    }
-    source
-        .split_once("/src/")
-        .map_or_else(|| source.to_string(), |(dir, _)| dir.to_string())
-}
-
-struct FileWalker<'a> {
-    guard: &'a mut Guard,
-    relative: String,
-    crate_dir: String,
-    source_dir: String,
-    module_dir: String,
-    depth: usize,
-    base: String,
-    quote_audit: QuoteImportAudit,
-}
-
-enum AttrClass {
-    None,
-    Path { target: String, line: usize },
-    Unreadable { line: usize },
-}
-
-impl FileWalker<'_> {
-    fn quote_interpolation_allowed(&self, name: &str) -> bool {
-        is_quote_macro(name) && self.quote_audit.quote_allowed(name)
-    }
-
-    fn visit_mod_item(&mut self, item: &ItemMod) {
-        let attrs = classify_attrs(&item.attrs);
-        let mut target = None;
-        for attr in attrs {
-            match attr {
-                AttrClass::None => {}
-                AttrClass::Path { target: path, line } => {
-                    if target.is_none() {
-                        target = Some((path, line));
-                    } else {
-                        self.guard.issue(format!(
-                            "{}: #[path] on line {line} duplicates another #[path] on the same item; rustc applies only the first attribute",
-                            self.relative
-                        ));
-                    }
-                }
-                AttrClass::Unreadable { line } => self.unreadable_path(line),
-            }
-        }
-        for attr in &item.attrs {
-            self.check_attribute_macros(attr);
-            visit::visit_attribute(self, attr);
-        }
-        let name = item.ident.to_string();
-        let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
-        if let Some((_, content)) = &item.content {
-            let current_base = self.base.clone();
-            let new_base = if let Some((path, _)) = &target {
-                self.check_target(TargetKind::Dir, path, &current_base);
-                let outer = if self.depth == 0 { "" } else { self.base.as_str() };
-                join_path(outer, path)
-            } else {
-                let outer = if self.depth == 0 {
-                    self.module_dir.as_str()
-                } else {
-                    self.base.as_str()
-                };
-                let new_base = join_path(outer, &name);
-                self.check_plain_inline_base(&name, &new_base);
-                new_base
-            };
-            let old_base = std::mem::replace(&mut self.base, new_base);
-            self.depth += 1;
-            for child in content {
-                self.visit_item(child);
-            }
-            self.depth -= 1;
-            self.base = old_base;
-        } else if let Some((path, _)) = &target {
-            let current_base = self.base.clone();
-            self.check_target(TargetKind::File, path, &current_base);
-        } else {
-            self.record_plain_mod(&name);
-        }
-    }
-
-    fn check_plain_inline_base(&mut self, name: &str, base: &str) {
-        let combined = if self.source_dir.is_empty() {
-            base.to_string()
-        } else {
-            format!("{}/{}", self.source_dir, base)
-        };
-        let (resolved, symlink_step, above) = walk_path(&self.guard.root, &self.crate_dir, &combined);
-        if let Some(symlink) = symlink_step {
-            self.guard.issue(format!(
-                "{}: inline module {name} steps back out of the symlink {symlink} with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently",
-                self.relative
-            ));
-            return;
-        }
-        if !is_under(&resolved, &self.crate_dir) && resolved != self.crate_dir {
-            self.guard.issue(format!(
-                "{}: inline module {name} resolves to {resolved}, outside the crate directory {}",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        if above {
-            self.guard.issue(format!(
-                "{}: inline module {name} steps above the crate directory {} and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        let actual = match check_symlink_traversal(&self.guard.root, &self.crate_dir, &combined) {
-            Ok(actual) => actual,
-            Err(detail) => {
-                self.guard.issue(format!("{}: inline module {name} {detail}", self.relative));
-                return;
-            }
-        };
-        if let Err(detail) = validate_generated_route(&resolved, &actual) {
-            self.guard.issue(format!("{}: inline module {name} {detail}", self.relative));
-            return;
-        }
-        if is_excluded_crate_subpath(&actual, &self.crate_dir) && !is_excluded_crate_subpath(&self.relative, &self.crate_dir) {
-            self.guard.issue(format!(
-                "{}: inline module {name} mounts excluded crate directory {actual}",
-                self.relative
-            ));
-        }
-    }
-
-    fn record_plain_mod(&mut self, name: &str) {
-        let module_dir = if self.depth == 0 {
-            self.module_dir.as_str()
-        } else {
-            self.base.as_str()
-        };
-        let dir = if module_dir.is_empty() {
-            self.source_dir.clone()
-        } else {
-            format!("{}/{}", self.source_dir, module_dir)
-        };
-        for suffix in [format!("{name}.rs"), format!("{name}/mod.rs")] {
-            let combined = format!("{dir}/{suffix}");
-            let (lexical, symlink_step, _) = walk_path(&self.guard.root, &self.crate_dir, &combined);
-            if symlink_step.is_some() {
-                continue;
-            }
-            let actual = match check_symlink_traversal(&self.guard.root, &self.crate_dir, &combined) {
-                Ok(actual) => actual,
-                Err(detail) => {
-                    self.guard.issue(format!("{}: module {name} {detail}", self.relative));
+    let scratch = Scratch::new()?;
+    let mut index = 0usize;
+    for package in &packages {
+        let needs_normal = crate_needs_normal_pass(&guard.root, &tracked_sources, &package.crate_rel);
+        for target in &package.targets {
+            let source_path = guard.root.join(&target.src_rel);
+            let source = match fs::read_to_string(&source_path) {
+                Ok(source) => source,
+                Err(error) => {
+                    guard.issue(format!("{}: cannot read target source: {error}", target.src_rel));
                     continue;
                 }
             };
-            if let Err(detail) = validate_generated_route(&lexical, &actual) {
-                self.guard.issue(format!("{}: module {name} {detail}", self.relative));
-                continue;
+            guard.loaded.insert(target.src_rel.clone());
+            run_probe_pass(&mut guard, &scratch.path, &mut index, package, target, &source, true, "test");
+            if needs_normal {
+                run_probe_pass(&mut guard, &scratch.path, &mut index, package, target, &source, false, "normal");
             }
-            if is_under(&actual, "generated") {
-                continue;
-            }
-            if !is_under(&actual, &self.crate_dir) {
-                self.guard.issue(format!(
-                    "{}: module {name} resolves to {actual}, outside the crate directory {}",
-                    self.relative, self.crate_dir
-                ));
-                continue;
-            }
-            if is_excluded_crate_subpath(&actual, &self.crate_dir) && !is_excluded_crate_subpath(&self.relative, &self.crate_dir)
-            {
-                self.guard
-                    .issue(format!("{}: module {name} mounts excluded crate directory {actual}", self.relative));
-                continue;
-            }
-            if !self.guard.root.join(&actual).is_file() {
-                continue;
-            }
-            let mode = SourceMode::Default;
-            self.guard.record_mounted(&actual, mode);
         }
     }
-
-    fn check_include_macro(&mut self, mac: &syn::Macro) {
-        let Some(segment) = mac.path.segments.last() else {
-            return;
-        };
-        if ident_text(&segment.ident) != "include" {
-            return;
-        }
-        let line = mac.span().start().line;
-        self.check_include_tokens(&mac.tokens, line);
-    }
-
-    pub(super) fn check_include_tokens(&mut self, tokens: &TokenStream, line: usize) {
-        let Some(target) = syn::parse2::<syn::LitStr>(tokens.clone())
-            .ok()
-            .and_then(|literal| plain_path_literal(&literal))
-        else {
-            self.guard.issue(format!(
-                "{}: include! on line {line} cannot be resolved by this guard; write its path as one plain string literal",
-                self.relative
-            ));
-            return;
-        };
-        self.check_include_target(&target, line);
-    }
-
-    fn check_include_target(&mut self, target: &str, line: usize) {
-        if is_absolute_path(target) {
-            self.guard.issue(format!(
-                "{}: include! on line {line} uses the absolute path {target}, outside the crate directory {}",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        let combined = format!("{}/{}", self.source_dir, target);
-        let (lexical, symlink_step, above) = walk_path(&self.guard.root, &self.crate_dir, &combined);
-        if let Some(symlink) = symlink_step {
-            self.guard.issue(format!(
-                "{}: include! on line {line} steps back out of the symlink {symlink} with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently",
-                self.relative
-            ));
-            return;
-        }
-        if !is_under(&lexical, &self.crate_dir) && !is_under(&lexical, "generated") {
-            self.guard.issue(format!(
-                "{}: include! on line {line} resolves to {lexical}, outside the crate directory {} and the generated tree",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        if above && is_under(&lexical, &self.crate_dir) {
-            self.guard.issue(format!(
-                "{}: include! on line {line} steps above the crate directory {} and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        let actual = match check_symlink_traversal(&self.guard.root, &self.crate_dir, &combined) {
-            Ok(actual) => actual,
-            Err(detail) => {
-                self.guard
-                    .issue(format!("{}: include! on line {line} {detail}", self.relative));
-                return;
+    let unloaded: Vec<String> = tracked_sources
+        .iter()
+        .filter(|source| !guard.loaded.contains(*source))
+        .cloned()
+        .collect();
+    for relative in unloaded {
+        let source_path = guard.root.join(&relative);
+        let source = match fs::read_to_string(&source_path) {
+            Ok(source) => source,
+            Err(error) => {
+                guard.issue(format!("{relative}: cannot read tracked source: {error}"));
+                continue;
             }
         };
-        if is_under(&actual, "generated/dto") && !is_under(&lexical, "crates/types/generated") {
-            self.guard.issue(format!(
-                "{}: include! on line {line} reaches {actual}, but generated/dto is only mounted through crates/types/generated",
-                self.relative
+        let crate_rel = crate_dir_for(&relative).unwrap_or_else(|| relative.clone());
+        let package = packages
+            .iter()
+            .find(|package| package.crate_rel == crate_rel)
+            .cloned()
+            .unwrap_or_else(|| PackageInfo {
+                crate_rel,
+                name: "unreachable".to_string(),
+                version: "0.0.0".to_string(),
+                edition: "2024".to_string(),
+                features: Vec::new(),
+                targets: Vec::new(),
+            });
+        let target = TargetInfo {
+            src_rel: relative.clone(),
+            crate_type: "lib".to_string(),
+        };
+        guard.loaded.insert(relative);
+        run_probe_pass(&mut guard, &scratch.path, &mut index, &package, &target, &source, true, "test");
+        run_probe_pass(&mut guard, &scratch.path, &mut index, &package, &target, &source, false, "normal");
+    }
+    audit_package_list(&mut guard, &packages);
+    Ok(guard.issues)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_probe_pass(
+    guard: &mut Audit,
+    scratch: &Path,
+    index: &mut usize,
+    package: &PackageInfo,
+    target: &TargetInfo,
+    source: &str,
+    test_cfg: bool,
+    tag: &str,
+) {
+    let current = *index;
+    *index += 1;
+    let context = ProbeContext {
+        source_rel: &target.src_rel,
+        crate_rel: &package.crate_rel,
+        edition: &package.edition,
+        crate_type: &target.crate_type,
+        features: &package.features,
+        package_name: &package.name,
+        package_version: &package.version,
+    };
+    let outcome = match probe(
+        &guard.root,
+        scratch,
+        current,
+        tag,
+        &context,
+        source,
+        ProbeMode {
+            test_cfg,
+            shadow_include: false,
+        },
+    ) {
+        Ok(outcome) => outcome,
+        Err(detail) => {
+            guard.issue(format!("{}: {detail}", target.src_rel));
+            return;
+        }
+    };
+    let tentative = audit_probe_dependencies(guard, &outcome.mirror, &context, &outcome.dependencies);
+    if tentative.is_empty() {
+        return;
+    }
+    let shadow_index = *index;
+    *index += 1;
+    match probe(
+        &guard.root,
+        scratch,
+        shadow_index,
+        &format!("{tag}-no-include"),
+        &context,
+        source,
+        ProbeMode {
+            test_cfg,
+            shadow_include: true,
+        },
+    ) {
+        Ok(shadowed) => {
+            let remaining: BTreeSet<String> = shadowed
+                .dependencies
+                .iter()
+                .filter_map(|dependency| normalize_dependency_path(dependency, &shadowed.mirror, &guard.root_canon).ok())
+                .collect();
+            for dependency in tentative {
+                if remaining.contains(&dependency) {
+                    guard.issue(format!(
+                        "{}: loads {dependency} as a path or module dependency, outside crate directory {} and the allowed generated mounts",
+                        context.source_rel, context.crate_rel
+                    ));
+                }
+            }
+        }
+        Err(detail) => guard.issue(format!(
+            "{}: cannot classify generated include dependencies: {detail}",
+            context.source_rel
+        )),
+    }
+}
+
+fn audit_probe_dependencies(
+    guard: &mut Audit,
+    mirror: &Path,
+    context: &ProbeContext<'_>,
+    dependencies: &[String],
+) -> BTreeSet<String> {
+    let mut tentative = BTreeSet::new();
+    for dependency in dependencies {
+        audit_dependency(guard, mirror, context, dependency, &mut tentative);
+    }
+    tentative
+}
+
+fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>, raw: &str, tentative: &mut BTreeSet<String>) {
+    let lexical = match normalize_dependency_path(raw, mirror, &guard.root_canon) {
+        Ok(lexical) => lexical,
+        Err(detail) => {
+            guard.issue(format!("{}: {detail}", context.source_rel));
+            return;
+        }
+    };
+    if lexical == context.source_rel {
+        guard.loaded.insert(lexical);
+        return;
+    }
+    let raw_path = Path::new(raw);
+    let filesystem_path = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        mirror.join(raw_path)
+    };
+    let actual = match fs::canonicalize(&filesystem_path) {
+        Ok(actual) => actual,
+        Err(error) => {
+            guard.issue(format!(
+                "{}: loads {lexical}, which cannot be resolved through symlinks: {error}",
+                context.source_rel
             ));
             return;
         }
-        if is_under(&actual, &self.crate_dir) && actual != self.crate_dir {
-            let mode = SourceMode::PathMounted;
-            self.guard.record_mounted(&actual, mode);
-        } else if !is_under(&actual, "generated") {
-            self.guard.issue(format!(
-                "{}: include! on line {line} resolves to {actual}, outside the crate directory {} and the generated tree",
-                self.relative, self.crate_dir
+    };
+    let actual_rel = match actual.strip_prefix(&guard.root_canon).ok().and_then(path_to_slash) {
+        Some(actual_rel) => actual_rel,
+        None => {
+            guard.issue(format!(
+                "{}: loads {lexical}, which resolves outside the repository to {}",
+                context.source_rel,
+                actual.display()
             ));
+            return;
         }
-    }
-
-    fn check_attribute(&mut self, attr: &Attribute) {
-        self.check_single_attr(attr);
-        self.check_attribute_macros(attr);
-        visit::visit_attribute(self, attr);
-    }
-
-    fn check_single_attr(&mut self, attr: &Attribute) {
-        match classify_attr(attr) {
-            AttrClass::None => {}
-            AttrClass::Path { target, .. } => {
-                let current_base = self.base.clone();
-                self.check_target(TargetKind::Path, &target, &current_base);
-            }
-            AttrClass::Unreadable { line } => self.unreadable_path(line),
-        }
-    }
-
-    fn unreadable_path(&mut self, line: usize) {
-        self.guard.issue(format!(
-            "{}: #[path] on line {line} cannot be resolved by this guard; write its path as one plain string literal",
-            self.relative
+    };
+    if dependency_allowed(context.crate_rel, &lexical, &actual_rel) {
+        guard.loaded.insert(actual_rel);
+    } else if direct_generated_non_dto(&lexical, &actual_rel) {
+        tentative.insert(lexical);
+    } else {
+        guard.issue(format!(
+            "{}: loads {lexical}, which resolves to {actual_rel}, outside crate directory {} and the allowed generated mounts",
+            context.source_rel, context.crate_rel
         ));
     }
+}
 
-    fn check_target(&mut self, kind: TargetKind, target: &str, base: &str) {
-        if is_absolute_path(target) || is_absolute_path(base) {
-            let absolute = if is_absolute_path(target) { target } else { base };
-            self.guard.issue(format!(
-                "{}: #[path = \"{absolute}\"] is an absolute path, outside the crate directory {}",
-                self.relative, self.crate_dir
-            ));
+fn audit_tracked_symlink(guard: &mut Audit, relative: &str) {
+    if relative.ends_with(".rs") {
+        guard.issue(format!(
+            "{relative}: tracked Rust source is a symlink; symlinked sources can escape the package boundary"
+        ));
+        return;
+    }
+    let link = match fs::read_link(guard.root.join(relative)) {
+        Ok(link) => link,
+        Err(error) => {
+            guard.issue(format!("{relative}: cannot read tracked symlink: {error}"));
             return;
         }
-        let combined = format!(
-            "{}/{}{}",
-            self.source_dir,
-            if base.is_empty() { String::new() } else { format!("{base}/") },
-            target
-        );
-        let (resolved, symlink, above) = walk_path(&self.guard.root, &self.crate_dir, &combined);
-        if let Some(symlink) = symlink {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] steps back out of the symlink {symlink} with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently",
-                self.relative
+    };
+    let Some(link_str) = link.to_str() else {
+        guard.issue(format!("{relative}: tracked symlink has a non-UTF-8 target"));
+        return;
+    };
+    if link.is_absolute() {
+        guard.issue(format!("{relative}: tracked symlink -> {link_str} is an absolute target"));
+        return;
+    }
+    if link_str.contains('\\') {
+        guard.issue(format!("{relative}: tracked symlink -> {link_str} has a backslash target"));
+        return;
+    }
+    if let Some(expected) = allowed_mount_target(relative) {
+        let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let resolved = normalize_components(Path::new(&format!("{parent}/{link_str}")));
+        if resolved.as_deref() != Some(expected) {
+            guard.issue(format!(
+                "{relative}: tracked symlink -> {link_str} resolves to {}, expected {expected}",
+                resolved.as_deref().unwrap_or(link_str)
             ));
-            return;
         }
-        if !is_under(&resolved, &self.crate_dir) && !(matches!(kind, TargetKind::Dir) && resolved == self.crate_dir) {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] resolves to {resolved}, outside the crate directory {}",
-                self.relative, self.crate_dir
-            ));
-            return;
-        }
-        let actual = match check_symlink_traversal(&self.guard.root, &self.crate_dir, &combined) {
-            Ok(actual) => actual,
-            Err(detail) => {
-                self.guard
-                    .issue(format!("{}: #[path = \"{target}\"] {detail}", self.relative));
+        return;
+    }
+    let crate_rel = crate_dir_for(relative);
+    match fs::canonicalize(guard.root.join(relative)) {
+        Ok(actual) => {
+            let actual_rel = actual.strip_prefix(&guard.root_canon).ok().and_then(path_to_slash);
+            if let (Some(crate_rel), Some(actual_rel)) = (&crate_rel, &actual_rel)
+                && is_under(actual_rel, crate_rel)
+            {
                 return;
             }
-        };
-        if let Err(detail) = validate_generated_route(&resolved, &actual) {
-            self.guard
-                .issue(format!("{}: #[path = \"{target}\"] {detail}", self.relative));
-            return;
-        }
-        if matches!(kind, TargetKind::Dir) && is_excluded_crate_subpath(&actual, &self.crate_dir) {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] mounts excluded crate directory {actual}",
-                self.relative
-            ));
-            return;
-        }
-        if above {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] steps above the crate directory {} and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout",
-                self.relative, self.crate_dir
+            guard.issue(format!(
+                "{relative}: tracked symlink points to {}, outside crate directory {} and the allowed generated mounts",
+                actual_rel.unwrap_or_else(|| actual.display().to_string()),
+                crate_rel.unwrap_or_else(|| "the repository".to_string())
             ));
         }
-        if matches!(kind, TargetKind::File | TargetKind::Path) {
-            let mode = SourceMode::PathMounted;
-            self.guard.record_mounted(&actual, mode);
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TargetKind {
-    Dir,
-    File,
-    Path,
-}
-
-impl<'ast> Visit<'ast> for FileWalker<'_> {
-    fn visit_item(&mut self, item: &'ast Item) {
-        match item {
-            Item::Mod(module) => self.visit_mod_item(module),
-            Item::Macro(macro_item) => self.visit_macro_item(macro_item),
-            Item::Verbatim(tokens) => {
-                let line = tokens.span().start().line;
-                self.issue_macro_path(line);
+        Err(_) => {
+            if let Some(crate_rel) = &crate_rel
+                && symlink_target_inside_crate(relative, link_str, crate_rel)
+            {
+                return;
             }
-            _ => visit::visit_item(self, item),
+            guard.issue(format!(
+                "{relative}: tracked symlink -> {link_str} escapes crate directory {}",
+                crate_rel.unwrap_or_else(|| "the repository".to_string())
+            ));
         }
     }
-
-    fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        self.check_attribute(attr);
-    }
-
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let line = mac.span().start().line;
-        let name = mac.path.segments.last().map(|segment| ident_text(&segment.ident));
-        let allow_interpolation = name.as_deref().is_some_and(|name| self.quote_interpolation_allowed(name));
-        self.check_include_macro(mac);
-        self.scan_macro_tokens(&mac.tokens, false, line, 0, allow_interpolation);
-    }
 }
 
-fn classify_attrs(attrs: &[Attribute]) -> Vec<AttrClass> {
-    attrs.iter().map(classify_attr).collect()
-}
-
-fn classify_attr(attr: &Attribute) -> AttrClass {
-    let line = attr.span().start().line;
-    let segments: Vec<String> = attr
-        .path()
-        .segments
+fn crate_needs_normal_pass(root: &Path, tracked_sources: &[String], crate_rel: &str) -> bool {
+    let prefix = format!("{crate_rel}/");
+    tracked_sources
         .iter()
-        .map(|segment| ident_text(&segment.ident))
-        .collect();
-    let single_name = (segments.len() == 1).then(|| segments[0].as_str());
-    if single_name == Some("path") {
-        if matches!(attr.style, AttrStyle::Inner(_)) {
-            return AttrClass::Unreadable { line };
+        .filter(|relative| relative.starts_with(&prefix))
+        .any(|relative| {
+            let Ok(source) = fs::read_to_string(root.join(relative)) else {
+                return false;
+            };
+            contains_cfg_not_test(&source)
+        })
+}
+
+fn contains_cfg_not_test(source: &str) -> bool {
+    if !source.contains("not") || !source.contains("test") {
+        return false;
+    }
+    let Ok(stream) = source.parse::<TokenStream>() else {
+        return true;
+    };
+    stream_contains_not_test(stream)
+}
+
+fn stream_contains_not_test(stream: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+            if ident == "cfg" && predicate_contains_not_test(&arguments) {
+                return true;
+            }
+            if ident == "cfg_attr" && cfg_attr_uses_not_test(&arguments) {
+                return true;
+            }
         }
-        let Meta::NameValue(name_value) = &attr.meta else {
-            return AttrClass::Unreadable { line };
-        };
-        let Expr::Lit(expr_lit) = &name_value.value else {
-            return AttrClass::Unreadable { line };
-        };
-        let Lit::Str(lit) = &expr_lit.lit else {
-            return AttrClass::Unreadable { line };
-        };
-        return match plain_path_literal(lit) {
-            Some(target) => AttrClass::Path { target, line },
-            None => AttrClass::Unreadable { line },
-        };
-    }
-    if single_name == Some("cfg_attr")
-        && let Meta::List(list) = &attr.meta
-    {
-        let tokens = stream_trees(list.tokens.clone());
-        let parts = split_commas(&tokens);
-        if parts.iter().skip(1).any(|part| meta_spec_contains_path(part)) {
-            return AttrClass::Unreadable { line };
+        if let TokenTree::Group(group) = &tokens[index]
+            && stream_contains_not_test(group.stream())
+        {
+            return true;
         }
+        index += 1;
     }
-    AttrClass::None
+    false
 }
 
-fn plain_path_literal(lit: &syn::LitStr) -> Option<String> {
-    if !lit.suffix().is_empty() {
-        return None;
+fn predicate_contains_not_test(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "not"
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+            && matches!(
+                group.stream().into_iter().collect::<Vec<_>>().as_slice(),
+                [TokenTree::Ident(ident)] if ident == "test"
+            )
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && predicate_contains_not_test(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
     }
-    let token = lit.token().to_string();
-    let inner = token.strip_prefix('"')?.strip_suffix('"')?;
-    if inner.contains('\\') {
-        return None;
-    }
-    Some(lit.value())
+    false
 }
 
-fn is_quote_macro(name: &str) -> bool {
-    matches!(name, "quote" | "quote_spanned" | "parse_quote" | "parse_quote_spanned")
-}
-
-fn ident_text(ident: &proc_macro2::Ident) -> String {
-    let text = ident.to_string();
-    text.strip_prefix("r#").unwrap_or(&text).to_string()
-}
-
-fn stream_trees(stream: TokenStream) -> Vec<TokenTree> {
-    stream.into_iter().collect()
-}
-
-fn is_punct(token: &TokenTree, ch: char) -> bool {
-    matches!(token, TokenTree::Punct(punct) if punct.as_char() == ch)
-}
-
-fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
+fn cfg_attr_uses_not_test(arguments: &[TokenTree]) -> bool {
+    let mut parts: Vec<Vec<TokenTree>> = Vec::new();
     let mut current = Vec::new();
-    for token in tokens {
-        if is_punct(token, ',') {
+    for token in arguments {
+        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
             parts.push(std::mem::take(&mut current));
         } else {
             current.push(token.clone());
         }
     }
     parts.push(current);
-    parts
+    if parts.is_empty() || !predicate_contains_not_test(&parts[0]) {
+        return false;
+    }
+    parts.iter().skip(1).any(|part| {
+        !matches!(
+            part.first(),
+            Some(TokenTree::Ident(ident))
+                if matches!(ident.to_string().as_str(), "allow" | "deny" | "warn" | "forbid" | "expect")
+        )
+    })
 }
 
-fn meta_spec_contains_path(tokens: &[TokenTree]) -> bool {
-    let mut segments = Vec::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        let TokenTree::Ident(ident) = &tokens[index] else {
-            break;
+fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .output()
+        .map_err(|error| format!("cannot run cargo metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|error| format!("cannot parse cargo metadata: {error}"))?;
+    let Some(packages) = value.get("packages").and_then(Value::as_array) else {
+        return Err("cargo metadata reported no packages".to_string());
+    };
+    let mut result = Vec::new();
+    for package in packages {
+        let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) else {
+            continue;
         };
-        segments.push(ident_text(ident));
-        index += 1;
-        if index + 1 < tokens.len() && is_punct(&tokens[index], ':') && is_punct(&tokens[index + 1], ':') {
-            index += 2;
-        } else {
-            break;
+        let manifest_path = Path::new(manifest);
+        let relative = manifest_path
+            .strip_prefix(root)
+            .ok()
+            .and_then(path_to_slash)
+            .unwrap_or_default();
+        if !relative.starts_with("crates/") {
+            continue;
+        }
+        let Some((crate_rel, _)) = relative.rsplit_once('/') else {
+            continue;
+        };
+        if crate_rel.split('/').count() != 2 || !crate_rel.starts_with("crates/") {
+            continue;
+        }
+        let name = package.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let version = package.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_string();
+        let edition = package.get("edition").and_then(Value::as_str).unwrap_or("2024").to_string();
+        let mut features: Vec<String> = package
+            .get("features")
+            .and_then(Value::as_object)
+            .map(|features| features.keys().cloned().collect())
+            .unwrap_or_default();
+        features.sort();
+        let mut targets = Vec::new();
+        if let Some(target_values) = package.get("targets").and_then(Value::as_array) {
+            for target in target_values {
+                let kinds: Vec<&str> = target
+                    .get("kind")
+                    .and_then(Value::as_array)
+                    .map(|kinds| kinds.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if kinds.iter().any(|kind| matches!(*kind, "example" | "test" | "bench")) {
+                    continue;
+                }
+                let Some(src_path) = target.get("src_path").and_then(Value::as_str) else {
+                    continue;
+                };
+                let src_rel = Path::new(src_path)
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(path_to_slash)
+                    .unwrap_or_default();
+                if !src_rel.starts_with(&format!("{crate_rel}/")) {
+                    continue;
+                }
+                let crate_type = if kinds.contains(&"proc-macro") {
+                    "proc-macro"
+                } else if kinds.iter().any(|kind| matches!(*kind, "bin" | "custom-build")) {
+                    "bin"
+                } else {
+                    "lib"
+                };
+                targets.push(TargetInfo {
+                    src_rel,
+                    crate_type: crate_type.to_string(),
+                });
+            }
+        }
+        result.push(PackageInfo {
+            crate_rel: crate_rel.to_string(),
+            name,
+            version,
+            edition,
+            features,
+            targets,
+        });
+    }
+    Ok(result)
+}
+
+fn tracked_files(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let sources_output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates"])
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !sources_output.status.success() {
+        return Err(format!("git source enumeration failed: {}", sources_output.status));
+    }
+    let mut sources = Vec::new();
+    for raw in sources_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
+        let relative = std::str::from_utf8(raw)
+            .map_err(|_| "tracked source path is not UTF-8".to_string())?
+            .to_string();
+        if relative.ends_with(".rs") && !is_excluded_source(&relative) {
+            sources.push(relative);
         }
     }
-    if segments.len() == 1 && segments[0] == "path" {
-        return true;
+    sources.sort();
+    sources.dedup();
+
+    let symlink_output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "ls-files", "--stage", "-z", "--", "crates"])
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !symlink_output.status.success() {
+        return Err(format!("git symlink enumeration failed: {}", symlink_output.status));
     }
-    if segments.len() == 1
-        && segments[0] == "cfg_attr"
-        && let Some(TokenTree::Group(group)) = tokens.get(index)
-        && group.delimiter() == Delimiter::Parenthesis
+    let mut symlinks = Vec::new();
+    for raw in symlink_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
+        let entry = std::str::from_utf8(raw).map_err(|_| "tracked source path is not UTF-8".to_string())?;
+        let Some((metadata, path)) = entry.split_once('\t') else {
+            return Err(format!("unexpected git ls-files entry: {entry}"));
+        };
+        if metadata.split(' ').next() == Some("120000") {
+            symlinks.push(path.to_string());
+        }
+    }
+    symlinks.sort();
+    symlinks.dedup();
+    Ok((sources, symlinks))
+}
+
+fn audit_package_list(guard: &mut Audit, packages: &[PackageInfo]) {
+    if !packages.iter().any(|package| package.name == "rustfs-gateway-types") {
+        guard.issue("workspace package rustfs-gateway-types is missing; ADR-0005 requires its generated dto mount".to_string());
+        return;
+    }
+    let output = match Command::new("cargo")
+        .current_dir(&guard.root)
+        .args([
+            "package",
+            "-p",
+            "rustfs-gateway-types",
+            "--list",
+            "--allow-dirty",
+            "--offline",
+        ])
+        .output()
     {
-        let parts = split_commas(&stream_trees(group.stream()));
-        return parts.iter().skip(1).any(|part| meta_spec_contains_path(part));
+        Ok(output) => output,
+        Err(error) => {
+            guard.issue(format!("cannot run cargo package --list: {error}"));
+            return;
+        }
+    };
+    if !output.status.success() {
+        guard.issue(format!(
+            "cargo package --list failed for rustfs-gateway-types: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+        return;
     }
-    false
+    let listed: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("generated/"))
+        .map(str::to_string)
+        .collect();
+    let tracked = match git_tracked_generated_dto(&guard.root) {
+        Ok(tracked) => tracked,
+        Err(detail) => {
+            guard.issue(detail);
+            return;
+        }
+    };
+    let expected: BTreeSet<String> = tracked
+        .into_iter()
+        .map(|relative| format!("generated/{}", relative.trim_start_matches("generated/dto/")))
+        .collect();
+    for missing in expected.difference(&listed) {
+        guard.issue(format!(
+            "cargo package -p rustfs-gateway-types omits {missing}; the generated dto mount must package every tracked dto file"
+        ));
+    }
+    for extra in listed.difference(&expected) {
+        guard.issue(format!(
+            "cargo package -p rustfs-gateway-types includes {extra}, which is not a tracked generated/dto file"
+        ));
+    }
+}
+
+fn git_tracked_generated_dto(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "generated/dto"])
+        .output()
+        .map_err(|error| format!("cannot run git for generated/dto: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("git generated/dto enumeration failed: {}", output.status));
+    }
+    let mut files = Vec::new();
+    for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
+        let path = std::str::from_utf8(raw)
+            .map_err(|_| "tracked generated path is not UTF-8".to_string())?
+            .to_string();
+        files.push(path);
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = std::env::temp_dir().join(format!("rustfs-dto-path-guard-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|error| format!("cannot create guard scratch directory: {error}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }

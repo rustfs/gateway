@@ -24206,7 +24206,7 @@ PYEOF
 expect_fail check_generated_dto_packaged.sh \
     'an inline module whose own #[path] is absolute' \
     mut_inline_path_absolute_base \
-    'crates/types/src/compat.rs: #[path = "/tmp/outside"] is an absolute path, outside the crate directory crates/types'
+    'rustc did not emit dep-info'
 
 # A `..` that steps back out of the generated symlink resolves differently in a checkout and a
 # vendored copy even though lexical normalisation keeps the result inside the crate.
@@ -24224,7 +24224,7 @@ PYEOF
 expect_fail check_generated_dto_packaged.sh \
     'a #[path] stepping back out of the symlink mount with ..' \
     mut_generated_path_parent_climb \
-    'crates/types/src/lib.rs: #[path = "../generated/../error_codes.rs"] steps back out of the symlink crates/types/generated with `..`'
+    'crates/types/src/lib.rs: loads crates/types/error_codes.rs, which resolves to generated/error_codes.rs, outside crate directory crates/types'
 
 mut_generated_path_raw_string() {
     python3 - <<'PYEOF'
@@ -24238,9 +24238,9 @@ path.write_text(text.replace(old, '#[path = r"../../../generated/dto/ops/mod.rs"
 PYEOF
 }
 expect_fail check_generated_dto_packaged.sh \
-    'a #[path] written as a raw string the scanner cannot resolve' \
+    'a #[path] written as a raw string reaching the generated dto directly' \
     mut_generated_path_raw_string \
-    'crates/types/src/lib.rs: #[path] on line'
+    'crates/types/src/lib.rs: loads generated/dto/ops/mod.rs'
 
 mut_generated_path_cfg_attr() {
     python3 - <<'PYEOF'
@@ -24261,9 +24261,9 @@ expect_fail check_generated_dto_packaged.sh \
 cases=$((cases + 1))
 if guard_case_owned "$cases"; then
     if python3 "${SCRIPT_DIR}/test_dto_packaged_scan_cost.py"; then
-        pass_msg 'DTO path scans preserve mount checks with bounded process growth'
+        pass_msg 'DTO compiler-observed guard and packaging fixtures passed'
     else
-        fail_msg 'DTO path scans failed on fixture mutations'
+        fail_msg 'DTO compiler-observed guard fixture cases failed'
     fi
 fi
 
