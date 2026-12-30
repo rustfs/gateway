@@ -41,7 +41,104 @@ pub(super) fn macro_path_synthesis_error(tokens: &[TokenTree]) -> Option<&'stati
             "token-split attribute marker inside a macro_rules! body or macro invocation is not supported; write the attribute directly on the item",
         );
     }
+    if tokens_contain_synthesized_module_item(tokens) {
+        return Some(
+            "out-of-line or macro-synthesized module declaration inside a macro_rules! body is not supported; declare the module directly",
+        );
+    }
     None
+}
+
+fn tokens_contain_synthesized_module_item(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "macro_rules"
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
+            && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
+        {
+            let body_tokens: Vec<TokenTree> = body.stream().into_iter().collect();
+            if macro_body_has_unsupported_module_item(&body_tokens) || tokens_contain_synthesized_module_item(&body_tokens) {
+                return true;
+            }
+            index += 4;
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_synthesized_module_item(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn macro_body_has_unsupported_module_item(body: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < body.len() {
+        let mut matcher_end = index;
+        while matcher_end + 1 < body.len()
+            && !(matches!(&body[matcher_end], TokenTree::Punct(punct) if punct.as_char() == '=')
+                && matches!(&body[matcher_end + 1], TokenTree::Punct(punct) if punct.as_char() == '>'))
+        {
+            matcher_end += 1;
+        }
+        if matcher_end + 1 >= body.len() {
+            break;
+        }
+        let transcriber_index = matcher_end + 2;
+        let (transcriber, next): (Vec<TokenTree>, usize) = match body.get(transcriber_index) {
+            Some(TokenTree::Group(group)) => (group.stream().into_iter().collect(), transcriber_index + 1),
+            _ => {
+                let mut end = transcriber_index;
+                while end < body.len() && !matches!(&body[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                    end += 1;
+                }
+                (body[transcriber_index..end].to_vec(), end)
+            }
+        };
+        if transcriber_has_unsupported_module_item(&transcriber) {
+            return true;
+        }
+        index = if matches!(body.get(next), Some(TokenTree::Punct(punct)) if punct.as_char() == ';') {
+            next + 1
+        } else {
+            next
+        };
+    }
+    false
+}
+
+fn transcriber_has_unsupported_module_item(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "mod"
+        {
+            let inline = match (tokens.get(index + 1), tokens.get(index + 2)) {
+                (Some(TokenTree::Ident(_)), Some(TokenTree::Group(group))) if group.delimiter() == Delimiter::Brace => true,
+                (Some(TokenTree::Punct(punct)), Some(TokenTree::Ident(_)))
+                    if punct.as_char() == '$'
+                        && matches!(tokens.get(index + 3), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if !inline {
+                return true;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && transcriber_has_unsupported_module_item(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 const TEMPLATE_MACROS: [&str; 4] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned"];

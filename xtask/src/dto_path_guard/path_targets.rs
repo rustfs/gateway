@@ -56,45 +56,111 @@ pub(super) fn collect_path_attribute_targets_with_bases(source: &str, source_rel
     result
 }
 
+enum ModuleItem {
+    Inline { brace_index: usize, name: String },
+    OutOfLine { semicolon_index: usize, name: String },
+}
+
+fn module_item(tokens: &[TokenTree], start: usize) -> Option<ModuleItem> {
+    let mut index = start;
+    loop {
+        match tokens.get(index)? {
+            TokenTree::Ident(ident) => match ident_name(ident).as_str() {
+                "pub" => {
+                    index += 1;
+                    if let Some(TokenTree::Group(group)) = tokens.get(index)
+                        && group.delimiter() == Delimiter::Parenthesis
+                    {
+                        index += 1;
+                    }
+                }
+                "unsafe" | "async" | "const" | "extern" | "default" => index += 1,
+                "mod" => break,
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    index += 1;
+    let TokenTree::Ident(name) = tokens.get(index)? else {
+        return None;
+    };
+    let name = ident_name(name);
+    index += 1;
+    match tokens.get(index) {
+        Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => Some(ModuleItem::Inline {
+            brace_index: index,
+            name,
+        }),
+        Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => Some(ModuleItem::OutOfLine {
+            semicolon_index: index,
+            name,
+        }),
+        _ => None,
+    }
+}
+
 fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if attribute_start(tokens, index).is_some() {
-            let mut attribute_tokens = Vec::new();
+        let mut attribute_paths = Vec::new();
+        let has_attributes = attribute_start(tokens, index).is_some();
+        let mut item_start = index;
+        if has_attributes {
             let mut current = index;
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    attribute_tokens.push(group.stream().into_iter().collect::<Vec<_>>());
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    collect_paths_in_attribute_tokens(&inner, base, &mut attribute_paths);
                 }
                 current = group_index + 1;
             }
-            let mut resolved = Vec::new();
-            for inner in &attribute_tokens {
-                collect_paths_in_attribute_tokens(inner, base, &mut resolved);
-            }
-            if let Some((brace_index, mod_name)) = inline_module(tokens, current) {
-                for target in &resolved {
-                    targets.insert(format!("{}/", target.trim_end_matches('/')));
-                }
-                if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
-                    let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let child_base = resolved
-                        .last()
-                        .cloned()
-                        .unwrap_or_else(|| join_base(base, mod_name.as_deref().unwrap_or("")));
-                    walk_path_targets(&child_tokens, &child_base, targets);
-                    if child_base != base {
-                        walk_path_targets(&child_tokens, base, targets);
+            item_start = current;
+        }
+        if let Some(item) = module_item(tokens, item_start) {
+            match item {
+                ModuleItem::Inline { brace_index, name } => {
+                    for target in &attribute_paths {
+                        targets.insert(format!("{}/", target.trim_end_matches('/')));
                     }
-                    index = brace_index + 1;
+                    if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
+                        let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                        let child_base = attribute_paths.last().cloned().unwrap_or_else(|| join_base(base, &name));
+                        walk_path_targets(&child_tokens, &child_base, targets);
+                        if child_base != base {
+                            walk_path_targets(&child_tokens, base, targets);
+                        }
+                        index = brace_index + 1;
+                        continue;
+                    }
+                }
+                ModuleItem::OutOfLine { semicolon_index, name } => {
+                    if attribute_paths.is_empty() {
+                        for candidate in [
+                            format!("{}.rs", join_base(base, &name)),
+                            format!("{}/mod.rs", join_base(base, &name)),
+                        ] {
+                            if let Some(normalized) = normalize_components(Path::new(&candidate)) {
+                                targets.insert(normalized);
+                            }
+                        }
+                    } else {
+                        for target in attribute_paths {
+                            targets.insert(target);
+                        }
+                    }
+                    index = semicolon_index + 1;
                     continue;
                 }
             }
-            for target in resolved {
+        } else {
+            for target in attribute_paths {
                 targets.insert(target);
             }
-            index = current;
-            continue;
+            if has_attributes {
+                index = item_start;
+                continue;
+            }
         }
         if let TokenTree::Group(group) = &tokens[index] {
             walk_path_targets(&group.stream().into_iter().collect::<Vec<_>>(), base, targets);
@@ -145,39 +211,6 @@ fn path_literal_value(tokens: &[TokenTree]) -> Option<String> {
     };
     let value = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))).ok()?;
     Some(value.value())
-}
-
-fn inline_module(tokens: &[TokenTree], mut index: usize) -> Option<(usize, Option<String>)> {
-    loop {
-        match tokens.get(index)? {
-            TokenTree::Ident(ident) => match ident_name(ident).as_str() {
-                "pub" => {
-                    index += 1;
-                    if let Some(TokenTree::Group(group)) = tokens.get(index)
-                        && group.delimiter() == Delimiter::Parenthesis
-                    {
-                        index += 1;
-                    }
-                }
-                "unsafe" | "async" | "const" | "extern" | "default" => {
-                    index += 1;
-                }
-                "mod" => break,
-                _ => return None,
-            },
-            _ => return None,
-        }
-    }
-    index += 1;
-    let TokenTree::Ident(name) = tokens.get(index)? else {
-        return None;
-    };
-    let mod_name = ident_name(name);
-    index += 1;
-    match tokens.get(index) {
-        Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => Some((index, Some(mod_name))),
-        _ => None,
-    }
 }
 
 pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
@@ -250,10 +283,10 @@ pub(super) fn evaluate_include_path(arguments: &[TokenTree], source_rel: &str) -
 
 pub(super) fn evaluate_include_path_in_base(arguments: &[TokenTree], base: &str, source_rel: &str) -> Option<String> {
     let (value, anchored) = evaluate_string_tokens(arguments, source_rel)?;
+    if value.starts_with('/') {
+        return None;
+    }
     if anchored {
-        if value.starts_with('/') {
-            return None;
-        }
         return normalize_components(Path::new(&value));
     }
     let joined = if base.is_empty() { value } else { format!("{base}/{value}") };
@@ -417,7 +450,10 @@ fn collect_raw_include_arguments(tokens: &[TokenTree], aliases: &HashMap<String,
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_raw_include_arguments(&group.stream().into_iter().collect::<Vec<_>>(), aliases, arguments);
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            let mut child_aliases = aliases.clone();
+            collect_include_aliases(&inner, &mut child_aliases);
+            collect_raw_include_arguments(&inner, &child_aliases, arguments);
         }
         index += 1;
     }

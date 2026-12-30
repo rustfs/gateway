@@ -27,7 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::build_includes::{collect_include_targets, is_include_data_candidate, is_include_data_target, is_include_target};
+use super::build_includes::{collect_include_targets, is_include_target};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
     path_to_slash, target_matches,
@@ -211,11 +211,10 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 && !is_under(&actual_rel, "generated/dto")
                 && !target_matches(&includes.blocked_code_targets, &lexical)
                 && !target_matches(&includes.blocked_code_targets, &actual_rel)
-                && is_include_data_candidate(&includes.data, &lexical, &actual_rel);
+                && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit);
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
-            let data_target = data_candidate
-                && is_include_data_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit, rust_module_source);
+            let data_target = data_candidate && !rust_module_source;
             if Path::new(&dependency.raw).is_absolute() {
                 let raw_has_parent = Path::new(&dependency.raw)
                     .components()

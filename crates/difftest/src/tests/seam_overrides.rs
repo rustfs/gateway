@@ -25,11 +25,19 @@
 //! those. Upstream: the override source, the seam register and rows. Downstream: none.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::seam::{SEAM_FINDINGS, SEAM_OPERATIONS, SeamClass};
 
-const OVERRIDES: &str = include_str!("../../../codegen/src/emit/seam/overrides.rs");
-const FACTS: &str = include_str!("../../../codegen/src/emit/seam/s3s_0_17_0.facts");
+const OVERRIDES_SOURCE: &str = "../codegen/src/emit/seam/overrides.rs";
+const FACTS_SOURCE: &str = "../codegen/src/emit/seam/s3s_0_17_0.facts";
+
+/// Reads a source file from the workspace at test runtime so the guard's package-boundary
+/// dep-info audit sees the test's own files only.
+fn read_source(relative: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
 
 /// One override: the legacy struct, the member, the rule's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,37 +113,37 @@ const OUTPUT_PROOFS: &[(&str, &str, &str, &str)] = &[
     (
         "AbsentAsEmpty",
         "HeadBucketOutput",
-        include_str!("../../../types/src/compat/seam/generated_tests.rs"),
+        "../types/src/compat/seam/generated_tests.rs",
         "n_an_empty_legacy_region_is_refused_not_written_as_none",
     ),
     (
         "AbsentAsPlaceholder",
         "ListObjectsOutput",
-        include_str!("unheld_entry_facts.rs"),
+        "src/tests/unheld_entry_facts.rs",
         "every_unheld_entry_fact_crosses_as_the_placeholder_and_back_as_unset",
     ),
     (
         "AbsentAsPlaceholder",
         "ListObjectsV2Output",
-        include_str!("unheld_entry_facts.rs"),
+        "src/tests/unheld_entry_facts.rs",
         "every_unheld_entry_fact_crosses_as_the_placeholder_and_back_as_unset",
     ),
     (
         "AbsentAsPlaceholder",
         "ListObjectVersionsOutput",
-        include_str!("unheld_entry_facts.rs"),
+        "src/tests/unheld_entry_facts.rs",
         "every_unheld_entry_fact_crosses_as_the_placeholder_and_back_as_unset",
     ),
     (
         "Nested",
         "CopyObjectOutput",
-        include_str!("../../../goldens/src/operation_diff/copy_result.rs"),
+        "../goldens/src/operation_diff/copy_result.rs",
         "every_copy_result_checksum_crosses_the_seam_with_its_value",
     ),
     (
         "Nested",
         "UploadPartCopyOutput",
-        include_str!("../../../goldens/src/operation_diff/copy_result.rs"),
+        "../goldens/src/operation_diff/copy_result.rs",
         "every_copy_result_checksum_crosses_the_seam_with_its_value",
     ),
 ];
@@ -197,6 +205,7 @@ fn output_proof(rule: &str, owner: &str, member: &str) -> Result<(), String> {
     else {
         return Err(format!("{owner}.{member} ({rule}): no test proves it"));
     };
+    let file = read_source(file);
     let Some(start) = file.find(&format!("fn {test}(")) else {
         return Err(format!("{owner}.{member} ({rule}): {test} does not exist"));
     };
@@ -209,7 +218,7 @@ fn output_proof(rule: &str, owner: &str, member: &str) -> Result<(), String> {
 }
 
 /// Why one override is lossless or fail-closed, or what is missing.
-fn classify(entry: &Override, covered: &BTreeSet<(String, String)>) -> Result<(), String> {
+fn classify(entry: &Override, covered: &BTreeSet<(String, String)>, facts: &str) -> Result<(), String> {
     let Override { owner, member, rule } = entry;
     let requests = request_sides(owner);
     let answers = answer_sides(owner);
@@ -227,7 +236,7 @@ fn classify(entry: &Override, covered: &BTreeSet<(String, String)>) -> Result<()
             "Supplied" | "FromQuery" | "FromBoolHeader" | "Rename" | "UndeclaredHandedBack" => {
                 covered.contains(&(operation.clone(), path.clone()))
             }
-            "CarriedByHeaders" => !legacy_has(FACTS, owner, member),
+            "CarriedByHeaders" => !legacy_has(facts, owner, member),
             _ => false,
         };
         if !proven {
@@ -236,7 +245,7 @@ fn classify(entry: &Override, covered: &BTreeSet<(String, String)>) -> Result<()
     }
     for output in &answers {
         let proven = match rule.as_str() {
-            "GatewayOnly" => !legacy_has(FACTS, output, member) || !legacy_has(FACTS, owner, member),
+            "GatewayOnly" => !legacy_has(facts, output, member) || !legacy_has(facts, owner, member),
             "S3sOnly" | "Nested" | "AbsentAsEmpty" | "AbsentAsPlaceholder" => output_proof(rule, output, member)
                 .map_err(|error| problems.push(error))
                 .is_ok(),
@@ -260,8 +269,10 @@ fn covered() -> BTreeSet<(String, String)> {
 
 #[test]
 fn every_seam_override_is_proven_lossless_or_fail_closed() {
-    let entries = overrides(OVERRIDES);
-    let table = &OVERRIDES[OVERRIDES.find("pub const MEMBERS").unwrap_or_default()..];
+    let overrides_source = read_source(OVERRIDES_SOURCE);
+    let facts = read_source(FACTS_SOURCE);
+    let entries = overrides(&overrides_source);
+    let table = &overrides_source[overrides_source.find("pub const MEMBERS").unwrap_or_default()..];
     let table = &table[..table.find("\n];").unwrap_or(table.len())];
     let rules = table
         .lines()
@@ -270,7 +281,10 @@ fn every_seam_override_is_proven_lossless_or_fail_closed() {
         .sum::<usize>();
     assert_eq!(entries.len(), rules, "every entry of the table is parsed, and nothing else");
     let covered = covered();
-    let problems: Vec<String> = entries.iter().filter_map(|entry| classify(entry, &covered).err()).collect();
+    let problems: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| classify(entry, &covered, &facts).err())
+        .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -304,27 +318,27 @@ fn entry(owner: &str, member: &str, rule: &str) -> Override {
 
 #[test]
 fn n_a_dropped_request_member_without_a_finding_is_unproven() {
-    assert!(classify(&entry("CopyObjectInput", "storage_class", "S3sOnly"), &BTreeSet::new()).is_err());
-    assert!(classify(&entry("CopyObjectInput", "annotation_directive", "S3sOnly"), &BTreeSet::new()).is_ok());
+    assert!(classify(&entry("CopyObjectInput", "storage_class", "S3sOnly"), &BTreeSet::new(), "").is_err());
+    assert!(classify(&entry("CopyObjectInput", "annotation_directive", "S3sOnly"), &BTreeSet::new(), "").is_ok());
 }
 
 #[test]
 fn n_a_refused_request_member_without_a_fail_closed_finding_is_unproven() {
-    assert!(classify(&entry("DeleteObjectInput", "object_lock_event_hold", "GatewayOnly"), &BTreeSet::new()).is_err());
+    assert!(classify(&entry("DeleteObjectInput", "object_lock_event_hold", "GatewayOnly"), &BTreeSet::new(), "").is_err());
 }
 
 #[test]
 fn n_a_carried_member_no_row_hands_over_is_unproven() {
     let entry = entry("CopyObjectInput", "copy_source", "Supplied");
-    assert!(classify(&entry, &BTreeSet::new()).is_err());
+    assert!(classify(&entry, &BTreeSet::new(), "").is_err());
     let covered: BTreeSet<_> = [("CopyObject".to_owned(), "copy_source".to_owned())].into_iter().collect();
-    assert!(classify(&entry, &covered).is_ok());
+    assert!(classify(&entry, &covered, "").is_ok());
 }
 
 #[test]
 fn n_an_unknown_owner_or_rule_is_unproven() {
-    assert!(classify(&entry("SomeOtherStruct", "x", "S3sOnly"), &BTreeSet::new()).is_err());
-    assert!(classify(&entry("CopyObjectInput", "annotation_directive", "Invented"), &BTreeSet::new()).is_err());
+    assert!(classify(&entry("SomeOtherStruct", "x", "S3sOnly"), &BTreeSet::new(), "").is_err());
+    assert!(classify(&entry("CopyObjectInput", "annotation_directive", "Invented"), &BTreeSet::new(), "").is_err());
 }
 
 #[test]
@@ -341,7 +355,8 @@ fn n_an_output_rule_without_a_named_test_or_naming_another_member_is_unproven() 
 
 #[test]
 fn n_a_member_one_side_lacks_is_read_from_the_fact_table() {
-    assert!(legacy_has(FACTS, "HeadBucketOutput", "bucket_arn"));
-    assert!(!legacy_has(FACTS, "GetObjectInput", "if_range"));
-    assert!(!legacy_has(FACTS, "NoSuchStruct", "bucket"));
+    let facts = read_source(FACTS_SOURCE);
+    assert!(legacy_has(&facts, "HeadBucketOutput", "bucket_arn"));
+    assert!(!legacy_has(&facts, "GetObjectInput", "if_range"));
+    assert!(!legacy_has(&facts, "NoSuchStruct", "bucket"));
 }

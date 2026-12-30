@@ -28,6 +28,8 @@ use serde_json::Value;
 
 use super::paths::{dependency_allowed, path_to_slash};
 
+const NON_AUDITED_MEMBERS: &[&str] = &["xtask", "xtask-launcher", "compat/sut"];
+
 #[derive(Clone)]
 pub(super) struct PackageInfo {
     pub(super) crate_rel: String,
@@ -77,20 +79,29 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
             continue;
         };
         let manifest_path = Path::new(manifest);
-        let relative = manifest_path
+        let Some(relative) = manifest_path
             .strip_prefix(root)
             .or_else(|_| manifest_path.strip_prefix(&root_canon))
             .ok()
             .and_then(path_to_slash)
-            .unwrap_or_default();
-        if !relative.starts_with("crates/") {
-            continue;
-        }
-        let Some((crate_rel, _)) = relative.rsplit_once('/') else {
-            continue;
+        else {
+            return Err(format!("{manifest}: workspace package manifest is outside the repository"));
         };
+        let Some((crate_rel, _)) = relative.rsplit_once('/') else {
+            return Err(format!("{relative}: workspace package is not in an audited crates/<name> directory"));
+        };
+        if !relative.starts_with("crates/") {
+            if NON_AUDITED_MEMBERS.contains(&crate_rel) {
+                continue;
+            }
+            return Err(format!(
+                "{relative}: workspace package at {crate_rel} is outside the audited crates/ tree; move it under crates/ or extend the guard"
+            ));
+        }
         if crate_rel.split('/').count() != 2 || !crate_rel.starts_with("crates/") {
-            continue;
+            return Err(format!(
+                "{relative}: workspace package directory {crate_rel} is not a direct crates/<name> package"
+            ));
         }
         let name = package.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let version = package.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_string();

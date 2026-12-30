@@ -282,6 +282,58 @@ check_source_case(
     "outside crate directory generated",
 )
 
+# Workspace packages outside the audited crates/ tree fail closed.
+with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
+    repo = make_fixture(Path(directory))
+    (repo / "evil/src").mkdir(parents=True)
+    (repo / "evil/Cargo.toml").write_text(
+        "[package]\nname = \"evil\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+    )
+    (repo / "evil/src/lib.rs").write_text('#[path = "../../outside.rs"] mod pwn;\n')
+    (repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/types", "crates/core", "evil"]\nresolver = "2"\n'
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    assert_fails(
+        run_guard("check-dto-packaged-paths", repo),
+        "outside the audited crates/ tree",
+        "workspace member outside crates/",
+    )
+    assert_fails(
+        run_guard("check-dto-packaged-invariants", repo),
+        "outside the audited crates/ tree",
+        "workspace member outside crates/ (invariants)",
+    )
+
+# Implicit out-of-line module resolution through an included generated file is a module dependency.
+check_source_case(
+    "implicit mod child through included generated file",
+    {
+        "generated/contract.rs": "pub fn contract() {}\n",
+        "generated/indirect.rs": "mod contract;\n",
+        "crates/types/src/lib.rs": (
+            'include!("../../../generated/contract.rs");\n'
+            'include!("../../../generated/indirect.rs");\n'
+        ),
+    },
+    "loads generated/contract.rs as a path or module dependency",
+)
+check_source_case(
+    "macro-synthesized module declaration in generated include",
+    {
+        "generated/contract.rs": "pub fn contract() {}\n",
+        "generated/indirect.rs": (
+            "macro_rules! load { ($n:ident) => { mod $n; }; }\n"
+            "load!(contract);\n"
+        ),
+        "crates/types/src/lib.rs": (
+            'include!("../../../generated/contract.rs");\n'
+            'include!("../../../generated/indirect.rs");\n'
+        ),
+    },
+    "out-of-line or macro-synthesized module declaration inside a macro_rules! body is not supported",
+)
+
 
 def build_proc_repo(base: Path, consumer_lib: str, proc_inject: str, extra=None):
     repo = base / "proc-repo"
@@ -428,6 +480,44 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
         run_guard("check-dto-build-depinfo", repo, deps),
         "loads outside.rs",
         "test-unit cfg(test) .rs data include with proc-macro path load",
+    )
+
+# A test-source path must not exempt a Rust-source data include for a proc-macro path load either.
+with tempfile.TemporaryDirectory(prefix="gateway-dto-review-") as directory:
+    consumer = "#[cfg(test)] mod tests;\n"
+    repo, deps = build_proc_repo(
+        Path(directory),
+        consumer,
+        "pub fn injected() {}",
+        extra={
+            "crates/consumer/src/tests.rs": (
+                "use fixture_proc::inject;\ninject!();\n"
+                'pub const DATA: &str = include_str!("../../../outside.rs");\n'
+            )
+        },
+    )
+    test_build = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--no-run",
+            "--manifest-path",
+            str(repo / "Cargo.toml"),
+            "--target-dir",
+            str(deps.parent.parent),
+        ],
+        env=build_env,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert test_build.returncode == 0, test_build.stdout + test_build.stderr
+    assert_fails(
+        run_guard("check-dto-build-depinfo", repo, deps),
+        "loads outside.rs",
+        "test-source .rs data include with proc-macro path load",
     )
 
 print("OK: DTO guard fail-closed review fixtures passed")

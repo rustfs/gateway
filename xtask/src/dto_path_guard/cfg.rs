@@ -360,14 +360,14 @@ pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
     if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
         return true;
     }
-    let mut aliases = HashMap::new();
-    super::cfg_scan::collect_include_aliases(&tokens, &mut aliases);
     contains_metavariable_attribute(&tokens)
-        || tokens_contain_include_macro(&tokens, &aliases)
+        || tokens_contain_include_macro(&tokens, &HashMap::new())
         || tokens_contain_out_of_line_mod(&tokens)
 }
 
-fn tokens_contain_include_macro(tokens: &[TokenTree], aliases: &HashMap<String, String>) -> bool {
+fn tokens_contain_include_macro(tokens: &[TokenTree], inherited_aliases: &HashMap<String, String>) -> bool {
+    let mut aliases = inherited_aliases.clone();
+    super::cfg_scan::collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
@@ -395,7 +395,7 @@ fn tokens_contain_include_macro(tokens: &[TokenTree], aliases: &HashMap<String, 
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>(), aliases)
+            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>(), &aliases)
         {
             return true;
         }
