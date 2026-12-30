@@ -35,6 +35,7 @@ CLIENT_OPS = {
 }
 
 ROUTES = {
+    "GetV5TopLocks": ("GET", "/rustfs/admin/v5/topLocks"),
     "GetV5ServerLicense": ("GET", "/rustfs/admin/v5/serverLicense"),
     "PostV5ServerLicenseImport": ("POST", "/rustfs/admin/v5/serverLicense:import"),
     "GetV5ScannerConfig": ("GET", "/rustfs/admin/v5/scanner/config"),

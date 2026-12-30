@@ -68,6 +68,7 @@ fn native_recovery_routes_do_not_share_authority_or_listeners() {
             "nodes/{node}/healResponsibilities/{responsibility}",
             "rustfs:GetV5NodesByNodeHealResponsibilitiesByResponsibility",
         ),
+        ("GET", "topLocks", "rustfs:GetV5TopLocks", None, "admin:TopLocksInfo", BodyKind::NotRead),
         ("GET", "locks", "rustfs:GetV5Locks", None, "admin:TopLocksInfo", BodyKind::NotRead),
         (
             "POST",

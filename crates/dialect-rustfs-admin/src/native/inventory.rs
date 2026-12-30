@@ -24,7 +24,7 @@
 use super::ops;
 use crate::record::{FormRouteRecord, PendingGroup, StayingRoute};
 /// The RustFS revision of the native inventory.
-pub const RUSTFS_SOURCE_COMMIT: &str = "53f25679eb4e95f3444e02ecfdbd54c0b2f7e146";
+pub const RUSTFS_SOURCE_COMMIT: &str = "a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e";
 /// Every registration group RustFS still serves itself, with its route count.
 pub static PENDING: &[PendingGroup] = &[];
 
@@ -86,6 +86,12 @@ pub static STAYING: &[StayingRoute] = &[
     },
     StayingRoute {
         method: "GET",
+        path: "/rustfs/admin/media/v5/replicaRepair",
+        group: "replication_handler",
+        reason: "The host checks the source deployment and previews one replica version.",
+    },
+    StayingRoute {
+        method: "GET",
         path: "/rustfs/admin/media/v5/speedTest",
         group: "diagnostics",
         reason: "The host authenticates and bounds the diagnostic byte stream.",
@@ -137,6 +143,12 @@ pub static STAYING: &[StayingRoute] = &[
         path: "/rustfs/admin/media/v5/inspectData",
         group: "system",
         reason: "The host authenticates and bounds the diagnostic byte stream.",
+    },
+    StayingRoute {
+        method: "POST",
+        path: "/rustfs/admin/media/v5/replicaRepair",
+        group: "replication_handler",
+        reason: "The host validates the signed historical evidence for one replica version.",
     },
     StayingRoute {
         method: "POST",

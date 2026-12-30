@@ -504,6 +504,13 @@ pub(super) const CHECKS: &[Retained] = &[
     },
     Retained {
         method: "GET",
+        path: "/rustfs/admin/v5/topLocks",
+        checks: &["namespace-lock-snapshot"],
+        hand_on_body: false,
+        note: "Check the bounded holder count and read the responding node's namespace lock snapshot.",
+    },
+    Retained {
+        method: "GET",
         path: "/rustfs/admin/v5/locks",
         checks: &["observable-lock-holders"],
         hand_on_body: false,

@@ -269,3 +269,28 @@ class ClientRegistrationTests(unittest.TestCase):
                                 (name, (action,), "Service", True)]:
                     with self.assertRaises(inventory.InventoryError):
                         v5.enabled({**v5.OPS, module: invalid}, inventory.fail)
+
+    def test_top_locks_requires_the_service_lock_permission_and_canonical_get_route(self):
+        metadata = inventory.metadata_listing
+        v5 = metadata.admin_v5
+        module = "get_v5_top_locks"
+        name = "GetV5TopLocks"
+        action = "admin:TopLocksInfo"
+        path = "/rustfs/admin/v5/topLocks"
+        self.assertEqual(v5.ROUTES.get(name), ("GET", path))
+        self.assertEqual(v5.OPS.get(module), (name, (action,), "Service", False))
+        self.assertEqual(v5.enabled(v5.SERVER_LICENSE_OPS, inventory.fail), frozenset(v5.SERVER_LICENSE_OPS))
+        self.assertEqual(v5.enabled(v5.OPS, inventory.fail), frozenset(v5.OPS))
+        for invalid in [(name, ("admin:ServerInfo",), "Service", False), (name, (action,), "Bucket", False),
+                        (name, (action,), "Service", True)]:
+            with self.assertRaises(inventory.InventoryError):
+                v5.enabled({**v5.OPS, module: invalid}, inventory.fail)
+        source = Path(__file__).resolve().parents[1] / metadata.DIALECT_DIR / f"src/native/ops/{module}.rs"
+        body = inventory.strip_comments(source.read_text(encoding="utf-8"))
+        v5.check_route("GET", body, inventory.fail)
+        for old, new in [("/v5/topLocks", "/v5/locks"), ("RequestBodyMode::None", "RequestBodyMode::Full"),
+                         ("BodyKind::NotRead", "BodyKind::Buffered"), ("caller_secret: false", "caller_secret: true")]:
+            with self.subTest(new=new), self.assertRaises(inventory.InventoryError):
+                v5.check_route("GET", body.replace(old, new), inventory.fail)
+        with self.assertRaises(inventory.InventoryError):
+            v5.check_route("POST", body, inventory.fail)

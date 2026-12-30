@@ -126,14 +126,14 @@ impl AdminOperation for PostV5UsersByUserResetSecret {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 749,
+    precedence: 750,
     selector: "PathTemplate(\"/rustfs/admin/v5/users/{user}:resetSecret\") ∧ Method(POST)",
     action: "admin:CreateUser",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/53f25679eb4e95f3444e02ecfdbd54c0b2f7e146/rustfs/src/admin/handlers/users_v5/credentials.rs",
+        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/users_v5/credentials.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

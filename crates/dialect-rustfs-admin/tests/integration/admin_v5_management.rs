@@ -33,8 +33,20 @@ fn native_v5_transports_stay_with_the_host_and_site_bindings_keep_their_action()
         })
         .map(|route| (route.method, route.path))
         .collect::<BTreeSet<_>>();
-    assert_eq!(transports.len(), 25);
-    assert!(transports.contains(&("POST", "/rustfs/admin/auth/v5/oidc/backchannel-logout/{provider_id}")));
+    assert_eq!(transports.len(), 27);
+    for transport in [
+        ("POST", "/rustfs/admin/auth/v5/oidc/backchannel-logout/{provider_id}"),
+        ("GET", "/rustfs/admin/media/v5/replicaRepair"),
+        ("POST", "/rustfs/admin/media/v5/replicaRepair"),
+    ] {
+        assert!(transports.contains(&transport), "missing host transport {transport:?}");
+        let (_, path) = transport;
+        assert!(
+            !native::ROUTES
+                .iter()
+                .any(|route| route.path == path || route.alias == Some(path))
+        );
+    }
     for (method, path) in transports {
         assert!(
             !native::ROUTES

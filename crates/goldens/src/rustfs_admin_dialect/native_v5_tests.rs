@@ -165,7 +165,7 @@ fn assemble_with_policy(policy: impl Fn(&str, &str) -> bool + Send + Sync + 'sta
 
 #[test]
 fn native_v5_requires_the_original_header_signed_request() {
-    check_signed_reads(false, 78);
+    check_signed_reads(false, 79);
 }
 
 #[test]
@@ -184,30 +184,23 @@ fn check_signed_reads(parameterized: bool, expected: usize) {
     assert_eq!(reads.len(), expected);
     for row in reads {
         let path = concrete(row.path);
-        let query = if path.ends_with("/account") || path.ends_with("/tiers") {
-            "view=BASIC"
-        } else if path.ends_with("/account/usage") {
-            "view=SNAPSHOT"
-        } else if path.ends_with("/quota") {
-            "view=CONFIG"
-        } else if path.ends_with("/kvOverview") {
-            "includeSample=true"
-        } else if path.ends_with("/bucketSummaries") {
-            "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D"
-        } else if path.ends_with("/objectEntries") {
-            "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
-        } else if path.ends_with("/replicationTargets") || path.starts_with("/rustfs/admin/v5/siteResyncs/") {
-            "pageSize=2&pageToken=x%2Fy"
-        } else if path.ends_with("/migrationStatus") {
-            "view=MANAGEMENT"
-        } else if path.ends_with("/settings") {
-            "sections=versioning&sections=policy&sections=cors"
-        } else if path.ends_with("/healthReport") {
-            "scope=STORAGE"
-        } else if path.ends_with("/clusterSnapshot") {
-            "sections=system&sections=usage&sections=storage"
-        } else {
-            ""
+        let query = match path.rsplit('/').next().unwrap_or_default() {
+            "account" | "tiers" => "view=BASIC",
+            "usage" if path.ends_with("/account/usage") => "view=SNAPSHOT",
+            "quota" => "view=CONFIG",
+            "kvOverview" => "includeSample=true",
+            "bucketSummaries" => "view=CATALOG&filter=photos&pageSize=3&pageToken=a%2Bb%3D",
+            "objectEntries" => {
+                "prefix=2025%2F%E9%9B%AA%2B&delimiter=%2F&deletedView=SHOW&search=a%20b&pageSize=2&pageToken=x%2Fy"
+            }
+            "replicationTargets" => "pageSize=2&pageToken=x%2Fy",
+            _ if path.starts_with("/rustfs/admin/v5/siteResyncs/") => "pageSize=2&pageToken=x%2Fy",
+            "migrationStatus" => "view=MANAGEMENT",
+            "settings" => "sections=versioning&sections=policy&sections=cors",
+            "healthReport" => "scope=STORAGE",
+            "topLocks" => "count=50",
+            "clusterSnapshot" => "sections=system&sections=usage&sections=storage",
+            _ => "",
         };
         let signed = ContextRequest::get("admin.example.org:9001", &path, query).signed(REGION);
         let success = service.exchange(wire(&signed));
