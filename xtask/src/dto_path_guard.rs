@@ -21,25 +21,30 @@
 //! them), package compilation, or dependency resolution. Upstream: `cargo metadata`, rustc
 //! dep-info, git, and `cargo package --list`. Downstream: `scripts/check_generated_dto_packaged.sh`.
 
+mod build_depinfo;
+mod cfg;
+mod cfg_risk;
+mod cfg_scan;
+mod packaging;
 mod paths;
 mod probe;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use serde_json::Value;
-
+use cfg::{CrateProbePlan, crate_probe_plan};
+use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
 use paths::{
-    allowed_mount_target, crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_source, is_under,
-    normalize_components, normalize_dependency_path, path_to_slash, symlink_target_inside_crate,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_excluded_source,
+    normalize_dependency_path, path_to_slash,
 };
-use probe::{ProbeContext, ProbeMode, probe};
+use probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
+use serde_json::Value;
 
 pub(crate) fn command(args: &[String]) -> ExitCode {
     let [root] = args else {
@@ -59,6 +64,50 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+pub(crate) fn build_depinfo_command(args: &[String]) -> ExitCode {
+    build_depinfo::command(args)
+}
+
+pub(crate) fn invariants_command(args: &[String]) -> ExitCode {
+    let [root] = args else {
+        eprintln!("usage: cargo xtask check-dto-packaged-invariants <repository-root>");
+        return ExitCode::from(2);
+    };
+    match run_invariants(Path::new(root)) {
+        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
+        Ok(issues) => {
+            for issue in issues {
+                eprintln!("{issue}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("check-dto-packaged-invariants: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_invariants(root: &Path) -> Result<Vec<String>, String> {
+    let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
+    let packages = load_packages(&root)?;
+    let tracked = tracked_files(&root)?;
+    let mut guard = Audit {
+        root: root.clone(),
+        root_canon: root,
+        issues: Vec::new(),
+        seen: HashSet::new(),
+        loaded: HashSet::new(),
+        observed: HashSet::new(),
+    };
+    audit_mount_symlink(&mut guard);
+    for symlink in &tracked.symlinks {
+        audit_tracked_symlink(&mut guard, symlink);
+    }
+    audit_package_list(&mut guard, &packages);
+    Ok(guard.issues)
 }
 
 #[derive(Clone)]
@@ -83,6 +132,7 @@ struct Audit {
     issues: Vec<String>,
     seen: HashSet<String>,
     loaded: HashSet<String>,
+    observed: HashSet<String>,
 }
 
 impl Audit {
@@ -96,21 +146,48 @@ impl Audit {
 fn run(root: &Path) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let packages = load_packages(&root)?;
-    let (tracked_sources, tracked_symlinks) = tracked_files(&root)?;
+    let tracked = tracked_files(&root)?;
+    let tracked_sources = tracked.sources;
+    let all_sources: Vec<String> = tracked_sources.iter().chain(tracked.excluded.iter()).cloned().collect();
     let mut guard = Audit {
         root: root.clone(),
         root_canon: root,
         issues: Vec::new(),
         seen: HashSet::new(),
         loaded: HashSet::new(),
+        observed: HashSet::new(),
     };
-    for symlink in &tracked_symlinks {
+    audit_mount_symlink(&mut guard);
+    for symlink in &tracked.symlinks {
         audit_tracked_symlink(&mut guard, symlink);
     }
     let scratch = Scratch::new()?;
     let mut index = 0usize;
+    let plans: HashMap<String, CrateProbePlan> = packages
+        .iter()
+        .map(|package| {
+            (
+                package.crate_rel.clone(),
+                crate_probe_plan(
+                    &guard.root,
+                    &all_sources,
+                    &tracked.generated_sources,
+                    &package.crate_rel,
+                    &package.features,
+                ),
+            )
+        })
+        .collect();
+    for plan in plans.values() {
+        for error in &plan.errors {
+            guard.issue(error.clone());
+        }
+    }
     for package in &packages {
-        let needs_normal = crate_needs_normal_pass(&guard.root, &tracked_sources, &package.crate_rel);
+        let plan = plans
+            .get(&package.crate_rel)
+            .cloned()
+            .unwrap_or_else(|| CrateProbePlan::default_for(&package.features));
         for target in &package.targets {
             let source_path = guard.root.join(&target.src_rel);
             let source = match fs::read_to_string(&source_path) {
@@ -121,10 +198,14 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 }
             };
             guard.loaded.insert(target.src_rel.clone());
-            run_probe_pass(&mut guard, &scratch.path, &mut index, package, target, &source, true, "test");
-            if needs_normal {
-                run_probe_pass(&mut guard, &scratch.path, &mut index, package, target, &source, false, "normal");
-            }
+            let job = TargetJob {
+                package,
+                target,
+                source: &source,
+                plan: &plan,
+                tag: "probe",
+            };
+            run_target_probes(&mut guard, &scratch.path, &mut index, &job);
         }
     }
     let unloaded: Vec<String> = tracked_sources
@@ -154,55 +235,147 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 features: Vec::new(),
                 targets: Vec::new(),
             });
+        let plan = plans.get(&package.crate_rel).cloned().unwrap_or_else(|| {
+            crate_probe_plan(
+                &guard.root,
+                &all_sources,
+                &tracked.generated_sources,
+                &package.crate_rel,
+                &package.features,
+            )
+        });
+        for error in &plan.errors {
+            guard.issue(error.clone());
+        }
         let target = TargetInfo {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
         };
         guard.loaded.insert(relative);
-        run_probe_pass(&mut guard, &scratch.path, &mut index, &package, &target, &source, true, "test");
-        run_probe_pass(&mut guard, &scratch.path, &mut index, &package, &target, &source, false, "normal");
+        let job = TargetJob {
+            package: &package,
+            target: &target,
+            source: &source,
+            plan: &plan,
+            tag: "unreachable",
+        };
+        run_target_probes(&mut guard, &scratch.path, &mut index, &job);
     }
     audit_package_list(&mut guard, &packages);
     Ok(guard.issues)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_probe_pass(
-    guard: &mut Audit,
-    scratch: &Path,
-    index: &mut usize,
-    package: &PackageInfo,
-    target: &TargetInfo,
-    source: &str,
+struct TargetJob<'a> {
+    package: &'a PackageInfo,
+    target: &'a TargetInfo,
+    source: &'a str,
+    plan: &'a CrateProbePlan,
+    tag: &'a str,
+}
+
+fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: &TargetJob<'_>) {
+    guard.observed.clear();
+    for overrides in job
+        .plan
+        .overrides_for(true)
+        .iter()
+        .chain(job.plan.conservative_for(true).iter())
+    {
+        for features in &job.plan.feature_sets {
+            for extra_cfgs in &job.plan.extra_cfg_sets {
+                for debug_assertions in &job.plan.debug_variants {
+                    let test_request = ProbeRequest {
+                        target: job.target,
+                        source: job.source,
+                        features,
+                        extra_cfgs,
+                        test_cfg: true,
+                        debug_assertions: *debug_assertions,
+                        overrides,
+                        tag: job.tag,
+                    };
+                    run_probe_pass(guard, scratch, index, job.package, &test_request);
+                }
+            }
+        }
+    }
+    let omitted_excluded = guard
+        .observed
+        .iter()
+        .any(|path| is_excluded_crate_subpath(path, &job.package.crate_rel));
+    if job.plan.needs_normal || omitted_excluded {
+        for overrides in job
+            .plan
+            .overrides_for(false)
+            .iter()
+            .chain(job.plan.conservative_for(false).iter())
+        {
+            for features in &job.plan.feature_sets {
+                for extra_cfgs in &job.plan.extra_cfg_sets {
+                    for debug_assertions in &job.plan.debug_variants {
+                        let normal_request = ProbeRequest {
+                            target: job.target,
+                            source: job.source,
+                            features,
+                            extra_cfgs,
+                            test_cfg: false,
+                            debug_assertions: *debug_assertions,
+                            overrides,
+                            tag: job.tag,
+                        };
+                        run_probe_pass(guard, scratch, index, job.package, &normal_request);
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ProbeRequest<'a> {
+    target: &'a TargetInfo,
+    source: &'a str,
+    features: &'a [String],
+    extra_cfgs: &'a [String],
     test_cfg: bool,
-    tag: &str,
-) {
+    debug_assertions: bool,
+    overrides: &'a HashMap<String, String>,
+    tag: &'a str,
+}
+
+fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package: &PackageInfo, request: &ProbeRequest<'_>) {
     let current = *index;
     *index += 1;
     let context = ProbeContext {
-        source_rel: &target.src_rel,
+        source_rel: &request.target.src_rel,
         crate_rel: &package.crate_rel,
         edition: &package.edition,
-        crate_type: &target.crate_type,
-        features: &package.features,
+        crate_type: &request.target.crate_type,
+        features: request.features,
         package_name: &package.name,
         package_version: &package.version,
+        extra_cfgs: request.extra_cfgs,
+        test_cfg: request.test_cfg,
+    };
+    let invocation = ProbeInvocation {
+        scratch,
+        index: current,
+        tag: request.tag,
+        overrides: request.overrides,
     };
     let outcome = match probe(
         &guard.root,
-        scratch,
-        current,
-        tag,
         &context,
-        source,
+        request.source,
         ProbeMode {
-            test_cfg,
+            test_cfg: request.test_cfg,
             shadow_include: false,
+            debug_assertions: request.debug_assertions,
         },
+        &invocation,
     ) {
         Ok(outcome) => outcome,
         Err(detail) => {
-            guard.issue(format!("{}: {detail}", target.src_rel));
+            guard.issue(format!("{}: {detail}", request.target.src_rel));
             return;
         }
     };
@@ -212,17 +385,23 @@ fn run_probe_pass(
     }
     let shadow_index = *index;
     *index += 1;
+    let shadow_tag = format!("{}-no-include", request.tag);
+    let shadow_invocation = ProbeInvocation {
+        scratch,
+        index: shadow_index,
+        tag: &shadow_tag,
+        overrides: request.overrides,
+    };
     match probe(
         &guard.root,
-        scratch,
-        shadow_index,
-        &format!("{tag}-no-include"),
         &context,
-        source,
+        request.source,
         ProbeMode {
-            test_cfg,
+            test_cfg: request.test_cfg,
             shadow_include: true,
+            debug_assertions: request.debug_assertions,
         },
+        &shadow_invocation,
     ) {
         Ok(shadowed) => {
             let remaining: BTreeSet<String> = shadowed
@@ -260,6 +439,14 @@ fn audit_probe_dependencies(
 }
 
 fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>, raw: &str, tentative: &mut BTreeSet<String>) {
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() && !raw_path.starts_with(mirror) {
+        guard.issue(format!(
+            "{}: loads {raw}, which is an absolute dependency path; sources must reach files through the crate directory or its generated mounts",
+            context.source_rel
+        ));
+        return;
+    }
     let lexical = match normalize_dependency_path(raw, mirror, &guard.root_canon) {
         Ok(lexical) => lexical,
         Err(detail) => {
@@ -267,11 +454,11 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
             return;
         }
     };
+    guard.observed.insert(lexical.clone());
     if lexical == context.source_rel {
         guard.loaded.insert(lexical);
         return;
     }
-    let raw_path = Path::new(raw);
     let filesystem_path = if raw_path.is_absolute() {
         raw_path.to_path_buf()
     } else {
@@ -287,7 +474,12 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
             return;
         }
     };
-    let actual_rel = match actual.strip_prefix(&guard.root_canon).ok().and_then(path_to_slash) {
+    let actual_rel = match actual
+        .strip_prefix(&guard.root_canon)
+        .or_else(|_| actual.strip_prefix(mirror))
+        .ok()
+        .and_then(path_to_slash)
+    {
         Some(actual_rel) => actual_rel,
         None => {
             guard.issue(format!(
@@ -298,7 +490,8 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
             return;
         }
     };
-    if dependency_allowed(context.crate_rel, &lexical, &actual_rel) {
+    guard.observed.insert(actual_rel.clone());
+    if dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg) {
         guard.loaded.insert(actual_rel);
     } else if direct_generated_non_dto(&lexical, &actual_rel) {
         tentative.insert(lexical);
@@ -308,168 +501,6 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
             context.source_rel, context.crate_rel
         ));
     }
-}
-
-fn audit_tracked_symlink(guard: &mut Audit, relative: &str) {
-    if relative.ends_with(".rs") {
-        guard.issue(format!(
-            "{relative}: tracked Rust source is a symlink; symlinked sources can escape the package boundary"
-        ));
-        return;
-    }
-    let link = match fs::read_link(guard.root.join(relative)) {
-        Ok(link) => link,
-        Err(error) => {
-            guard.issue(format!("{relative}: cannot read tracked symlink: {error}"));
-            return;
-        }
-    };
-    let Some(link_str) = link.to_str() else {
-        guard.issue(format!("{relative}: tracked symlink has a non-UTF-8 target"));
-        return;
-    };
-    if link.is_absolute() {
-        guard.issue(format!("{relative}: tracked symlink -> {link_str} is an absolute target"));
-        return;
-    }
-    if link_str.contains('\\') {
-        guard.issue(format!("{relative}: tracked symlink -> {link_str} has a backslash target"));
-        return;
-    }
-    if let Some(expected) = allowed_mount_target(relative) {
-        let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let resolved = normalize_components(Path::new(&format!("{parent}/{link_str}")));
-        if resolved.as_deref() != Some(expected) {
-            guard.issue(format!(
-                "{relative}: tracked symlink -> {link_str} resolves to {}, expected {expected}",
-                resolved.as_deref().unwrap_or(link_str)
-            ));
-        }
-        return;
-    }
-    let crate_rel = crate_dir_for(relative);
-    match fs::canonicalize(guard.root.join(relative)) {
-        Ok(actual) => {
-            let actual_rel = actual.strip_prefix(&guard.root_canon).ok().and_then(path_to_slash);
-            if let (Some(crate_rel), Some(actual_rel)) = (&crate_rel, &actual_rel)
-                && is_under(actual_rel, crate_rel)
-            {
-                return;
-            }
-            guard.issue(format!(
-                "{relative}: tracked symlink points to {}, outside crate directory {} and the allowed generated mounts",
-                actual_rel.unwrap_or_else(|| actual.display().to_string()),
-                crate_rel.unwrap_or_else(|| "the repository".to_string())
-            ));
-        }
-        Err(_) => {
-            if let Some(crate_rel) = &crate_rel
-                && symlink_target_inside_crate(relative, link_str, crate_rel)
-            {
-                return;
-            }
-            guard.issue(format!(
-                "{relative}: tracked symlink -> {link_str} escapes crate directory {}",
-                crate_rel.unwrap_or_else(|| "the repository".to_string())
-            ));
-        }
-    }
-}
-
-fn crate_needs_normal_pass(root: &Path, tracked_sources: &[String], crate_rel: &str) -> bool {
-    let prefix = format!("{crate_rel}/");
-    tracked_sources
-        .iter()
-        .filter(|relative| relative.starts_with(&prefix))
-        .any(|relative| {
-            let Ok(source) = fs::read_to_string(root.join(relative)) else {
-                return false;
-            };
-            contains_cfg_not_test(&source)
-        })
-}
-
-fn contains_cfg_not_test(source: &str) -> bool {
-    if !source.contains("not") || !source.contains("test") {
-        return false;
-    }
-    let Ok(stream) = source.parse::<TokenStream>() else {
-        return true;
-    };
-    stream_contains_not_test(stream)
-}
-
-fn stream_contains_not_test(stream: TokenStream) -> bool {
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
-            && group.delimiter() == Delimiter::Parenthesis
-        {
-            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-            if ident == "cfg" && predicate_contains_not_test(&arguments) {
-                return true;
-            }
-            if ident == "cfg_attr" && cfg_attr_uses_not_test(&arguments) {
-                return true;
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && stream_contains_not_test(group.stream())
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-fn predicate_contains_not_test(tokens: &[TokenTree]) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "not"
-            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
-            && group.delimiter() == Delimiter::Parenthesis
-            && matches!(
-                group.stream().into_iter().collect::<Vec<_>>().as_slice(),
-                [TokenTree::Ident(ident)] if ident == "test"
-            )
-        {
-            return true;
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && predicate_contains_not_test(&group.stream().into_iter().collect::<Vec<_>>())
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-fn cfg_attr_uses_not_test(arguments: &[TokenTree]) -> bool {
-    let mut parts: Vec<Vec<TokenTree>> = Vec::new();
-    let mut current = Vec::new();
-    for token in arguments {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    if parts.is_empty() || !predicate_contains_not_test(&parts[0]) {
-        return false;
-    }
-    parts.iter().skip(1).any(|part| {
-        !matches!(
-            part.first(),
-            Some(TokenTree::Ident(ident))
-                if matches!(ident.to_string().as_str(), "allow" | "deny" | "warn" | "forbid" | "expect")
-        )
-    })
 }
 
 fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
@@ -562,32 +593,63 @@ fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
     Ok(result)
 }
 
-fn tracked_files(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+struct TrackedFiles {
+    sources: Vec<String>,
+    excluded: Vec<String>,
+    generated_sources: Vec<String>,
+    symlinks: Vec<String>,
+}
+
+fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     let sources_output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates"])
+        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "crates", "generated"])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !sources_output.status.success() {
         return Err(format!("git source enumeration failed: {}", sources_output.status));
     }
     let mut sources = Vec::new();
+    let mut excluded_sources = Vec::new();
+    let mut generated_sources = Vec::new();
     for raw in sources_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         let relative = std::str::from_utf8(raw)
             .map_err(|_| "tracked source path is not UTF-8".to_string())?
             .to_string();
-        if relative.ends_with(".rs") && !is_excluded_source(&relative) {
-            sources.push(relative);
+        if !relative.ends_with(".rs") {
+            continue;
+        }
+        if relative.starts_with("crates/") {
+            if is_excluded_source(&relative) {
+                excluded_sources.push(relative);
+            } else {
+                sources.push(relative);
+            }
+        } else if relative.starts_with("generated/") {
+            generated_sources.push(relative);
         }
     }
     sources.sort();
     sources.dedup();
+    excluded_sources.sort();
+    excluded_sources.dedup();
+    generated_sources.sort();
+    generated_sources.dedup();
 
     let symlink_output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "--stage", "-z", "--", "crates"])
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            "crates",
+            "generated",
+        ])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !symlink_output.status.success() {
@@ -605,87 +667,12 @@ fn tracked_files(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     }
     symlinks.sort();
     symlinks.dedup();
-    Ok((sources, symlinks))
-}
-
-fn audit_package_list(guard: &mut Audit, packages: &[PackageInfo]) {
-    if !packages.iter().any(|package| package.name == "rustfs-gateway-types") {
-        guard.issue("workspace package rustfs-gateway-types is missing; ADR-0005 requires its generated dto mount".to_string());
-        return;
-    }
-    let output = match Command::new("cargo")
-        .current_dir(&guard.root)
-        .args([
-            "package",
-            "-p",
-            "rustfs-gateway-types",
-            "--list",
-            "--allow-dirty",
-            "--offline",
-        ])
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => {
-            guard.issue(format!("cannot run cargo package --list: {error}"));
-            return;
-        }
-    };
-    if !output.status.success() {
-        guard.issue(format!(
-            "cargo package --list failed for rustfs-gateway-types: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-        return;
-    }
-    let listed: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| line.starts_with("generated/"))
-        .map(str::to_string)
-        .collect();
-    let tracked = match git_tracked_generated_dto(&guard.root) {
-        Ok(tracked) => tracked,
-        Err(detail) => {
-            guard.issue(detail);
-            return;
-        }
-    };
-    let expected: BTreeSet<String> = tracked
-        .into_iter()
-        .map(|relative| format!("generated/{}", relative.trim_start_matches("generated/dto/")))
-        .collect();
-    for missing in expected.difference(&listed) {
-        guard.issue(format!(
-            "cargo package -p rustfs-gateway-types omits {missing}; the generated dto mount must package every tracked dto file"
-        ));
-    }
-    for extra in listed.difference(&expected) {
-        guard.issue(format!(
-            "cargo package -p rustfs-gateway-types includes {extra}, which is not a tracked generated/dto file"
-        ));
-    }
-}
-
-fn git_tracked_generated_dto(root: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotepath=false", "ls-files", "-z", "--", "generated/dto"])
-        .output()
-        .map_err(|error| format!("cannot run git for generated/dto: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("git generated/dto enumeration failed: {}", output.status));
-    }
-    let mut files = Vec::new();
-    for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
-        let path = std::str::from_utf8(raw)
-            .map_err(|_| "tracked generated path is not UTF-8".to_string())?
-            .to_string();
-        files.push(path);
-    }
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(TrackedFiles {
+        sources,
+        excluded: excluded_sources,
+        generated_sources,
+        symlinks,
+    })
 }
 
 struct Scratch {
@@ -697,6 +684,7 @@ impl Scratch {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = std::env::temp_dir().join(format!("rustfs-dto-path-guard-{}-{nonce}", std::process::id()));
         fs::create_dir_all(&path).map_err(|error| format!("cannot create guard scratch directory: {error}"))?;
+        let path = fs::canonicalize(&path).unwrap_or(path);
         Ok(Self { path })
     }
 }

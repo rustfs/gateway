@@ -13,11 +13,18 @@ set -euo pipefail
 #        top-level `generated/dto`.
 #     2. `cargo xtask check-dto-packaged-paths` asks rustc for the dependency
 #        graph of every workspace target and every unmounted tracked source.
-#        Any loaded file outside its crate directory or the allowed generated
-#        mounts fails, tracked symlinks are audited, and the generated dto must
-#        be reached through the allowed mount. Macro expansion, name
+#        Cfg-widened overlays enable every static cfg/cfg_attr branch (feature,
+#        target, dead cfg, and test/test-cfg polarity) so a conditional path is
+#        not hidden from the compiler. Any loaded file outside its crate
+#        directory or the allowed generated mounts fails, tracked symlinks
+#        under `crates/` and `generated/dto` are audited, and the generated dto
+#        must be reached through the allowed mount. Macro expansion, name
 #        resolution, includes, and symlink traversal are therefore observed
-#        by rustc instead of being re-implemented by the guard.
+#        by rustc instead of being re-implemented by the guard. Data-only
+#        `include_str!`/`include_bytes!` targets are shadowed and exempt from
+#        this code-package boundary (baseline conformance and difftest read
+#        data outside their crate); `#[path]`/module and `include!` code
+#        dependencies must stay inside the crate or an allowed generated mount.
 #     3. `cargo package --list -p rustfs-gateway-types` lists exactly the
 #        tracked generated/dto tree under its `generated/` package prefix.
 #

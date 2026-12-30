@@ -1,0 +1,553 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Token scanning and attribute analysis for the DTO path guard's cfg overlays.
+//!
+//! Responsible for: locating cfg/cfg_attr/path attributes and macro metavariable cfg tokens,
+//! parsing predicates, test polarity, macro_rules matcher vs transcriber handling, and qualified
+//! include macro rewriting. NOT responsible for: overlay variant assembly, rustc invocation, or
+//! path classification. Upstream: token streams of tracked sources. Downstream: `cfg.rs`.
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+use super::cfg_risk::tokens_contain_dollar;
+
+pub(super) fn collect_qualified_macro_edits(tokens: &[TokenTree]) -> Vec<(usize, usize, String)> {
+    let mut edits = Vec::new();
+    collect_qualified_macro_edits_into(tokens, &mut edits);
+    edits
+}
+
+fn collect_qualified_macro_edits_into(tokens: &[TokenTree], edits: &mut Vec<(usize, usize, String)>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let (start_index, root_index) = if is_double_colon(tokens, index) {
+            (index, index + 2)
+        } else {
+            (index, index)
+        };
+        if let Some(TokenTree::Ident(root)) = tokens.get(root_index)
+            && (root == "std" || root == "core")
+            && is_double_colon(tokens, root_index + 1)
+            && let Some(TokenTree::Ident(name)) = tokens.get(root_index + 3)
+            && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
+            && matches!(tokens.get(root_index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+        {
+            let start = tokens[start_index].span().byte_range().start;
+            let end = tokens[root_index + 3].span().byte_range().end;
+            edits.push((start, end, name.to_string()));
+            index = root_index + 5;
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_qualified_macro_edits_into(&group.stream().into_iter().collect::<Vec<_>>(), edits);
+        }
+        index += 1;
+    }
+}
+
+fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
+    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+}
+
+#[derive(Clone)]
+enum CfgExpr {
+    Test,
+    Other,
+    Any(Vec<CfgExpr>),
+    All(Vec<CfgExpr>),
+    Not(Box<CfgExpr>),
+}
+
+#[derive(Clone)]
+enum CfgKind {
+    Cfg { inner: bool },
+    CfgAttr { inner: bool, attributes: Vec<Vec<TokenTree>> },
+    PathAttr,
+    MetaCfg,
+    MetaCfgAttr { attributes: Vec<Vec<TokenTree>> },
+}
+
+#[derive(Clone)]
+pub(super) struct CfgOccurrence {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    kind: CfgKind,
+    predicate: Vec<TokenTree>,
+    expr: Option<CfgExpr>,
+    pub(super) opaque: bool,
+}
+
+impl CfgOccurrence {
+    pub(super) fn is_path_attribute(&self) -> bool {
+        matches!(self.kind, CfgKind::PathAttr)
+    }
+
+    pub(super) fn multiple_path_attributes(&self) -> bool {
+        match &self.kind {
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => path_attribute_count(attributes) > 1,
+            _ => false,
+        }
+    }
+
+    pub(super) fn test_polarity(&self) -> (bool, bool) {
+        expression_polarity(self.expr.as_ref(), &self.predicate, &self.kind)
+    }
+
+    pub(super) fn replacement(&self) -> String {
+        match &self.kind {
+            CfgKind::Cfg { inner: false } => "#[cfg(all())]".to_string(),
+            CfgKind::Cfg { inner: true } => "#![cfg(all())]".to_string(),
+            CfgKind::CfgAttr { inner, attributes } => {
+                let attributes = normalized_attributes(attributes);
+                let wrapper = if *inner { "#![cfg_attr(all(), " } else { "#[cfg_attr(all(), " };
+                format!("{wrapper}{})]", attributes)
+            }
+            CfgKind::PathAttr => String::new(),
+            CfgKind::MetaCfg => "cfg(all())".to_string(),
+            CfgKind::MetaCfgAttr { attributes } => {
+                format!("cfg_attr(all(), {})", normalized_attributes(attributes))
+            }
+        }
+    }
+}
+
+fn normalized_attributes(attributes: &[Vec<TokenTree>]) -> String {
+    attributes
+        .iter()
+        .filter(|attribute| !attribute.is_empty())
+        .map(|attribute| normalize_attribute_meta(attribute))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn normalize_attribute_meta(attribute: &[TokenTree]) -> String {
+    if let Some((kind, predicate)) = parse_cfg_meta(attribute) {
+        match kind {
+            CfgKind::Cfg { .. } => format!("cfg({})", reduced_test_predicate(&predicate)),
+            CfgKind::CfgAttr { attributes, .. } => {
+                let predicate = reduced_test_predicate(&predicate);
+                if predicate == "all()" && attributes.len() == 1 {
+                    return normalize_attribute_meta(&attributes[0]);
+                }
+                format!("cfg_attr({predicate}, {})", normalized_attributes(&attributes))
+            }
+            _ => {
+                let stream: TokenStream = attribute.iter().cloned().collect();
+                stream.to_string()
+            }
+        }
+    } else {
+        let stream: TokenStream = attribute.iter().cloned().collect();
+        stream.to_string()
+    }
+}
+
+fn reduced_test_predicate(predicate: &[TokenTree]) -> &'static str {
+    let expression = parse_cfg_expr(predicate);
+    let (positive_test, negative_test) = test_polarity(expression.as_ref(), predicate);
+    if positive_test && !negative_test {
+        "test"
+    } else if negative_test && !positive_test {
+        "not(test)"
+    } else {
+        "all()"
+    }
+}
+
+fn expression_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree], kind: &CfgKind) -> (bool, bool) {
+    let (mut positive, mut negative) = test_polarity(expression, predicate);
+    if let CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } = kind {
+        for attribute in attributes {
+            if let Some((inner_kind, inner_predicate)) = parse_cfg_meta(attribute) {
+                let inner_expression = parse_cfg_expr(&inner_predicate);
+                let (inner_positive, inner_negative) =
+                    expression_polarity(inner_expression.as_ref(), &inner_predicate, &inner_kind);
+                positive |= inner_positive;
+                negative |= inner_negative;
+            }
+        }
+    }
+    (positive, negative)
+}
+
+fn attribute_start(tokens: &[TokenTree], index: usize) -> Option<(usize, bool, usize)> {
+    if !matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
+        return None;
+    }
+    let start = tokens[index].span().byte_range().start;
+    let inner = matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!');
+    let group_index = if inner { index + 2 } else { index + 1 };
+    match tokens.get(group_index) {
+        Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => Some((group_index, inner, start)),
+        _ => None,
+    }
+}
+
+pub(super) fn collect_occurrences(
+    tokens: &[TokenTree],
+    occurrences: &mut Vec<CfgOccurrence>,
+    groups: &mut Vec<Vec<usize>>,
+    in_macro: bool,
+    skip_metavariables: bool,
+) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if attribute_start(tokens, index).is_some() {
+            let mut path_indices = Vec::new();
+            let mut current = index;
+            while let Some((group_index, inner, start)) = attribute_start(tokens, current) {
+                let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
+                    break;
+                };
+                let end = group.span().byte_range().end;
+                let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                if !(skip_metavariables && tokens_contain_dollar(&inner_tokens))
+                    && let Some((kind, predicate)) = cfg_attribute(&inner_tokens, inner)
+                {
+                    let path_producing = match &kind {
+                        CfgKind::PathAttr => true,
+                        CfgKind::CfgAttr { attributes, .. } => attributes_produce_path(attributes),
+                        _ => false,
+                    };
+                    let occurrence_index = occurrences.len();
+                    if path_producing {
+                        path_indices.push(occurrence_index);
+                    }
+                    let expr = parse_cfg_expr(&predicate);
+                    occurrences.push(CfgOccurrence {
+                        start,
+                        end,
+                        kind,
+                        predicate,
+                        expr,
+                        opaque: in_macro,
+                    });
+                }
+                current = group_index + 1;
+            }
+            if path_indices.len() >= 2 {
+                groups.push(path_indices);
+            }
+            index = current;
+            continue;
+        }
+        if in_macro
+            && let TokenTree::Ident(ident) = &tokens[index]
+            && (ident == "cfg" || ident == "cfg_attr")
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let start = tokens[index].span().byte_range().start;
+            let end = group.span().byte_range().end;
+            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+            if skip_metavariables && tokens_contain_dollar(&arguments) {
+                // Macro matcher patterns stay unrewritten when they interpolate tokens.
+            } else if ident == "cfg" {
+                let expr = parse_cfg_expr(&arguments);
+                occurrences.push(CfgOccurrence {
+                    start,
+                    end,
+                    kind: CfgKind::MetaCfg,
+                    predicate: arguments,
+                    expr,
+                    opaque: in_macro,
+                });
+            } else {
+                let mut parts = split_commas(&arguments);
+                if !parts.is_empty() {
+                    let predicate = parts.remove(0);
+                    let attributes: Vec<Vec<TokenTree>> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+                    if !predicate.is_empty()
+                        && !attributes.is_empty()
+                        && !attributes.iter().all(|attribute| is_lint_attribute(attribute))
+                    {
+                        let expr = parse_cfg_expr(&predicate);
+                        occurrences.push(CfgOccurrence {
+                            start,
+                            end,
+                            kind: CfgKind::MetaCfgAttr { attributes },
+                            predicate,
+                            expr,
+                            opaque: in_macro,
+                        });
+                    }
+                }
+            }
+            index += 2;
+            continue;
+        }
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            if ident == "macro_rules"
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
+            {
+                collect_macro_rules_body(&group.stream().into_iter().collect::<Vec<_>>(), occurrences, groups);
+                index += 4;
+                continue;
+            }
+            if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            {
+                collect_occurrences(
+                    &group.stream().into_iter().collect::<Vec<_>>(),
+                    occurrences,
+                    groups,
+                    true,
+                    skip_metavariables,
+                );
+                index += 3;
+                continue;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_occurrences(
+                &group.stream().into_iter().collect::<Vec<_>>(),
+                occurrences,
+                groups,
+                in_macro,
+                skip_metavariables,
+            );
+        }
+        index += 1;
+    }
+}
+
+fn collect_macro_rules_body(tokens: &[TokenTree], occurrences: &mut Vec<CfgOccurrence>, groups: &mut Vec<Vec<usize>>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let mut matcher_end = index;
+        while matcher_end + 1 < tokens.len()
+            && !(matches!(&tokens[matcher_end], TokenTree::Punct(punct) if punct.as_char() == '=')
+                && matches!(&tokens[matcher_end + 1], TokenTree::Punct(punct) if punct.as_char() == '>'))
+        {
+            matcher_end += 1;
+        }
+        if matcher_end + 1 >= tokens.len() {
+            break;
+        }
+        collect_occurrences(&tokens[index..matcher_end], occurrences, groups, true, true);
+        let mut transcriber_index = matcher_end + 2;
+        if let Some(TokenTree::Group(group)) = tokens.get(transcriber_index) {
+            collect_occurrences(&group.stream().into_iter().collect::<Vec<_>>(), occurrences, groups, true, false);
+            transcriber_index += 1;
+        } else {
+            let mut end = transcriber_index;
+            while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                end += 1;
+            }
+            collect_occurrences(&tokens[transcriber_index..end], occurrences, groups, true, false);
+            transcriber_index = end;
+        }
+        if matches!(tokens.get(transcriber_index), Some(TokenTree::Punct(punct)) if punct.as_char() == ';') {
+            transcriber_index += 1;
+        }
+        index = transcriber_index;
+    }
+}
+
+fn cfg_attribute(inner_tokens: &[TokenTree], inner_attr: bool) -> Option<(CfgKind, Vec<TokenTree>)> {
+    if is_path_attribute(inner_tokens) {
+        return Some((CfgKind::PathAttr, Vec::new()));
+    }
+    let (kind, predicate) = parse_cfg_meta(inner_tokens)?;
+    let kind = match kind {
+        CfgKind::Cfg { .. } => CfgKind::Cfg { inner: inner_attr },
+        CfgKind::CfgAttr { attributes, .. } => CfgKind::CfgAttr {
+            inner: inner_attr,
+            attributes,
+        },
+        _ => return None,
+    };
+    Some((kind, predicate))
+}
+
+fn parse_cfg_meta(tokens: &[TokenTree]) -> Option<(CfgKind, Vec<TokenTree>)> {
+    let TokenTree::Ident(ident) = tokens.first()? else {
+        return None;
+    };
+    let TokenTree::Group(arguments) = tokens.get(1)? else {
+        return None;
+    };
+    if arguments.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let tokens: Vec<TokenTree> = arguments.stream().into_iter().collect();
+    if ident == "cfg" {
+        return Some((CfgKind::Cfg { inner: false }, tokens));
+    }
+    if ident == "cfg_attr" {
+        let mut parts = split_commas(&tokens);
+        let predicate = if parts.is_empty() { Vec::new() } else { parts.remove(0) };
+        if predicate.is_empty() {
+            return None;
+        }
+        let attributes: Vec<Vec<TokenTree>> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        if attributes.is_empty() || attributes.iter().all(|attribute| is_lint_attribute(attribute)) {
+            return None;
+        }
+        return Some((
+            CfgKind::CfgAttr {
+                inner: false,
+                attributes,
+            },
+            predicate,
+        ));
+    }
+    None
+}
+
+fn is_path_attribute(tokens: &[TokenTree]) -> bool {
+    matches!(
+        tokens.first(),
+        Some(TokenTree::Ident(ident)) if ident == "path" || ident == "r#path"
+    ) && matches!(tokens.get(1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
+}
+
+fn attributes_produce_path(attributes: &[Vec<TokenTree>]) -> bool {
+    path_attribute_count(attributes) > 0
+}
+
+fn path_attribute_count(attributes: &[Vec<TokenTree>]) -> usize {
+    attributes
+        .iter()
+        .map(|attribute| {
+            if is_path_attribute(attribute) {
+                return 1;
+            }
+            match parse_cfg_meta(attribute) {
+                Some((CfgKind::CfgAttr { attributes, .. }, _)) => path_attribute_count(&attributes),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+fn is_lint_attribute(attribute: &[TokenTree]) -> bool {
+    matches!(
+        attribute.first(),
+        Some(TokenTree::Ident(ident))
+            if matches!(
+                ident.to_string().as_str(),
+                "allow" | "deny" | "warn" | "forbid" | "expect"
+            )
+    )
+}
+
+fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
+    let tokens: Vec<&TokenTree> = tokens
+        .iter()
+        .filter(|token| !matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens.len() == 1 {
+        let TokenTree::Ident(ident) = tokens[0] else {
+            return None;
+        };
+        return Some(match ident.to_string().as_str() {
+            "test" => CfgExpr::Test,
+            _ => CfgExpr::Other,
+        });
+    }
+    if tokens.len() == 3
+        && let TokenTree::Ident(_) = tokens[0]
+        && matches!(tokens[1], TokenTree::Punct(punct) if punct.as_char() == '=')
+        && let TokenTree::Literal(_) = tokens[2]
+    {
+        return Some(CfgExpr::Other);
+    }
+    if tokens.len() == 2
+        && let TokenTree::Ident(ident) = tokens[0]
+        && let TokenTree::Group(group) = tokens[1]
+        && group.delimiter() == Delimiter::Parenthesis
+    {
+        let name = ident.to_string();
+        if !matches!(name.as_str(), "all" | "any" | "not") {
+            return Some(CfgExpr::Other);
+        }
+        let mut arguments = Vec::new();
+        for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
+            if part.is_empty() {
+                continue;
+            }
+            arguments.push(parse_cfg_expr(&part)?);
+        }
+        return match name.as_str() {
+            "all" => Some(CfgExpr::All(arguments)),
+            "any" => Some(CfgExpr::Any(arguments)),
+            "not" if arguments.len() == 1 => Some(CfgExpr::Not(Box::new(arguments.remove(0)))),
+            _ => None,
+        };
+    }
+    None
+}
+
+pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for token in tokens {
+        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(token.clone());
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+fn test_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree]) -> (bool, bool) {
+    let Some(expression) = expression else {
+        if tokens_contain_ident(predicate, "test") {
+            return (true, true);
+        }
+        return (false, false);
+    };
+    fn walk(expression: &CfgExpr, negated: bool) -> (bool, bool) {
+        match expression {
+            CfgExpr::Test => {
+                if negated {
+                    (false, true)
+                } else {
+                    (true, false)
+                }
+            }
+            CfgExpr::Other => (false, false),
+            CfgExpr::Not(child) => walk(child, !negated),
+            CfgExpr::Any(children) | CfgExpr::All(children) => {
+                let mut positive = false;
+                let mut negative = false;
+                for child in children {
+                    let (child_positive, child_negative) = walk(child, negated);
+                    positive |= child_positive;
+                    negative |= child_negative;
+                }
+                (positive, negative)
+            }
+        }
+    }
+    walk(expression, false)
+}
+
+fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {
+    tokens.iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == name,
+        TokenTree::Group(group) => tokens_contain_ident(&group.stream().into_iter().collect::<Vec<_>>(), name),
+        _ => false,
+    })
+}

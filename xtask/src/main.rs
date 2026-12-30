@@ -66,6 +66,8 @@ fn dispatch(first: Option<String>, rest: Vec<String>) -> ExitCode {
         Some("verify") => verify::verify(&rest),
         Some("codegen") => codegen::codegen(&rest),
         Some("check-dto-packaged-paths") => dto_path_guard::command(&rest),
+        Some("check-dto-build-depinfo") => dto_path_guard::build_depinfo_command(&rest),
+        Some("check-dto-packaged-invariants") => dto_path_guard::invariants_command(&rest),
         Some("ir") => ir::command(&rest),
         Some("model") => model::model(&rest),
         Some("spec") => match rest.first().map(String::as_str) {
@@ -151,7 +153,11 @@ commands:
   codegen diff --semantic   print a semantic diff capped at 50 lines
   codegen --check           fail when generated output or the verify map drifted
   check-dto-packaged-paths <repository-root>
-                            reject escaping #[path] attributes under crates/
+                            reject DTO package-boundary escapes observed by rustc dep-info probes
+  check-dto-build-depinfo <repository-root> <cargo-deps-directory>
+                            audit Cargo build dep-info for proc-macro and real-config escapes
+  check-dto-packaged-invariants <repository-root>
+                            reject mount, tracked-symlink, and generated dto package drift
   ir validate [--expect-fail <dir>]
                             validate the frozen IR schema and its samples
   spec verify               fail when any generated artefact differs from a fresh run

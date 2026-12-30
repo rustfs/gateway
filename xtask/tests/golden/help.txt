@@ -10,7 +10,11 @@ commands:
   codegen diff --semantic   print a semantic diff capped at 50 lines
   codegen --check           fail when generated output or the verify map drifted
   check-dto-packaged-paths <repository-root>
-                            reject escaping #[path] attributes under crates/
+                            reject DTO package-boundary escapes observed by rustc dep-info probes
+  check-dto-build-depinfo <repository-root> <cargo-deps-directory>
+                            audit Cargo build dep-info for proc-macro and real-config escapes
+  check-dto-packaged-invariants <repository-root>
+                            reject mount, tracked-symlink, and generated dto package drift
   ir validate [--expect-fail <dir>]
                             validate the frozen IR schema and its samples
   spec verify               fail when any generated artefact differs from a fresh run

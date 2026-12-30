@@ -1,0 +1,402 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Real Cargo-build dep-info audit for the DTO package boundary.
+//!
+//! Responsible for: reading Cargo's `.d` files from a real workspace build, classifying every
+//! dependency of each crate source unit, ignoring static data includes and generated non-dto
+//! `include!` targets, and reporting escapes outside the crate and allowed generated mounts.
+//! NOT responsible for: running Cargo, static rustc probes, or package-list checks. This pass
+//! observes what proc macros and the actual build configuration really expanded into. Upstream:
+//! `target/**/deps/*.d` from a Cargo build or test. Downstream: `check-dto-build-depinfo`.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+use super::paths::{
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
+    path_to_slash,
+};
+use super::probe::parse_dep_info;
+
+pub(super) fn command(args: &[String]) -> ExitCode {
+    let [root, deps_dir] = args else {
+        eprintln!("usage: cargo xtask check-dto-build-depinfo <repository-root> <cargo-deps-directory>");
+        return ExitCode::from(2);
+    };
+    match run(Path::new(root), Path::new(deps_dir)) {
+        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
+        Ok(issues) => {
+            for issue in issues {
+                eprintln!("{issue}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("check-dto-build-depinfo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct IncludeTargets {
+    data: HashSet<String>,
+    code: HashSet<String>,
+}
+
+fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
+    let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
+    let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
+    if !deps_dir.is_dir() {
+        return Err(format!("{} is not a directory", deps_dir.display()));
+    }
+    let tracked = super::tracked_files(&root)?;
+    let includes = collect_include_targets(
+        &root,
+        tracked
+            .sources
+            .iter()
+            .chain(tracked.excluded.iter())
+            .chain(tracked.generated_sources.iter()),
+    )?;
+    let mut dep_files = Vec::new();
+    for entry in
+        fs::read_dir(&deps_dir).map_err(|error| format!("cannot read Cargo deps directory {}: {error}", deps_dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("cannot read Cargo deps entry: {error}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("d") {
+            dep_files.push(path);
+        }
+    }
+    dep_files.sort();
+    if dep_files.is_empty() {
+        return Err(format!(
+            "no Cargo dep-info files found in {}; build the workspace before running this audit",
+            deps_dir.display()
+        ));
+    }
+    let mut issues = Vec::new();
+    let mut seen = HashSet::new();
+    let mut audited_units = 0usize;
+    for dep_file in dep_files {
+        let name = dep_file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("dep-info")
+            .to_string();
+        let text = match fs::read_to_string(&dep_file) {
+            Ok(text) => text,
+            Err(error) => {
+                push_issue(&mut issues, &mut seen, format!("{name}: cannot read dep-info: {error}"));
+                continue;
+            }
+        };
+        let dependencies = match parse_dep_info(&text) {
+            Ok(dependencies) => dependencies,
+            Err(detail) => {
+                push_issue(&mut issues, &mut seen, format!("{name}: {detail}"));
+                continue;
+            }
+        };
+        let Some(unit_root_raw) = dependencies.first() else {
+            continue;
+        };
+        let unit_root = match dependency_paths(&root, unit_root_raw) {
+            Some(paths) => paths,
+            None => continue,
+        };
+        let Some(unit_root_lexical) = unit_root.lexical.as_deref() else {
+            continue;
+        };
+        let Some(crate_rel) = crate_dir_for(unit_root_lexical) else {
+            continue;
+        };
+        if is_excluded_crate_subpath(unit_root_lexical, &crate_rel) {
+            continue;
+        }
+        if !unit_root.filesystem.exists() {
+            // A Cargo target cache can retain dep-info for a source removed in a later revision.
+            continue;
+        }
+        audited_units += 1;
+        let test_unit = is_test_unit(&dep_file);
+        for raw in &dependencies {
+            let Some(dependency) = dependency_paths(&root, raw) else {
+                continue;
+            };
+            let Some(actual) = dependency.actual else {
+                // Cargo target caches retain dep-info entries for sources a later revision
+                // removed. A fresh build cannot compile a missing dependency, so skip stale entries.
+                continue;
+            };
+            let actual_rel = match actual.strip_prefix(&root).ok().and_then(path_to_slash) {
+                Some(actual_rel) => actual_rel,
+                None => {
+                    push_issue(
+                        &mut issues,
+                        &mut seen,
+                        format!(
+                            "{name}: {unit_root_lexical}: loads {}, which resolves outside the repository to {}",
+                            dependency.raw,
+                            actual.display()
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let lexical = dependency.lexical.clone().unwrap_or_else(|| dependency.raw.clone());
+            if is_include_target(&includes.data, &lexical, &actual_rel) {
+                continue;
+            }
+            if is_cargo_manifest(&lexical, &actual_rel) {
+                continue;
+            }
+            if direct_generated_non_dto(&lexical, &actual_rel) && is_include_target(&includes.code, &lexical, &actual_rel) {
+                continue;
+            }
+            if Path::new(&dependency.raw).is_absolute() && !is_under(&actual_rel, &crate_rel) {
+                push_issue(
+                    &mut issues,
+                    &mut seen,
+                    format!(
+                        "{name}: {unit_root_lexical}: loads {}, an absolute path reaching outside crate directory {crate_rel} and the allowed generated mounts",
+                        dependency.raw
+                    ),
+                );
+                continue;
+            }
+            if dependency_allowed(&crate_rel, &lexical, &actual_rel, test_unit) {
+                continue;
+            }
+            push_issue(
+                &mut issues,
+                &mut seen,
+                format!(
+                    "{name}: {unit_root_lexical}: loads {lexical}, which resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
+                ),
+            );
+        }
+    }
+    if audited_units == 0 {
+        return Err(format!(
+            "no workspace crate source units found in {}; build the workspace before running this audit",
+            deps_dir.display()
+        ));
+    }
+    Ok(issues)
+}
+
+fn is_test_unit(dep_file: &Path) -> bool {
+    let Some(stem) = dep_file.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let Some((_, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    let Some(profile_dir) = dep_file.parent().and_then(Path::parent) else {
+        return false;
+    };
+    let fingerprint = profile_dir.join(".fingerprint");
+    let Ok(entries) = fs::read_dir(&fingerprint) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().ends_with(&format!("-{hash}")) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        if files
+            .flatten()
+            .any(|file| file.file_name().to_string_lossy().starts_with("test-"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+struct DependencyPath {
+    raw: String,
+    lexical: Option<String>,
+    actual: Option<PathBuf>,
+    filesystem: PathBuf,
+}
+
+fn dependency_paths(root: &Path, raw: &str) -> Option<DependencyPath> {
+    let raw_path = Path::new(raw);
+    let filesystem = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        root.join(raw_path)
+    };
+    let actual = fs::canonicalize(&filesystem).ok();
+    let lexical = if raw_path.is_absolute() {
+        raw_path.strip_prefix(root).ok().and_then(path_to_slash).or_else(|| {
+            actual
+                .as_deref()
+                .and_then(|path| path.strip_prefix(root).ok())
+                .and_then(path_to_slash)
+        })
+    } else {
+        normalize_components(raw_path)
+    };
+    Some(DependencyPath {
+        raw: raw.to_string(),
+        lexical,
+        actual,
+        filesystem,
+    })
+}
+
+fn is_cargo_manifest(lexical: &str, actual_rel: &str) -> bool {
+    lexical == "Cargo.toml" || actual_rel == "Cargo.toml"
+}
+
+fn is_include_target(targets: &HashSet<String>, lexical: &str, actual_rel: &str) -> bool {
+    targets.contains(lexical) || targets.contains(actual_rel)
+}
+
+fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: String) {
+    if seen.insert(message.clone()) {
+        issues.push(message);
+    }
+}
+
+fn collect_include_targets<'a>(root: &Path, sources: impl Iterator<Item = &'a String>) -> Result<IncludeTargets, String> {
+    let mut targets = IncludeTargets {
+        data: HashSet::new(),
+        code: HashSet::new(),
+    };
+    for relative in sources {
+        let Ok(source) = fs::read_to_string(root.join(relative)) else {
+            continue;
+        };
+        let Ok(stream) = source.parse::<TokenStream>() else {
+            continue;
+        };
+        collect_include_tokens(&stream.into_iter().collect::<Vec<_>>(), relative, &mut targets);
+    }
+    Ok(targets)
+}
+
+fn collect_include_tokens(tokens: &[TokenTree], source_rel: &str, targets: &mut IncludeTargets) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = ident.to_string();
+            if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                && group.delimiter() == Delimiter::Parenthesis
+            {
+                let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                if let Some(normalized) = evaluate_include_path(&arguments, source_rel) {
+                    if name == "include" {
+                        targets.code.insert(normalized);
+                    } else {
+                        targets.data.insert(normalized);
+                    }
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_include_tokens(&group.stream().into_iter().collect::<Vec<_>>(), source_rel, targets);
+        }
+        index += 1;
+    }
+}
+
+fn evaluate_include_path(arguments: &[TokenTree], source_rel: &str) -> Option<String> {
+    let (value, anchored) = evaluate_string_tokens(arguments, source_rel)?;
+    if anchored {
+        if value.starts_with('/') {
+            return None;
+        }
+        return normalize_components(Path::new(&value));
+    }
+    let parent = source_rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let joined = if parent.is_empty() {
+        value
+    } else {
+        format!("{parent}/{value}")
+    };
+    normalize_components(Path::new(&joined))
+}
+
+fn evaluate_string_tokens(tokens: &[TokenTree], source_rel: &str) -> Option<(String, bool)> {
+    if tokens.len() == 1
+        && let TokenTree::Literal(literal) = &tokens[0]
+        && let Ok(path) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
+    {
+        return Some((path.value(), false));
+    }
+    let (ident, group) = match tokens {
+        [TokenTree::Ident(ident), TokenTree::Punct(punct), TokenTree::Group(group)] if punct.as_char() == '!' => (ident, group),
+        [TokenTree::Ident(ident), TokenTree::Group(group)] => (ident, group),
+        _ => return None,
+    };
+    if group.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+    if ident == "env" {
+        let parts = split_commas(&arguments);
+        let first = parts.first()?;
+        if first.len() == 1
+            && let TokenTree::Literal(literal) = &first[0]
+            && let Ok(name) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
+            && name.value() == "CARGO_MANIFEST_DIR"
+            && source_rel.starts_with("crates/")
+        {
+            let crate_rel = source_rel.split('/').take(2).collect::<Vec<_>>().join("/");
+            return Some((crate_rel, true));
+        }
+        return None;
+    }
+    if ident == "concat" {
+        let mut value = String::new();
+        let mut anchored = false;
+        for part in split_commas(&arguments) {
+            if part.is_empty() {
+                continue;
+            }
+            let (part_value, part_anchored) = evaluate_string_tokens(&part, source_rel)?;
+            value.push_str(&part_value);
+            anchored |= part_anchored;
+        }
+        return Some((value, anchored));
+    }
+    None
+}
+
+fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for token in tokens {
+        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(token.clone());
+        }
+    }
+    parts.push(current);
+    parts
+}

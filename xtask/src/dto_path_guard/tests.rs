@@ -20,9 +20,20 @@
 
 use std::path::Path;
 
-use super::contains_cfg_not_test;
-use super::paths::{dependency_allowed, normalize_components, normalize_dependency_path};
+use super::cfg::plan_for_sources;
+use super::paths::{dependency_allowed, is_excluded_crate_subpath, normalize_components, normalize_dependency_path};
 use super::probe::{inject_include_shadows, parse_dep_info};
+
+fn overlay<'a>(plan: &'a super::cfg::CrateProbePlan, test_cfg: bool, path: &str) -> Option<&'a str> {
+    plan.overrides_for(test_cfg)
+        .first()
+        .and_then(|overrides| overrides.get(path))
+        .map(String::as_str)
+}
+
+fn no_overrides(plan: &super::cfg::CrateProbePlan, test_cfg: bool) -> bool {
+    plan.overrides_for(test_cfg).iter().all(|overrides| overrides.is_empty())
+}
 
 #[test]
 fn parses_dep_info_escapes_and_continuations() {
@@ -65,30 +76,59 @@ fn classifies_crate_mount_and_generated_dependencies() {
     assert!(dependency_allowed(
         "crates/types",
         "crates/types/src/generated_tests.rs",
-        "crates/types/src/generated_tests.rs"
+        "crates/types/src/generated_tests.rs",
+        false
     ));
-    assert!(!dependency_allowed("crates/types", "crates/types/src/pwn", "outside.rs"));
+    assert!(is_excluded_crate_subpath("crates/types/tests/evil.rs", "crates/types"));
+    assert!(!dependency_allowed(
+        "crates/types",
+        "crates/types/tests/evil.rs",
+        "crates/types/tests/evil.rs",
+        false
+    ));
+    assert!(!dependency_allowed(
+        "crates/types",
+        "crates/types/src/../tests/evil.rs",
+        "crates/types/tests/evil.rs",
+        false
+    ));
+    assert!(dependency_allowed(
+        "crates/types",
+        "crates/types/tests/evil.rs",
+        "crates/types/tests/evil.rs",
+        true
+    ));
+    assert!(!dependency_allowed("crates/types", "crates/types/src/pwn", "outside.rs", false));
     assert!(dependency_allowed(
         "crates/types",
         "crates/types/generated/flat.rs",
-        "generated/dto/flat.rs"
+        "generated/dto/flat.rs",
+        false
     ));
     assert!(!dependency_allowed(
         "crates/core",
         "crates/core/generated/dto/flat.rs",
-        "generated/dto/flat.rs"
+        "generated/dto/flat.rs",
+        false
     ));
     assert!(dependency_allowed(
         "crates/core",
         "crates/core/generated/contracts.rs",
-        "generated/contracts.rs"
+        "generated/contracts.rs",
+        false
     ));
     assert!(!dependency_allowed(
         "crates/types",
         "generated/upload_id_contracts.rs",
-        "generated/upload_id_contracts.rs"
+        "generated/upload_id_contracts.rs",
+        false
     ));
-    assert!(!dependency_allowed("crates/types", "generated/dto/flat.rs", "generated/dto/flat.rs"));
+    assert!(!dependency_allowed(
+        "crates/types",
+        "generated/dto/flat.rs",
+        "generated/dto/flat.rs",
+        false
+    ));
 }
 
 #[test]
@@ -103,10 +143,174 @@ fn injects_include_shadows_after_inner_docs_and_attributes() {
 }
 
 #[test]
-fn detects_not_test_cfg_tokens_without_matching_comments_or_lint_attrs() {
-    assert!(contains_cfg_not_test("#[cfg(not(test))] mod only;"));
-    assert!(contains_cfg_not_test("#[cfg(all(not(/*comment*/ test), unix))] mod only;"));
-    assert!(contains_cfg_not_test("#[cfg_attr(not(test), path = \"local.rs\")] mod only;"));
-    assert!(!contains_cfg_not_test("#![cfg_attr(not(test), deny(clippy::print_stdout))]\nfn f() {}"));
-    assert!(!contains_cfg_not_test("// #[cfg(not(test))]\nfn f() {}"));
+fn widens_all_non_test_cfg_branches_in_test_and_normal_overlays() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg(feature = \"extra\")] mod on;\n#[cfg(not(feature = \"extra\"))] mod off;\n#[cfg(test)] mod tests;\n#[cfg(not(test))] mod normal;\n#[cfg(debug_assertions)] mod dbg;\n#[cfg(any())] mod dead;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(plan.needs_normal);
+    let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test overlay is transformed");
+    assert!(!test.contains("feature"), "{test}");
+    assert!(!test.contains("debug_assertions"), "{test}");
+    assert!(!test.contains("cfg(any())"), "{test}");
+    assert!(!test.contains("#[cfg(test)]"), "{test}");
+    assert!(test.contains("#[cfg(not(test))]"), "{test}");
+    assert_eq!(test.matches("#[cfg(all())]").count(), 5, "{test}");
+    let normal = overlay(&plan, false, "crates/types/src/lib.rs").expect("normal overlay is transformed");
+    assert!(!normal.contains("not(test)"), "{normal}");
+    assert!(normal.contains("#[cfg(test)]"), "{normal}");
+    assert_eq!(normal.matches("#[cfg(all())]").count(), 5, "{normal}");
+}
+
+#[test]
+fn leaves_test_only_branch_out_of_normal_overlay() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg(all(test, not(unix)))] mod test_only;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(!plan.needs_normal);
+    let test = overlay(&plan, true, "crates/types/src/lib.rs").expect("test-only predicate widens the test probe");
+    assert!(test.contains("#[cfg(all())]"), "{test}");
+    assert!(no_overrides(&plan, false));
+}
+
+#[test]
+fn cfg_attr_predicate_becomes_unconditional_attribute() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg_attr(unix, path = \"../../outside.rs\")] mod pwn;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    for test_cfg in [true, false] {
+        let transformed = overlay(&plan, test_cfg, "crates/types/src/lib.rs").expect("cfg_attr widens both probes");
+        assert!(transformed.contains("#[cfg_attr(all(), path = \"../../outside.rs\")]"), "{transformed}");
+    }
+}
+
+#[test]
+fn expands_nested_cfg_attr_attributes_recursively() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg_attr(unix, cfg_attr(windows, path = \"../../outside.rs\"))] mod pwn;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let transformed = overlay(&plan, true, "crates/types/src/lib.rs").expect("nested cfg_attr is expanded");
+    assert!(transformed.contains("#[cfg_attr(all(), path = \"../../outside.rs\")]"), "{transformed}");
+    assert!(!transformed.contains("windows"), "{transformed}");
+    let gated = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg_attr(unix, cfg_attr(test, path = \"../tests/support.rs\"))] mod support;\n".to_string(),
+    )];
+    let gated_plan = plan_for_sources(&[], &gated);
+    assert!(no_overrides(&gated_plan, false));
+    let gated_test = overlay(&gated_plan, true, "crates/types/src/lib.rs").expect("test overlay exists");
+    assert!(
+        gated_test.contains("#[cfg_attr(all(), cfg_attr(test, path = \"../tests/support.rs\"))]"),
+        "{gated_test}"
+    );
+}
+
+#[test]
+fn preserves_attribute_shape_inside_macro_tokens_and_inner_attributes() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#![cfg(feature = \"extra\")]\nmacro_rules! make { () => { #[cfg(windows)] mod evil; }; }\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let transformed = overlay(&plan, true, "crates/types/src/lib.rs").expect("macro tokens are transformed");
+    assert!(transformed.contains("#![cfg(all())]"), "{transformed}");
+    assert!(transformed.contains("#[cfg(all())] mod evil;"), "{transformed}");
+    assert!(!transformed.contains("feature"), "{transformed}");
+    assert!(!transformed.contains("windows"), "{transformed}");
+}
+
+#[test]
+fn ignores_lint_only_cfg_attr() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#![cfg_attr(not(test), deny(clippy::print_stdout))]\nfn f() {}\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(!plan.needs_normal);
+    assert!(no_overrides(&plan, true));
+    assert!(no_overrides(&plan, false));
+}
+
+#[test]
+fn splits_conflicting_cfg_attr_path_alternatives_into_variants() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg_attr(unix, path = \"unix.rs\")]\n#[cfg_attr(windows, path = \"../../outside.rs\")]\nmod platform;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let variants = plan.overrides_for(true);
+    assert_eq!(variants.len(), 2, "{variants:?}");
+    let first = variants[0].get("crates/types/src/lib.rs").expect("first variant");
+    assert!(first.contains("unix.rs"), "{first}");
+    assert!(!first.contains("outside.rs"), "{first}");
+    let second = variants[1].get("crates/types/src/lib.rs").expect("second variant");
+    assert!(second.contains("outside.rs"), "{second}");
+    assert!(!second.contains("unix.rs"), "{second}");
+}
+
+#[test]
+fn widens_cfg_metavariables_and_bare_cfg_attr_metas() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! apply { ($a:meta) => { #[$a] mod pwn; }; }\napply!(cfg(any()));\napply!(cfg(not(unix)));\napply!(cfg_attr(windows, path = \"../../outside.rs\"));\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let transformed = overlay(&plan, true, "crates/types/src/lib.rs").expect("meta cfg is widened");
+    assert!(!transformed.contains("any()"), "{transformed}");
+    assert!(!transformed.contains("not(unix)"), "{transformed}");
+    assert!(!transformed.contains("windows"), "{transformed}");
+    assert!(transformed.contains("apply!(cfg(all()))"), "{transformed}");
+    assert!(
+        transformed.contains("apply!(cfg_attr(all(), path = \"../../outside.rs\"))"),
+        "{transformed}"
+    );
+}
+
+#[test]
+fn macro_risk_features_cover_mixed_negated_combinations() {
+    let features: Vec<String> = ["a", "b", "c", "d", "e", "f"].into_iter().map(str::to_string).collect();
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! apply { ($a:meta) => { #[$a] mod pwn; }; }\n".to_string()
+            + "apply!(cfg(all(not(feature = \"a\"), not(feature = \"b\"), feature = \"c\")));\n"
+            + "apply!(cfg(feature = \"d\"));\napply!(cfg(feature = \"e\"));\napply!(cfg(feature = \"f\"));\n",
+    )];
+    let plan = plan_for_sources(&features, &sources);
+    assert!(
+        plan.feature_sets
+            .iter()
+            .any(|set| !set.contains(&"a".to_string()) && !set.contains(&"b".to_string()) && set.contains(&"c".to_string())),
+        "{:?}",
+        plan.feature_sets
+    );
+    let wide_features: Vec<String> = (0..10).map(|index| format!("f{index}")).collect();
+    let wide: std::collections::HashSet<String> = wide_features.iter().cloned().collect();
+    let sets = super::cfg_risk::risk_feature_sets(&wide_features, &wide);
+    assert!(
+        sets.iter()
+            .any(|set| !set.contains(&"f0".to_string()) && !set.contains(&"f1".to_string()) && set.contains(&"f2".to_string())),
+        "{sets:?}"
+    );
+    assert!(sets.iter().any(|set| set.len() == wide_features.len()), "{sets:?}");
+}
+
+#[test]
+fn ignores_bare_cfg_identifiers_outside_macro_meta_context() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "pub fn cfg(x: i32) -> i32 { x }\n".to_string()
+            + "macro_rules! m { (cfg($a:meta)) => { pub fn x() {} }; }\nm!(cfg(test));\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let test = overlay(&plan, true, "crates/types/src/lib.rs").unwrap_or("");
+    let normal = overlay(&plan, false, "crates/types/src/lib.rs");
+    assert!(test.contains("pub fn cfg(x: i32)"), "{test}");
+    assert!(normal.is_none_or(|normal| normal.contains("pub fn cfg(x: i32)")), "{normal:?}");
 }

@@ -84,7 +84,17 @@ pub(super) fn path_to_slash(path: &Path) -> Option<String> {
     normalize_components(path)
 }
 
-pub(super) fn dependency_allowed(crate_rel: &str, lexical: &str, actual_rel: &str) -> bool {
+pub(super) fn is_excluded_crate_subpath(path: &str, crate_rel: &str) -> bool {
+    let Some(rest) = path.strip_prefix(crate_rel).and_then(|rest| rest.strip_prefix('/')) else {
+        return false;
+    };
+    matches!(rest.split('/').next(), Some("tests" | "benches" | "examples"))
+}
+
+pub(super) fn dependency_allowed(crate_rel: &str, lexical: &str, actual_rel: &str, allow_excluded: bool) -> bool {
+    if !allow_excluded && (is_excluded_crate_subpath(lexical, crate_rel) || is_excluded_crate_subpath(actual_rel, crate_rel)) {
+        return false;
+    }
     if is_under(lexical, crate_rel) && is_under(actual_rel, crate_rel) {
         return true;
     }

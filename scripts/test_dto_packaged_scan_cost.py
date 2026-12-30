@@ -39,6 +39,8 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         "publish = false\n"
         'description = "DTO guard fixture"\n'
         'license = "Apache-2.0"\n'
+        "[features]\n"
+        "extra = []\n"
     )
     (repo / "outside.rs").write_text("pub fn outside() {}\n")
     generated_flat = repo / "generated/dto/flat.rs"
@@ -73,6 +75,24 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             assert result.returncode != 0 and diagnostic in output, output
         return output
 
+    def run_invariants():
+        return subprocess.run(
+            [str(xtask), "check-dto-packaged-invariants", str(repo)],
+            env=build_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def check_invariants(diagnostic=None) -> None:
+        result = run_invariants()
+        output = result.stdout + result.stderr
+        if diagnostic is None:
+            assert result.returncode == 0, output
+            assert output == "", f"valid invariants emitted unexpected output: {output}"
+        else:
+            assert result.returncode != 0 and diagnostic in output, output
+
     def check_shell(diagnostic=None) -> None:
         result = subprocess.run(
             ["bash", str(root / "scripts/check_generated_dto_packaged.sh")],
@@ -91,22 +111,149 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         source.write_text(valid)
 
     check_paths()
+    check_invariants()
     check_shell()
+
+    # Generated/mounted sources are cfg-widened through the allowed mount as well.
+    generated_flat.write_text('#[cfg(not(test))]\n#[path = "../../outside.rs"] mod pwn;\npub struct Flat;\n')
+    check_paths("outside crate directory crates/types")
+    generated_flat.write_text("pub struct Flat;\n")
 
     # Literal and macro-synthesized escapes all reach rustc's dep-info.
     source.write_text('#[path = "../../../outside.rs"]\nmod pwn;\n')
     check_paths("outside crate directory crates/types")
     source.write_text('#[path = "../../../generated/dto/flat.rs"]\nmod flat;\n')
     check_paths("outside crate directory crates/types")
+    absolute_mount = crate / "generated/flat.rs"
+    source.write_text(f'#[path = "{absolute_mount}"]\nmod flat;\n')
+    check_paths("absolute dependency path")
     generated_contract = repo / "generated/contract.rs"
     generated_contract.write_text("pub struct Contract;\n")
+    git("add", "-A")
     source.write_text('include!("../../../generated/contract.rs");\n')
     check_paths()
+    generated_contract.write_text(
+        '#[cfg(not(test))]\n#[path = "../outside.rs"] mod hidden;\n'
+        "pub struct Contract;\n"
+    )
+    check_paths("outside crate directory crates/types")
+    generated_contract.write_text("pub struct Contract;\n")
+    source.write_text('core::include!("../../../generated/contract.rs");\n')
+    check_paths()
+    outside_txt = repo / "outside.txt"
+    outside_txt.write_text("outside data\n")
+    source.write_text('pub const DATA: &str = std::include_str!("../../../outside.txt");\n')
+    check_paths()
+    source.write_text('pub const DATA: &str = core::include_bytes!("../../../outside.txt");\n')
+    check_paths()
+    outside_txt.unlink()
     source.write_text('#[path = "../../../generated/contract.rs"]\nmod contract;\n')
     check_paths("as a path or module dependency")
     source.write_text('include!("../../../generated/dto/flat.rs");\n')
     check_paths("outside crate directory crates/types")
     generated_contract.unlink()
+    git("add", "-A")
+    source.write_text(
+        '#[cfg(any())]\n#[path = "../../../outside.rs"] mod dead_cfg;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        '#[cfg(windows)]\n#[path = "../../../outside.rs"] mod windows_cfg;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        '#[cfg(not(unix))]\n#[path = "../../../outside.rs"] mod non_unix_cfg;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        'macro_rules! make { () => { #[cfg(any())] #[path = "../../../outside.rs"] mod hidden; }; }\n'
+        'make!();\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
+        'apply!(cfg(not(feature = "extra")));\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
+        'apply!(cfg(not(test)));\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
+        'apply!(cfg(windows));\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
+        'apply!(cfg(not(debug_assertions)));\n'
+    )
+    check_paths("outside crate directory crates/types")
+    for meta in ("cfg(any())", "cfg(not(unix))", "cfg_attr(windows, path = \"../../../outside.rs\")"):
+        source.write_text(
+            'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
+            f'apply!({meta});\n'
+        )
+        check_paths("outside crate directory crates/types")
+    source.write_text("pub fn cfg(x: i32) -> i32 { x }\n")
+    check_paths()
+    source.write_text(
+        'macro_rules! m { (cfg($a:meta)) => { pub fn x() {} }; }\n'
+        'm!(cfg(test));\n'
+    )
+    check_paths()
+    source.write_text(
+        'macro_rules! m { (cfg(any())) => { pub fn x() {} }; }\n'
+        'm!(cfg(any()));\n'
+    )
+    check_paths()
+    source.write_text(
+        '#[cfg_attr(any(), path = "unix.rs", path = "../../../outside.rs")]\nmod pwn;\n'
+    )
+    check_paths("cfg_attr applies multiple path attributes")
+    source.write_text(
+        '#[cfg_attr(any(), cfg_attr(all(), path = "unix.rs"), path = "../../../outside.rs")]\nmod pwn;\n'
+    )
+    check_paths("cfg_attr applies multiple path attributes")
+    source.write_text(
+        '#[cfg_attr(any(), cfg_attr(all(), path = "unix.rs", path = "../../../outside.rs"))]\nmod pwn;\n'
+    )
+    check_paths("cfg_attr applies multiple path attributes")
+    source.write_text(
+        'macro_rules! choose {\n'
+        '    (#[cfg(all())] $($t:tt)*) => {};\n'
+        '    (#[cfg(windows)] $($t:tt)*) => { $($t)* };\n'
+        '}\n'
+        'choose!(#[cfg(windows)] #[path = "../../../outside.rs"] mod pwn;);\n'
+    )
+    check_paths("outside crate directory crates/types")
+    unix_rs = crate / "src/unix.rs"
+    unix_rs.write_text("pub fn u() {}\n")
+    source.write_text(
+        '#[cfg_attr(unix, path = "unix.rs")]\n'
+        '#[cfg_attr(windows, path = "../../../outside.rs")]\n'
+        'mod platform;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    unix_rs.unlink()
+    source.write_text(
+        '#[cfg_attr(unix, cfg_attr(any(), path = "../../../outside.rs"))]\nmod nested_cfg_attr;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        '#[cfg(not(feature = "extra"))]\n#[path = "../../../outside.rs"] mod neg_feature;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        '#[cfg(debug_assertions)]\n#[path = "../../../outside.rs"] mod dbg_on;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    source.write_text(
+        '#[cfg(not(debug_assertions))]\n#[path = "../../../outside.rs"] mod dbg_off;\n'
+    )
+    check_paths("outside crate directory crates/types")
+    reset_source()
     source.write_text('#[cfg_attr(all(), path = "../../../outside.rs")]\nmod pwn;\n')
     check_paths("outside crate directory crates/types")
     source.write_text(
@@ -218,6 +365,26 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     evil.parent.rmdir()
     reset_source()
     git("add", "-A")
+    clean = crate / "tests/clean.rs"
+    clean.parent.mkdir()
+    clean.write_text("pub struct Clean;\n")
+    source.write_text('#[path = "../tests/clean.rs"] mod clean;\n')
+    git("add", "-A")
+    check_paths("outside crate directory crates/types")
+    source.write_text('include!("../tests/clean.rs");\n')
+    check_paths("outside crate directory crates/types")
+    clean.unlink()
+    clean.parent.rmdir()
+    reset_source()
+    git("add", "-A")
+
+    # A tracked symlink inside generated/dto is not a regular generated source and is rejected.
+    generated_link = repo / "generated/dto/link.rs"
+    generated_link.symlink_to("../../outside.rs")
+    git("add", "-A")
+    check_paths("generated/dto/link.rs: tracked Rust source is a symlink")
+    generated_link.unlink()
+    git("add", "-A")
 
     # A tracked symlink stepping out of the generated mount through `..` is rejected for include!
     # as well as for path modules.
@@ -243,6 +410,15 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     git("add", "-A")
     check_paths("outside")
     shutil.rmtree(repo / "crates/core")
+    git("add", "-A")
+
+    # A tracked crate directory outside the workspace is still probed, with cfg widening.
+    orphan = repo / "crates/orphan/src/lib.rs"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text('#[cfg(any())]\n#[path = "../../../outside.rs"] mod pwn;\n')
+    git("add", "-A")
+    check_paths("outside crate directory crates/orphan")
+    shutil.rmtree(repo / "crates/orphan")
     git("add", "-A")
 
     # A tracked source file not mounted by any target is probed on its own.
@@ -275,13 +451,17 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     mount.unlink()
     shutil.copytree(repo / "generated/dto", mount)
     check_shell("is a real directory")
+    check_invariants("is a real directory")
     shutil.rmtree(mount)
     mount.write_text("../../generated/dto")
     check_shell("exists but is not a symlink")
+    check_invariants("exists but is not a symlink")
     mount.unlink()
     check_shell("missing; rustfs-gateway-types mounts")
+    check_invariants("missing; rustfs-gateway-types mounts")
     mount.symlink_to("../../generated/dto")
     check_shell()
+    check_invariants()
 
     # End-to-end packaging smoke: cargo packages and compiles the crate with the symlink mount.
     package_target = base / "package-target"
@@ -361,4 +541,179 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         timeout=120,
     )
     assert vendored_check.returncode == 0, vendored_check.stdout + vendored_check.stderr
+    # Real Cargo-build dep-info smoke: a proc macro expanding to an escaping #[path] is
+    # invisible to standalone probes (which cannot link workspace extern crates) and visible
+    # only in Cargo's actual dependency graph. Data includes outside the crate and generated
+    # non-dto include! targets stay allowed.
+    proc_repo = base / "proc-repo"
+    (proc_repo / "crates/proc/src").mkdir(parents=True)
+    (proc_repo / "crates/consumer/src").mkdir(parents=True)
+    (proc_repo / "generated").mkdir()
+    (proc_repo / "outside.rs").write_text("pub fn outside() {}\n")
+    (proc_repo / "outside.txt").write_text("data\n")
+    (proc_repo / "generated/nested.rs").write_text("pub fn nested() {}\n")
+    (proc_repo / "generated/contract.rs").write_text(
+        'include!("nested.rs");\npub fn contract() {}\n'
+    )
+    (proc_repo / "generated/computed.rs").write_text("pub fn computed() {}\n")
+    (proc_repo / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/proc", "crates/consumer"]\nresolver = "2"\n'
+    )
+    (proc_repo / "crates/proc/Cargo.toml").write_text(
+        "[package]\n"
+        'name = "fixture-proc"\n'
+        'version = "0.1.0"\n'
+        'edition = "2021"\n'
+        "[lib]\n"
+        "proc-macro = true\n"
+    )
+    (proc_repo / "crates/consumer/Cargo.toml").write_text(
+        "[package]\n"
+        'name = "fixture-consumer"\n'
+        'version = "0.1.0"\n'
+        'edition = "2021"\n'
+        "[dependencies]\n"
+        'fixture-proc = { path = "../proc" }\n'
+    )
+    (proc_repo / "crates/consumer/tests").mkdir(parents=True)
+    (proc_repo / "crates/consumer/tests/clean.rs").write_text("pub fn clean() {}\n")
+    (proc_repo / "crates/consumer/src/lib.rs").write_text(
+        "use fixture_proc::inject;\n"
+        "inject!();\n"
+        'pub const DATA: &str = include_str!("../../../outside.txt");\n'
+        'pub const COMPUTED_DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../outside.txt"));\n'
+        'include!("../../../generated/contract.rs");\n'
+        'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/computed.rs"));\n'
+    )
+    proc_source = proc_repo / "crates/proc/src/lib.rs"
+    proc_source.write_text(
+        "use proc_macro::TokenStream;\n"
+        "#[proc_macro]\n"
+        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
+        '    "pub fn injected() {}".parse().expect("valid proc macro tokens")\n'
+        "}\n"
+    )
+    proc_git = ["git", "-C", str(proc_repo)]
+    subprocess.run([*proc_git, "init", "-q"], check=True)
+    subprocess.run([*proc_git, "add", "-A"], check=True)
+    proc_target = base / "proc-target"
+    proc_build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--manifest-path",
+            str(proc_repo / "Cargo.toml"),
+            "--target-dir",
+            str(proc_target),
+        ],
+        env=build_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc_build.returncode == 0, proc_build.stdout + proc_build.stderr
+    deps_dir = proc_target / "debug/deps"
+
+    def run_build_depinfo(directory=None) -> subprocess.CompletedProcess[str]:
+        target_deps = deps_dir if directory is None else directory
+        return subprocess.run(
+            [str(xtask), "check-dto-build-depinfo", str(proc_repo), str(target_deps)],
+            env=build_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    valid_build_audit = run_build_depinfo()
+    assert valid_build_audit.returncode == 0, valid_build_audit.stdout + valid_build_audit.stderr
+    assert (valid_build_audit.stdout + valid_build_audit.stderr) == ""
+    empty_deps = base / "empty-deps"
+    empty_deps.mkdir()
+    missing_units = run_build_depinfo(empty_deps)
+    assert missing_units.returncode != 0 and "no Cargo dep-info files found" in (missing_units.stdout + missing_units.stderr)
+
+    proc_source.write_text(
+        "use proc_macro::TokenStream;\n"
+        "#[proc_macro]\n"
+        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
+        '    "#[path = \\\"../../../outside.rs\\\"] mod outside;".parse().expect("valid proc macro tokens")\n'
+        "}\n"
+    )
+    malicious_build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--manifest-path",
+            str(proc_repo / "Cargo.toml"),
+            "--target-dir",
+            str(proc_target),
+        ],
+        env=build_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert malicious_build.returncode == 0, malicious_build.stdout + malicious_build.stderr
+    malicious_audit = run_build_depinfo()
+    malicious_output = malicious_audit.stdout + malicious_audit.stderr
+    assert malicious_audit.returncode != 0, malicious_output
+    assert "crates/consumer/src/lib.rs: loads outside.rs" in malicious_output, malicious_output
+    assert "outside crate directory crates/consumer" in malicious_output, malicious_output
+
+    proc_source.write_text(
+        "use proc_macro::TokenStream;\n"
+        "#[proc_macro]\n"
+        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
+        '    "#[path = \\"../tests/clean.rs\\"] mod clean;".parse().expect("valid proc macro tokens")\n'
+        "}\n"
+    )
+    tests_build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--manifest-path",
+            str(proc_repo / "Cargo.toml"),
+            "--target-dir",
+            str(proc_target),
+        ],
+        env=build_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert tests_build.returncode == 0, tests_build.stdout + tests_build.stderr
+    tests_audit = run_build_depinfo()
+    tests_output = tests_audit.stdout + tests_audit.stderr
+    assert tests_audit.returncode != 0, tests_output
+    assert "crates/consumer/src/lib.rs: loads crates/consumer/tests/clean.rs" in tests_output, tests_output
+    assert "outside crate directory crates/consumer" in tests_output, tests_output
+
+    # Real-crate packaging smoke for workspace crates whose dependencies are all external:
+    # Cargo packages, extracts, and compiles the real crate in isolation, so a missing packaged
+    # source cannot hide behind the fixture workspace.
+    real_package_target = base / "real-package-target"
+    for package in ("rustfs-gateway-model", "rustfs-gateway-corpus"):
+        real_packaged = subprocess.run(
+            [
+                "cargo",
+                "package",
+                "-p",
+                package,
+                "--allow-dirty",
+                "--offline",
+                "--locked",
+                "--target-dir",
+                str(real_package_target),
+            ],
+            cwd=root,
+            env=build_env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        assert real_packaged.returncode == 0, real_packaged.stdout + real_packaged.stderr
+
 print("OK: compiler-observed DTO package boundary, packaging, and vendor smoke checks passed")

@@ -20262,7 +20262,7 @@ expect_fail check_ci_test_split.sh \
     'the third workspace test job being renamed away' mut_ci_third_workspace_job_missing
 
 mut_ci_workspace_command_weakened() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io' 'scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test -p xtask'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test -p xtask'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the workspace test job running only one package' mut_ci_workspace_command_weakened
@@ -20334,40 +20334,40 @@ expect_fail check_ci_test_split.sh \
 # The stream crate's `tokio-io` adapters compile nowhere else in the gate: without this flag the
 # feature and its tests rot while every job stays green.
 mut_ci_workspace_tokio_io_feature_dropped() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io' 'scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the first workspace shard dropping the stream crate tokio-io feature' \
     mut_ci_workspace_tokio_io_feature_dropped
 
 mut_ci_second_workspace_command_weakened() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway'\''' 'scripts/ci_budget.sh 480 "workspace tests 2/3" cargo test -p xtask'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test -p xtask'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the second workspace shard running the wrong package' mut_ci_second_workspace_command_weakened
 
 mut_ci_second_workspace_gateway_prebuild_dropped() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway'\''' 'scripts/ci_budget.sh 480 "workspace tests 2/3" cargo test --package rustfs-gateway-conformance'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the facade fixture losing its same-profile gateway prebuild' \
     mut_ci_second_workspace_gateway_prebuild_dropped
 
 mut_ci_third_workspace_command_weakened() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" cargo test -p xtask'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test -p xtask'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the third workspace shard running the wrong package' mut_ci_third_workspace_command_weakened
 
 mut_ci_third_workspace_compat_feature_dropped() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" cargo test --package rustfs-gateway-goldens --package rustfs-gateway-types'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'''
 }
 
 # The move of `rustfs-gateway` out of the shard that ran out of time and into the shard that was
 # never above 4% of its clock is the whole point of the rebalance. A shard 3 that quietly drops it
 # again would leave the gateway package tested nowhere while all three jobs stayed green.
 mut_ci_third_workspace_gateway_package_dropped() {
-    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s'
+    replace_ci_text 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' 'scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c '\''cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the third workspace shard dropping the gateway package the second one handed it' \
@@ -20385,7 +20385,7 @@ expect_fail check_ci_test_split.sh \
 # Shard 1 excludes the sig package because shard 3 runs it; a shard 3 that stops running it would
 # leave the sig tests running nowhere while all three jobs stayed green.
 mut_ci_third_workspace_sig_package_dropped() {
-    replace_ci_text 'cargo test --package rustfs-gateway --package rustfs-gateway-sig'\''' 'cargo test --package rustfs-gateway'\'''
+    replace_ci_text 'cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run' 'cargo test --package rustfs-gateway && cargo run'
 }
 expect_fail check_ci_test_split.sh \
     'the third workspace shard dropping the sig package the first one handed it' \
@@ -20400,18 +20400,16 @@ expect_fail check_ci_test_split.sh \
     mut_ci_handlers_facade_fixture_removed
 
 mut_ci_handlers_facade_fixture_moved_before_gateway_prebuild() {
-    replace_ci_text '          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway'\''
-          scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh' \
-        '          scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh
-          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway'\'''
+    replace_ci_text '          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''
+          scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh' '          scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh
+          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c '\''cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'''
 }
 expect_fail check_ci_test_split.sh \
     'the facade-only fixture moving ahead of its authoritative gateway prebuild' \
     mut_ci_handlers_facade_fixture_moved_before_gateway_prebuild
 
 mut_ci_workspace_failure_swallowed() {
-    replace_ci_text '          scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io' \
-        '          scripts/ci_budget.sh 480 "workspace tests 1/3" cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io || true'
+    replace_ci_text '          scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\''' '          scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c '\''cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'\'' || true'
 }
 expect_fail check_ci_test_split.sh \
     'the workspace test job swallowing a failure or timeout' mut_ci_workspace_failure_swallowed
@@ -24200,7 +24198,7 @@ text = path.read_text()
 old = '#[path = "compat/seam"]'
 if text.count(old) != 3:
     raise SystemExit("the three seam revisions must mount the inline module")
-path.write_text(text.replace(old, '#[path = "/tmp/outside"]', 1))
+path.write_text(text.replace(old, '#[path = "/dev/null/outside"]', 1))
 PYEOF
 }
 expect_fail check_generated_dto_packaged.sh \
@@ -24250,13 +24248,19 @@ text = path.read_text()
 old = '#[path = "../generated/ops/mod.rs"]'
 if text.count(old) != 1:
     raise SystemExit("the generated ops mount must be unique")
-path.write_text(text.replace(old, '#[cfg_attr(all(), path = "../generated/ops/mod.rs")]'))
+path.write_text(text.replace(old, '#[cfg_attr(all(), path = "../../../generated/dto/ops/mod.rs")]'))
 PYEOF
 }
 expect_fail check_generated_dto_packaged.sh \
-    'a conditional cfg_attr path attribute the scanner cannot resolve' \
+    'a conditional cfg_attr path attribute reaching the generated dto directly' \
     mut_generated_path_cfg_attr \
-    'crates/types/src/lib.rs: #[path] on line'
+    'crates/types/src/lib.rs: loads generated/dto/ops/mod.rs'
+
+mut_generated_dto_omitted_from_package() { rm -f generated/dto/flat.rs; }
+expect_fail check_generated_dto_packaged.sh \
+    'a tracked generated dto file omitted from the package' \
+    mut_generated_dto_omitted_from_package \
+    'cargo package -p rustfs-gateway-types omits generated/flat.rs'
 
 cases=$((cases + 1))
 if guard_case_owned "$cases"; then

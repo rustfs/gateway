@@ -20,12 +20,15 @@
 //! cargo metadata, or package/file-list checks. Upstream: a crate target root from `cargo
 //! metadata`. Downstream: the DTO path guard.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use syn::spanned::Spanned as _;
 use syn::{AttrStyle, File};
+
+use super::paths::ALLOWED_MOUNTS;
 
 const INCLUDE_SHADOWS: &str = r#"
 #[allow(unused_macros)]
@@ -47,12 +50,15 @@ pub(super) struct ProbeContext<'a> {
     pub(super) features: &'a [String],
     pub(super) package_name: &'a str,
     pub(super) package_version: &'a str,
+    pub(super) extra_cfgs: &'a [String],
+    pub(super) test_cfg: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ProbeMode {
     pub(super) test_cfg: bool,
     pub(super) shadow_include: bool,
+    pub(super) debug_assertions: bool,
 }
 
 pub(super) struct ProbeOutcome {
@@ -60,19 +66,31 @@ pub(super) struct ProbeOutcome {
     pub(super) dependencies: Vec<String>,
 }
 
+pub(super) struct ProbeInvocation<'a> {
+    pub(super) scratch: &'a Path,
+    pub(super) index: usize,
+    pub(super) tag: &'a str,
+    pub(super) overrides: &'a HashMap<String, String>,
+}
+
 pub(super) fn probe(
     root: &Path,
-    scratch: &Path,
-    index: usize,
-    tag: &str,
     context: &ProbeContext<'_>,
     source: &str,
     mode: ProbeMode,
+    invocation: &ProbeInvocation<'_>,
 ) -> Result<ProbeOutcome, String> {
-    let mirror = scratch.join(format!("mirror-{index}-{tag}"));
+    let mirror = invocation
+        .scratch
+        .join(format!("mirror-{}-{}", invocation.index, invocation.tag));
     fs::create_dir_all(&mirror).map_err(|error| format!("cannot create probe mirror: {error}"))?;
-    prepare_mirror(root, &mirror, context.source_rel, source, mode.shadow_include)?;
-    let out_dir = scratch.join(format!("out-{index}-{tag}"));
+    let effective_source = invocation.overrides.get(context.source_rel).map_or(source, String::as_str);
+    prepare_mirror(root, &mirror, context.source_rel, effective_source, mode.shadow_include)?;
+    materialize_overrides(root, &mirror, context.source_rel, invocation.overrides)?;
+    relax_mounts(&mirror, context.crate_rel, invocation.overrides)?;
+    let out_dir = invocation
+        .scratch
+        .join(format!("out-{}-{}", invocation.index, invocation.tag));
     fs::create_dir_all(&out_dir).map_err(|error| format!("cannot create probe output directory: {error}"))?;
 
     let mut command = Command::new("rustc");
@@ -84,6 +102,7 @@ pub(super) fn probe(
         .arg(context.crate_type)
         .arg("--crate-name")
         .arg("dto_path_guard_probe")
+        .arg(format!("-Cdebug-assertions={}", if mode.debug_assertions { "on" } else { "off" }))
         .arg("--emit=dep-info")
         .arg("--out-dir")
         .arg(&out_dir)
@@ -98,6 +117,9 @@ pub(super) fn probe(
     }
     for feature in context.features {
         command.arg("--cfg").arg(format!("feature=\"{feature}\""));
+    }
+    for cfg in context.extra_cfgs {
+        command.arg("--cfg").arg(cfg);
     }
     let output = command.output().map_err(|error| format!("cannot run rustc: {error}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -199,6 +221,129 @@ fn link_siblings(real_dir: &Path, mirror_dir: &Path, skip: &str) -> Result<(), S
             continue;
         }
         let link = mirror_dir.join(entry.file_name());
+        if fs::symlink_metadata(&link).is_ok() {
+            continue;
+        }
+        symlink_entry(&entry.path(), &link)
+            .map_err(|error| format!("cannot create mirror symlink {}: {error}", link.display()))?;
+    }
+    Ok(())
+}
+
+fn relax_mounts(mirror: &Path, crate_rel: &str, overrides: &HashMap<String, String>) -> Result<(), String> {
+    for (mount, target) in ALLOWED_MOUNTS {
+        if mount.rsplit_once('/').map_or("", |(parent, _)| parent) != crate_rel {
+            continue;
+        }
+        let prefix = format!("{target}/");
+        if !overrides
+            .keys()
+            .any(|relative| relative == target || relative.starts_with(&prefix))
+        {
+            continue;
+        }
+        let mount_path = mirror.join(mount);
+        let metadata = match fs::symlink_metadata(&mount_path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if metadata.file_type().is_symlink() || metadata.is_file() {
+            fs::remove_file(&mount_path)
+                .map_err(|error| format!("cannot replace mirror mount {}: {error}", mount_path.display()))?;
+            symlink_entry(&mirror.join(target), &mount_path)
+                .map_err(|error| format!("cannot link mirror mount {}: {error}", mount_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn materialize_overrides(
+    root: &Path,
+    mirror: &Path,
+    source_rel: &str,
+    overrides: &HashMap<String, String>,
+) -> Result<(), String> {
+    let mut relative_paths: Vec<&String> = overrides.keys().filter(|relative| relative.as_str() != source_rel).collect();
+    relative_paths.sort();
+    for relative in relative_paths {
+        let Some(content) = overrides.get(relative) else {
+            continue;
+        };
+        materialize_override(root, mirror, relative, content)?;
+    }
+    Ok(())
+}
+
+fn materialize_override(root: &Path, mirror: &Path, relative: &str, content: &str) -> Result<(), String> {
+    let components: Vec<&str> = relative.split('/').collect();
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| component.is_empty() || *component == "." || *component == "..")
+    {
+        return Err(format!("unexpected override path {relative}"));
+    }
+    let mut mirror_dir = mirror.to_path_buf();
+    let mut real_dir = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        let is_last = index + 1 == components.len();
+        let next_mirror = mirror_dir.join(component);
+        let next_real = real_dir.join(component);
+        if is_last {
+            match fs::symlink_metadata(&next_mirror) {
+                Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+                    fs::remove_file(&next_mirror)
+                        .map_err(|error| format!("cannot replace mirror entry {}: {error}", next_mirror.display()))?;
+                }
+                Ok(metadata) if metadata.is_dir() => {
+                    fs::remove_dir_all(&next_mirror)
+                        .map_err(|error| format!("cannot replace mirror directory {}: {error}", next_mirror.display()))?;
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            fs::write(&next_mirror, content)
+                .map_err(|error| format!("cannot write override {}: {error}", next_mirror.display()))?;
+            return Ok(());
+        }
+        materialize_directory(&next_real, &next_mirror)?;
+        mirror_dir = next_mirror;
+        real_dir = next_real;
+    }
+    Ok(())
+}
+
+fn materialize_directory(real_dir: &Path, mirror_dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(mirror_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            if metadata.is_dir() {
+                fs::remove_dir_all(mirror_dir)
+                    .map_err(|error| format!("cannot replace mirror directory {}: {error}", mirror_dir.display()))?;
+            } else {
+                fs::remove_file(mirror_dir)
+                    .map_err(|error| format!("cannot replace mirror entry {}: {error}", mirror_dir.display()))?;
+            }
+            fs::create_dir_all(mirror_dir)
+                .map_err(|error| format!("cannot create mirror directory {}: {error}", mirror_dir.display()))?;
+        }
+        Ok(_) => {}
+        Err(_) => {
+            fs::create_dir_all(mirror_dir)
+                .map_err(|error| format!("cannot create mirror directory {}: {error}", mirror_dir.display()))?;
+        }
+    }
+    link_missing_entries(real_dir, mirror_dir)
+}
+
+fn link_missing_entries(real_dir: &Path, mirror_dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(real_dir)
+        .map_err(|error| format!("cannot read {} while preparing probe mirror: {error}", real_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read {} entry: {error}", real_dir.display()))?;
+        let link = mirror_dir.join(entry.file_name());
+        if fs::symlink_metadata(&link).is_ok() {
+            continue;
+        }
         symlink_entry(&entry.path(), &link)
             .map_err(|error| format!("cannot create mirror symlink {}: {error}", link.display()))?;
     }
