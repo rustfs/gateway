@@ -14,14 +14,16 @@
 
 //! Filesystem path resolution for the DTO path guard.
 //!
-//! Responsible for: lexical path normalization, symlink-mount validation, and the ADR-0005
-//! generated-tree boundary checks. NOT responsible for: parsing Rust source, collecting module
-//! declarations, or reporting issues. Upstream: the repository root and `crate_dir`.
-//! Downstream: `FileWalker` in `dto_path_guard.rs`.
+//! Responsible for: lexical path normalization, symlink-mount validation, the ADR-0005
+//! generated-tree boundary checks, and enumerating tracked symlinks under `crates/`.
+//! NOT responsible for: parsing Rust source, collecting module declarations, or reporting issues.
+//! Upstream: the repository root and `crate_dir`. Downstream: `FileWalker` and `run` in
+//! `dto_path_guard.rs`.
 
 use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 const MAX_SYMLINK_EXPANSIONS: usize = 32;
 
@@ -59,6 +61,42 @@ pub(super) fn is_excluded_crate_subpath(path: &str, crate_dir: &str) -> bool {
         return false;
     };
     matches!(rest.split('/').next(), Some("tests" | "benches" | "examples"))
+}
+
+pub(super) fn validate_generated_route(lexical: &str, actual: &str) -> Result<(), String> {
+    let types_mount_route = is_under(lexical, "crates/types/generated");
+    if is_under(actual, "generated/dto") && !types_mount_route {
+        return Err(format!(
+            "reaches {actual}, but generated/dto is only mounted through crates/types/generated"
+        ));
+    }
+    if is_under(actual, "generated") && !types_mount_route && !is_under(lexical, "crates/core/generated") {
+        return Err(format!("resolves through a symlink to {actual}, outside the allowed crate mounts"));
+    }
+    Ok(())
+}
+
+pub(super) fn tracked_symlink_paths(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false", "ls-files", "--stage", "-z", "--", "crates"])
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("git source enumeration failed: {}", output.status));
+    }
+    let mut paths = Vec::new();
+    for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
+        let entry = std::str::from_utf8(raw).map_err(|_| "tracked source path is not UTF-8".to_string())?;
+        let (metadata, path) = entry
+            .split_once('\t')
+            .ok_or_else(|| format!("unexpected git ls-files entry: {entry}"))?;
+        if metadata.split(' ').next() == Some("120000") {
+            paths.push(path.to_string());
+        }
+    }
+    Ok(paths)
 }
 
 pub(super) fn walk_path(root: &Path, crate_dir: &str, path: &str) -> (String, Option<String>, bool) {

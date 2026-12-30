@@ -16,10 +16,11 @@
 //!
 //! Responsible for: parsing every tracked crate source with `syn`/`proc-macro2`, tracking
 //! inline-module path bases and mounted sources, rejecting escaping/absolute/symlink-stepping paths
-//! and disallowed symlink mounts, checking literal `include!` targets, and failing closed on
-//! module/path synthesis inside macro token trees. NOT responsible for: macro expansion (including
-//! proc-macro AST construction), type checking, or the `crates/types/generated` symlink mount
-//! check (owned by `scripts/check_generated_dto_packaged.sh`). Upstream: Git and `syn`.
+//! and disallowed symlink mounts, auditing tracked symlinks under `crates/`, checking literal
+//! `include!` targets (including attributes), and failing closed on module/path synthesis or
+//! quote/include shadowing inside macro token trees. NOT responsible for: macro expansion
+//! (including proc-macro AST construction), type checking, or the `crates/types/generated` symlink
+//! mount check (owned by `scripts/check_generated_dto_packaged.sh`). Upstream: Git and `syn`.
 //! Downstream: `scripts/check_generated_dto_packaged.sh`.
 
 use std::collections::HashSet;
@@ -39,7 +40,8 @@ mod quote_audit;
 mod tests;
 
 use paths::{
-    check_symlink_traversal, is_absolute_path, is_excluded_crate_subpath, is_under, is_under_allowed_mount, join_path, walk_path,
+    check_symlink_traversal, is_absolute_path, is_excluded_crate_subpath, is_under, is_under_allowed_mount, join_path,
+    tracked_symlink_paths, validate_generated_route, walk_path,
 };
 use quote_audit::{QuoteImportAudit, collect_local_macro_names};
 
@@ -65,6 +67,7 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
 
 fn run(root: &Path) -> Result<Vec<String>, String> {
     let sources = tracked_sources(root)?;
+    let symlinks = tracked_symlink_paths(root)?;
     let local_macros = collect_local_macro_names(root, &sources)?;
     let mut queue: Vec<(String, SourceMode)> = sources
         .into_iter()
@@ -80,6 +83,12 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         mounted: Vec::new(),
         local_macros,
     };
+    for symlink in symlinks {
+        let crate_dir = crate_dir_for_source(&symlink);
+        if let Err(detail) = check_symlink_traversal(root, &crate_dir, &symlink) {
+            guard.issue(format!("{symlink}: {detail}"));
+        }
+    }
     let mut processed: HashSet<(String, SourceMode)> = HashSet::new();
     let mut cursor = 0;
     while cursor < queue.len() {
@@ -223,7 +232,7 @@ fn check_file(guard: &mut Guard, relative: &str, file: &syn::File, mode: SourceM
         quote_audit: audit,
     };
     for attr in &file.attrs {
-        walker.check_single_attr(attr);
+        walker.check_attribute(attr);
     }
     for item in &file.items {
         walker.visit_item(item);
@@ -301,6 +310,10 @@ impl FileWalker<'_> {
                 AttrClass::Unreadable { line } => self.unreadable_path(line),
             }
         }
+        for attr in &item.attrs {
+            self.check_attribute_macros(attr);
+            visit::visit_attribute(self, attr);
+        }
         let name = item.ident.to_string();
         let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
         if let Some((_, content)) = &item.content {
@@ -315,7 +328,9 @@ impl FileWalker<'_> {
                 } else {
                     self.base.as_str()
                 };
-                join_path(outer, &name)
+                let new_base = join_path(outer, &name);
+                self.check_plain_inline_base(&name, &new_base);
+                new_base
             };
             let old_base = std::mem::replace(&mut self.base, new_base);
             self.depth += 1;
@@ -332,6 +347,53 @@ impl FileWalker<'_> {
         }
     }
 
+    fn check_plain_inline_base(&mut self, name: &str, base: &str) {
+        let combined = if self.source_dir.is_empty() {
+            base.to_string()
+        } else {
+            format!("{}/{}", self.source_dir, base)
+        };
+        let (resolved, symlink_step, above) = walk_path(&self.guard.root, &self.crate_dir, &combined);
+        if let Some(symlink) = symlink_step {
+            self.guard.issue(format!(
+                "{}: inline module {name} steps back out of the symlink {symlink} with `..`; a checkout follows the link first and a vendored copy does not, so the two resolve it differently",
+                self.relative
+            ));
+            return;
+        }
+        if !is_under(&resolved, &self.crate_dir) && resolved != self.crate_dir {
+            self.guard.issue(format!(
+                "{}: inline module {name} resolves to {resolved}, outside the crate directory {}",
+                self.relative, self.crate_dir
+            ));
+            return;
+        }
+        if above {
+            self.guard.issue(format!(
+                "{}: inline module {name} steps above the crate directory {} and comes back in by name; a vendored copy names that directory after the package, so the path exists only in a checkout",
+                self.relative, self.crate_dir
+            ));
+            return;
+        }
+        let actual = match check_symlink_traversal(&self.guard.root, &self.crate_dir, &combined) {
+            Ok(actual) => actual,
+            Err(detail) => {
+                self.guard.issue(format!("{}: inline module {name} {detail}", self.relative));
+                return;
+            }
+        };
+        if let Err(detail) = validate_generated_route(&resolved, &actual) {
+            self.guard.issue(format!("{}: inline module {name} {detail}", self.relative));
+            return;
+        }
+        if is_excluded_crate_subpath(&actual, &self.crate_dir) && !is_excluded_crate_subpath(&self.relative, &self.crate_dir) {
+            self.guard.issue(format!(
+                "{}: inline module {name} mounts excluded crate directory {actual}",
+                self.relative
+            ));
+        }
+    }
+
     fn record_plain_mod(&mut self, name: &str) {
         let module_dir = if self.depth == 0 {
             self.module_dir.as_str()
@@ -345,7 +407,7 @@ impl FileWalker<'_> {
         };
         for suffix in [format!("{name}.rs"), format!("{name}/mod.rs")] {
             let combined = format!("{dir}/{suffix}");
-            let (_, symlink_step, _) = walk_path(&self.guard.root, &self.crate_dir, &combined);
+            let (lexical, symlink_step, _) = walk_path(&self.guard.root, &self.crate_dir, &combined);
             if symlink_step.is_some() {
                 continue;
             }
@@ -356,7 +418,24 @@ impl FileWalker<'_> {
                     continue;
                 }
             };
-            if !is_under(&actual, &self.crate_dir) || is_under(&actual, "generated") {
+            if let Err(detail) = validate_generated_route(&lexical, &actual) {
+                self.guard.issue(format!("{}: module {name} {detail}", self.relative));
+                continue;
+            }
+            if !is_under(&actual, &self.crate_dir) {
+                self.guard.issue(format!(
+                    "{}: module {name} resolves to {actual}, outside the crate directory {}",
+                    self.relative, self.crate_dir
+                ));
+                continue;
+            }
+            if is_under(&actual, "generated") {
+                continue;
+            }
+            if is_excluded_crate_subpath(&actual, &self.crate_dir) && !is_excluded_crate_subpath(&self.relative, &self.crate_dir)
+            {
+                self.guard
+                    .issue(format!("{}: module {name} mounts excluded crate directory {actual}", self.relative));
                 continue;
             }
             if !self.guard.root.join(&actual).is_file() {
@@ -375,7 +454,11 @@ impl FileWalker<'_> {
             return;
         }
         let line = mac.span().start().line;
-        let Some(target) = syn::parse2::<syn::LitStr>(mac.tokens.clone())
+        self.check_include_tokens(&mac.tokens, line);
+    }
+
+    pub(super) fn check_include_tokens(&mut self, tokens: &TokenStream, line: usize) {
+        let Some(target) = syn::parse2::<syn::LitStr>(tokens.clone())
             .ok()
             .and_then(|literal| plain_path_literal(&literal))
         else {
@@ -385,7 +468,11 @@ impl FileWalker<'_> {
             ));
             return;
         };
-        if is_absolute_path(&target) {
+        self.check_include_target(&target, line);
+    }
+
+    fn check_include_target(&mut self, target: &str, line: usize) {
+        if is_absolute_path(target) {
             self.guard.issue(format!(
                 "{}: include! on line {line} uses the absolute path {target}, outside the crate directory {}",
                 self.relative, self.crate_dir
@@ -439,6 +526,12 @@ impl FileWalker<'_> {
                 self.relative, self.crate_dir
             ));
         }
+    }
+
+    fn check_attribute(&mut self, attr: &Attribute) {
+        self.check_single_attr(attr);
+        self.check_attribute_macros(attr);
+        visit::visit_attribute(self, attr);
     }
 
     fn check_single_attr(&mut self, attr: &Attribute) {
@@ -497,19 +590,9 @@ impl FileWalker<'_> {
                 return;
             }
         };
-        let types_mount_route = is_under(&resolved, "crates/types/generated");
-        if is_under(&actual, "generated/dto") && !types_mount_route {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] reaches {actual}, but generated/dto is only mounted through crates/types/generated",
-                self.relative
-            ));
-            return;
-        }
-        if is_under(&actual, "generated") && !types_mount_route && !is_under(&resolved, "crates/core/generated") {
-            self.guard.issue(format!(
-                "{}: #[path = \"{target}\"] resolves through a symlink to {actual}, outside the allowed crate mounts",
-                self.relative
-            ));
+        if let Err(detail) = validate_generated_route(&resolved, &actual) {
+            self.guard
+                .issue(format!("{}: #[path = \"{target}\"] {detail}", self.relative));
             return;
         }
         if matches!(kind, TargetKind::Dir) && is_excluded_crate_subpath(&actual, &self.crate_dir) {
@@ -553,7 +636,7 @@ impl<'ast> Visit<'ast> for FileWalker<'_> {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        self.check_single_attr(attr);
+        self.check_attribute(attr);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {

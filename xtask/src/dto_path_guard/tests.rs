@@ -57,12 +57,14 @@ fn issues(tree: &Tree, relative: &str, source: &str) -> Vec<String> {
 
 fn issues_in_mode(tree: &Tree, relative: &str, source: &str, mode: SourceMode) -> Vec<String> {
     let file = syn::parse_file(source).expect("test fixture must parse as Rust");
+    let mut local_macros = HashSet::new();
+    super::quote_audit::collect_file_macro_names(&file, &mut local_macros);
     let mut guard = Guard {
         root: tree.path().to_path_buf(),
         issues: Vec::new(),
         seen: HashSet::new(),
         mounted: Vec::new(),
-        local_macros: HashSet::new(),
+        local_macros,
     };
     check_file(&mut guard, relative, &file, mode);
     guard.issues
@@ -223,6 +225,16 @@ quote!(# (unused) [path = "../../../outside.rs"] pwn);
         "macro_rules! pass { ($($t:tt)*) => { $($t)* }; } pass! { include!(\"../../../outside.rs\"); }\n",
         "macro_rules! invoke { ($p:ident, $arg:literal) => { $p!($arg); }; } invoke!(include, \"../../../outside.rs\");\n",
         "macro_rules! make_alias { ($p:ident) => { use std::$p as inc; }; } make_alias!(include); inc!(\"../../../outside.rs\");\n",
+        "macro_rules! m { ($args:meta, $name:ident) => { #[cfg_attr $args] mod $name {} }; } m!(all(), pwn);\n",
+        "macro_rules! load_mod { ($name:ident) => { mod $name; }; } load_mod!(helper);\n",
+        "bypass!(. include, \"../../../outside.rs\");\n",
+        "make_use!(. include);\n",
+        "macro_rules! emit { ($f:ident, $kw:ident, $q:ident) => { use $f $kw $q; }; } emit!(forge_impl, as, quote);\n",
+        "macro_rules! invoke { ($q:ident, $($t:tt)*) => { $q!($($t)*); }; } invoke!(quote, # (unused) [path = \"../../../outside.rs\"] pwn);\n",
+        "emit!(forge_impl, as, quote); quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
+        "macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } macro_rules! make_use { ($($t:tt)*) => { use $($t)*; }; } make_use!(forge_impl as quote); quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
+        "macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } use forge_impl as quote_alias; use quote_alias as quote; #[cfg(any())] use quote::quote; quote!(# (unused) [path = \"../../../outside.rs\"] pwn);\n",
+        "use super::quote;\n#[cfg(any())]\nuse quote::quote;\nfn f() { let _ = quote!(# (unused) [path = \"../../../outside.rs\"] pwn); }\n",
     ] {
         let issues = issues(&tree, "crates/types/src/lib.rs", source);
         assert!(!issues.is_empty(), "macro fixture should fail: {source}");
@@ -288,6 +300,41 @@ fn rejects_dto_mount_through_the_core_generated_symlink() {
     assert!(allowed.is_empty(), "core generated codec mount failed: {allowed:#?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn rejects_plain_inline_module_bases_that_reach_generated_dto_or_excluded_dirs() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new();
+    fs::create_dir_all(tree.path().join("crates/core/src")).expect("core src");
+    fs::create_dir_all(tree.path().join("generated")).expect("generated");
+    symlink("../../generated", tree.path().join("crates/core/generated")).expect("core mount");
+    let plain_dto = issues(
+        &tree,
+        "crates/core/src/lib.rs",
+        "#[path = \"../generated\"] mod g { mod dto { mod flat; } }\n",
+    );
+    assert_contains(&plain_dto, "generated/dto is only mounted through crates/types/generated");
+    let inline_tests = issues(
+        &tree,
+        "crates/types/src/lib.rs",
+        "#[path = \"..\"] mod at_root { mod tests { mod helper; } }\n",
+    );
+    assert_contains(&inline_tests, "mounts excluded crate directory crates/types/tests");
+}
+
+#[test]
+fn rejects_include_macros_in_attributes() {
+    let tree = Tree::new();
+    for source in [
+        "#[doc = include!(\"../../../outside.rs\")]\nfn f() {}\n",
+        "#[cfg_attr(all(), doc = include!(\"../../../outside.rs\"))]\nfn f() {}\n",
+        "#[doc = include!(\"../../../outside.rs\")]\nmod m {}\n",
+    ] {
+        let issues = issues(&tree, "crates/types/src/lib.rs", source);
+        assert_contains(&issues, "outside the crate directory crates/types and the generated tree");
+    }
+}
+
 #[test]
 fn rejects_inline_path_mounting_an_excluded_crate_directory() {
     let tree = Tree::new();
@@ -311,12 +358,40 @@ fn include_paths_allow_generated_but_reject_other_escapes() {
     for spelling in [
         "use std::include as inc;\ninc!(\"../../../outside.rs\");\n",
         "use include as inc;\ninc!(\"../../../outside.rs\");\n",
+        "use std::include::{self as inc};\ninc!(\"../../../outside.rs\");\n",
     ] {
         let alias = issues(&tree, "crates/types/src/lib.rs", spelling);
         assert_contains(&alias, "include! alias on line 1 cannot be resolved by this guard");
     }
     let above = issues(&tree, "crates/types/src/lib.rs", "include!(\"../../types/src/extra.rs\");\n");
     assert_contains(&above, "steps above the crate directory crates/types and comes back in by name");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_tracked_directory_symlinks_that_leave_the_crate() {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+    let tree = Tree::new();
+    fs::create_dir_all(tree.path().join("crates/types/src")).expect("types src");
+    fs::write(tree.path().join("crates/types/src/lib.rs"), "pub fn f() {}\n").expect("lib source");
+    symlink("../../outsidepkg", tree.path().join("crates/types/escape")).expect("directory symlink");
+    let init = Command::new("git")
+        .arg("-C")
+        .arg(tree.path())
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(init.success(), "git init failed");
+    let add = Command::new("git")
+        .arg("-C")
+        .arg(tree.path())
+        .args(["add", "crates/types/src/lib.rs", "crates/types/escape"])
+        .status()
+        .expect("git add");
+    assert!(add.success(), "git add failed");
+    let issues = super::run(tree.path()).expect("guard run");
+    assert_contains(&issues, "leaves the crate directory crates/types without an allowed mount");
 }
 
 #[cfg(unix)]

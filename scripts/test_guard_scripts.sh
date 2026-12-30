@@ -24136,6 +24136,10 @@ fn review_vendor_specification() -> crate::registry::OperationSpec {
 )
 PYEOF
 }
+expect_guard_pass check_operation_spec_builder.sh \
+    'a vendor operation outside crates/core/src/ops using the builder' \
+    mut_operation_spec_builder_used_outside_the_operation_directory
+
 # -----------------------------------------------------------------------------
 # ADR-0005. Each mutation below is a way the generated dto silently stops being
 # part of the `rustfs-gateway-types` package: the escaping `#[path]` is the

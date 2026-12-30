@@ -15,9 +15,10 @@
 //! Import auditing for quote-family macros and `include!` aliases.
 //!
 //! Responsible for: deciding whether a file's imports could redirect a quote-like macro to a local
-//! definition, and recording `include!` aliases and public quote-like re-exports. NOT responsible
-//! for: macro token-tree scanning, path resolution, or reporting issues. Upstream: parsed files
-//! and repository-local `macro_rules!` names. Downstream: `FileWalker` and `check_file`.
+//! definition, including cfg-gated, nested, or aliased imports, and recording `include!` aliases
+//! and public quote-like re-exports. NOT responsible for: macro token-tree scanning, path
+//! resolution, or reporting issues. Upstream: parsed files and repository-local `macro_rules!`
+//! names. Downstream: `FileWalker` and `check_file`.
 
 use std::collections::HashSet;
 use std::fs;
@@ -36,6 +37,7 @@ pub(super) struct QuoteImportAudit {
     ambiguous_quotes: HashSet<String>,
     trusted_glob: bool,
     untrusted_glob: bool,
+    scope_depth: usize,
     pub(super) public_reexport_line: Option<usize>,
     pub(super) include_alias_line: Option<usize>,
 }
@@ -79,69 +81,120 @@ impl QuoteImportAudit {
             self.public_reexport_line = Some(line);
         }
     }
+
+    fn record_alias(&mut self, bound: &str, trusted_root: bool, definite_macro: bool) {
+        if definite_macro && !trusted_root && !is_quote_macro(bound) {
+            self.local_macros.insert(bound.to_string());
+        }
+    }
+
+    fn audit_use_tree(
+        &mut self,
+        tree: &syn::UseTree,
+        root: Option<&str>,
+        public: bool,
+        line: usize,
+        untrusted_scope: bool,
+        include_prefix: bool,
+    ) {
+        match tree {
+            syn::UseTree::Path(path) => {
+                let ident = ident_text(&path.ident);
+                let root = root.or(Some(ident.as_str()));
+                let include_prefix = include_prefix || ident == "include";
+                self.audit_use_tree(&path.tree, root, public, line, untrusted_scope, include_prefix);
+            }
+            syn::UseTree::Group(group) => {
+                for item in &group.items {
+                    self.audit_use_tree(item, root, public, line, untrusted_scope, include_prefix);
+                }
+            }
+            syn::UseTree::Name(name) => {
+                let ident = ident_text(&name.ident);
+                let trusted = !untrusted_scope && matches!(root, Some("quote" | "syn"));
+                let definite = untrusted_scope || self.local_macros.contains(&ident) || matches!(root, Some("std" | "core"));
+                self.record_quote_binding(&ident, trusted, definite, public, line);
+                self.record_alias(&ident, trusted, definite);
+            }
+            syn::UseTree::Rename(rename) => {
+                let original = ident_text(&rename.ident);
+                let bound = ident_text(&rename.rename);
+                let trusted = !untrusted_scope && matches!(root, Some("quote" | "syn"));
+                let definite = untrusted_scope || self.local_macros.contains(&original) || matches!(root, Some("std" | "core"));
+                self.record_quote_binding(&bound, trusted, definite, public, line);
+                self.record_alias(&bound, trusted, definite);
+                if (original == "include" || include_prefix) && bound != "include" {
+                    self.include_alias_line.get_or_insert(line);
+                }
+            }
+            syn::UseTree::Glob(_) => {
+                if !untrusted_scope && matches!(root, Some("quote" | "syn")) {
+                    self.trusted_glob = true;
+                } else {
+                    self.untrusted_glob = true;
+                }
+            }
+        }
+    }
+}
+
+fn attrs_gate(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|segment| matches!(ident_text(&segment.ident).as_str(), "cfg" | "cfg_attr"))
+    })
 }
 
 impl<'ast> Visit<'ast> for QuoteImportAudit {
-    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        let public = !matches!(item.vis, syn::Visibility::Inherited);
-        let line = item.span().start().line;
-        audit_use_tree(&item.tree, None, public, line, self);
-    }
-
-    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
-        let public = !matches!(item.vis, syn::Visibility::Inherited);
-        let line = item.span().start().line;
-        let original = ident_text(&item.ident);
-        let bound = item
-            .rename
-            .as_ref()
-            .map(|(_, ident)| ident_text(ident))
-            .unwrap_or_else(|| original.clone());
-        let trusted = matches!(original.as_str(), "quote" | "syn");
-        self.record_quote_binding(&bound, trusted, !trusted, public, line);
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        match item {
+            syn::Item::Use(item_use) => {
+                let untrusted_scope = self.scope_depth > 0 || attrs_gate(&item_use.attrs);
+                let public = !matches!(item_use.vis, syn::Visibility::Inherited);
+                let line = item_use.span().start().line;
+                self.audit_use_tree(&item_use.tree, None, public, line, untrusted_scope, false);
+            }
+            syn::Item::ExternCrate(item_extern) => {
+                let untrusted_scope = self.scope_depth > 0 || attrs_gate(&item_extern.attrs);
+                let public = !matches!(item_extern.vis, syn::Visibility::Inherited);
+                let line = item_extern.span().start().line;
+                let original = ident_text(&item_extern.ident);
+                let bound = item_extern
+                    .rename
+                    .as_ref()
+                    .map(|(_, ident)| ident_text(ident))
+                    .unwrap_or_else(|| original.clone());
+                let trusted = !untrusted_scope && matches!(original.as_str(), "quote" | "syn");
+                let definite = untrusted_scope || !trusted;
+                self.record_quote_binding(&bound, trusted, definite, public, line);
+                self.record_alias(&bound, trusted, definite);
+            }
+            _ => {
+                self.scope_depth += 1;
+                visit::visit_item(self, item);
+                self.scope_depth -= 1;
+            }
+        }
     }
 }
 
-fn audit_use_tree(tree: &syn::UseTree, root: Option<&str>, public: bool, line: usize, audit: &mut QuoteImportAudit) {
-    match tree {
-        syn::UseTree::Path(path) => {
-            let ident = ident_text(&path.ident);
-            let root = root.or(Some(ident.as_str()));
-            audit_use_tree(&path.tree, root, public, line, audit);
-        }
-        syn::UseTree::Group(group) => {
-            for item in &group.items {
-                audit_use_tree(item, root, public, line, audit);
+pub(super) fn collect_file_macro_names(file: &syn::File, names: &mut HashSet<String>) {
+    struct Collect<'a>(&'a mut HashSet<String>);
+
+    impl<'ast> Visit<'ast> for Collect<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            if let syn::Item::Macro(item) = item
+                && let Some(ident) = &item.ident
+            {
+                self.0.insert(ident_text(ident));
             }
-        }
-        syn::UseTree::Name(name) => {
-            let ident = ident_text(&name.ident);
-            audit.record_quote_binding(
-                &ident,
-                matches!(root, Some("quote" | "syn")),
-                audit.local_macros.contains(&ident) || matches!(root, Some("std" | "core")),
-                public,
-                line,
-            );
-        }
-        syn::UseTree::Rename(rename) => {
-            let original = ident_text(&rename.ident);
-            let bound = ident_text(&rename.rename);
-            let trusted = matches!(root, Some("quote" | "syn"));
-            let definite = audit.local_macros.contains(&original) || matches!(root, Some("std" | "core"));
-            audit.record_quote_binding(&bound, trusted, definite, public, line);
-            if original == "include" && bound != "include" {
-                audit.include_alias_line.get_or_insert(line);
-            }
-        }
-        syn::UseTree::Glob(_) => {
-            if matches!(root, Some("quote" | "syn")) {
-                audit.trusted_glob = true;
-            } else {
-                audit.untrusted_glob = true;
-            }
+            visit::visit_item(self, item);
         }
     }
+
+    Collect(names).visit_file(file);
 }
 
 pub(super) fn collect_local_macro_names(root: &Path, sources: &[String]) -> Result<HashSet<String>, String> {
@@ -160,20 +213,7 @@ pub(super) fn collect_local_macro_names(root: &Path, sources: &[String]) -> Resu
         let Ok(file) = syn::parse_file(&source) else {
             continue;
         };
-        struct Collect<'a>(&'a mut HashSet<String>);
-
-        impl<'ast> Visit<'ast> for Collect<'_> {
-            fn visit_item(&mut self, item: &'ast syn::Item) {
-                if let syn::Item::Macro(item) = item
-                    && let Some(ident) = &item.ident
-                {
-                    self.0.insert(ident_text(ident));
-                }
-                visit::visit_item(self, item);
-            }
-        }
-
-        Collect(&mut names).visit_file(&file);
+        collect_file_macro_names(&file, &mut names);
     }
     Ok(names)
 }

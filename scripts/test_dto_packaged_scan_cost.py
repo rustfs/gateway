@@ -350,6 +350,44 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     ):
         source.write_text(spelling)
         check_paths("inside a macro token tree")
+    for spelling, diagnostic in (
+        (
+            'macro_rules! m { ($args:meta, $name:ident) => { #[cfg_attr $args] mod $name {} }; } m!(all(), pwn);\n',
+            "attribute metavariable on line 1",
+        ),
+        (
+            'macro_rules! load_mod { ($name:ident) => { mod $name; }; } load_mod!(helper);\n',
+            "mod on line 1 inside a macro token tree",
+        ),
+        (
+            'macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } '
+            'macro_rules! make_use { ($($t:tt)*) => { use $($t)*; }; } make_use!(forge_impl as quote); '
+            'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
+            "quote-like identifier on line 1",
+        ),
+        (
+            'macro_rules! emit { ($f:ident, $kw:ident, $q:ident) => { use $f $kw $q; }; } '
+            'emit!(forge_impl, as, quote); quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
+            "metavariable in use on line 1",
+        ),
+        (
+            'macro_rules! invoke { ($q:ident, $($t:tt)*) => { $q!($($t)*); }; } '
+            'invoke!(quote, # (unused) [path = "../../../outside.rs"] pwn);\n',
+            "metavariable macro invocation on line 1",
+        ),
+        (
+            'emit!(forge_impl, as, quote); quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
+            "quote-like identifier on line 1",
+        ),
+        (
+            'macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n {} }; } '
+            'use forge_impl as quote_alias; use quote_alias as quote; #[cfg(any())] use quote::quote; '
+            'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
+            "attribute metavariable on line 1",
+        ),
+    ):
+        source.write_text(spelling)
+        check_paths(diagnostic)
     source.write_text(valid)
     source.write_text(
         'macro_rules! quote { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; } '
@@ -362,6 +400,13 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     check_paths("crates/types/src/linked.rs: tracked Rust source is a symlink")
     linked_source.unlink()
+    source.write_text(valid)
+    tracked_dir_link = repo / "crates/types/tracked_escape"
+    tracked_dir_link.symlink_to("../../outsidepkg")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths("leaves the crate directory crates/types without an allowed mount")
+    tracked_dir_link.unlink()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     source.write_text(valid)
     outside_link = repo / "crates/types/outside"
     outside_link.symlink_to("../../outsidepkg")
@@ -387,6 +432,20 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     source.write_text('#[path = "../tests"] mod tests { mod helper; }\n')
     check_paths("mounts excluded crate directory crates/types/tests")
+    source.write_text('#[path = ".."] mod at_root { mod tests { mod helper; } }\n')
+    check_paths("mounts excluded crate directory crates/types/tests")
+    core_source = repo / "crates/core/src/lib.rs"
+    core_source.parent.mkdir(parents=True)
+    core_source.write_text('#[path = "../generated"] mod g { mod dto { mod flat; } }\n')
+    core_mount = repo / "crates/core/generated"
+    core_mount.symlink_to("../../generated")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    check_paths("generated/dto is only mounted through crates/types/generated")
+    core_mount.unlink()
+    core_source.unlink()
+    core_source.parent.rmdir()
+    core_source.parent.parent.rmdir()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     included = tests_dir / "included.rs"
     included.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
     source.write_text('include!("../tests/included.rs");\n')
@@ -394,6 +453,19 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-scan-") as directory:
     check_paths('crates/types/tests/included.rs: #[path = "../../../outside.rs"] resolves to outside.rs')
     source.write_text('include!("../../../outside.rs");\n')
     check_paths("include! on line 1 resolves to outside.rs, outside the crate directory crates/types and the generated tree")
+    for spelling in (
+        '#[doc = include!("../../../outside.rs")]\nfn f() {}\n',
+        '#[cfg_attr(all(), doc = include!("../../../outside.rs"))]\nfn f() {}\n',
+        '#[doc = include!("../../../outside.rs")]\nmod m {}\n',
+    ):
+        source.write_text(spelling)
+        check_paths("include! on line 1 resolves to outside.rs, outside the crate directory crates/types and the generated tree")
+    for spelling in (
+        'bypass!(. include, "../../../outside.rs");\n',
+        'make_use!(. include);\n',
+    ):
+        source.write_text(spelling)
+        check_paths("include! on line 1 inside a macro token tree")
     helper.unlink()
     included.unlink()
     source.write_text(valid)

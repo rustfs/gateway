@@ -14,14 +14,15 @@
 
 //! Macro token-tree scanning for the DTO path guard.
 //!
-//! Responsible for: rejecting `#[path]`, conditional `path` specifications, module synthesis, and
-//! unresolved metavariable attributes inside `syn`/`proc-macro2` token streams.
+//! Responsible for: rejecting `#[path]`, conditional `path` specifications, module synthesis,
+//! unresolved metavariable attributes/uses/invocations, literal `include!` macros inside attributes,
+//! and quote/include shadowing tokens inside `syn`/`proc-macro2` token streams.
 //! NOT responsible for: parsing Rust source files, filesystem path resolution, or macro expansion.
 //! Upstream: `FileWalker` in `dto_path_guard.rs`. Downstream: its macro visit hooks.
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
-use syn::ItemMacro;
 use syn::spanned::Spanned as _;
+use syn::{Attribute, ItemMacro, Meta};
 
 use super::{FileWalker, ident_text, is_punct, is_quote_macro, meta_spec_contains_path, split_commas, stream_trees};
 
@@ -43,7 +44,7 @@ struct MacroContext {
 impl FileWalker<'_> {
     pub(super) fn visit_macro_item(&mut self, item: &ItemMacro) {
         for attr in &item.attrs {
-            self.check_single_attr(attr);
+            self.check_attribute(attr);
         }
         let definition = item.ident.is_some();
         let line = item.mac.span().start().line;
@@ -95,6 +96,20 @@ impl FileWalker<'_> {
         ));
     }
 
+    fn issue_macro_use(&mut self, line: usize) {
+        self.guard.issue(format!(
+            "{}: metavariable in use on line {line} inside a macro token tree cannot be resolved by this guard; macro-generated use aliases can shadow quote! or include!",
+            self.relative
+        ));
+    }
+
+    fn issue_macro_invocation(&mut self, line: usize) {
+        self.guard.issue(format!(
+            "{}: metavariable macro invocation on line {line} inside a macro token tree cannot be resolved by this guard; macro expansion can invoke quote! or include! with attributed tokens",
+            self.relative
+        ));
+    }
+
     fn issue_macro_mod(&mut self, line: usize) {
         self.guard.issue(format!(
             "{}: mod on line {line} inside a macro token tree cannot be resolved by this guard; macro expansion can change the module base",
@@ -107,6 +122,36 @@ impl FileWalker<'_> {
             "{}: attribute metavariable on line {line} inside macro_rules! cannot be resolved by this guard; macro expansion can synthesize a #[path]",
             self.relative
         ));
+    }
+
+    pub(super) fn check_attribute_macros(&mut self, attr: &Attribute) {
+        let Meta::List(list) = &attr.meta else {
+            return;
+        };
+        let line = attr.span().start().line;
+        let tokens = stream_trees(list.tokens.clone());
+        self.scan_attribute_tokens(&tokens, line);
+    }
+
+    fn scan_attribute_tokens(&mut self, tokens: &[TokenTree], fallback_line: usize) {
+        let mut i = 0;
+        while i < tokens.len() {
+            if let TokenTree::Ident(ident) = &tokens[i]
+                && ident_text(ident) == "include"
+                && matches!(tokens.get(i + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(i + 2)
+            {
+                let line = token_line(&tokens[i], fallback_line);
+                self.check_include_tokens(&group.stream(), line);
+                i += 3;
+                continue;
+            }
+            if let TokenTree::Group(group) = &tokens[i] {
+                let inner = stream_trees(group.stream());
+                self.scan_attribute_tokens(&inner, fallback_line);
+            }
+            i += 1;
+        }
     }
 
     pub(super) fn scan_macro_tokens(
@@ -171,9 +216,32 @@ impl FileWalker<'_> {
                     self.issue_include_token(line);
                     i += 1;
                 }
-                TokenTree::Ident(ident) if ident_text(ident) == "include" && !(i > 0 && is_punct(&tokens[i - 1], '.')) => {
+                TokenTree::Punct(punct) if in_use && punct.as_char() == '$' => {
+                    let line = token_line(&tokens[i], context.fallback_line);
+                    let safe_source_alias = matches!(tokens.get(i + 1), Some(TokenTree::Ident(_)))
+                        && matches!(tokens.get(i + 2), Some(TokenTree::Ident(keyword)) if keyword == "as")
+                        && matches!(
+                            tokens.get(i + 3),
+                            Some(TokenTree::Ident(bound))
+                                if !is_quote_macro(&ident_text(bound)) && ident_text(bound) != "include"
+                        );
+                    if !safe_source_alias {
+                        self.issue_macro_use(line);
+                    }
+                    i += 1;
+                }
+                TokenTree::Ident(ident) if ident_text(ident) == "include" => {
                     let line = token_line(&tokens[i], context.fallback_line);
                     self.issue_include_token(line);
+                    i += 1;
+                }
+                TokenTree::Ident(ident)
+                    if i > 0
+                        && matches!(&tokens[i - 1], TokenTree::Ident(previous) if previous == "as")
+                        && is_quote_macro(&ident_text(ident)) =>
+                {
+                    let line = token_line(&tokens[i], context.fallback_line);
+                    self.issue_quote_token(line);
                     i += 1;
                 }
                 TokenTree::Ident(ident)
@@ -221,6 +289,28 @@ impl FileWalker<'_> {
                     }
                     i += 1;
                 }
+                TokenTree::Ident(ident)
+                    if is_quote_macro(&ident_text(ident))
+                        && !matches!(
+                            tokens.get(i + 1),
+                            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis
+                        ) =>
+                {
+                    let line = token_line(&tokens[i], context.fallback_line);
+                    self.issue_quote_token(line);
+                    i += 1;
+                }
+                TokenTree::Punct(punct)
+                    if punct.as_char() == '$'
+                        && matches!(tokens.get(i + 1), Some(TokenTree::Ident(_)))
+                        && matches!(tokens.get(i + 2), Some(TokenTree::Punct(next)) if next.as_char() == '!')
+                        && let Some(TokenTree::Group(group)) = tokens.get(i + 3)
+                        && tokens_contain_dollar(&stream_trees(group.stream())) =>
+                {
+                    let line = token_line(&tokens[i], context.fallback_line);
+                    self.issue_macro_invocation(line);
+                    i += 1;
+                }
                 TokenTree::Punct(punct)
                     if punct.as_char() == '$'
                         && tokens.get(i + 1).is_some_and(
@@ -262,11 +352,15 @@ impl FileWalker<'_> {
                 }
                 TokenTree::Ident(ident) if is_mod_keyword(ident) => {
                     let line = token_line(&tokens[i], context.fallback_line);
-                    let metavariable_name = matches!(
+                    let inline_metavariable = matches!(
                         tokens.get(i + 1),
                         Some(TokenTree::Punct(punct)) if punct.as_char() == '$'
-                    );
-                    if !context.definition || !metavariable_name {
+                    ) && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
+                        && matches!(
+                            tokens.get(i + 3),
+                            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace
+                        );
+                    if !context.definition || !inline_metavariable {
                         self.issue_macro_mod(line);
                     }
                     i += 1;
@@ -326,10 +420,10 @@ impl FileWalker<'_> {
                     self.issue_macro_path(line);
                     return;
                 }
-                if tokens_contain_dollar(rest) {
-                    self.issue_macro_metavariable(line);
-                    return;
-                }
+            }
+            if tokens_contain_dollar(rest) {
+                self.issue_macro_metavariable(line);
+                return;
             }
         } else if tokens_contain_dollar(rest)
             && !SAFE_MACRO_METAVARIABLE_ATTRS.contains(&name.as_str())

@@ -106,7 +106,8 @@ fn merges_every_family_file_in_the_directory() {
 
     let overlay = Overlay::load(sandbox.path()).expect("a sharded overlay with no collision loads");
 
-    assert_eq!(overlay.include, vec!["Alpha".to_owned(), "Beta".to_owned()]);
+    let includes = overlay.include.as_slice();
+    assert_eq!(includes, ["Alpha".to_owned(), "Beta".to_owned()]);
     assert!(overlay.ops.contains_key("Alpha") && overlay.ops.contains_key("Beta"));
     assert!(overlay.shapes.contains_key("Thing"));
     assert_eq!(
