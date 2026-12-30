@@ -27,8 +27,10 @@ use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-use super::cfg_risk::{collect_cfg_atoms, collect_feature_mentions, contains_metavariable_attribute, risk_feature_sets};
-use super::cfg_scan::{CfgOccurrence, collect_occurrences, collect_qualified_macro_edits};
+use super::cfg_risk::{
+    collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions, contains_metavariable_attribute, risk_feature_sets,
+};
+use super::cfg_scan::{CfgOccurrence, collect_occurrences, collect_qualified_macro_edits, tokens_contain_ident};
 
 #[derive(Clone, Default)]
 pub(super) struct CrateProbePlan {
@@ -105,7 +107,9 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut macro_cfg_risk = false;
     let mut feature_mentions = HashSet::new();
     let mut cfg_atoms = BTreeSet::new();
+    let mut cfg_expressions = Vec::new();
     let mut any_opaque = false;
+    let mut mentions_debug_assertions = false;
     let mut errors = Vec::new();
     let mut normal_default = HashMap::new();
     let mut test_default = HashMap::new();
@@ -116,6 +120,9 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut conservative_normal_extras: Vec<(String, Option<String>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Option<String>)> = Vec::new();
     for (relative, source) in sources {
+        if !source.contains("cfg") && !source.contains("path") && !source.contains("include") && !source.contains('$') {
+            continue;
+        }
         let Ok(stream) = source.parse::<TokenStream>() else {
             continue;
         };
@@ -132,8 +139,12 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         if contains_metavariable_attribute(&tokens) {
             macro_cfg_risk = true;
         }
+        if tokens_contain_ident(&tokens, "debug_assertions") {
+            mentions_debug_assertions = true;
+        }
         collect_feature_mentions(&tokens, features, &mut feature_mentions);
         collect_cfg_atoms(&tokens, &mut cfg_atoms);
+        collect_cfg_expressions(&tokens, &mut cfg_expressions);
         let mut occurrences = Vec::new();
         let mut groups = Vec::new();
         collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
@@ -199,7 +210,16 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         } else {
             vec![Vec::new(), cfg_atoms.into_iter().collect()]
         };
-        (risk_feature_sets(features, &feature_mentions), extra_cfg_sets, vec![true, false])
+        let debug_variants = if mentions_debug_assertions {
+            vec![true, false]
+        } else {
+            vec![true]
+        };
+        (
+            risk_feature_sets(features, &feature_mentions, &cfg_expressions),
+            extra_cfg_sets,
+            debug_variants,
+        )
     } else {
         (vec![features.to_vec()], vec![Vec::new()], vec![true])
     };

@@ -63,9 +63,10 @@ fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
 }
 
 #[derive(Clone)]
-enum CfgExpr {
+pub(super) enum CfgExpr {
     Test,
     Other,
+    Feature(String),
     Any(Vec<CfgExpr>),
     All(Vec<CfgExpr>),
     Not(Box<CfgExpr>),
@@ -447,7 +448,7 @@ fn is_lint_attribute(attribute: &[TokenTree]) -> bool {
     )
 }
 
-fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
+pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
     let tokens: Vec<&TokenTree> = tokens
         .iter()
         .filter(|token| !matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
@@ -465,10 +466,15 @@ fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         });
     }
     if tokens.len() == 3
-        && let TokenTree::Ident(_) = tokens[0]
+        && let TokenTree::Ident(ident) = tokens[0]
         && matches!(tokens[1], TokenTree::Punct(punct) if punct.as_char() == '=')
-        && let TokenTree::Literal(_) = tokens[2]
+        && let TokenTree::Literal(literal) = tokens[2]
     {
+        if ident == "feature"
+            && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
+        {
+            return Some(CfgExpr::Feature(value.value()));
+        }
         return Some(CfgExpr::Other);
     }
     if tokens.len() == 2
@@ -527,7 +533,7 @@ fn test_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree]) -> (bool
                     (true, false)
                 }
             }
-            CfgExpr::Other => (false, false),
+            CfgExpr::Other | CfgExpr::Feature(_) => (false, false),
             CfgExpr::Not(child) => walk(child, !negated),
             CfgExpr::Any(children) | CfgExpr::All(children) => {
                 let mut positive = false;
@@ -544,7 +550,7 @@ fn test_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree]) -> (bool
     walk(expression, false)
 }
 
-fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {
+pub(super) fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {
     tokens.iter().any(|token| match token {
         TokenTree::Ident(ident) => ident == name,
         TokenTree::Group(group) => tokens_contain_ident(&group.stream().into_iter().collect::<Vec<_>>(), name),

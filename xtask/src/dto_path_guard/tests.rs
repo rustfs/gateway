@@ -292,13 +292,50 @@ fn macro_risk_features_cover_mixed_negated_combinations() {
     );
     let wide_features: Vec<String> = (0..10).map(|index| format!("f{index}")).collect();
     let wide: std::collections::HashSet<String> = wide_features.iter().cloned().collect();
-    let sets = super::cfg_risk::risk_feature_sets(&wide_features, &wide);
+    let sets = super::cfg_risk::risk_feature_sets(&wide_features, &wide, &[]);
     assert!(
         sets.iter()
             .any(|set| !set.contains(&"f0".to_string()) && !set.contains(&"f1".to_string()) && set.contains(&"f2".to_string())),
         "{sets:?}"
     );
     assert!(sets.iter().any(|set| set.len() == wide_features.len()), "{sets:?}");
+
+    let mut wide_sources = String::new();
+    for index in 0..10 {
+        wide_sources.push_str(&format!("apply!(cfg(feature = \"f{index}\"));\n"));
+    }
+    wide_sources
+        .push_str("apply!(cfg(all(not(feature = \"f0\"), not(feature = \"f1\"), not(feature = \"f2\"), feature = \"f3\")));\n");
+    let plan = plan_for_sources(
+        &wide_features,
+        &[(
+            "crates/types/src/lib.rs".to_string(),
+            format!("macro_rules! apply {{ ($a:meta) => {{ #[$a] mod pwn; }}; }}\n{wide_sources}"),
+        )],
+    );
+    assert!(
+        plan.feature_sets.iter().any(|set| !set.contains(&"f0".to_string())
+            && !set.contains(&"f1".to_string())
+            && !set.contains(&"f2".to_string())
+            && set.contains(&"f3".to_string())),
+        "{:?}",
+        plan.feature_sets
+    );
+    assert!(
+        plan.feature_sets.iter().any(|set| set.len() == wide_features.len()),
+        "{:?}",
+        plan.feature_sets
+    );
+    assert_eq!(plan.debug_variants, vec![true]);
+    assert!(plan.feature_sets.len() < 1024, "{:?}", plan.feature_sets);
+    let debug_plan = plan_for_sources(
+        &[],
+        &[(
+            "crates/types/src/lib.rs".to_string(),
+            "macro_rules! apply { ($a:meta) => { #[$a] mod pwn; }; }\napply!(cfg(not(debug_assertions)));\n".to_string(),
+        )],
+    );
+    assert_eq!(debug_plan.debug_variants, vec![true, false]);
 }
 
 #[test]
