@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{CfgExpr, cfg_always_false, parse_cfg_expr, split_commas};
+use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, parse_cfg_expr, split_commas};
 
 const MAX_EXHAUSTIVE_RISK_FEATURES: usize = 8;
 const MAX_SOLVED_RISK_FEATURES: usize = 12;
@@ -41,13 +41,13 @@ pub(super) fn contains_metavariable_attribute(tokens: &[TokenTree]) -> bool {
                     let metavariable_head = matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$');
                     let metavariable_cfg = matches!(
                         contents.first(),
-                        Some(TokenTree::Ident(ident)) if ident == "cfg" || ident == "cfg_attr"
+                        Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg") || ident_is(ident, "cfg_attr")
                     ) && tokens_contain_dollar(&contents);
                     if metavariable_head || metavariable_cfg {
                         return true;
                     }
                 }
-                Some(TokenTree::Ident(ident)) if ident == "cfg" || ident == "cfg_attr" => return true,
+                Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg") || ident_is(ident, "cfg_attr") => return true,
                 _ => {}
             }
         }
@@ -83,7 +83,7 @@ pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<Strin
             }
         }
         if let TokenTree::Ident(ident) = &tokens[index]
-            && (ident == "cfg" || ident == "cfg_attr")
+            && (ident_is(ident, "cfg") || ident_is(ident, "cfg_attr"))
         {
             let group_index = if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
                 index + 2
@@ -94,7 +94,7 @@ pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<Strin
                 && group.delimiter() == Delimiter::Parenthesis
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-                if ident == "cfg_attr" {
+                if ident_is(ident, "cfg_attr") {
                     let parts = split_commas(&arguments);
                     if let Some(predicate) = parts.first() {
                         collect_predicate_atoms(predicate, atoms);
@@ -198,8 +198,11 @@ fn collect_negated_invocations_of(
             for part in split_commas(&arguments) {
                 if part.is_empty()
                     || tokens_contain_dollar_token(&part)
-                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if head == "cfg" || head == "cfg_attr")
+                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if ident_is(head, "cfg") || ident_is(head, "cfg_attr"))
                 {
+                    continue;
+                }
+                if parse_cfg_expr(&part).is_none() {
                     continue;
                 }
                 let (predicate, grouped) = match part.as_slice() {
@@ -357,7 +360,8 @@ fn collect_invocations_of(tokens: &[TokenTree], names: &BTreeSet<String>, atoms:
             for part in split_commas(&arguments) {
                 if part.is_empty()
                     || tokens_contain_dollar_token(&part)
-                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if head == "cfg" || head == "cfg_attr")
+                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if ident_is(head, "cfg") || ident_is(head, "cfg_attr"))
+                    || parse_cfg_expr(&part).is_none()
                 {
                     continue;
                 }
@@ -377,7 +381,7 @@ pub(super) fn collect_cfg_expressions(tokens: &[TokenTree], expressions: &mut Ve
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
-            && (ident == "cfg" || ident == "cfg_attr")
+            && (ident_is(ident, "cfg") || ident_is(ident, "cfg_attr"))
         {
             let group_index = if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
                 index + 2
@@ -388,7 +392,7 @@ pub(super) fn collect_cfg_expressions(tokens: &[TokenTree], expressions: &mut Ve
                 && group.delimiter() == Delimiter::Parenthesis
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-                if ident == "cfg_attr" {
+                if ident_is(ident, "cfg_attr") {
                     if let Some(predicate) = split_commas(&arguments).first() {
                         expressions.push(parse_cfg_expr(predicate));
                     }
@@ -545,6 +549,47 @@ fn collect_metavariable_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeS
     }
 }
 
+fn is_rust_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+    )
+}
+
 fn collect_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
@@ -555,8 +600,11 @@ fn collect_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
             index += 1;
             continue;
         };
-        let name = ident.to_string();
-        if matches!(name.as_str(), "all" | "any" | "not" | "test" | "debug_assertions" | "true" | "false") {
+        let raw_name = ident.to_string();
+        let name = raw_name.strip_prefix("r#").unwrap_or(&raw_name).to_string();
+        if matches!(name.as_str(), "all" | "any" | "not" | "test" | "debug_assertions" | "true" | "false")
+            || is_rust_keyword(&name)
+        {
             index += 1;
             continue;
         }

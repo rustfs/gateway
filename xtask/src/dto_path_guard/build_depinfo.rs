@@ -15,23 +15,25 @@
 //! Real Cargo-build dep-info audit for the DTO package boundary.
 //!
 //! Responsible for: reading Cargo's `.d` files from a real workspace build, classifying every
-//! dependency of each crate source unit, ignoring owning-crate data includes (rejecting Rust-source
-//! data targets in non-test units) and generated non-dto `include!` targets, and reporting escapes
-//! outside the crate and allowed generated mounts.
+//! dependency of each crate source unit, ignoring active owning-crate data includes (excluding
+//! dead-cfg, test-only and generated/dto targets) and generated non-dto `include!` targets, and
+//! reporting escapes outside the crate and allowed generated mounts.
 //! NOT responsible for: running Cargo, static rustc probes, or package-list checks. This pass
 //! observes what proc macros and the actual build configuration really expanded into. Upstream:
 //! `target/**/deps/*.d` from a Cargo build or test. Downstream: `check-dto-build-depinfo`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use super::cfg_scan::{CfgAttributeGate, attribute_start, cfg_attribute_gate, ident_is};
 use super::cfg_scan::{collect_include_aliases, is_preceded_by_double_colon};
 use super::paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_components, path_to_slash,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
+    normalize_dependency_path, path_to_slash,
 };
 use super::probe::parse_dep_info;
 
@@ -57,13 +59,13 @@ pub(super) fn command(args: &[String]) -> ExitCode {
 
 #[derive(Default)]
 struct IncludeOwners {
-    wildcard: bool,
-    crates: HashSet<String>,
+    generated: bool,
+    crates: HashMap<String, bool>,
 }
 
 impl IncludeOwners {
-    fn allows(&self, crate_rel: &str) -> bool {
-        self.wildcard || self.crates.contains(crate_rel)
+    fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
+        self.generated || self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
     }
 }
 
@@ -71,6 +73,7 @@ impl IncludeOwners {
 struct IncludeTargets {
     data: HashMap<String, IncludeOwners>,
     code: HashMap<String, IncludeOwners>,
+    blocked_code_targets: HashSet<String>,
 }
 
 fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
@@ -79,6 +82,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     if !deps_dir.is_dir() {
         return Err(format!("{} is not a directory", deps_dir.display()));
     }
+    super::validate_packages(&root)?;
     let tracked = super::tracked_files(&root)?;
     let includes = collect_include_targets(
         &root,
@@ -99,7 +103,11 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             dep_files.push(path);
         }
     }
+    if let Some(build_dir) = deps_dir.parent().map(|parent| parent.join("build")) {
+        collect_build_dep_files(&build_dir, 0, &mut dep_files);
+    }
     dep_files.sort();
+    dep_files.dedup();
     if dep_files.is_empty() {
         return Err(format!(
             "no Cargo dep-info files found in {}; build the workspace before running this audit",
@@ -149,15 +157,30 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             // A Cargo target cache can retain dep-info for a source removed in a later revision.
             continue;
         }
+        let resolved_dependencies: Vec<Option<DependencyPath>> =
+            dependencies.iter().map(|raw| dependency_paths(&root, raw)).collect();
+        if resolved_dependencies
+            .iter()
+            .any(|dependency| dependency.as_ref().is_none_or(|dependency| dependency.actual.is_none()))
+        {
+            // A cached dep-info file with any missing dependency belongs to an older revision.
+            continue;
+        }
+        if let Ok(dep_modified) = fs::metadata(&dep_file).and_then(|metadata| metadata.modified())
+            && resolved_dependencies.iter().flatten().any(|dependency| {
+                fs::metadata(&dependency.filesystem)
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified > dep_modified)
+            })
+        {
+            // Source files changed after this cached dep-info was written; Cargo has not rebuilt it
+            // in this configuration, so it cannot describe the current tree.
+            continue;
+        }
         audited_units += 1;
         let test_unit = is_test_unit(&dep_file);
-        for raw in &dependencies {
-            let Some(dependency) = dependency_paths(&root, raw) else {
-                continue;
-            };
+        for dependency in resolved_dependencies.into_iter().flatten() {
             let Some(actual) = dependency.actual else {
-                // Cargo target caches retain dep-info entries for sources a later revision
-                // removed. A fresh build cannot compile a missing dependency, so skip stale entries.
                 continue;
             };
             let actual_rel = match actual.strip_prefix(&root).ok().and_then(path_to_slash) {
@@ -176,28 +199,41 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 }
             };
             let lexical = dependency.lexical.clone().unwrap_or_else(|| dependency.raw.clone());
-            if is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel)
-                && (test_unit || !is_rust_source_file(&actual))
-            {
+            if lexical == unit_root_lexical {
                 continue;
+            }
+            let data_target = !is_under(&lexical, "generated/dto")
+                && !is_under(&actual_rel, "generated/dto")
+                && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit);
+            if Path::new(&dependency.raw).is_absolute() {
+                let raw_has_parent = Path::new(&dependency.raw)
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir));
+                let canonical_inside_crate =
+                    actual.starts_with(root.join(&crate_rel)) && !raw_has_parent && is_under(&lexical, &crate_rel);
+                if !(data_target && canonical_inside_crate) {
+                    push_issue(
+                        &mut issues,
+                        &mut seen,
+                        format!(
+                            "{name}: {unit_root_lexical}: loads {}, which is an absolute dependency path; workspace sources must use relative paths",
+                            dependency.raw
+                        ),
+                    );
+                    continue;
+                }
             }
             if is_cargo_manifest(&lexical, &actual_rel) {
                 continue;
             }
-            if direct_generated_non_dto(&lexical, &actual_rel)
-                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel)
-            {
+            if data_target {
                 continue;
             }
-            if Path::new(&dependency.raw).is_absolute() {
-                push_issue(
-                    &mut issues,
-                    &mut seen,
-                    format!(
-                        "{name}: {unit_root_lexical}: loads {}, which is an absolute dependency path; workspace sources must use relative paths",
-                        dependency.raw
-                    ),
-                );
+            if direct_generated_non_dto(&lexical, &actual_rel)
+                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_unit)
+                && !includes.blocked_code_targets.contains(&lexical)
+                && !includes.blocked_code_targets.contains(&actual_rel)
+            {
                 continue;
             }
             if dependency_allowed(&crate_rel, &lexical, &actual_rel, test_unit) {
@@ -219,6 +255,23 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         ));
     }
     Ok(issues)
+}
+
+fn collect_build_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_build_dep_files(&path, depth + 1, dep_files);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("d") {
+            dep_files.push(path);
+        }
+    }
 }
 
 pub(super) fn is_test_unit(dep_file: &Path) -> bool {
@@ -289,18 +342,16 @@ fn is_cargo_manifest(lexical: &str, actual_rel: &str) -> bool {
     lexical == "Cargo.toml" || actual_rel == "Cargo.toml"
 }
 
-fn is_include_target(targets: &HashMap<String, IncludeOwners>, lexical: &str, actual_rel: &str, crate_rel: &str) -> bool {
+fn is_include_target(
+    targets: &HashMap<String, IncludeOwners>,
+    lexical: &str,
+    actual_rel: &str,
+    crate_rel: &str,
+    test_unit: bool,
+) -> bool {
     [lexical, actual_rel]
         .iter()
-        .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel)))
-}
-
-fn is_rust_source_file(path: &Path) -> bool {
-    let Ok(source) = fs::read_to_string(path) else {
-        return false;
-    };
-    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
-    syn::parse_file(source).is_ok()
+        .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel, test_unit)))
 }
 
 fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: String) {
@@ -319,10 +370,12 @@ fn collect_include_targets<'a>(root: &Path, sources: impl Iterator<Item = &'a St
             continue;
         };
         let owner = crate_dir_for(relative);
+        let test_only = source_is_test_only(relative);
         collect_include_tokens(
             &stream.into_iter().collect::<Vec<_>>(),
             relative,
             owner.as_deref(),
+            test_only,
             &HashMap::new(),
             &mut targets,
         );
@@ -330,13 +383,115 @@ fn collect_include_targets<'a>(root: &Path, sources: impl Iterator<Item = &'a St
     Ok(targets)
 }
 
-fn record_include_target(owners: &mut HashMap<String, IncludeOwners>, target: String, owner: Option<&str>) {
+pub(super) fn collect_probe_include_targets(
+    root: &Path,
+    root_canon: &Path,
+    mirror: &Path,
+    source_rel: &str,
+    dependencies: &[String],
+) -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
+    let mut pending = vec![source_rel.to_string()];
+    for dependency in dependencies {
+        if let Ok(relative) = normalize_dependency_path(dependency, mirror, root_canon)
+            && root.join(&relative).is_file()
+        {
+            pending.push(relative);
+        }
+    }
+    let mut scanned = HashSet::new();
+    while let Some(relative) = pending.pop() {
+        if !scanned.insert(relative.clone()) {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
+            continue;
+        };
+        for target in collect_code_include_targets(&source, &relative) {
+            if targets.insert(target.clone()) {
+                pending.push(target);
+            }
+        }
+    }
+    targets
+}
+
+pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Vec<String> {
+    let mut targets = IncludeTargets::default();
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let Ok(stream) = source.parse::<TokenStream>() else {
+        return Vec::new();
+    };
+    collect_include_tokens(
+        &stream.into_iter().collect::<Vec<_>>(),
+        source_rel,
+        None,
+        false,
+        &HashMap::new(),
+        &mut targets,
+    );
+    targets.code.into_keys().collect()
+}
+
+fn source_is_test_only(relative: &str) -> bool {
+    relative
+        .split('/')
+        .any(|part| matches!(part, "tests" | "benches" | "examples"))
+        || relative.ends_with("tests.rs")
+}
+
+fn record_include_target(owners: &mut HashMap<String, IncludeOwners>, target: String, owner: Option<&str>, test_only: bool) {
     let entry = owners.entry(target).or_default();
     match owner {
         Some(crate_rel) => {
-            entry.crates.insert(crate_rel.to_string());
+            let has_normal = entry.crates.entry(crate_rel.to_string()).or_insert(false);
+            if !test_only {
+                *has_normal = true;
+            }
         }
-        None => entry.wildcard = true,
+        None => entry.generated = true,
+    }
+}
+
+fn skip_gated_item(tokens: &[TokenTree], start: usize) -> usize {
+    let mut index = start;
+    while index < tokens.len() {
+        match &tokens[index] {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return index + 1,
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return index + 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    tokens.len()
+}
+
+fn record_path_attribute_target(inner_tokens: &[TokenTree], source_rel: &str, blocked: &mut HashSet<String>) {
+    if let Some(TokenTree::Ident(ident)) = inner_tokens.first()
+        && ident_is(ident, "path")
+        && matches!(inner_tokens.get(1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
+        && let Some(TokenTree::Literal(literal)) = inner_tokens.get(2)
+        && let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
+    {
+        let parent = source_rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let joined = if parent.is_empty() {
+            value.value()
+        } else {
+            format!("{parent}/{}", value.value())
+        };
+        if let Some(target) = normalize_components(Path::new(&joined)) {
+            blocked.insert(target);
+        }
+    }
+    if let Some(TokenTree::Ident(ident)) = inner_tokens.first()
+        && ident_is(ident, "cfg_attr")
+        && let Some(TokenTree::Group(group)) = inner_tokens.get(1)
+        && group.delimiter() == Delimiter::Parenthesis
+    {
+        let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+        for attribute in split_commas(&arguments).iter().skip(1) {
+            record_path_attribute_target(attribute, source_rel, blocked);
+        }
     }
 }
 
@@ -344,6 +499,7 @@ fn collect_include_tokens(
     tokens: &[TokenTree],
     source_rel: &str,
     owner: Option<&str>,
+    test_only: bool,
     inherited_aliases: &HashMap<String, String>,
     targets: &mut IncludeTargets,
 ) {
@@ -351,6 +507,34 @@ fn collect_include_tokens(
     collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
+        if attribute_start(tokens, index).is_some() {
+            let mut current = index;
+            let mut dead_item = false;
+            while let Some((group_index, _, _)) = attribute_start(tokens, current) {
+                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
+                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                    record_path_attribute_target(&inner_tokens, source_rel, &mut targets.blocked_code_targets);
+                    let (skip_content, dead_cfg) = match cfg_attribute_gate(&inner_tokens) {
+                        Some((CfgAttributeGate::Cfg, true)) => (true, true),
+                        Some((CfgAttributeGate::CfgAttr, true)) => (true, false),
+                        _ => (false, false),
+                    };
+                    if dead_cfg {
+                        dead_item = true;
+                    }
+                    if !skip_content {
+                        collect_include_tokens(&inner_tokens, source_rel, owner, test_only, &aliases, targets);
+                    }
+                }
+                current = group_index + 1;
+            }
+            if dead_item {
+                index = skip_gated_item(tokens, current);
+            } else {
+                index = current;
+            }
+            continue;
+        }
         if let TokenTree::Ident(ident) = &tokens[index] {
             let mut name = ident.to_string();
             let mut macro_offset = 0usize;
@@ -376,9 +560,9 @@ fn collect_include_tokens(
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
                 if let Some(normalized) = evaluate_include_path(&arguments, source_rel) {
                     if name == "include" {
-                        record_include_target(&mut targets.code, normalized, owner);
+                        record_include_target(&mut targets.code, normalized, owner, test_only);
                     } else {
-                        record_include_target(&mut targets.data, normalized, owner);
+                        record_include_target(&mut targets.data, normalized, owner, test_only);
                     }
                 }
                 if qualified {
@@ -395,6 +579,7 @@ fn collect_include_tokens(
                 &group.stream().into_iter().collect::<Vec<_>>(),
                 source_rel,
                 owner,
+                test_only,
                 &child_aliases,
                 targets,
             );
@@ -521,6 +706,37 @@ mod tests {
         );
         assert!(evaluate(r#"concat!(env!("UNKNOWN_VAR"), "/../x.rs")"#, "crates/types/src/lib.rs").is_none());
         assert!(evaluate(r#"concat!("a", "b")"#, "crates/types/src/lib.rs").is_some());
+    }
+
+    #[test]
+    fn excludes_dead_cfg_and_test_only_include_targets() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("dto-build-depinfo-includes-{}-{nonce}", std::process::id()));
+        let source = root.join("crates/consumer/src/lib.rs");
+        let tests = root.join("crates/consumer/tests/clean.rs");
+        fs::create_dir_all(source.parent().expect("source parent")).expect("create source directory");
+        fs::create_dir_all(tests.parent().expect("tests parent")).expect("create tests directory");
+        fs::write(
+            &source,
+            "#[cfg(any())] const _: &str = include_str!(\"../../../dead.txt\");\n".to_string()
+                + "const _: &str = include_str!(\"../../../active.txt\");\n",
+        )
+        .expect("write source fixture");
+        fs::write(&tests, "const _: &str = include_str!(\"../../../test_only.txt\");\n").expect("write test fixture");
+        let relative = "crates/consumer/src/lib.rs".to_string();
+        let targets = super::collect_include_targets(&root, std::iter::once(&relative)).expect("collect includes");
+        assert!(!targets.data.contains_key("dead.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
+        assert!(targets.data.contains_key("active.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
+        let active = targets.data.get("active.txt").expect("active target");
+        assert!(active.allows("crates/consumer", false));
+        assert!(!active.allows("crates/types", false));
+
+        let test_relative = "crates/consumer/tests/clean.rs".to_string();
+        let test_targets = super::collect_include_targets(&root, std::iter::once(&test_relative)).expect("collect test includes");
+        let test_only = test_targets.data.get("test_only.txt").expect("test target");
+        assert!(!test_only.allows("crates/consumer", false));
+        assert!(test_only.allows("crates/consumer", true));
+        fs::remove_dir_all(&root).expect("remove include fixture");
     }
 
     #[test]

@@ -25,6 +25,7 @@
 
 mod build_depinfo;
 mod cfg;
+mod cfg_conflicts;
 mod cfg_risk;
 mod cfg_scan;
 mod packaging;
@@ -451,6 +452,13 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
     if tentative.is_empty() {
         return;
     }
+    let include_targets = build_depinfo::collect_probe_include_targets(
+        &guard.root,
+        &guard.root_canon,
+        &outcome.mirror,
+        context.source_rel,
+        &outcome.dependencies,
+    );
     let shadow_index = *index;
     *index += 1;
     let shadow_tag = format!("{}-no-include", request.tag);
@@ -478,7 +486,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
                 .filter_map(|dependency| normalize_dependency_path(dependency, &shadowed.mirror, &guard.root_canon).ok())
                 .collect();
             for dependency in tentative {
-                if remaining.contains(&dependency) {
+                if remaining.contains(&dependency) || !include_targets.contains(&dependency) {
                     guard.issue(format!(
                         "{}: loads {dependency} as a path or module dependency, outside crate directory {} and the allowed generated mounts",
                         context.source_rel, context.crate_rel
@@ -571,6 +579,10 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
     }
 }
 
+pub(super) fn validate_packages(root: &Path) -> Result<(), String> {
+    load_packages(root).map(|_| ())
+}
+
 fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
     let output = Command::new("cargo")
         .current_dir(root)
@@ -628,13 +640,21 @@ fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                 let Some(src_path) = target.get("src_path").and_then(Value::as_str) else {
                     continue;
                 };
-                let src_rel = Path::new(src_path)
-                    .strip_prefix(root)
-                    .ok()
-                    .and_then(path_to_slash)
-                    .unwrap_or_default();
+                let target_name = target.get("name").and_then(Value::as_str).unwrap_or("target");
+                let Some(src_rel) = Path::new(src_path).strip_prefix(root).ok().and_then(path_to_slash) else {
+                    return Err(format!(
+                        "{relative}: package {name} target {target_name} source {src_path} is outside the repository"
+                    ));
+                };
                 if !src_rel.starts_with(&format!("{crate_rel}/")) {
-                    continue;
+                    return Err(format!(
+                        "{relative}: package {name} target {target_name} source {src_rel} is outside crate directory {crate_rel}"
+                    ));
+                }
+                if is_excluded_crate_subpath(&src_rel, crate_rel) {
+                    return Err(format!(
+                        "{relative}: package {name} target {target_name} source {src_rel} is under an excluded test/bench/example directory"
+                    ));
                 }
                 let crate_type = if kinds.contains(&"proc-macro") {
                     "proc-macro"

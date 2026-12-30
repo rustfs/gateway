@@ -27,14 +27,18 @@ use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
 
+use super::cfg_conflicts::{collect_macro_conflict_groups, collect_macro_definition_path_names, collect_macro_path_conflicts};
 use super::cfg_risk::{
     collect_attributed_macro_names, collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions,
     collect_metavariable_macro_invocation_atoms, collect_metavariable_negated_invocations, contains_metavariable_attribute,
     risk_feature_sets,
 };
 use super::cfg_scan::{
-    CfgOccurrence, collect_occurrences, collect_qualified_macro_edits, meta_predicate_occurrence, tokens_contain_ident,
+    CfgOccurrence, ConflictGroup, collect_occurrences, collect_qualified_macro_edits, meta_predicate_occurrence,
+    tokens_contain_ident,
 };
+
+const MAX_OVERLAY_VARIANTS: usize = 64;
 
 #[derive(Clone, Default)]
 pub(super) struct CrateProbePlan {
@@ -129,13 +133,14 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut errors = Vec::new();
     let mut normal_default = HashMap::new();
     let mut test_default = HashMap::new();
-    let mut normal_extras: Vec<(String, Option<String>)> = Vec::new();
-    let mut test_extras: Vec<(String, Option<String>)> = Vec::new();
+    let mut normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    let mut test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut conservative_normal_default = HashMap::new();
     let mut conservative_test_default = HashMap::new();
-    let mut conservative_normal_extras: Vec<(String, Option<String>)> = Vec::new();
-    let mut conservative_test_extras: Vec<(String, Option<String>)> = Vec::new();
+    let mut conservative_normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    let mut conservative_test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let attributed_macro_names = collect_attributed_macro_names(sources);
+    let invoked_macro_names = collect_invoked_macro_names(sources);
     for (relative, source) in sources {
         if !source.contains("cfg") && !source.contains("path") && !source.contains("include") && !source.contains('$') {
             continue;
@@ -166,6 +171,8 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         let mut occurrences = Vec::new();
         let mut groups = Vec::new();
         collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+        collect_macro_conflict_groups(&tokens, &occurrences, &mut groups);
+        collect_macro_path_conflicts(&tokens, &occurrences, &mut groups);
         for (start, end, predicate, grouped) in collect_metavariable_negated_invocations(&tokens, &attributed_macro_names) {
             if occurrences
                 .iter()
@@ -183,18 +190,31 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                 break;
             }
         }
+        for name in collect_macro_definition_path_names(&tokens, &occurrences) {
+            if !invoked_macro_names.contains(&name) {
+                errors.push(format!(
+                    "{relative}: macro_rules! {name} is never invoked and its body contains a path attribute; remove it or invoke it so the compiler probes its dependency"
+                ));
+            }
+        }
         if occurrences.iter().any(|occurrence| occurrence.opaque) {
             any_opaque = true;
             macro_cfg_risk = true;
         }
         for occurrence in &occurrences {
-            if occurrence.test_polarity().1 {
+            if occurrence.can_be_active(false) && !occurrence.can_be_active(true) {
                 needs_normal = true;
             }
         }
         for test_cfg in [false, true] {
             for conservative in [false, true] {
-                let mut contents = build_file_variants(&source_text, &occurrences, &groups, test_cfg, conservative);
+                let mut contents = match build_file_variants(&source_text, &occurrences, &groups, test_cfg, conservative) {
+                    Ok(contents) => contents,
+                    Err(error) => {
+                        errors.push(format!("{relative}: {error}"));
+                        continue;
+                    }
+                };
                 if source_text != *source {
                     for content in &mut contents {
                         if content.is_none() {
@@ -208,24 +228,30 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
                     (true, false) => (&mut conservative_normal_default, &mut conservative_normal_extras),
                     (true, true) => (&mut conservative_test_default, &mut conservative_test_extras),
                 };
-                for (index, content) in contents.into_iter().enumerate() {
-                    if index == 0 {
-                        if let Some(content) = content {
-                            default_map.insert(relative.clone(), content);
-                        }
-                    } else {
-                        extras.push((relative.clone(), content));
-                    }
+                let mut contents = contents.into_iter();
+                if let Some(Some(content)) = contents.next() {
+                    default_map.insert(relative.clone(), content);
+                }
+                let alternatives: Vec<Option<String>> = contents.collect();
+                if !alternatives.is_empty() {
+                    extras.push((relative.clone(), alternatives));
                 }
             }
         }
     }
-    let normal_overrides = assemble_variants(normal_default, normal_extras);
-    let test_overrides = assemble_variants(test_default, test_extras);
+    let collect_variants = |result: Result<Vec<HashMap<String, String>>, String>, errors: &mut Vec<String>| match result {
+        Ok(variants) => variants,
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
+    let normal_overrides = collect_variants(assemble_variants(normal_default, normal_extras), &mut errors);
+    let test_overrides = collect_variants(assemble_variants(test_default, test_extras), &mut errors);
     let (normal_conservative, test_conservative) = if any_opaque {
         (
-            assemble_variants(conservative_normal_default, conservative_normal_extras),
-            assemble_variants(conservative_test_default, conservative_test_extras),
+            collect_variants(assemble_variants(conservative_normal_default, conservative_normal_extras), &mut errors),
+            collect_variants(assemble_variants(conservative_test_default, conservative_test_extras), &mut errors),
         )
     } else {
         (Vec::new(), Vec::new())
@@ -260,6 +286,38 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         normal_conservative,
         test_conservative,
         errors,
+    }
+}
+
+fn collect_invoked_macro_names(sources: &[(String, String)]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (_, source) in sources {
+        if !source.contains('!') {
+            continue;
+        }
+        let Ok(stream) = source.parse::<TokenStream>() else {
+            continue;
+        };
+        collect_macro_invocations(&stream.into_iter().collect::<Vec<_>>(), &mut names);
+    }
+    names
+}
+
+fn collect_macro_invocations(tokens: &[TokenTree], names: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+        {
+            if ident != "macro_rules" {
+                names.insert(ident.to_string());
+            }
+            collect_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        } else if let TokenTree::Group(group) = &tokens[index] {
+            collect_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        }
+        index += 1;
     }
 }
 
@@ -332,100 +390,130 @@ fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
 
 fn assemble_variants(
     default_map: HashMap<String, String>,
-    extras: Vec<(String, Option<String>)>,
-) -> Vec<HashMap<String, String>> {
+    extras: Vec<(String, Vec<Option<String>>)>,
+) -> Result<Vec<HashMap<String, String>>, String> {
     let mut variants = vec![default_map];
-    for (path, content) in extras {
-        let mut map = variants[0].clone();
-        match content {
-            Some(content) => {
-                map.insert(path, content);
-            }
-            None => {
-                map.remove(&path);
+    for (path, alternatives) in extras {
+        if alternatives.is_empty() {
+            continue;
+        }
+        let factor = alternatives.len() + 1;
+        if variants.len().saturating_mul(factor) > MAX_OVERLAY_VARIANTS {
+            return Err("too many cfg/path overlay combinations".to_string());
+        }
+        let mut next = Vec::with_capacity(variants.len() * factor);
+        for base in &variants {
+            next.push(base.clone());
+            for content in &alternatives {
+                let mut map = base.clone();
+                match content {
+                    Some(content) => {
+                        map.insert(path.clone(), content.clone());
+                    }
+                    None => {
+                        map.remove(&path);
+                    }
+                }
+                next.push(map);
             }
         }
-        variants.push(map);
+        variants = next;
     }
-    variants
+    Ok(variants)
 }
 
 fn build_file_variants(
     source: &str,
     occurrences: &[CfgOccurrence],
-    groups: &[Vec<usize>],
+    groups: &[ConflictGroup],
     test_cfg: bool,
     conservative: bool,
-) -> Vec<Option<String>> {
-    let mut conflicts: Vec<Vec<usize>> = Vec::new();
+) -> Result<Vec<Option<String>>, String> {
+    let mut conflicts: Vec<(Vec<Vec<usize>>, bool)> = Vec::new();
     for group in groups {
-        let active: Vec<usize> = group
+        let active_alternatives: Vec<Vec<usize>> = group
+            .alternatives
             .iter()
-            .copied()
-            .filter(|index| !(conservative && occurrences[*index].opaque))
-            .filter(|index| occurrence_active(&occurrences[*index], test_cfg))
+            .filter(|alternative| {
+                alternative.iter().all(|index| {
+                    !(conservative && occurrences[*index].opaque) && occurrence_active(&occurrences[*index], test_cfg)
+                })
+            })
+            .cloned()
             .collect();
-        if active.len() >= 2 {
-            conflicts.push(active);
+        if active_alternatives.len() >= 2 {
+            conflicts.push((active_alternatives, group.disable_with_cfg));
         }
     }
-    let mut choices_list = vec![vec![0usize; conflicts.len()]];
-    for (group_index, active) in conflicts.iter().enumerate() {
-        for alternative in 1..active.len() {
-            let mut choices = vec![0usize; conflicts.len()];
-            choices[group_index] = alternative;
-            choices_list.push(choices);
+    let mut choices_list = vec![Vec::<usize>::new()];
+    for (active, _) in &conflicts {
+        if choices_list.len().saturating_mul(active.len()) > MAX_OVERLAY_VARIANTS {
+            return Err("too many mutually exclusive cfg/path variants".to_string());
         }
+        let mut next = Vec::with_capacity(choices_list.len() * active.len());
+        for base in &choices_list {
+            for alternative in 0..active.len() {
+                let mut choices = base.clone();
+                choices.push(alternative);
+                next.push(choices);
+            }
+        }
+        choices_list = next;
     }
-    choices_list
+    Ok(choices_list
         .into_iter()
         .map(|choices| apply_edits(source, edit_occurrences(occurrences, &conflicts, &choices, test_cfg, conservative)))
-        .collect()
+        .collect())
 }
 
 fn edit_occurrences(
     occurrences: &[CfgOccurrence],
-    conflicts: &[Vec<usize>],
+    conflicts: &[(Vec<Vec<usize>>, bool)],
     choices: &[usize],
     test_cfg: bool,
     conservative: bool,
 ) -> Vec<(usize, usize, String)> {
+    let mut delete_disabled = HashSet::new();
+    let mut cfg_disabled = HashSet::new();
+    for ((alternatives, disable_with_cfg), choice) in conflicts.iter().zip(choices) {
+        for (alternative_index, alternative) in alternatives.iter().enumerate() {
+            if alternative_index == *choice {
+                continue;
+            }
+            for index in alternative {
+                if *disable_with_cfg {
+                    cfg_disabled.insert(*index);
+                } else {
+                    delete_disabled.insert(*index);
+                }
+            }
+        }
+    }
     let mut edits = Vec::new();
     for (index, occurrence) in occurrences.iter().enumerate() {
         if conservative && occurrence.opaque {
             continue;
         }
-        let mut disable = false;
-        if let Some(group_index) = conflicts.iter().position(|group| group.contains(&index)) {
-            let chosen = conflicts[group_index][choices[group_index]];
-            if chosen != index {
-                disable = true;
-            }
-        }
-        if disable {
+        if delete_disabled.contains(&index) {
             edits.push((occurrence.start, occurrence.end, String::new()));
+            continue;
+        }
+        if cfg_disabled.contains(&index) {
+            edits.push((occurrence.start, occurrence.end, occurrence.disabled_replacement()));
             continue;
         }
         if occurrence.is_path_attribute() {
             continue;
         }
-        if occurrence_active(occurrence, test_cfg) {
-            edits.push((occurrence.start, occurrence.end, occurrence.replacement()));
+        if occurrence_active(occurrence, test_cfg) && occurrence.has_effective_attribute(test_cfg) {
+            edits.push((occurrence.start, occurrence.end, occurrence.replacement(test_cfg)));
         }
     }
     edits
 }
 
 fn occurrence_active(occurrence: &CfgOccurrence, test_cfg: bool) -> bool {
-    if occurrence.is_path_attribute() {
-        return true;
-    }
-    let (positive_test, negative_test) = occurrence.test_polarity();
-    if test_cfg {
-        positive_test || !negative_test
-    } else {
-        negative_test || !positive_test
-    }
+    occurrence.can_be_active(test_cfg)
 }
 
 fn apply_edits(source: &str, mut edits: Vec<(usize, usize, String)>) -> Option<String> {

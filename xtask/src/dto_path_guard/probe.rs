@@ -146,13 +146,20 @@ pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
         .ok_or_else(|| format!("cannot parse rustc dep-info line: {first}"))?;
     let mut out = Vec::new();
     let mut current = String::new();
-    let mut escaped = false;
-    for ch in deps.chars() {
-        if escaped {
-            current.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
+    let mut chars = deps.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek().copied() {
+                Some('\\') => {
+                    current.push('\\');
+                    chars.next();
+                }
+                Some(next) if next.is_whitespace() || next == '#' => {
+                    current.push(next);
+                    chars.next();
+                }
+                Some(_) | None => current.push('\\'),
+            }
         } else if ch.is_whitespace() {
             if !current.is_empty() {
                 out.push(std::mem::take(&mut current));
@@ -160,9 +167,6 @@ pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
         } else {
             current.push(ch);
         }
-    }
-    if escaped {
-        current.push('\\');
     }
     if !current.is_empty() {
         out.push(current);

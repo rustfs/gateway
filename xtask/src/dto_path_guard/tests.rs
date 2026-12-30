@@ -52,6 +52,12 @@ fn parses_dep_info_escapes_and_continuations() {
 }
 
 #[test]
+fn parses_windows_path_separators_in_dep_info() {
+    let parsed = super::probe::parse_dep_info("probe.d: C:\\work\\src\\lib.rs C:\\work\\with\\ space.rs").unwrap();
+    assert_eq!(parsed, vec!["C:\\work\\src\\lib.rs".to_string(), "C:\\work\\with space.rs".to_string()]);
+}
+
+#[test]
 fn normalizes_relative_and_absolute_dep_paths() {
     let root = Path::new("/repo");
     let mirror = Path::new("/tmp/mirror");
@@ -421,4 +427,108 @@ fn ignores_bare_cfg_identifiers_outside_macro_meta_context() {
     let normal = overlay(&plan, false, "crates/types/src/lib.rs");
     assert!(test.contains("pub fn cfg(x: i32)"), "{test}");
     assert!(normal.is_none_or(|normal| normal.contains("pub fn cfg(x: i32)")), "{normal:?}");
+}
+
+#[test]
+fn widens_any_test_polarity_in_normal_overlay() {
+    let sources = vec![
+        (
+            "crates/types/src/lib.rs".to_string(),
+            "#[cfg(any(test, not(debug_assertions)))]\n#[path = \"../tests/clean.rs\"]\nmod sneaky;\n".to_string(),
+        ),
+        (
+            "crates/types/tests/clean.rs".to_string(),
+            "#[cfg(not(test))]\n#[path = \"../../../outside.rs\"] mod pwn;\n".to_string(),
+        ),
+    ];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(plan.needs_normal);
+    let normal = overlay(&plan, false, "crates/types/src/lib.rs").expect("normal overlay rewrites outer cfg");
+    assert!(normal.contains("#[cfg(all())]"), "{normal}");
+    let normal_clean = overlay(&plan, false, "crates/types/tests/clean.rs").expect("normal overlay rewrites inner cfg");
+    assert!(normal_clean.contains("#[cfg(all())]"), "{normal_clean}");
+}
+
+#[test]
+fn recognizes_raw_cfg_and_cfg_attr_attributes() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[r#cfg(windows)]\n#[path = \"../../outside.rs\"] mod pwn;\n#[r#cfg_attr(windows, path = \"../../outside.rs\")] mod pwn2;\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let normal = overlay(&plan, false, "crates/types/src/lib.rs").expect("raw cfg attributes widen");
+    assert!(normal.contains("#[cfg(all())]"), "{normal}");
+    assert!(normal.contains("#[cfg_attr(all(), path = \"../../outside.rs\")]"), "{normal}");
+}
+
+#[test]
+fn separates_duplicate_cfg_gated_macro_definitions() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg(feature = \"a\")]\nmacro_rules! pm { () => { #[path = \"../../outside.rs\"] mod pwn; }; }\n".to_string()
+            + "#[cfg(not(feature = \"a\"))]\nmacro_rules! pm { () => {}; }\npm!();\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let variants = plan.overrides_for(false);
+    assert_eq!(variants.len(), 2, "{variants:?}");
+    assert!(
+        variants.iter().any(|map| map
+            .get("crates/types/src/lib.rs")
+            .is_some_and(|text| text.contains("#[cfg(any())]"))),
+        "{variants:?}"
+    );
+}
+
+#[test]
+fn combines_independent_path_conflict_groups() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "#[cfg_attr(all(), path = \"dir1\")]\n#[cfg_attr(all(), path = \"dir2\")]\nmod outer {\n".to_string()
+            + "    #[cfg_attr(all(), path = \"a.rs\")]\n    #[cfg_attr(all(), path = \"b.rs\")]\n    mod inner;\n}\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let variants = plan.overrides_for(false);
+    assert_eq!(variants.len(), 4, "{variants:?}");
+    assert!(
+        variants
+            .iter()
+            .any(|map| map.get("crates/types/src/lib.rs").is_some_and(|text| {
+                text.contains("dir2") && text.contains("b.rs") && !text.contains("dir1") && !text.contains("a.rs")
+            })),
+        "{variants:?}"
+    );
+}
+
+#[test]
+fn groups_macro_split_duplicate_path_attributes() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! wrap { ($($t:tt)*) => { #[cfg_attr(unix, path = \"safe.rs\")] $($t)* }; }\n".to_string()
+            + "wrap!(#[cfg_attr(windows, path = \"../../../outside.rs\")] mod platform;);\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    let variants = plan.overrides_for(false);
+    assert!(variants.len() >= 2, "{variants:?}");
+    assert!(
+        variants.iter().any(|map| map
+            .get("crates/types/src/lib.rs")
+            .is_some_and(|text| { text.contains("outside.rs") && !text.contains("safe.rs") })),
+        "{variants:?}"
+    );
+}
+
+#[test]
+fn rejects_uninvoked_macro_definition_with_path_attribute() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! unused { () => { #[path = \"../../outside.rs\"] mod pwn; }; }\n".to_string(),
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.errors
+            .iter()
+            .any(|error| error.contains("macro_rules! unused is never invoked")),
+        "{:?}",
+        plan.errors
+    );
 }

@@ -129,6 +129,19 @@ fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
 }
 
 #[derive(Clone)]
+pub(super) struct ConflictGroup {
+    pub(super) alternatives: Vec<Vec<usize>>,
+    pub(super) disable_with_cfg: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CfgTruth {
+    False,
+    Unknown,
+    True,
+}
+
+#[derive(Clone)]
 pub(super) enum CfgExpr {
     Test,
     Other,
@@ -136,6 +149,59 @@ pub(super) enum CfgExpr {
     Any(Vec<CfgExpr>),
     All(Vec<CfgExpr>),
     Not(Box<CfgExpr>),
+}
+
+fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
+    match expression {
+        CfgExpr::Test => {
+            if test_cfg {
+                CfgTruth::True
+            } else {
+                CfgTruth::False
+            }
+        }
+        CfgExpr::Other | CfgExpr::Feature(_) => CfgTruth::Unknown,
+        CfgExpr::Not(child) => match evaluate_cfg(child, test_cfg) {
+            CfgTruth::False => CfgTruth::True,
+            CfgTruth::True => CfgTruth::False,
+            CfgTruth::Unknown => CfgTruth::Unknown,
+        },
+        CfgExpr::Any(children) => {
+            let mut result = CfgTruth::False;
+            for child in children {
+                result = match (result, evaluate_cfg(child, test_cfg)) {
+                    (CfgTruth::True, _) | (_, CfgTruth::True) => CfgTruth::True,
+                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
+                    _ => CfgTruth::False,
+                };
+            }
+            result
+        }
+        CfgExpr::All(children) => {
+            let mut result = CfgTruth::True;
+            for child in children {
+                result = match (result, evaluate_cfg(child, test_cfg)) {
+                    (CfgTruth::False, _) | (_, CfgTruth::False) => CfgTruth::False,
+                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
+                    _ => CfgTruth::True,
+                };
+            }
+            result
+        }
+    }
+}
+
+fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool {
+    if evaluate_cfg(expression, test_cfg) != CfgTruth::False {
+        return true;
+    }
+    // Dead cfg branches (for example `cfg(any())`) are widened too; skip only predicates that
+    // are false solely because of the current `test` value, such as `cfg(test)` in a normal build.
+    evaluate_cfg(expression, !test_cfg) == CfgTruth::False
+}
+
+pub(super) fn ident_is(ident: &proc_macro2::Ident, expected: &str) -> bool {
+    ident == expected || ident.to_string().strip_prefix("r#") == Some(expected)
 }
 
 #[derive(Clone)]
@@ -153,7 +219,6 @@ pub(super) struct CfgOccurrence {
     pub(super) start: usize,
     pub(super) end: usize,
     kind: CfgKind,
-    predicate: Vec<TokenTree>,
     expr: Option<CfgExpr>,
     pub(super) opaque: bool,
 }
@@ -178,23 +243,49 @@ impl CfgOccurrence {
         }
     }
 
-    pub(super) fn test_polarity(&self) -> (bool, bool) {
-        expression_polarity(self.expr.as_ref(), &self.predicate, &self.kind)
+    pub(super) fn is_cfg_gate(&self) -> bool {
+        matches!(self.kind, CfgKind::Cfg { .. } | CfgKind::CfgAttr { .. })
     }
 
-    pub(super) fn replacement(&self) -> String {
+    pub(super) fn can_be_active(&self, test_cfg: bool) -> bool {
+        if self.is_path_attribute() {
+            return true;
+        }
+        match &self.expr {
+            Some(expression) => expression_active_at(expression, test_cfg),
+            None => true,
+        }
+    }
+
+    pub(super) fn has_effective_attribute(&self, test_cfg: bool) -> bool {
+        match &self.kind {
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => attributes
+                .iter()
+                .any(|attribute| attribute_meta_effective(attribute, test_cfg)),
+            _ => true,
+        }
+    }
+
+    pub(super) fn disabled_replacement(&self) -> String {
+        match &self.kind {
+            CfgKind::Cfg { inner: true } => "#![cfg(any())]".to_string(),
+            _ => "#[cfg(any())]".to_string(),
+        }
+    }
+
+    pub(super) fn replacement(&self, test_cfg: bool) -> String {
         match &self.kind {
             CfgKind::Cfg { inner: false } => "#[cfg(all())]".to_string(),
             CfgKind::Cfg { inner: true } => "#![cfg(all())]".to_string(),
             CfgKind::CfgAttr { inner, attributes } => {
-                let attributes = normalized_attributes(attributes);
+                let attributes = normalized_attributes(attributes, test_cfg);
                 let wrapper = if *inner { "#![cfg_attr(all(), " } else { "#[cfg_attr(all(), " };
                 format!("{wrapper}{})]", attributes)
             }
             CfgKind::PathAttr => String::new(),
             CfgKind::MetaCfg => "cfg(all())".to_string(),
             CfgKind::MetaCfgAttr { attributes } => {
-                format!("cfg_attr(all(), {})", normalized_attributes(attributes))
+                format!("cfg_attr(all(), {})", normalized_attributes(attributes, test_cfg))
             }
             CfgKind::MetaPredicate(grouped) => {
                 if *grouped {
@@ -207,30 +298,33 @@ impl CfgOccurrence {
     }
 }
 
-fn normalized_attributes(attributes: &[Vec<TokenTree>]) -> String {
+fn normalized_attributes(attributes: &[Vec<TokenTree>], test_cfg: bool) -> String {
     attributes
         .iter()
         .filter(|attribute| !attribute.is_empty())
-        .map(|attribute| normalize_attribute_meta(attribute))
+        .map(|attribute| normalize_attribute_meta(attribute, test_cfg))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn normalize_attribute_meta(attribute: &[TokenTree]) -> String {
+fn normalize_attribute_meta(attribute: &[TokenTree], test_cfg: bool) -> String {
     if let Some(predicate) = metavariable_false_predicate(attribute)
-        && parse_cfg_expr(&predicate).as_ref().is_some_and(cfg_always_false)
+        && parse_cfg_expr(&predicate)
+            .as_ref()
+            .is_some_and(|expression| expression_active_at(expression, test_cfg))
     {
         return "cfg(all())".to_string();
     }
     if let Some((kind, predicate)) = parse_cfg_meta(attribute) {
+        let expression = parse_cfg_expr(&predicate);
+        let predicate = reduced_predicate(expression.as_ref(), test_cfg);
         match kind {
-            CfgKind::Cfg { .. } => format!("cfg({})", reduced_test_predicate(&predicate)),
+            CfgKind::Cfg { .. } => format!("cfg({predicate})"),
             CfgKind::CfgAttr { attributes, .. } => {
-                let predicate = reduced_test_predicate(&predicate);
                 if predicate == "all()" && attributes.len() == 1 {
-                    return normalize_attribute_meta(&attributes[0]);
+                    return normalize_attribute_meta(&attributes[0], test_cfg);
                 }
-                format!("cfg_attr({predicate}, {})", normalized_attributes(&attributes))
+                format!("cfg_attr({predicate}, {})", normalized_attributes(&attributes, test_cfg))
             }
             _ => {
                 let stream: TokenStream = attribute.iter().cloned().collect();
@@ -243,35 +337,46 @@ fn normalize_attribute_meta(attribute: &[TokenTree]) -> String {
     }
 }
 
-fn reduced_test_predicate(predicate: &[TokenTree]) -> &'static str {
-    let expression = parse_cfg_expr(predicate);
-    let (positive_test, negative_test) = test_polarity(expression.as_ref(), predicate);
-    if positive_test && !negative_test {
-        "test"
-    } else if negative_test && !positive_test {
-        "not(test)"
-    } else {
-        "all()"
+fn reduced_predicate(expression: Option<&CfgExpr>, test_cfg: bool) -> String {
+    let Some(expression) = expression else {
+        return "all()".to_string();
+    };
+    if !expression_active_at(expression, test_cfg) {
+        return "any()".to_string();
     }
+    if !expression_active_at(expression, !test_cfg) {
+        return if test_cfg { "test" } else { "not(test)" }.to_string();
+    }
+    "all()".to_string()
 }
 
-fn expression_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree], kind: &CfgKind) -> (bool, bool) {
-    let (mut positive, mut negative) = test_polarity(expression, predicate);
-    if let CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } = kind {
-        for attribute in attributes {
-            if let Some((inner_kind, inner_predicate)) = parse_cfg_meta(attribute) {
-                let inner_expression = parse_cfg_expr(&inner_predicate);
-                let (inner_positive, inner_negative) =
-                    expression_polarity(inner_expression.as_ref(), &inner_predicate, &inner_kind);
-                positive |= inner_positive;
-                negative |= inner_negative;
-            }
+fn attribute_meta_effective(attribute: &[TokenTree], test_cfg: bool) -> bool {
+    if let Some(predicate) = metavariable_false_predicate(attribute)
+        && let Some(expression) = parse_cfg_expr(&predicate)
+        && cfg_always_false(&expression)
+    {
+        return expression_active_at(&expression, test_cfg);
+    }
+    let Some((kind, predicate)) = parse_cfg_meta(attribute) else {
+        return true;
+    };
+    let expression = parse_cfg_expr(&predicate);
+    let active = expression
+        .as_ref()
+        .is_none_or(|expression| expression_active_at(expression, test_cfg));
+    match kind {
+        CfgKind::Cfg { .. } => active,
+        CfgKind::CfgAttr { attributes, .. } => {
+            active
+                && attributes
+                    .iter()
+                    .any(|attribute| attribute_meta_effective(attribute, test_cfg))
         }
+        _ => true,
     }
-    (positive, negative)
 }
 
-fn attribute_start(tokens: &[TokenTree], index: usize) -> Option<(usize, bool, usize)> {
+pub(super) fn attribute_start(tokens: &[TokenTree], index: usize) -> Option<(usize, bool, usize)> {
     if !matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
         return None;
     }
@@ -290,7 +395,6 @@ pub(super) fn meta_predicate_occurrence(start: usize, end: usize, predicate: Vec
         start,
         end,
         kind: CfgKind::MetaPredicate(grouped),
-        predicate,
         expr,
         opaque: true,
     }
@@ -299,7 +403,7 @@ pub(super) fn meta_predicate_occurrence(start: usize, end: usize, predicate: Vec
 pub(super) fn collect_occurrences(
     tokens: &[TokenTree],
     occurrences: &mut Vec<CfgOccurrence>,
-    groups: &mut Vec<Vec<usize>>,
+    groups: &mut Vec<ConflictGroup>,
     in_macro: bool,
     skip_metavariables: bool,
 ) {
@@ -318,7 +422,9 @@ pub(super) fn collect_occurrences(
                     if let Some((kind, predicate)) = cfg_attribute(&inner_tokens, inner) {
                         let path_producing = match &kind {
                             CfgKind::PathAttr => true,
-                            CfgKind::CfgAttr { attributes, .. } => attributes_produce_path(attributes),
+                            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => {
+                                attributes_produce_path(attributes)
+                            }
                             _ => false,
                         };
                         let occurrence_index = occurrences.len();
@@ -330,7 +436,6 @@ pub(super) fn collect_occurrences(
                             start,
                             end,
                             kind,
-                            predicate,
                             expr,
                             opaque: in_macro,
                         });
@@ -341,7 +446,6 @@ pub(super) fn collect_occurrences(
                                 start,
                                 end,
                                 kind: CfgKind::Cfg { inner },
-                                predicate,
                                 expr,
                                 opaque: in_macro,
                             });
@@ -351,14 +455,17 @@ pub(super) fn collect_occurrences(
                 current = group_index + 1;
             }
             if path_indices.len() >= 2 {
-                groups.push(path_indices);
+                groups.push(ConflictGroup {
+                    alternatives: path_indices.into_iter().map(|index| vec![index]).collect(),
+                    disable_with_cfg: false,
+                });
             }
             index = current;
             continue;
         }
         if in_macro
             && let TokenTree::Ident(ident) = &tokens[index]
-            && (ident == "cfg" || ident == "cfg_attr")
+            && (ident_is(ident, "cfg") || ident_is(ident, "cfg_attr"))
             && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
             && group.delimiter() == Delimiter::Parenthesis
         {
@@ -367,13 +474,12 @@ pub(super) fn collect_occurrences(
             let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
             if skip_metavariables && tokens_contain_dollar(&arguments) {
                 // Macro matcher patterns stay unrewritten when they interpolate tokens.
-            } else if ident == "cfg" {
+            } else if ident_is(ident, "cfg") {
                 let expr = parse_cfg_expr(&arguments);
                 occurrences.push(CfgOccurrence {
                     start,
                     end,
                     kind: CfgKind::MetaCfg,
-                    predicate: arguments,
                     expr,
                     opaque: in_macro,
                 });
@@ -391,7 +497,6 @@ pub(super) fn collect_occurrences(
                             start,
                             end,
                             kind: CfgKind::MetaCfgAttr { attributes },
-                            predicate,
                             expr,
                             opaque: in_macro,
                         });
@@ -438,7 +543,7 @@ pub(super) fn collect_occurrences(
     }
 }
 
-fn collect_macro_rules_body(tokens: &[TokenTree], occurrences: &mut Vec<CfgOccurrence>, groups: &mut Vec<Vec<usize>>) {
+fn collect_macro_rules_body(tokens: &[TokenTree], occurrences: &mut Vec<CfgOccurrence>, groups: &mut Vec<ConflictGroup>) {
     let mut index = 0usize;
     while index < tokens.len() {
         let mut matcher_end = index;
@@ -503,6 +608,22 @@ fn cfg_always_true(expression: &CfgExpr) -> bool {
     }
 }
 
+pub(super) enum CfgAttributeGate {
+    Cfg,
+    CfgAttr,
+}
+
+pub(super) fn cfg_attribute_gate(tokens: &[TokenTree]) -> Option<(CfgAttributeGate, bool)> {
+    let (kind, predicate) = parse_cfg_meta(tokens)?;
+    let gate = match kind {
+        CfgKind::Cfg { .. } => CfgAttributeGate::Cfg,
+        CfgKind::CfgAttr { .. } => CfgAttributeGate::CfgAttr,
+        _ => return None,
+    };
+    let always_false = parse_cfg_expr(&predicate).as_ref().is_some_and(cfg_always_false);
+    Some((gate, always_false))
+}
+
 fn cfg_attribute(inner_tokens: &[TokenTree], inner_attr: bool) -> Option<(CfgKind, Vec<TokenTree>)> {
     if is_path_attribute(inner_tokens) {
         return Some((CfgKind::PathAttr, Vec::new()));
@@ -530,10 +651,10 @@ fn parse_cfg_meta(tokens: &[TokenTree]) -> Option<(CfgKind, Vec<TokenTree>)> {
         return None;
     }
     let tokens: Vec<TokenTree> = arguments.stream().into_iter().collect();
-    if ident == "cfg" {
+    if ident_is(ident, "cfg") {
         return Some((CfgKind::Cfg { inner: false }, tokens));
     }
-    if ident == "cfg_attr" {
+    if ident_is(ident, "cfg_attr") {
         let mut parts = split_commas(&tokens);
         let predicate = if parts.is_empty() { Vec::new() } else { parts.remove(0) };
         if predicate.is_empty() {
@@ -658,39 +779,6 @@ pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     }
     parts.push(current);
     parts
-}
-
-fn test_polarity(expression: Option<&CfgExpr>, predicate: &[TokenTree]) -> (bool, bool) {
-    let Some(expression) = expression else {
-        if tokens_contain_ident(predicate, "test") {
-            return (true, true);
-        }
-        return (false, false);
-    };
-    fn walk(expression: &CfgExpr, negated: bool) -> (bool, bool) {
-        match expression {
-            CfgExpr::Test => {
-                if negated {
-                    (false, true)
-                } else {
-                    (true, false)
-                }
-            }
-            CfgExpr::Other | CfgExpr::Feature(_) => (false, false),
-            CfgExpr::Not(child) => walk(child, !negated),
-            CfgExpr::Any(children) | CfgExpr::All(children) => {
-                let mut positive = false;
-                let mut negative = false;
-                for child in children {
-                    let (child_positive, child_negative) = walk(child, negated);
-                    positive |= child_positive;
-                    negative |= child_negative;
-                }
-                (positive, negative)
-            }
-        }
-    }
-    walk(expression, false)
 }
 
 pub(super) fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {

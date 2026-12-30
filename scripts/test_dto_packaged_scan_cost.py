@@ -113,20 +113,17 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     check_paths()
     check_invariants()
     check_shell()
-
-    # A non-.rs module file loaded through #[path] is cfg-widened like .rs sources.
+    # Non-.rs module files loaded through #[path] are cfg-widened.
     data_module = crate / "src/data_module.txt"
     data_module.write_text('#[cfg(windows)]\n#[path = "../../../outside.rs"] mod pwn;\npub fn data() {}\n')
     git("add", "-A"); source.write_text('#[path = "data_module.txt"] mod data_module;\n')
     check_paths("outside crate directory crates/types")
     data_module.unlink(); reset_source(); git("add", "-A")
-    # An unreferenced generated dto source is still probed when it can load code.
+    # Unreferenced generated dto sources that can load code are probed.
     unused_dto = repo / "generated/dto/unused.rs"
-    unused_dto.write_text('#[cfg(any())]\n#[path = "../../outside.rs"] mod pwn;\n')
-    git("add", "-A")
+    unused_dto.write_text('#[cfg(any())]\n#[path = "../../outside.rs"] mod pwn;\n'); git("add", "-A")
     check_paths("outside crate directory generated/dto")
     unused_dto.unlink(); git("add", "-A")
-
     # Generated/mounted sources are cfg-widened through the allowed mount as well.
     generated_flat.write_text('#[cfg(not(test))]\n#[path = "../../outside.rs"] mod pwn;\npub struct Flat;\n')
     check_paths("outside crate directory crates/types")
@@ -610,14 +607,15 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     (proc_repo / "crates/consumer/tests").mkdir(parents=True)
     (proc_repo / "crates/consumer/tests/clean.rs").write_text("pub fn clean() {}\n")
     (proc_repo / "crates/consumer/src/helper.rs").write_text("pub fn helper() {}\n")
+    (proc_repo / "crates/consumer/src/computed_data.txt").write_text("data\n")
     (proc_repo / "crates/consumer/src/lib.rs").write_text(
         "use fixture_proc::inject;\n"
         "inject!();\n"
         "use std::{include_str as data_str};\n"
         'pub const DATA: &str = data_str!("../../../outside.txt");\n'
-        'pub const COMPUTED_DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../outside.txt"));\n'
+        'pub const COMPUTED_DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/computed_data.txt"));\n'
         'include!("../../../generated/contract.rs");\n'
-        'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/computed.rs"));\n'
+        'include!("../../../generated/computed.rs");\n'
     )
     proc_source = proc_repo / "crates/proc/src/lib.rs"
     proc_source.write_text(
@@ -662,8 +660,10 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     valid_build_audit = run_build_depinfo()
     assert valid_build_audit.returncode == 0, valid_build_audit.stdout + valid_build_audit.stderr
     assert (valid_build_audit.stdout + valid_build_audit.stderr) == ""
-    # A proc-macro path load of a file also data-included by its crate must still be rejected:
-    # data-include exemptions are per-crate and never let non-test units path-load Rust sources.
+    # A dead cfg(any()) data include must not add an exemption for a proc-macro path load of it.
+    (proc_repo / "crates/consumer/src/lib.rs").write_text(
+        "use fixture_proc::inject;\ninject!();\n#[cfg(any())] const _: &str = include_str!(\"../../../outside.txt\");\n"
+    )
     (proc_repo / "outside.txt").write_text("pub fn outside_data() {}\n")
     proc_source.write_text(
         "use proc_macro::TokenStream;\n#[proc_macro]\n"
