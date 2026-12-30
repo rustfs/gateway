@@ -9,6 +9,7 @@ scripts/check_layer_dependencies.sh
 scripts/test_guard_scripts.sh          # runs the main guard suite and its negative cases
 scripts/test_test_target_consolidation.sh # runs target-consolidation mutations in a parallel CI job
 scripts/test_handlers_facade_fixture.sh # compiles the facade-only downstream macro fixture
+scripts/test_vendored_consumer.sh # compile-checks a consumer of the library crates offline from a cargo vendor copy
 GATEWAY_GUARD_QUIRK_LEDGER_ONLY=1 scripts/test_guard_scripts.sh # runs quirk-ledger mutations in a parallel CI job
 GATEWAY_GUARD_JOBS=1 scripts/test_guard_scripts.sh # runs every case in one process, for debugging
 ```
@@ -206,6 +207,7 @@ fixed now so that the same check does not get written twice under two names.
 | `test_test_target_coverage.sh` | Not a guard: mutates the workspace skeleton and the coverage tables and asserts `check_test_target_coverage.sh` goes red on each | P0-04 |
 | `test_guard_scripts.sh` | Not a guard: runs every guard on the tree and asserts each one fails on an injected violation | P0 |
 | `test_handlers_facade_fixture.sh` | Not a guard: compiles a downstream Cargo fixture whose only dependency is `rustfs-gateway` | P4-01 |
+| `test_vendored_consumer.sh` | Not a guard: compile-checks a consumer of every library crate that cargo can vendor, offline, from a `cargo vendor` copy of the tracked tree, and requires that rustc read nothing outside a crate's vendored directory, so a `#[path]` or `include!` that leaves its crate fails here and not downstream (ADR-0005); `scripts/allowances/vendored-consumer-allowances.txt` names the crates cargo refuses to vendor | rustfs/gateway#1986 |
 | `test_sig_case_coverage.sh` | Not a guard: isolates the P2-02 and P2-05 signature coverage mutations from the central guard self-test | P2-02, P2-05 |
 
 ### Registered, not yet implemented (TODO)

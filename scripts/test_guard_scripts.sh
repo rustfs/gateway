@@ -20477,6 +20477,13 @@ mut_ci_signing_suite_build_dropped() {
 expect_fail check_ci_test_split.sh \
     'the official signing suite runner build being replaced with a no-op' mut_ci_signing_suite_build_dropped
 
+mut_ci_signing_suite_vendored_consumer_missing() {
+    replace_ci_text '          scripts/ci_budget.sh 180 "vendored consumer check" bash scripts/test_vendored_consumer.sh
+' ''
+}
+expect_fail check_ci_test_split.sh \
+    'the signing suite job dropping the vendored consumer check' mut_ci_signing_suite_vendored_consumer_missing
+
 mut_ci_signing_suite_not_aggregated() {
     replace_ci_text 'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan' \
         'needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, gateway-tsan'
