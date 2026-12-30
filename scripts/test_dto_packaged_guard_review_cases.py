@@ -326,6 +326,12 @@ depinfo_cases = {
         "loads outside.rs",
         None,
     ),
+    "live non-rust-extension module-like data include with proc-macro path load": (
+        'use fixture_proc::inject;\ninject!();\npub const DATA: &str = include_str!("../../../outside.txt");\n',
+        '#[path = "../../../outside.txt"] mod pwn;',
+        "loads outside.txt",
+        None,
+    ),
     "cfg(false) data include poisoning": (
         'use fixture_proc::inject;\ninject!();\n#[cfg(false)] const _: &str = include_str!("../../../outside.txt");\n',
         '#[path = "../../../outside.txt"] mod pwn;',

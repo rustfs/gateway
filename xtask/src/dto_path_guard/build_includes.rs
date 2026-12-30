@@ -558,6 +558,17 @@ mod tests {
     }
 
     #[test]
+    fn root_inline_module_path_base_matches_any_target() {
+        let targets = collect_path_attribute_targets(
+            "#[path = \"../../..\"] mod g { pub mod contract; }\n",
+            "crates/consumer/src/indirect.rs",
+        );
+        assert!(targets.contains(&"/".to_string()), "{targets:?}");
+        let set: std::collections::BTreeSet<String> = targets.into_iter().collect();
+        assert!(super::super::paths::sorted_target_matches(&set, "outside.rs"));
+    }
+
+    #[test]
     fn rejects_dead_test_only_and_unknown_gated_include_targets() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let root = std::env::temp_dir().join(format!("dto-build-depinfo-gates-{}-{nonce}", std::process::id()));

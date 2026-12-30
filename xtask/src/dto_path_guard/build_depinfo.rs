@@ -207,13 +207,15 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             if lexical == unit_root_lexical && actual_rel == unit_root_actual_rel {
                 continue;
             }
-            let rust_source_data = test_unit || (!lexical.ends_with(".rs") && !actual_rel.ends_with(".rs"));
-            let data_target = rust_source_data
-                && !is_under(&lexical, "generated/dto")
+            let data_candidate = !is_under(&lexical, "generated/dto")
                 && !is_under(&actual_rel, "generated/dto")
                 && !target_matches(&includes.blocked_code_targets, &lexical)
                 && !target_matches(&includes.blocked_code_targets, &actual_rel)
                 && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_unit);
+            let rust_module_source = data_candidate
+                && !test_unit
+                && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
+            let data_target = data_candidate && (test_unit || !rust_module_source);
             if Path::new(&dependency.raw).is_absolute() {
                 let raw_has_parent = Path::new(&dependency.raw)
                     .components()
@@ -349,6 +351,13 @@ fn dependency_paths(root: &Path, raw: &str) -> Option<DependencyPath> {
 
 fn is_cargo_manifest(lexical: &str, actual_rel: &str) -> bool {
     lexical == "Cargo.toml" || actual_rel == "Cargo.toml"
+}
+
+fn is_rust_module_source(path: &Path) -> bool {
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    syn::parse_file(&content).is_ok()
 }
 
 fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: String) {

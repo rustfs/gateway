@@ -35,16 +35,20 @@ pub(super) fn is_under(path: &str, prefix: &str) -> bool {
 
 pub(super) fn target_matches(entries: &HashSet<String>, path: &str) -> bool {
     entries.contains(path)
-        || entries
-            .iter()
-            .any(|entry| entry.strip_suffix('/').is_some_and(|directory| is_under(path, directory)))
+        || entries.iter().any(|entry| {
+            entry
+                .strip_suffix('/')
+                .is_some_and(|directory| directory.is_empty() || is_under(path, directory))
+        })
 }
 
 pub(super) fn sorted_target_matches(entries: &BTreeSet<String>, path: &str) -> bool {
     entries.contains(path)
-        || entries
-            .iter()
-            .any(|entry| entry.strip_suffix('/').is_some_and(|directory| is_under(path, directory)))
+        || entries.iter().any(|entry| {
+            entry
+                .strip_suffix('/')
+                .is_some_and(|directory| directory.is_empty() || is_under(path, directory))
+        })
 }
 
 pub(super) fn crate_dir_for(relative: &str) -> Option<String> {
