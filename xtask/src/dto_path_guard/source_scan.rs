@@ -172,11 +172,10 @@ impl SourceHints {
                     let delimiter = skip_trivia(source, bytes, bang + 1);
                     if matches!(bytes.get(delimiter), Some(&b'(' | &b'[' | &b'{')) {
                         hints.macro_invocation = true;
-                        let mut before = index;
-                        while before > 0 && matches!(bytes[before - 1], b' ' | b'\t' | b'\r' | b'\n') {
-                            before -= 1;
-                        }
-                        if before >= 2 && bytes[before - 1] == b':' && bytes[before - 2] == b':' {
+                        let before = source[..index].trim_end_matches(|ch: char| {
+                            ch.is_whitespace() || matches!(ch, '\u{feff}' | '\u{200e}' | '\u{200f}')
+                        });
+                        if before.ends_with("::") {
                             hints.qualified_macro_invocation = true;
                         }
                     }

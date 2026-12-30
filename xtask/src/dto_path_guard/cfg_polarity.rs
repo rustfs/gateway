@@ -148,6 +148,8 @@ pub(super) struct TargetCfg {
     flag_keys: HashSet<String>,
     values: HashSet<String>,
     value_keys: HashSet<String>,
+    crate_flags: HashMap<String, HashSet<String>>,
+    crate_values: HashMap<String, HashSet<String>>,
     features: HashMap<String, Option<HashSet<String>>>,
 }
 
@@ -217,6 +219,20 @@ impl TargetCfg {
         self.features.insert(crate_rel.to_string(), features);
     }
 
+    pub(super) fn set_crate_extra_cfgs(&mut self, crate_rel: &str, flags: HashSet<String>, values: HashSet<String>) {
+        self.crate_flags.insert(crate_rel.to_string(), flags);
+        self.crate_values.insert(crate_rel.to_string(), values);
+    }
+
+    pub(super) fn set_debug_assertions(&mut self, enabled: bool) {
+        if enabled {
+            self.flag_keys.insert("debug_assertions".to_string());
+            self.flags.insert("debug_assertions".to_string());
+        } else {
+            self.flags.remove("debug_assertions");
+        }
+    }
+
     fn feature_truth(&self, crate_rel: Option<&str>, feature: &str) -> CfgTruth {
         if !self.initialized {
             return CfgTruth::Unknown;
@@ -236,13 +252,15 @@ impl TargetCfg {
         }
     }
 
-    fn atom_truth(&self, name: &str, value: Option<&str>) -> CfgTruth {
+    fn atom_truth(&self, name: &str, value: Option<&str>, crate_rel: Option<&str>) -> CfgTruth {
         if !self.initialized {
             return CfgTruth::Unknown;
         }
+        let crate_flags = crate_rel.and_then(|crate_rel| self.crate_flags.get(crate_rel));
+        let crate_values = crate_rel.and_then(|crate_rel| self.crate_values.get(crate_rel));
         match value {
             None => {
-                if self.flags.contains(name) {
+                if self.flags.contains(name) || crate_flags.is_some_and(|flags| flags.contains(name)) {
                     CfgTruth::True
                 } else if self.flag_keys.contains(name) || KNOWN_BOOLEAN_FLAGS.contains(&name) {
                     CfgTruth::False
@@ -251,7 +269,8 @@ impl TargetCfg {
                 }
             }
             Some(value) => {
-                if self.values.contains(&format!("{name}={value}")) {
+                let entry = format!("{name}={value}");
+                if self.values.contains(&entry) || crate_values.is_some_and(|values| values.contains(&entry)) {
                     CfgTruth::True
                 } else if self.value_keys.contains(name) || KNOWN_TARGET_VALUE_KEYS.contains(&name) {
                     CfgTruth::False
@@ -272,7 +291,7 @@ fn evaluate_target(expression: &CfgExpr, test_cfg: bool, target: &TargetCfg, cra
                 Definite::False
             }
         }
-        CfgExpr::Atom { name, value } => match target.atom_truth(name, value.as_deref()) {
+        CfgExpr::Atom { name, value } => match target.atom_truth(name, value.as_deref(), crate_rel) {
             CfgTruth::True => Definite::True,
             CfgTruth::False => Definite::False,
             CfgTruth::Unknown => Definite::Unknown,

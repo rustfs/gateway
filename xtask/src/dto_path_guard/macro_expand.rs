@@ -124,22 +124,36 @@ fn token_matches(actual: &TokenTree, expected: &str) -> bool {
     actual_text == expected
 }
 
-fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Option<(usize, Vec<TokenTree>)> {
-    let token = args.get(pos)?;
-    let matches = match fragment {
+fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize, Vec<TokenTree>)> {
+    if matches!(fragment, "vis") {
+        if matches!(args.get(pos), Some(TokenTree::Ident(ident)) if ident == "pub") {
+            let mut end = pos + 1;
+            if matches!(args.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis) {
+                end += 1;
+            }
+            return vec![(end, args[pos..end].to_vec())];
+        }
+        return vec![(pos, Vec::new())];
+    }
+    let Some(token) = args.get(pos) else {
+        return Vec::new();
+    };
+    let matches_token = match fragment {
         "ident" => matches!(token, TokenTree::Ident(_)),
         "literal" => matches!(token, TokenTree::Literal(_)),
         "tt" => true,
         "block" => matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace),
         "lifetime" => matches!(token, TokenTree::Ident(_)),
-        "vis" => matches!(token, TokenTree::Ident(ident) if ident == "pub"),
         "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" => true,
-        _ => return None,
+        _ => return Vec::new(),
     };
-    if !matches {
-        return None;
+    if !matches_token {
+        return Vec::new();
     }
-    Some((pos + 1, vec![token.clone()]))
+    if matches!(fragment, "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item") {
+        return (pos + 1..=args.len()).map(|end| (end, args[pos..end].to_vec())).collect();
+    }
+    vec![(pos + 1, vec![token.clone()])]
 }
 
 fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bindings) -> Vec<(usize, Bindings)> {
@@ -157,8 +171,8 @@ fn match_elems(elems: &[PatElem], args: &[TokenTree], pos: usize, bindings: Bind
                 }
             }
             PatElem::Meta { name, fragment } => {
-                if let Some((next_pos, captured)) = match_fragment(fragment, args, current_pos) {
-                    let mut next_bindings = current_bindings;
+                for (next_pos, captured) in match_fragment(fragment, args, current_pos) {
+                    let mut next_bindings = current_bindings.clone();
                     next_bindings.entry(name.clone()).or_default().push(captured);
                     frontier.push((next_pos, next_bindings, elem_index + 1));
                 }

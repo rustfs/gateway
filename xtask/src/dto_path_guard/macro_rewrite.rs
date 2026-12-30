@@ -99,7 +99,7 @@ fn collect_qualified_macro_edits_into(
                 && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident_is(ident, "mod"))
                 && matches!(&tokens[index - 1], TokenTree::Ident(_));
             if module_body {
-                for name in macro_use_module_macro_names(tokens, index) {
+                for name in macro_use_module_macro_names(tokens, index, GateMode::ProbeWidened) {
                     shadow_local_macro(&mut aliases, &name);
                     if is_module_scope {
                         shadow_local_macro(&mut module_aliases, &name);

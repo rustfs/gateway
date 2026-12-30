@@ -97,5 +97,6 @@ pub(super) fn collect_attribute_includes(
         env,
         edges,
         targets,
+        None,
     );
 }

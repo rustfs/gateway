@@ -305,7 +305,7 @@ fn transcriber_has_unsupported_module_item(tokens: &[TokenTree]) -> bool {
     false
 }
 
-const TEMPLATE_MACROS: [&str; 4] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned"];
+const TEMPLATE_MACROS: [&str; 5] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
 
 fn contains_token_split_attribute_marker(tokens: &[TokenTree], global_shadowed: &HashSet<String>) -> bool {
     let mut shadowed = global_shadowed.clone();
@@ -608,8 +608,15 @@ fn transcriber_has_spliced_module_item(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         match &tokens[index] {
-            TokenTree::Punct(punct) if punct.as_char() == '$' || punct.as_char() == '#' => {
+            TokenTree::Punct(punct) if punct.as_char() == '$' => {
                 prefix_special = true;
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                let literal_attribute =
+                    matches!(tokens.get(index + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket);
+                if !literal_attribute {
+                    prefix_special = true;
+                }
             }
             TokenTree::Punct(punct) if punct.as_char() == ';' => {
                 prefix_special = false;

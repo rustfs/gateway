@@ -125,6 +125,43 @@ fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>) -> GateSta
     state
 }
 
+fn cfg_tokens_state(tokens: &[TokenTree], mode: GateMode<'_>) -> GateState {
+    if parse_cfg_expr(tokens).is_some_and(|expression| cfg_always_false(&expression)) {
+        return GateState::Dead;
+    }
+    cfg_gate(tokens, mode)
+}
+
+pub(super) fn attribute_emits_ident(tokens: &[TokenTree], expected: &str, mode: GateMode<'_>) -> bool {
+    let Some(TokenTree::Ident(ident)) = tokens.first() else {
+        return false;
+    };
+    if ident_is(ident, expected) {
+        return true;
+    }
+    if !ident_is(ident, "cfg_attr") {
+        return false;
+    }
+    let Some(TokenTree::Group(group)) = tokens.get(1) else {
+        return false;
+    };
+    if group.delimiter() != Delimiter::Parenthesis {
+        return false;
+    }
+    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+    let parts = split_commas(&arguments);
+    let Some(predicate) = parts.first() else {
+        return false;
+    };
+    if cfg_tokens_state(predicate, mode) == GateState::Dead {
+        return false;
+    }
+    parts
+        .iter()
+        .skip(1)
+        .any(|attribute| attribute_emits_ident(attribute, expected, mode))
+}
+
 pub(super) fn preceding_attribute_gate(tokens: &[TokenTree], item_index: usize, mode: GateMode<'_>) -> GateState {
     let mut cursor = item_index;
     if cursor >= 2
@@ -176,6 +213,7 @@ const EVALUATING_MACROS: [&str; 19] = [
 pub(super) const LOCAL_SHADOW: &str = "\u{0}local-macro-shadow";
 pub(super) const LOCAL_PATH_SHADOW: &str = "\u{0}local-path-shadow";
 pub(super) const ROOT_ALIAS_PREFIX: &str = "\u{0}root-alias:";
+pub(super) const MACRO_ALIAS_PREFIX: &str = "\u{0}macro-alias:";
 
 pub(super) fn is_include_macro_alias(value: &str) -> bool {
     INCLUDE_MACROS.contains(&value)
@@ -224,7 +262,7 @@ pub(super) fn is_evaluating_macro(name: &str) -> bool {
 
 fn compact_aliases(aliases: &mut HashMap<String, String>) {
     aliases.retain(|key, value| {
-        if is_include_macro_alias(value) || value.starts_with(ROOT_ALIAS_PREFIX) {
+        if is_include_macro_alias(value) || value.starts_with(ROOT_ALIAS_PREFIX) || value.starts_with(MACRO_ALIAS_PREFIX) {
             return true;
         }
         let last = key.rsplit("::").next().unwrap_or(key);
@@ -258,7 +296,7 @@ pub(super) fn collect_macro_export_names(tokens: &[TokenTree], names: &mut HashS
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if tokens_contain_ident(&inner, "macro_export") {
+                    if attribute_emits_ident(&inner, "macro_export", mode) {
                         has_macro_export = true;
                     }
                     gate = combine_gate_states(gate, attribute_effective_state(&inner, mode));
@@ -376,6 +414,18 @@ fn collect_include_aliases_inner(
         explicit = next_explicit;
         globs = next_globs;
     }
+    let explicit_names: HashSet<String> = explicit.keys().cloned().collect();
+    for (name, original) in explicit {
+        if aliases.get(&name).is_some_and(|value| value.as_str() == LOCAL_SHADOW) {
+            continue;
+        }
+        aliases.insert(name, original.unwrap_or_default());
+    }
+    let mut modules = HashMap::new();
+    collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
+    for (name, value) in &modules {
+        aliases.entry(name.clone()).or_insert_with(|| value.clone());
+    }
     let mut glob_bindings: HashMap<String, String> = HashMap::new();
     let mut unknown_glob = false;
     for glob in &globs {
@@ -388,36 +438,42 @@ fn collect_include_aliases_inner(
                     glob_bindings.insert(imported.to_string(), value.clone());
                 }
             }
-        } else if glob.is_empty() || (glob.len() == 1 && glob[0] == "self") {
+            continue;
+        }
+        if glob.is_empty() || (glob.len() == 1 && glob[0] == "self") {
             for (name, value) in &inherited_aliases {
                 if !name.contains("::") {
                     glob_bindings.insert(name.clone(), value.clone());
                 }
             }
-        } else {
+            continue;
+        }
+        let mut module_path = glob.clone();
+        if matches!(module_path.first().map(String::as_str), Some("crate" | "self")) && module_path.len() > 1 {
+            module_path.remove(0);
+        }
+        let prefix = format!("{}::", module_path.join("::"));
+        let mut matched = false;
+        for (name, value) in aliases.iter().chain(modules.iter()) {
+            if let Some(imported) = name.strip_prefix(&prefix)
+                && !imported.contains("::")
+            {
+                glob_bindings.insert(imported.to_string(), value.clone());
+                matched = true;
+            }
+        }
+        if !matched {
             unknown_glob = true;
         }
     }
-    let explicit_names: HashSet<String> = explicit.keys().cloned().collect();
     if unknown_glob {
         aliases
             .retain(|name, value| explicit_names.contains(name) || value.as_str() == LOCAL_SHADOW || name.starts_with("super::"));
-    }
-    for (name, original) in explicit {
-        if aliases.get(&name).is_some_and(|value| value.as_str() == LOCAL_SHADOW) {
-            continue;
-        }
-        aliases.insert(name, original.unwrap_or_default());
     }
     for (name, value) in glob_bindings {
         if explicit_names.contains(&name) || aliases.get(&name).is_some_and(|existing| existing.as_str() == LOCAL_SHADOW) {
             continue;
         }
-        aliases.entry(name).or_insert(value);
-    }
-    let mut modules = HashMap::new();
-    collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
-    for (name, value) in modules {
         aliases.entry(name).or_insert(value);
     }
     compact_aliases(aliases);
@@ -429,7 +485,11 @@ pub(super) fn child_module_aliases(
 ) -> HashMap<String, String> {
     let mut child = HashMap::new();
     for (name, value) in module_parent {
-        child.insert(format!("super::{name}"), value.clone());
+        if name.starts_with("crate::") {
+            child.insert(name.clone(), value.clone());
+        } else {
+            child.insert(format!("super::{name}"), value.clone());
+        }
     }
     for (name, value) in current_aliases {
         if value.as_str() == LOCAL_SHADOW && !name.starts_with("super::") && !name.contains("::") {
@@ -509,7 +569,12 @@ pub(super) fn resolve_include_macro_path(
     }
     if segments[0] == "crate" {
         let root_key = segments[1..].join("::");
-        if let Some(found) = aliases.get(&root_key).or_else(|| module_aliases.get(&root_key))
+        let crate_key = format!("crate::{root_key}");
+        if let Some(found) = aliases
+            .get(&crate_key)
+            .or_else(|| module_aliases.get(&crate_key))
+            .or_else(|| aliases.get(&root_key))
+            .or_else(|| module_aliases.get(&root_key))
             && is_include_macro_alias(found)
         {
             return Some(IncludeMacroPath {
@@ -518,12 +583,30 @@ pub(super) fn resolve_include_macro_path(
             });
         }
     }
+    if matches!(segments[0].as_str(), "super" | "crate" | "self") && segments.len() >= 3 {
+        for prefix_len in (1..segments.len()).rev() {
+            let prefix = segments[..prefix_len].join("::");
+            if let Some(value) = aliases.get(&prefix).or_else(|| module_aliases.get(&prefix))
+                && let Some(target) = value.strip_prefix(ROOT_ALIAS_PREFIX)
+            {
+                let mut expanded = vec![target.to_string()];
+                expanded.extend(segments[prefix_len..].iter().cloned());
+                if matches!(expanded.first().map(String::as_str), Some("std" | "core"))
+                    && !is_preceded_by_ident_path(tokens, index)
+                    && expanded.first().is_some_and(|root| !path_root_blocked(aliases, root))
+                {
+                    return trusted_std_include_path(&expanded).map(|resolved| IncludeMacroPath { resolved, name_offset });
+                }
+            }
+        }
+    }
     if let Some(found) = joined_lookup(aliases).or_else(|| joined_lookup(module_aliases)) {
         return found.map(|resolved| IncludeMacroPath { resolved, name_offset });
     }
     if let Some(expanded) = expand_root_alias_path(&segments, aliases)
         && matches!(expanded.first().map(String::as_str), Some("std" | "core"))
         && !is_preceded_by_ident_path(tokens, index)
+        && expanded.first().is_some_and(|root| !path_root_blocked(aliases, root))
     {
         return trusted_std_include_path(&expanded).map(|resolved| IncludeMacroPath { resolved, name_offset });
     }
@@ -536,7 +619,7 @@ pub(super) fn resolve_include_macro_path(
     None
 }
 
-pub(super) fn macro_use_module_macro_names(tokens: &[TokenTree], group_index: usize) -> Vec<String> {
+pub(super) fn macro_use_module_macro_names(tokens: &[TokenTree], group_index: usize, mode: GateMode<'_>) -> Vec<String> {
     if group_index < 2 {
         return Vec::new();
     }
@@ -553,14 +636,11 @@ pub(super) fn macro_use_module_macro_names(tokens: &[TokenTree], group_index: us
     if !item_has_macro_use(tokens, mod_index) {
         return Vec::new();
     }
-    let mut names = HashSet::new();
-    collect_macro_rules_names(&group.stream().into_iter().collect::<Vec<_>>(), &mut names);
-    let mut names: Vec<String> = names.into_iter().collect();
-    names.sort();
-    names
+    let body: Vec<TokenTree> = group.stream().into_iter().collect();
+    collect_macro_use_export_names(&body, mode)
 }
 
-pub(super) fn inline_module_macro_names(item: &[TokenTree]) -> Option<Vec<String>> {
+pub(super) fn inline_module_macro_names(item: &[TokenTree], mode: GateMode<'_>) -> Option<Vec<String>> {
     let mut index = 0usize;
     if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
         index += 1;
@@ -582,11 +662,8 @@ pub(super) fn inline_module_macro_names(item: &[TokenTree]) -> Option<Vec<String
     if group.delimiter() != Delimiter::Brace {
         return None;
     }
-    let mut names = HashSet::new();
-    collect_macro_rules_names(&group.stream().into_iter().collect::<Vec<_>>(), &mut names);
-    let mut names: Vec<String> = names.into_iter().collect();
-    names.sort();
-    Some(names)
+    let body: Vec<TokenTree> = group.stream().into_iter().collect();
+    Some(collect_macro_use_export_names(&body, mode))
 }
 
 pub(super) fn out_of_line_macro_use_module(tokens: &[TokenTree], mod_index: usize) -> bool {
@@ -626,18 +703,41 @@ pub(super) fn item_has_macro_use(tokens: &[TokenTree], mod_index: usize) -> bool
     has_macro_use
 }
 
-pub(super) fn collect_macro_rules_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
+pub(super) fn collect_macro_use_export_names(tokens: &[TokenTree], mode: GateMode<'_>) -> Vec<String> {
+    let mut names = HashSet::new();
+    collect_macro_use_names_in(tokens, mode, &mut names);
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+fn collect_macro_use_names_in(tokens: &[TokenTree], mode: GateMode<'_>, names: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-        {
-            names.insert(ident_name(name));
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            collect_macro_rules_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            if ident_is(ident, "macro_rules")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+                && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
+            {
+                if preceding_attribute_gate(tokens, index, mode) != GateState::Dead {
+                    names.insert(ident_name(name));
+                }
+                index += 4;
+                continue;
+            }
+            if ident_is(ident, "mod")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_)))
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                && group.delimiter() == Delimiter::Brace
+            {
+                if preceding_attribute_gate(tokens, index, mode) != GateState::Dead && item_has_macro_use(tokens, index) {
+                    let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                    collect_macro_use_names_in(&body, mode, names);
+                }
+                index += 3;
+                continue;
+            }
         }
         index += 1;
     }

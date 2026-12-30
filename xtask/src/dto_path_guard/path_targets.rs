@@ -548,7 +548,7 @@ fn collect_raw_include_arguments(
                 && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident_is(ident, "mod"))
                 && matches!(&tokens[index - 1], TokenTree::Ident(_));
             if module_body {
-                for name in macro_use_module_macro_names(tokens, index) {
+                for name in macro_use_module_macro_names(tokens, index, super::include_aliases::GateMode::ProbeWidened) {
                     shadow_local_macro(aliases, &name);
                     if is_module_scope {
                         shadow_local_macro(&mut module_aliases, &name);

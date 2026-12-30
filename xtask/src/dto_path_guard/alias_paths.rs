@@ -19,15 +19,16 @@
 //! evaluation, scanning tokens, or cfg gate widening. Upstream: token streams in one lexical
 //! scope. Downstream: `include_aliases.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use proc_macro2::{Delimiter, TokenTree};
 
 use super::cfg_polarity::GateState;
-use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
+use super::cfg_scan::{ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, split_commas};
 use super::include_aliases::{
-    GateMode, LOCAL_PATH_SHADOW, ROOT_ALIAS_PREFIX, child_module_aliases, collect_include_aliases_with_gate,
-    collect_macro_rules_names, is_include_macro_alias, preceding_attribute_gate, shadow_local_macro,
+    GateMode, LOCAL_PATH_SHADOW, LOCAL_SHADOW, MACRO_ALIAS_PREFIX, ROOT_ALIAS_PREFIX, child_module_aliases,
+    collect_include_aliases_with_gate, collect_macro_use_export_names, is_include_macro_alias, preceding_attribute_gate,
+    shadow_local_macro,
 };
 
 pub(super) fn shadow_local_path(aliases: &mut HashMap<String, String>, name: &str) {
@@ -35,9 +36,12 @@ pub(super) fn shadow_local_path(aliases: &mut HashMap<String, String>, name: &st
 }
 
 pub(super) fn path_root_blocked(aliases: &HashMap<String, String>, root: &str) -> bool {
-    aliases
-        .get(root)
-        .is_some_and(|value| value.is_empty() || value.as_str() == LOCAL_PATH_SHADOW)
+    aliases.get(root).is_some_and(|value| {
+        if value.starts_with(ROOT_ALIAS_PREFIX) || is_include_macro_alias(value) || value == LOCAL_SHADOW {
+            return false;
+        }
+        value.is_empty() || value == LOCAL_PATH_SHADOW || value.starts_with(MACRO_ALIAS_PREFIX)
+    })
 }
 
 pub(super) fn expand_root_alias_path(path: &[String], aliases: &HashMap<String, String>) -> Option<Vec<String>> {
@@ -84,16 +88,23 @@ pub(super) fn collect_inline_module_aliases(
         let mut child = child_module_aliases(parent_aliases, parent_aliases);
         let body: Vec<TokenTree> = group.stream().into_iter().collect();
         collect_include_aliases_with_gate(&body, &mut child, mode);
-        let mut local_macros = HashSet::new();
-        collect_macro_rules_names(&body, &mut local_macros);
-        for macro_name in local_macros {
+        for macro_name in collect_macro_use_export_names(&body, mode) {
             shadow_local_macro(&mut child, &macro_name);
         }
         for (name, value) in &child {
             if name.starts_with("super::") {
                 continue;
             }
-            out.insert(format!("{module_name}::{name}"), value.clone());
+            let value = if let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) {
+                if target.contains("::") {
+                    format!("{MACRO_ALIAS_PREFIX}{target}")
+                } else {
+                    format!("{MACRO_ALIAS_PREFIX}{module_name}::{target}")
+                }
+            } else {
+                value.clone()
+            };
+            out.insert(format!("{module_name}::{name}"), value);
         }
         index += 3;
     }
@@ -164,6 +175,15 @@ pub(super) fn parse_use_tree(
 }
 
 fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
+    if path.first().is_some_and(|segment| segment == "crate") && path.len() >= 2 {
+        let root_key = path[1..].join("::");
+        let crate_key = format!("crate::{root_key}");
+        if let Some(original) = inherited_aliases.get(&crate_key).or_else(|| inherited_aliases.get(&root_key))
+            && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+        {
+            return Some(original.clone());
+        }
+    }
     let path_root_blocked = path
         .first()
         .is_some_and(|root| matches!(root.as_str(), "std" | "core") && path_root_blocked(inherited_aliases, root));
@@ -179,7 +199,22 @@ fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashM
     if path.len() == 1 && matches!(path[0].as_str(), "std" | "core") {
         return Some(format!("{ROOT_ALIAS_PREFIX}{}", path[0]));
     }
-    resolve_use_tree_alias(path, inherited_aliases)
+    if let Some(original) = resolve_use_tree_alias(path, inherited_aliases) {
+        return Some(original);
+    }
+    if path.len() == 1 {
+        return Some(format!("{MACRO_ALIAS_PREFIX}{}", path[0]));
+    }
+    if matches!(binding, "std" | "core") {
+        let mut target = path.to_vec();
+        if matches!(target.first().map(String::as_str), Some("crate" | "self")) && target.len() > 1 {
+            target.remove(0);
+        }
+        if !target.is_empty() {
+            return Some(format!("{MACRO_ALIAS_PREFIX}{}", target.join("::")));
+        }
+    }
+    None
 }
 
 fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
@@ -195,8 +230,21 @@ fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, S
         return is_include_macro_alias(original).then(|| original.clone());
     }
     let joined = path.join("::");
-    let original = inherited_aliases.get(&joined)?;
-    is_include_macro_alias(original).then(|| original.clone())
+    if let Some(original) = inherited_aliases.get(&joined)
+        && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+    {
+        return Some(original.clone());
+    }
+    if path.first().is_some_and(|segment| segment == "crate") && path.len() >= 2 {
+        let root_key = path[1..].join("::");
+        let crate_key = format!("crate::{root_key}");
+        if let Some(original) = inherited_aliases.get(&crate_key).or_else(|| inherited_aliases.get(&root_key))
+            && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+        {
+            return Some(original.clone());
+        }
+    }
+    None
 }
 
 pub(super) fn trusted_std_include_path(path: &[String]) -> Option<String> {
@@ -218,4 +266,53 @@ pub(super) fn trusted_std_include_path(path: &[String]) -> Option<String> {
         return Some(name.clone());
     }
     None
+}
+
+pub(super) fn resolve_local_macro_invocation(
+    tokens: &[TokenTree],
+    index: usize,
+    aliases: &HashMap<String, String>,
+    module_aliases: &HashMap<String, String>,
+) -> Option<(String, usize)> {
+    if matches!(
+        tokens.get(index),
+        Some(TokenTree::Punct(punct)) if punct.as_char() == ':' || punct.as_char() == '!'
+    ) {
+        return None;
+    }
+    let TokenTree::Ident(first) = tokens.get(index)? else {
+        return None;
+    };
+    let mut segments = vec![ident_name(first)];
+    let mut name_index = index;
+    let mut cursor = index + 1;
+    while is_double_colon(tokens, cursor) {
+        let Some(TokenTree::Ident(segment)) = tokens.get(cursor + 2) else {
+            break;
+        };
+        segments.push(ident_name(segment));
+        name_index = cursor + 2;
+        cursor += 3;
+    }
+    let name_offset = name_index - index;
+    if is_preceded_by_double_colon(tokens, index) {
+        return None;
+    }
+    if segments.len() == 1 {
+        let value = aliases.get(&segments[0])?;
+        let target = value.strip_prefix(MACRO_ALIAS_PREFIX)?;
+        return Some((target.to_string(), 0));
+    }
+    let target_prefix = aliases
+        .get(&segments[0])
+        .and_then(|value| value.strip_prefix(MACRO_ALIAS_PREFIX))
+        .map(str::to_string);
+    let module_key = if let Some(prefix) = target_prefix {
+        format!("{prefix}::{}", segments[1..].join("::"))
+    } else {
+        segments.join("::")
+    };
+    let value = aliases.get(&module_key).or_else(|| module_aliases.get(&module_key))?;
+    let target = value.strip_prefix(MACRO_ALIAS_PREFIX)?;
+    Some((target.to_string(), name_offset))
 }

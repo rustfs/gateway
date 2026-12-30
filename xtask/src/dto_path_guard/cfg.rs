@@ -34,8 +34,10 @@ use super::cfg_risk::{
     risk_feature_sets,
 };
 use super::cfg_scan::{
-    CfgOccurrence, ConflictGroup, collect_occurrences, ident_is, ident_name, meta_predicate_occurrence, tokens_contain_ident,
+    CfgOccurrence, ConflictGroup, collect_occurrences, ident_name, meta_predicate_occurrence, tokens_contain_ident,
 };
+use super::include_aliases::is_include_macro_alias;
+use super::macro_invocations::{collect_local_macro_aliases, collect_macro_invocations, collect_metavariable_invoking_macros};
 use super::macro_rewrite::collect_qualified_macro_edits_with_env;
 use super::source_scan::SourceHints;
 
@@ -165,7 +167,7 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
     let mut invoked_macro_names = HashSet::new();
     let mut skipped_macro_sources: Vec<(&str, &str)> = Vec::new();
     let mut deferred_definition_errors: Vec<(String, String)> = Vec::new();
-    let module_alias_envs = super::build_includes::module_alias_environments(sources);
+    let module_alias_envs = super::module_scope::module_alias_environments(sources);
     let empty_alias_env = HashMap::new();
     for (relative, source) in sources {
         let hints = if forced {
@@ -181,7 +183,16 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
                 .metavariable_macros
                 .iter()
                 .any(|name| source.contains(name.as_str()));
-        if !forced && !hints.needs_plan() && !hints.qualified_macro_invocation && !calls_attributed_macro && !calls_risky_macro {
+        let env_has_include_alias = module_alias_envs
+            .get(relative)
+            .is_some_and(|env| env.values().any(|value| is_include_macro_alias(value)));
+        if !forced
+            && !hints.needs_plan()
+            && !hints.qualified_macro_invocation
+            && !calls_attributed_macro
+            && !calls_risky_macro
+            && !env_has_include_alias
+        {
             // A skipped file can still name a macro defined elsewhere; its invocation names
             // must stay in `invoked_macro_names` so a defined-but-uninvoked check is accurate.
             if hints.macro_invocation {
@@ -201,9 +212,12 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
         let has_macro_rules = hints.macro_rules;
         let mut source_text = source.clone();
         if hints.macro_invocation {
-            collect_macro_invocations(&tokens, &mut invoked_macro_names);
+            let local_macro_aliases = collect_local_macro_aliases(&tokens);
+            let mut metavariable_macros = HashSet::new();
+            collect_metavariable_invoking_macros(&tokens, &mut metavariable_macros);
+            collect_macro_invocations(&tokens, &local_macro_aliases, &metavariable_macros, &mut invoked_macro_names);
         }
-        let qualified_edits = if has_include || hints.qualified_macro_invocation {
+        let qualified_edits = if has_include || hints.qualified_macro_invocation || env_has_include_alias {
             collect_qualified_macro_edits_with_env(&tokens, module_alias_envs.get(relative).unwrap_or(&empty_alias_env))
         } else {
             Vec::new()
@@ -323,7 +337,12 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
     if !deferred_definition_errors.is_empty() {
         for (relative, source) in skipped_macro_sources {
             match super::rust_source::tokenize(source) {
-                Ok(tokens) => collect_macro_invocations(&tokens, &mut invoked_macro_names),
+                Ok(tokens) => {
+                    let local_macro_aliases = collect_local_macro_aliases(&tokens);
+                    let mut metavariable_macros = HashSet::new();
+                    collect_metavariable_invoking_macros(&tokens, &mut metavariable_macros);
+                    collect_macro_invocations(&tokens, &local_macro_aliases, &metavariable_macros, &mut invoked_macro_names);
+                }
                 Err(error) => errors.push(format!("{relative}: cannot tokenize Rust source: {error}")),
             }
         }
@@ -382,24 +401,6 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
         normal_conservative,
         test_conservative,
         errors,
-    }
-}
-
-fn collect_macro_invocations(tokens: &[TokenTree], names: &mut HashSet<String>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
-        {
-            if !ident_is(ident, "macro_rules") {
-                names.insert(ident_name(ident));
-            }
-            collect_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), names);
-        } else if let TokenTree::Group(group) = &tokens[index] {
-            collect_macro_invocations(&group.stream().into_iter().collect::<Vec<_>>(), names);
-        }
-        index += 1;
     }
 }
 

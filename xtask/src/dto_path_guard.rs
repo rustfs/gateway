@@ -35,6 +35,7 @@ mod cfg_scan;
 mod include_aliases;
 mod macro_expand;
 mod macro_guard;
+mod macro_invocations;
 mod macro_rewrite;
 mod module_scope;
 mod package_scan;

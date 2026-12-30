@@ -24,10 +24,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use super::build_includes::collect_file_includes;
+use super::build_includes::collect_file_includes_with_env;
 use super::include_aliases::GateMode as IncludeGateMode;
 use super::include_aliases::collect_macro_export_names;
 use super::module_scope::macro_export_scope;
+use super::module_scope::module_alias_environments;
 use super::path_targets::{collect_path_attribute_targets_with_bases, compute_include_bases};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
@@ -49,29 +50,23 @@ pub(super) fn collect_probe_include_targets(
         }
     }
     let initial = pending.clone();
-    let mut reachable = HashSet::new();
-    let mut scan = pending;
-    while let Some(relative) = scan.pop() {
-        if !reachable.insert(relative.clone()) {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
+    let mut source_files: HashMap<String, String> = HashMap::new();
+    for relative in &pending {
+        let Ok(source) = fs::read_to_string(root.join(relative)) else {
             continue;
         };
-        if !relative.ends_with(".rs") && !is_rust_source(&source) {
-            continue;
-        }
-        for target in collect_code_include_targets(&source, &relative)? {
-            if !reachable.contains(&target) {
-                scan.push(target);
-            }
+        if relative.ends_with(".rs") || is_rust_source(&source) {
+            source_files.insert(relative.clone(), source);
         }
     }
+    let env_files: Vec<(String, String)> = source_files
+        .iter()
+        .map(|(relative, source)| (relative.clone(), source.clone()))
+        .collect();
+    let alias_envs = module_alias_environments(&env_files);
     let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
-    for relative in &reachable {
-        if let Ok(source) = fs::read_to_string(root.join(relative))
-            && let Ok(tokens) = tokenize(&source)
-        {
+    for (relative, source) in &source_files {
+        if let Ok(tokens) = tokenize(source) {
             collect_macro_export_names(
                 &tokens,
                 macro_exports_by_scope.entry(macro_export_scope(relative)).or_default(),
@@ -79,23 +74,41 @@ pub(super) fn collect_probe_include_targets(
             );
         }
     }
+    let empty_exports = HashSet::new();
+    let empty_aliases = HashMap::new();
+    let mut reachable = HashSet::new();
+    let mut scan = pending;
+    while let Some(relative) = scan.pop() {
+        if !reachable.insert(relative.clone()) {
+            continue;
+        }
+        let Some(source) = source_files.get(&relative) else {
+            continue;
+        };
+        let exports = macro_exports_by_scope
+            .get(&macro_export_scope(&relative))
+            .unwrap_or(&empty_exports);
+        let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
+        for target in collect_code_include_targets_inner(source, &relative, exports, aliases)? {
+            if !reachable.contains(&target) {
+                scan.push(target);
+            }
+        }
+    }
     let mut scanned = HashSet::new();
     let mut pending = initial;
-    let empty_exports = HashSet::new();
     while let Some(relative) = pending.pop() {
         if !scanned.insert(relative.clone()) {
             continue;
         }
-        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
+        let Some(source) = source_files.get(&relative) else {
             continue;
         };
-        if !relative.ends_with(".rs") && !is_rust_source(&source) {
-            continue;
-        }
         let exports = macro_exports_by_scope
             .get(&macro_export_scope(&relative))
             .unwrap_or(&empty_exports);
-        for target in collect_code_include_targets_with_exports(&source, &relative, exports)? {
+        let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
+        for target in collect_code_include_targets_inner(source, &relative, exports, aliases)? {
             if targets.insert(target.clone()) {
                 pending.push(target);
             }
@@ -104,20 +117,29 @@ pub(super) fn collect_probe_include_targets(
     Ok(targets)
 }
 
+#[cfg(test)]
 pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Result<Vec<String>, String> {
     let mut macro_exports = HashSet::new();
     if let Ok(tokens) = tokenize(source) {
         collect_macro_export_names(&tokens, &mut macro_exports, IncludeGateMode::ProbeWidened);
     }
-    collect_code_include_targets_with_exports(source, source_rel, &macro_exports)
+    collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new())
 }
 
-fn collect_code_include_targets_with_exports(
+fn collect_code_include_targets_inner(
     source: &str,
     source_rel: &str,
     macro_exports: &HashSet<String>,
+    inherited_aliases: &HashMap<String, String>,
 ) -> Result<Vec<String>, String> {
-    let mut includes = collect_file_includes(source, source_rel, false, IncludeGateMode::ProbeWidened, macro_exports)?;
+    let mut includes = collect_file_includes_with_env(
+        source,
+        source_rel,
+        false,
+        IncludeGateMode::ProbeWidened,
+        macro_exports,
+        inherited_aliases,
+    )?;
     let mut targets: Vec<String> = includes.code.drain(..).map(|(target, _)| target).collect();
     targets.sort();
     targets.dedup();

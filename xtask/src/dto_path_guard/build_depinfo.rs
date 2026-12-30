@@ -67,8 +67,17 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     let facts = package_feature_facts(&deps_dir, &packages);
     let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir).as_deref())?;
     let mut baseline_cfg = base_target_cfg;
+    baseline_cfg.set_debug_assertions(profile_debug_assertions(&root, &deps_dir));
     for (crate_rel, features) in &facts.by_crate {
         baseline_cfg.set_crate_features(crate_rel, features.clone());
+    }
+    for (crate_rel, cfgs) in &facts.by_crate_cfgs {
+        if let Some((flags, values, debug_assertions)) = cfgs {
+            baseline_cfg.set_crate_extra_cfgs(crate_rel, flags.clone(), values.clone());
+            if let Some(enabled) = debug_assertions {
+                baseline_cfg.set_debug_assertions(*enabled);
+            }
+        }
     }
     let sources: Vec<String> = tracked
         .sources
@@ -78,9 +87,8 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         .chain(tracked.extra_sources.iter())
         .cloned()
         .collect();
-    type IncludeCacheKey = (Option<String>, Option<Vec<String>>);
-    let baseline_key: IncludeCacheKey = (None, None);
-    let mut include_cache: HashMap<IncludeCacheKey, super::build_includes::IncludeTargets> = HashMap::new();
+    let baseline_key: UnitIncludeKey = (None, None, None);
+    let mut include_cache: HashMap<UnitIncludeKey, super::build_includes::IncludeTargets> = HashMap::new();
     include_cache.insert(
         baseline_key.clone(),
         collect_include_targets_for_target(&root, sources.iter(), &baseline_cfg)?,
@@ -146,11 +154,22 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         if let Some(key) = &unit_key
             && !include_cache.contains_key(key)
         {
-            let unit_features = dep_file_hash(&dep_file)
-                .and_then(|hash| facts.by_hash.get(hash))
-                .and_then(|(_, features)| features.clone());
+            let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
             let mut unit_cfg = baseline_cfg.clone();
+            let unit_features = unit_facts
+                .and_then(|unit| unit.features.as_ref())
+                .map(|features| features.iter().cloned().collect::<HashSet<String>>());
             unit_cfg.set_crate_features(&crate_rel, unit_features);
+            if let Some(extra) = unit_facts.and_then(|unit| unit.extra.as_ref()) {
+                unit_cfg.set_crate_extra_cfgs(
+                    &crate_rel,
+                    extra.flags.iter().cloned().collect(),
+                    extra.values.iter().cloned().collect(),
+                );
+                if let Some(enabled) = extra.debug_assertions {
+                    unit_cfg.set_debug_assertions(enabled);
+                }
+            }
             include_cache.insert(key.clone(), collect_include_targets_for_target(&root, sources.iter(), &unit_cfg)?);
         }
         let selected_key = unit_key.unwrap_or_else(|| baseline_key.clone());
@@ -296,20 +315,97 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     Ok(issues)
 }
 
-struct FeatureFacts {
-    by_crate: HashMap<String, Option<HashSet<String>>>,
-    by_hash: HashMap<String, (String, Option<HashSet<String>>)>,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+struct ExtraCfgs {
+    flags: BTreeSet<String>,
+    values: BTreeSet<String>,
+    debug_assertions: Option<bool>,
 }
 
-fn feature_sets_by_crate_hash(
-    deps_dir: &Path,
-    packages: &[PackageInfo],
-) -> HashMap<String, HashMap<String, BTreeSet<BTreeSet<String>>>> {
+type CrateExtraCfgs = (HashSet<String>, HashSet<String>, Option<bool>);
+type SortedExtraCfgs = (Vec<String>, Vec<String>, Option<bool>);
+type UnitIncludeKey = (Option<String>, Option<Vec<String>>, Option<SortedExtraCfgs>);
+
+struct FeatureFacts {
+    by_crate: HashMap<String, Option<HashSet<String>>>,
+    by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>>,
+    by_hash: HashMap<String, UnitFacts>,
+}
+
+#[derive(Clone)]
+struct UnitFacts {
+    crate_rel: String,
+    features: Option<BTreeSet<String>>,
+    extra: Option<ExtraCfgs>,
+}
+
+#[derive(Default)]
+struct ObservedUnit {
+    feature_sets: BTreeSet<BTreeSet<String>>,
+    extra_sets: BTreeSet<ExtraCfgs>,
+}
+
+fn parse_cfg_argument(argument: &str, extra: &mut ExtraCfgs) {
+    if let Some((name, value)) = argument.split_once('=') {
+        let value = value.trim().trim_matches('"');
+        extra.values.insert(format!("{}={value}", name.trim()));
+    } else if !argument.is_empty() {
+        extra.flags.insert(argument.trim().to_string());
+    }
+}
+
+fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<ExtraCfgs> {
+    let raw_flags: Vec<String> = match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(serde_json::Value::String(text)) => vec![text.clone()],
+        _ => Vec::new(),
+    };
+    let joined = raw_flags.join(" ");
+    let args: Vec<&str> = joined.split_whitespace().collect();
+    let mut extra = ExtraCfgs::default();
+    let mut index = 0usize;
+    while index < args.len() {
+        let argument = args[index];
+        if argument == "--cfg" {
+            if let Some(next) = args.get(index + 1) {
+                parse_cfg_argument(next, &mut extra);
+                index += 2;
+                continue;
+            }
+        } else if let Some(rest) = argument.strip_prefix("--cfg=") {
+            parse_cfg_argument(rest, &mut extra);
+        } else if let Some(rest) = argument.strip_prefix("-Cdebug-assertions=") {
+            extra.debug_assertions = match rest {
+                "on" | "true" | "yes" | "y" | "1" => Some(true),
+                "off" | "false" | "no" | "n" | "0" => Some(false),
+                _ => None,
+            };
+        } else if argument == "-C"
+            && let Some(next) = args.get(index + 1)
+            && let Some(rest) = next.strip_prefix("debug-assertions=")
+        {
+            extra.debug_assertions = match rest {
+                "on" | "true" | "yes" | "y" | "1" => Some(true),
+                "off" | "false" | "no" | "n" | "0" => Some(false),
+                _ => None,
+            };
+            index += 1;
+        }
+        index += 1;
+    }
+    Some(extra)
+}
+
+fn feature_sets_by_crate_hash(deps_dir: &Path, packages: &[PackageInfo]) -> HashMap<String, HashMap<String, ObservedUnit>> {
     let package_crates: HashMap<&str, &str> = packages
         .iter()
         .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
         .collect();
-    let mut observed: HashMap<String, HashMap<String, BTreeSet<BTreeSet<String>>>> = HashMap::new();
+    let mut observed: HashMap<String, HashMap<String, ObservedUnit>> = HashMap::new();
     let Some(fingerprint_dir) = deps_dir.parent().map(|profile| profile.join(".fingerprint")) else {
         return observed;
     };
@@ -352,15 +448,21 @@ fn feature_sets_by_crate_hash(
                     .map(|features| features.into_iter().collect::<BTreeSet<String>>()),
                 _ => None,
             };
-            let Some(features) = features else {
+            let extra = parse_rustflags_extra_cfgs(value.get("rustflags"));
+            if features.is_none() && extra.is_none() {
                 continue;
-            };
-            observed
+            }
+            let unit = observed
                 .entry(crate_rel.to_string())
                 .or_default()
                 .entry(hash.to_string())
-                .or_default()
-                .insert(features);
+                .or_default();
+            if let Some(features) = features {
+                unit.feature_sets.insert(features);
+            }
+            if let Some(extra) = extra {
+                unit.extra_sets.insert(extra);
+            }
         }
     }
     observed
@@ -369,31 +471,67 @@ fn feature_sets_by_crate_hash(
 fn package_feature_facts(deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
     let observed = feature_sets_by_crate_hash(deps_dir, packages);
     let mut by_crate: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-    let mut by_hash: HashMap<String, (String, Option<HashSet<String>>)> = HashMap::new();
+    let mut by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>> = HashMap::new();
+    let mut by_hash: HashMap<String, UnitFacts> = HashMap::new();
     for (crate_rel, hashes) in observed {
-        let mut all_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
-        for (hash, sets) in &hashes {
-            all_sets.extend(sets.iter().cloned());
-            let features = if sets.len() == 1 {
-                sets.iter().next().map(|set| set.iter().cloned().collect::<HashSet<String>>())
+        let mut all_feature_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+        let mut all_extra_sets: BTreeSet<ExtraCfgs> = BTreeSet::new();
+        for (hash, unit) in &hashes {
+            all_feature_sets.extend(unit.feature_sets.iter().cloned());
+            all_extra_sets.extend(unit.extra_sets.iter().cloned());
+            let features = if unit.feature_sets.len() == 1 {
+                unit.feature_sets.iter().next().cloned()
             } else {
                 None
             };
-            if by_hash.insert(hash.clone(), (crate_rel.clone(), features)).is_some() {
-                by_hash.insert(hash.clone(), (crate_rel.clone(), None));
+            let extra = if unit.extra_sets.len() == 1 {
+                unit.extra_sets.iter().next().cloned()
+            } else {
+                None
+            };
+            let entry = UnitFacts {
+                crate_rel: crate_rel.clone(),
+                features,
+                extra,
+            };
+            if by_hash.insert(hash.clone(), entry).is_some() {
+                by_hash.insert(
+                    hash.clone(),
+                    UnitFacts {
+                        crate_rel: crate_rel.clone(),
+                        features: None,
+                        extra: None,
+                    },
+                );
             }
         }
-        let features = if all_sets.len() == 1 {
-            all_sets
+        let features = if all_feature_sets.len() == 1 {
+            all_feature_sets
                 .into_iter()
                 .next()
                 .map(|set| set.into_iter().collect::<HashSet<String>>())
         } else {
             None
         };
-        by_crate.insert(crate_rel, features);
+        let cfgs = if all_extra_sets.len() == 1 {
+            all_extra_sets.into_iter().next().map(|extra| {
+                (
+                    extra.flags.into_iter().collect::<HashSet<String>>(),
+                    extra.values.into_iter().collect::<HashSet<String>>(),
+                    extra.debug_assertions,
+                )
+            })
+        } else {
+            None
+        };
+        by_crate.insert(crate_rel.clone(), features);
+        by_crate_cfgs.insert(crate_rel, cfgs);
     }
-    FeatureFacts { by_crate, by_hash }
+    FeatureFacts {
+        by_crate,
+        by_crate_cfgs,
+        by_hash,
+    }
 }
 
 fn dep_file_hash(dep_file: &Path) -> Option<&str> {
@@ -402,19 +540,71 @@ fn dep_file_hash(dep_file: &Path) -> Option<&str> {
     (hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
 }
 
-fn unit_include_key(dep_file: &Path, crate_rel: &str, facts: &FeatureFacts) -> Option<(Option<String>, Option<Vec<String>>)> {
-    if facts.by_crate.get(crate_rel) != Some(&None) {
+fn unit_include_key(dep_file: &Path, crate_rel: &str, facts: &FeatureFacts) -> Option<UnitIncludeKey> {
+    let ambiguous_features = facts.by_crate.get(crate_rel) == Some(&None);
+    let ambiguous_cfgs = facts.by_crate_cfgs.get(crate_rel) == Some(&None);
+    if !ambiguous_features && !ambiguous_cfgs {
         return None;
     }
     let hash = dep_file_hash(dep_file)?;
-    let (unit_crate, features) = facts.by_hash.get(hash)?;
-    if unit_crate != crate_rel {
+    let unit = facts.by_hash.get(hash)?;
+    if unit.crate_rel != crate_rel {
         return None;
     }
-    let features = features.as_ref()?;
-    let mut sorted: Vec<String> = features.iter().cloned().collect();
-    sorted.sort();
-    Some((Some(crate_rel.to_string()), Some(sorted)))
+    let features = unit.features.as_ref().map(|features| {
+        let mut sorted: Vec<String> = features.iter().cloned().collect();
+        sorted.sort();
+        sorted
+    });
+    let extra = unit.extra.as_ref().map(|extra| {
+        (
+            extra.flags.iter().cloned().collect::<Vec<String>>(),
+            extra.values.iter().cloned().collect::<Vec<String>>(),
+            extra.debug_assertions,
+        )
+    });
+    Some((Some(crate_rel.to_string()), features, extra))
+}
+
+fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
+    let profile = deps_dir
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or("debug");
+    let default = profile != "release";
+    let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
+        return default;
+    };
+    let mut table = String::new();
+    let mut override_value = None;
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or(raw_line).trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            table = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "debug-assertions" {
+            continue;
+        }
+        let applies = match table.as_str() {
+            "profile.dev" | "profile.test" if profile == "debug" => true,
+            "profile.release" if profile == "release" => true,
+            name if name.strip_prefix("profile.") == Some(profile) => true,
+            _ => false,
+        };
+        if applies {
+            override_value = match value.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => override_value,
+            };
+        }
+    }
+    override_value.unwrap_or(default)
 }
 
 fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {
