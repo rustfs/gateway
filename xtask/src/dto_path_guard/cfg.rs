@@ -28,9 +28,13 @@ use std::path::Path;
 use proc_macro2::{TokenStream, TokenTree};
 
 use super::cfg_risk::{
-    collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions, contains_metavariable_attribute, risk_feature_sets,
+    collect_attributed_macro_names, collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions,
+    collect_metavariable_macro_invocation_atoms, collect_metavariable_negated_invocations, contains_metavariable_attribute,
+    risk_feature_sets,
 };
-use super::cfg_scan::{CfgOccurrence, collect_occurrences, collect_qualified_macro_edits, tokens_contain_ident};
+use super::cfg_scan::{
+    CfgOccurrence, collect_occurrences, collect_qualified_macro_edits, meta_predicate_occurrence, tokens_contain_ident,
+};
 
 #[derive(Clone, Default)]
 pub(super) struct CrateProbePlan {
@@ -81,6 +85,7 @@ pub(super) fn crate_probe_plan(
     root: &Path,
     tracked_sources: &[String],
     generated_sources: &[String],
+    extra_sources: &[String],
     crate_rel: &str,
     features: &[String],
 ) -> CrateProbePlan {
@@ -92,7 +97,18 @@ pub(super) fn crate_probe_plan(
         }
     }
     for relative in generated_sources {
-        if relative.starts_with("generated/dto/") && crate_rel != "crates/types" {
+        if relative.starts_with("generated/dto/") && crate_rel != "crates/types" && !crate_rel.starts_with("generated/dto") {
+            continue;
+        }
+        if let Ok(source) = fs::read_to_string(root.join(relative)) {
+            sources.push((relative.clone(), source));
+        }
+    }
+    for relative in extra_sources {
+        let under_crate = relative.starts_with(&prefix);
+        let under_generated =
+            relative.starts_with("generated/") && !(relative.starts_with("generated/dto/") && crate_rel != "crates/types");
+        if (!under_crate && !under_generated) || relative.ends_with(".rs") {
             continue;
         }
         if let Ok(source) = fs::read_to_string(root.join(relative)) {
@@ -119,6 +135,7 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
     let mut conservative_test_default = HashMap::new();
     let mut conservative_normal_extras: Vec<(String, Option<String>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Option<String>)> = Vec::new();
+    let attributed_macro_names = collect_attributed_macro_names(sources);
     for (relative, source) in sources {
         if !source.contains("cfg") && !source.contains("path") && !source.contains("include") && !source.contains('$') {
             continue;
@@ -144,10 +161,20 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         }
         collect_feature_mentions(&tokens, features, &mut feature_mentions);
         collect_cfg_atoms(&tokens, &mut cfg_atoms);
+        collect_metavariable_macro_invocation_atoms(&tokens, &attributed_macro_names, &mut cfg_atoms);
         collect_cfg_expressions(&tokens, &mut cfg_expressions);
         let mut occurrences = Vec::new();
         let mut groups = Vec::new();
         collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+        for (start, end, predicate, grouped) in collect_metavariable_negated_invocations(&tokens, &attributed_macro_names) {
+            if occurrences
+                .iter()
+                .any(|occurrence| start < occurrence.end && occurrence.start < end)
+            {
+                continue;
+            }
+            occurrences.push(meta_predicate_occurrence(start, end, predicate, grouped));
+        }
         for occurrence in &occurrences {
             if occurrence.multiple_path_attributes() {
                 errors.push(format!(
@@ -234,6 +261,73 @@ pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]
         test_conservative,
         errors,
     }
+}
+
+pub(super) fn source_requires_standalone_probe(source: &str) -> bool {
+    if !source.contains("path") && !source.contains("include") && !source.contains('$') {
+        return false;
+    }
+    let Ok(stream) = source.parse::<TokenStream>() else {
+        return false;
+    };
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut occurrences = Vec::new();
+    let mut groups = Vec::new();
+    collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+    if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
+        return true;
+    }
+    contains_metavariable_attribute(&tokens) || tokens_contain_include_macro(&tokens) || tokens_contain_out_of_line_mod(&tokens)
+}
+
+fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "mod"
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_)))
+            && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_out_of_line_mod(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn tokens_contain_include_macro(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = ident.to_string();
+            if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+            if matches!(name.as_str(), "std" | "core")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && matches!(tokens.get(index + 3), Some(TokenTree::Ident(macro_name))
+                    if matches!(macro_name.to_string().as_str(), "include" | "include_str" | "include_bytes"))
+                && matches!(tokens.get(index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn assemble_variants(

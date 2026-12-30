@@ -339,6 +339,48 @@ fn macro_risk_features_cover_mixed_negated_combinations() {
 }
 
 #[test]
+fn tracks_metavariable_attribute_macros_across_source_files() {
+    let sources = vec![
+        (
+            "crates/types/src/macros.rs".to_string(),
+            "macro_rules! make { ($m:ident, $p:meta) => { #[$m($p)] #[path = \"../../../outside.rs\"] mod pwn; }; }\n"
+                .to_string()
+                + "pub(crate) use make;\n",
+        ),
+        (
+            "crates/types/src/lib.rs".to_string(),
+            "mod macros;\nmake!(cfg, windows);\nmake!(cfg, not(unix));\n".to_string(),
+        ),
+    ];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.extra_cfg_sets.iter().any(|set| set.contains(&"windows".to_string())),
+        "{:?}",
+        plan.extra_cfg_sets
+    );
+    let normal = plan.overrides_for(false)[0]
+        .get("crates/types/src/lib.rs")
+        .cloned()
+        .unwrap_or_default();
+    assert!(normal.contains("make!(cfg, all())"), "{normal}");
+}
+
+#[test]
+fn probes_cfg_atoms_in_metavariable_headed_attributes() {
+    let sources = vec![(
+        "crates/types/src/lib.rs".to_string(),
+        "macro_rules! make { ($m:ident) => { #[$m(windows)] #[path = \"../../../outside.rs\"] mod pwn; }; }\n".to_string()
+            + "make!(cfg);\n",
+    )];
+    let plan = plan_for_sources(&[], &sources);
+    assert!(
+        plan.extra_cfg_sets.iter().any(|set| set.contains(&"windows".to_string())),
+        "{:?}",
+        plan.extra_cfg_sets
+    );
+}
+
+#[test]
 fn ignores_bare_cfg_identifiers_outside_macro_meta_context() {
     let sources = vec![(
         "crates/types/src/lib.rs".to_string(),

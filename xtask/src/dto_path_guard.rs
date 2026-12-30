@@ -174,6 +174,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &guard.root,
                     &all_sources,
                     &tracked.generated_sources,
+                    &tracked.extra_sources,
                     &package.crate_rel,
                     &package.features,
                 ),
@@ -242,6 +243,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &guard.root,
                 &all_sources,
                 &tracked.generated_sources,
+                &tracked.extra_sources,
                 &package.crate_rel,
                 &package.features,
             )
@@ -260,6 +262,70 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             source: &source,
             plan: &plan,
             tag: "unreachable",
+        };
+        run_target_probes(&mut guard, &scratch.path, &mut index, &job);
+    }
+    let unloaded_generated: Vec<String> = tracked
+        .generated_sources
+        .iter()
+        .filter(|source| !guard.loaded.contains(*source))
+        .cloned()
+        .collect();
+    for relative in unloaded_generated {
+        let source_path = guard.root.join(&relative);
+        let source = match fs::read_to_string(&source_path) {
+            Ok(source) => source,
+            Err(error) => {
+                guard.issue(format!("{relative}: cannot read tracked generated source: {error}"));
+                continue;
+            }
+        };
+        if !cfg::source_requires_standalone_probe(&source) {
+            continue;
+        }
+        let crate_rel = if relative.starts_with("generated/dto/") {
+            "generated/dto".to_string()
+        } else {
+            crate_dir_for(&relative)
+                .or_else(|| relative.rsplit_once('/').map(|(parent, _)| parent.to_string()))
+                .unwrap_or_else(|| relative.clone())
+        };
+        let package = packages
+            .iter()
+            .find(|package| package.crate_rel == crate_rel)
+            .cloned()
+            .unwrap_or_else(|| PackageInfo {
+                crate_rel: crate_rel.clone(),
+                name: "unreachable".to_string(),
+                version: "0.0.0".to_string(),
+                edition: "2024".to_string(),
+                features: Vec::new(),
+                targets: Vec::new(),
+            });
+        let plan = plans.get(&package.crate_rel).cloned().unwrap_or_else(|| {
+            crate_probe_plan(
+                &guard.root,
+                &all_sources,
+                &tracked.generated_sources,
+                &tracked.extra_sources,
+                &package.crate_rel,
+                &package.features,
+            )
+        });
+        for error in &plan.errors {
+            guard.issue(error.clone());
+        }
+        let target = TargetInfo {
+            src_rel: relative.clone(),
+            crate_type: "lib".to_string(),
+        };
+        guard.loaded.insert(relative);
+        let job = TargetJob {
+            package: &package,
+            target: &target,
+            source: &source,
+            plan: &plan,
+            tag: "generated",
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);
     }
@@ -599,6 +665,7 @@ struct TrackedFiles {
     sources: Vec<String>,
     excluded: Vec<String>,
     generated_sources: Vec<String>,
+    extra_sources: Vec<String>,
     symlinks: Vec<String>,
 }
 
@@ -615,11 +682,13 @@ fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     let mut sources = Vec::new();
     let mut excluded_sources = Vec::new();
     let mut generated_sources = Vec::new();
+    let mut extra_sources = Vec::new();
     for raw in sources_output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         let relative = std::str::from_utf8(raw)
             .map_err(|_| "tracked source path is not UTF-8".to_string())?
             .to_string();
         if !relative.ends_with(".rs") {
+            extra_sources.push(relative);
             continue;
         }
         if relative.starts_with("crates/") {
@@ -669,10 +738,15 @@ fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {
     }
     symlinks.sort();
     symlinks.dedup();
+    let symlink_set: HashSet<&str> = symlinks.iter().map(String::as_str).collect();
+    extra_sources.retain(|relative| !symlink_set.contains(relative.as_str()));
+    extra_sources.sort();
+    extra_sources.dedup();
     Ok(TrackedFiles {
         sources,
         excluded: excluded_sources,
         generated_sources,
+        extra_sources,
         symlinks,
     })
 }

@@ -19,17 +19,26 @@
 //! include macro rewriting. NOT responsible for: overlay variant assembly, rustc invocation, or
 //! path classification. Upstream: token streams of tracked sources. Downstream: `cfg.rs`.
 
+use std::collections::HashMap;
+
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::cfg_risk::tokens_contain_dollar;
 
 pub(super) fn collect_qualified_macro_edits(tokens: &[TokenTree]) -> Vec<(usize, usize, String)> {
     let mut edits = Vec::new();
-    collect_qualified_macro_edits_into(tokens, &mut edits);
+    let aliases = HashMap::new();
+    collect_qualified_macro_edits_into(tokens, &aliases, &mut edits);
     edits
 }
 
-fn collect_qualified_macro_edits_into(tokens: &[TokenTree], edits: &mut Vec<(usize, usize, String)>) {
+fn collect_qualified_macro_edits_into(
+    tokens: &[TokenTree],
+    inherited_aliases: &HashMap<String, String>,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    let mut aliases = inherited_aliases.clone();
+    collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
         let (start_index, root_index) = if is_double_colon(tokens, index) {
@@ -50,8 +59,65 @@ fn collect_qualified_macro_edits_into(tokens: &[TokenTree], edits: &mut Vec<(usi
             index = root_index + 5;
             continue;
         }
+        if let Some(TokenTree::Ident(ident)) = tokens.get(index)
+            && let Some(original) = aliases.get(&ident.to_string())
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && !is_preceded_by_double_colon(tokens, index)
+        {
+            let start = ident.span().byte_range().start;
+            let end = ident.span().byte_range().end;
+            edits.push((start, end, original.clone()));
+        }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_qualified_macro_edits_into(&group.stream().into_iter().collect::<Vec<_>>(), edits);
+            let module_body = index >= 2
+                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == "mod")
+                && matches!(&tokens[index - 1], TokenTree::Ident(_));
+            let child_aliases = if module_body { HashMap::new() } else { aliases.clone() };
+            collect_qualified_macro_edits_into(&group.stream().into_iter().collect::<Vec<_>>(), &child_aliases, edits);
+        }
+        index += 1;
+    }
+}
+
+pub(super) fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
+    index >= 2 && is_double_colon(tokens, index - 2)
+}
+
+pub(super) fn collect_include_aliases(tokens: &[TokenTree], aliases: &mut HashMap<String, String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "use"
+        {
+            let mut cursor = index + 1;
+            if is_double_colon(tokens, cursor) {
+                cursor += 2;
+            }
+            if !matches!(tokens.get(cursor), Some(TokenTree::Ident(root)) if root == "std" || root == "core") {
+                index += 1;
+                continue;
+            }
+            if is_double_colon(tokens, cursor + 1)
+                && let Some(TokenTree::Ident(name)) = tokens.get(cursor + 3)
+                && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(tokens.get(cursor + 4), Some(TokenTree::Ident(ident)) if ident == "as")
+                && let Some(TokenTree::Ident(alias)) = tokens.get(cursor + 5)
+                && matches!(tokens.get(cursor + 6), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
+            {
+                aliases.insert(alias.to_string(), name.to_string());
+            } else if is_double_colon(tokens, cursor + 1)
+                && let Some(TokenTree::Group(group)) = tokens.get(cursor + 3)
+                && group.delimiter() == Delimiter::Brace
+            {
+                for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
+                    if let [TokenTree::Ident(name), TokenTree::Ident(ident_as), TokenTree::Ident(alias)] = part.as_slice()
+                        && matches!(name.to_string().as_str(), "include" | "include_str" | "include_bytes")
+                        && ident_as == "as"
+                    {
+                        aliases.insert(alias.to_string(), name.to_string());
+                    }
+                }
+            }
         }
         index += 1;
     }
@@ -79,6 +145,7 @@ enum CfgKind {
     PathAttr,
     MetaCfg,
     MetaCfgAttr { attributes: Vec<Vec<TokenTree>> },
+    MetaPredicate(bool),
 }
 
 #[derive(Clone)]
@@ -94,6 +161,14 @@ pub(super) struct CfgOccurrence {
 impl CfgOccurrence {
     pub(super) fn is_path_attribute(&self) -> bool {
         matches!(self.kind, CfgKind::PathAttr)
+    }
+
+    pub(super) fn produces_path(&self) -> bool {
+        match &self.kind {
+            CfgKind::PathAttr => true,
+            CfgKind::CfgAttr { attributes, .. } | CfgKind::MetaCfgAttr { attributes } => attributes_produce_path(attributes),
+            _ => false,
+        }
     }
 
     pub(super) fn multiple_path_attributes(&self) -> bool {
@@ -120,6 +195,13 @@ impl CfgOccurrence {
             CfgKind::MetaCfg => "cfg(all())".to_string(),
             CfgKind::MetaCfgAttr { attributes } => {
                 format!("cfg_attr(all(), {})", normalized_attributes(attributes))
+            }
+            CfgKind::MetaPredicate(grouped) => {
+                if *grouped {
+                    "(all())".to_string()
+                } else {
+                    "all()".to_string()
+                }
             }
         }
     }
@@ -197,6 +279,18 @@ fn attribute_start(tokens: &[TokenTree], index: usize) -> Option<(usize, bool, u
     }
 }
 
+pub(super) fn meta_predicate_occurrence(start: usize, end: usize, predicate: Vec<TokenTree>, grouped: bool) -> CfgOccurrence {
+    let expr = parse_cfg_expr(&predicate);
+    CfgOccurrence {
+        start,
+        end,
+        kind: CfgKind::MetaPredicate(grouped),
+        predicate,
+        expr,
+        opaque: true,
+    }
+}
+
 pub(super) fn collect_occurrences(
     tokens: &[TokenTree],
     occurrences: &mut Vec<CfgOccurrence>,
@@ -215,27 +309,39 @@ pub(super) fn collect_occurrences(
                 };
                 let end = group.span().byte_range().end;
                 let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                if !(skip_metavariables && tokens_contain_dollar(&inner_tokens))
-                    && let Some((kind, predicate)) = cfg_attribute(&inner_tokens, inner)
-                {
-                    let path_producing = match &kind {
-                        CfgKind::PathAttr => true,
-                        CfgKind::CfgAttr { attributes, .. } => attributes_produce_path(attributes),
-                        _ => false,
-                    };
-                    let occurrence_index = occurrences.len();
-                    if path_producing {
-                        path_indices.push(occurrence_index);
+                if !(skip_metavariables && tokens_contain_dollar(&inner_tokens)) {
+                    if let Some((kind, predicate)) = cfg_attribute(&inner_tokens, inner) {
+                        let path_producing = match &kind {
+                            CfgKind::PathAttr => true,
+                            CfgKind::CfgAttr { attributes, .. } => attributes_produce_path(attributes),
+                            _ => false,
+                        };
+                        let occurrence_index = occurrences.len();
+                        if path_producing {
+                            path_indices.push(occurrence_index);
+                        }
+                        let expr = parse_cfg_expr(&predicate);
+                        occurrences.push(CfgOccurrence {
+                            start,
+                            end,
+                            kind,
+                            predicate,
+                            expr,
+                            opaque: in_macro,
+                        });
+                    } else if let Some(predicate) = metavariable_false_predicate(&inner_tokens) {
+                        let expr = parse_cfg_expr(&predicate);
+                        if expr.as_ref().is_some_and(cfg_always_false) {
+                            occurrences.push(CfgOccurrence {
+                                start,
+                                end,
+                                kind: CfgKind::Cfg { inner },
+                                predicate,
+                                expr,
+                                opaque: in_macro,
+                            });
+                        }
                     }
-                    let expr = parse_cfg_expr(&predicate);
-                    occurrences.push(CfgOccurrence {
-                        start,
-                        end,
-                        kind,
-                        predicate,
-                        expr,
-                        opaque: in_macro,
-                    });
                 }
                 current = group_index + 1;
             }
@@ -357,6 +463,38 @@ fn collect_macro_rules_body(tokens: &[TokenTree], occurrences: &mut Vec<CfgOccur
             transcriber_index += 1;
         }
         index = transcriber_index;
+    }
+}
+
+fn metavariable_false_predicate(inner_tokens: &[TokenTree]) -> Option<Vec<TokenTree>> {
+    if !matches!(inner_tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$')
+        || !matches!(inner_tokens.get(1), Some(TokenTree::Ident(_)))
+    {
+        return None;
+    }
+    match inner_tokens.get(2) {
+        Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
+            Some(group.stream().into_iter().collect())
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn cfg_always_false(expression: &CfgExpr) -> bool {
+    match expression {
+        CfgExpr::Any(children) => children.iter().all(cfg_always_false),
+        CfgExpr::All(children) => children.iter().any(cfg_always_false),
+        CfgExpr::Not(child) => cfg_always_true(child),
+        _ => false,
+    }
+}
+
+fn cfg_always_true(expression: &CfgExpr) -> bool {
+    match expression {
+        CfgExpr::All(children) => children.iter().all(cfg_always_true),
+        CfgExpr::Any(children) => children.iter().any(cfg_always_true),
+        CfgExpr::Not(child) => cfg_always_false(child),
+        _ => false,
     }
 }
 

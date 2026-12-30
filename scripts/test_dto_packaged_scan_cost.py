@@ -114,6 +114,19 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     check_invariants()
     check_shell()
 
+    # A non-.rs module file loaded through #[path] is cfg-widened like .rs sources.
+    data_module = crate / "src/data_module.txt"
+    data_module.write_text('#[cfg(windows)]\n#[path = "../../../outside.rs"] mod pwn;\npub fn data() {}\n')
+    git("add", "-A"); source.write_text('#[path = "data_module.txt"] mod data_module;\n')
+    check_paths("outside crate directory crates/types")
+    data_module.unlink(); reset_source(); git("add", "-A")
+    # An unreferenced generated dto source is still probed when it can load code.
+    unused_dto = repo / "generated/dto/unused.rs"
+    unused_dto.write_text('#[cfg(any())]\n#[path = "../../outside.rs"] mod pwn;\n')
+    git("add", "-A")
+    check_paths("outside crate directory generated/dto")
+    unused_dto.unlink(); git("add", "-A")
+
     # Generated/mounted sources are cfg-widened through the allowed mount as well.
     generated_flat.write_text('#[cfg(not(test))]\n#[path = "../../outside.rs"] mod pwn;\npub struct Flat;\n')
     check_paths("outside crate directory crates/types")
@@ -140,12 +153,17 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     generated_contract.write_text("pub struct Contract;\n")
     source.write_text('core::include!("../../../generated/contract.rs");\n')
     check_paths()
+    source.write_text('use std::include as inc;\ninc!("../../../generated/contract.rs");\n'); check_paths()
+    source.write_text('use std::{include as inc};\ninc!("../../../generated/contract.rs");\n'); check_paths()
     outside_txt = repo / "outside.txt"
     outside_txt.write_text("outside data\n")
     source.write_text('pub const DATA: &str = std::include_str!("../../../outside.txt");\n')
     check_paths()
     source.write_text('pub const DATA: &str = core::include_bytes!("../../../outside.txt");\n')
     check_paths()
+    source.write_text('use std::include_str as data;\npub const DATA: &str = data!("../../../outside.txt");\n'); check_paths()
+    source.write_text('use core::include_bytes as data;\npub const DATA: &[u8] = data!("../../../outside.txt");\n'); check_paths()
+    source.write_text('use std::{include_str as data};\npub const DATA: &str = data!("../../../outside.txt");\n'); check_paths()
     outside_txt.unlink()
     source.write_text('#[path = "../../../generated/contract.rs"]\nmod contract;\n')
     check_paths("as a path or module dependency")
@@ -196,6 +214,9 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             f'apply!({meta});\n'
         )
         check_paths("outside crate directory crates/types")
+    source.write_text('macro_rules! make { ($m:ident) => { #[$m(windows)] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg);\n'); check_paths("outside crate directory crates/types")
+    source.write_text('macro_rules! make { ($m:ident) => { #[$m(any())] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg);\n'); check_paths("outside crate directory crates/types")
+    source.write_text('macro_rules! make { ($m:ident, $p:meta) => { #[$m($p)] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg, not(unix));\n'); check_paths("outside crate directory crates/types")
     source.write_text("pub fn cfg(x: i32) -> i32 { x }\n")
     check_paths()
     source.write_text(
@@ -592,7 +613,8 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     (proc_repo / "crates/consumer/src/lib.rs").write_text(
         "use fixture_proc::inject;\n"
         "inject!();\n"
-        'pub const DATA: &str = include_str!("../../../outside.txt");\n'
+        "use std::{include_str as data_str};\n"
+        'pub const DATA: &str = data_str!("../../../outside.txt");\n'
         'pub const COMPUTED_DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../outside.txt"));\n'
         'include!("../../../generated/contract.rs");\n'
         'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/computed.rs"));\n'
@@ -640,6 +662,23 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     valid_build_audit = run_build_depinfo()
     assert valid_build_audit.returncode == 0, valid_build_audit.stdout + valid_build_audit.stderr
     assert (valid_build_audit.stdout + valid_build_audit.stderr) == ""
+    # A proc-macro path load of a file also data-included by its crate must still be rejected:
+    # data-include exemptions are per-crate and never let non-test units path-load Rust sources.
+    (proc_repo / "outside.txt").write_text("pub fn outside_data() {}\n")
+    proc_source.write_text(
+        "use proc_macro::TokenStream;\n#[proc_macro]\n"
+        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
+        '    "#[path = \\"../../../outside.txt\\"] mod pwn;".parse().expect("valid proc macro")\n}\n'
+    )
+    data_build = subprocess.run(
+        ["cargo", "build", "--offline", "--manifest-path", str(proc_repo / "Cargo.toml"), "--target-dir", str(proc_target)],
+        env=build_env, capture_output=True, text=True, timeout=120,
+    )
+    assert data_build.returncode == 0, data_build.stdout + data_build.stderr
+    data_audit = run_build_depinfo()
+    data_out = data_audit.stdout + data_audit.stderr
+    assert data_audit.returncode != 0 and "loads outside.txt" in data_out, data_out
+    assert "outside crate directory crates/consumer" in data_out, data_out
     empty_deps = base / "empty-deps"
     empty_deps.mkdir()
     missing_units = run_build_depinfo(empty_deps)

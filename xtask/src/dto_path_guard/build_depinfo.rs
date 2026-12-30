@@ -15,19 +15,21 @@
 //! Real Cargo-build dep-info audit for the DTO package boundary.
 //!
 //! Responsible for: reading Cargo's `.d` files from a real workspace build, classifying every
-//! dependency of each crate source unit, ignoring static data includes and generated non-dto
-//! `include!` targets, and reporting escapes outside the crate and allowed generated mounts.
+//! dependency of each crate source unit, ignoring owning-crate data includes (rejecting Rust-source
+//! data targets in non-test units) and generated non-dto `include!` targets, and reporting escapes
+//! outside the crate and allowed generated mounts.
 //! NOT responsible for: running Cargo, static rustc probes, or package-list checks. This pass
 //! observes what proc macros and the actual build configuration really expanded into. Upstream:
 //! `target/**/deps/*.d` from a Cargo build or test. Downstream: `check-dto-build-depinfo`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use super::cfg_scan::{collect_include_aliases, is_preceded_by_double_colon};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_components, path_to_slash,
 };
@@ -53,9 +55,22 @@ pub(super) fn command(args: &[String]) -> ExitCode {
     }
 }
 
+#[derive(Default)]
+struct IncludeOwners {
+    wildcard: bool,
+    crates: HashSet<String>,
+}
+
+impl IncludeOwners {
+    fn allows(&self, crate_rel: &str) -> bool {
+        self.wildcard || self.crates.contains(crate_rel)
+    }
+}
+
+#[derive(Default)]
 struct IncludeTargets {
-    data: HashSet<String>,
-    code: HashSet<String>,
+    data: HashMap<String, IncludeOwners>,
+    code: HashMap<String, IncludeOwners>,
 }
 
 fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
@@ -71,7 +86,8 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             .sources
             .iter()
             .chain(tracked.excluded.iter())
-            .chain(tracked.generated_sources.iter()),
+            .chain(tracked.generated_sources.iter())
+            .chain(tracked.extra_sources.iter()),
     )?;
     let mut dep_files = Vec::new();
     for entry in
@@ -160,13 +176,17 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 }
             };
             let lexical = dependency.lexical.clone().unwrap_or_else(|| dependency.raw.clone());
-            if is_include_target(&includes.data, &lexical, &actual_rel) {
+            if is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel)
+                && (test_unit || !is_rust_source_file(&actual))
+            {
                 continue;
             }
             if is_cargo_manifest(&lexical, &actual_rel) {
                 continue;
             }
-            if direct_generated_non_dto(&lexical, &actual_rel) && is_include_target(&includes.code, &lexical, &actual_rel) {
+            if direct_generated_non_dto(&lexical, &actual_rel)
+                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel)
+            {
                 continue;
             }
             if Path::new(&dependency.raw).is_absolute() {
@@ -269,8 +289,18 @@ fn is_cargo_manifest(lexical: &str, actual_rel: &str) -> bool {
     lexical == "Cargo.toml" || actual_rel == "Cargo.toml"
 }
 
-fn is_include_target(targets: &HashSet<String>, lexical: &str, actual_rel: &str) -> bool {
-    targets.contains(lexical) || targets.contains(actual_rel)
+fn is_include_target(targets: &HashMap<String, IncludeOwners>, lexical: &str, actual_rel: &str, crate_rel: &str) -> bool {
+    [lexical, actual_rel]
+        .iter()
+        .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel)))
+}
+
+fn is_rust_source_file(path: &Path) -> bool {
+    let Ok(source) = fs::read_to_string(path) else {
+        return false;
+    };
+    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
+    syn::parse_file(source).is_ok()
 }
 
 fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: String) {
@@ -280,10 +310,7 @@ fn push_issue(issues: &mut Vec<String>, seen: &mut HashSet<String>, message: Str
 }
 
 fn collect_include_targets<'a>(root: &Path, sources: impl Iterator<Item = &'a String>) -> Result<IncludeTargets, String> {
-    let mut targets = IncludeTargets {
-        data: HashSet::new(),
-        code: HashSet::new(),
-    };
+    let mut targets = IncludeTargets::default();
     for relative in sources {
         let Ok(source) = fs::read_to_string(root.join(relative)) else {
             continue;
@@ -291,33 +318,86 @@ fn collect_include_targets<'a>(root: &Path, sources: impl Iterator<Item = &'a St
         let Ok(stream) = source.parse::<TokenStream>() else {
             continue;
         };
-        collect_include_tokens(&stream.into_iter().collect::<Vec<_>>(), relative, &mut targets);
+        let owner = crate_dir_for(relative);
+        collect_include_tokens(
+            &stream.into_iter().collect::<Vec<_>>(),
+            relative,
+            owner.as_deref(),
+            &HashMap::new(),
+            &mut targets,
+        );
     }
     Ok(targets)
 }
 
-fn collect_include_tokens(tokens: &[TokenTree], source_rel: &str, targets: &mut IncludeTargets) {
+fn record_include_target(owners: &mut HashMap<String, IncludeOwners>, target: String, owner: Option<&str>) {
+    let entry = owners.entry(target).or_default();
+    match owner {
+        Some(crate_rel) => {
+            entry.crates.insert(crate_rel.to_string());
+        }
+        None => entry.wildcard = true,
+    }
+}
+
+fn collect_include_tokens(
+    tokens: &[TokenTree],
+    source_rel: &str,
+    owner: Option<&str>,
+    inherited_aliases: &HashMap<String, String>,
+    targets: &mut IncludeTargets,
+) {
+    let mut aliases = inherited_aliases.clone();
+    collect_include_aliases(tokens, &mut aliases);
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident.to_string();
+            let mut name = ident.to_string();
+            let mut macro_offset = 0usize;
+            let mut qualified = false;
+            if matches!(name.as_str(), "std" | "core")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && let Some(TokenTree::Ident(macro_name)) = tokens.get(index + 3)
+            {
+                name = macro_name.to_string();
+                macro_offset = 3;
+                qualified = true;
+            } else if let Some(original) = aliases.get(&name)
+                && !is_preceded_by_double_colon(tokens, index)
+            {
+                name = original.clone();
+            }
             if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                && matches!(tokens.get(index + macro_offset + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                && let Some(TokenTree::Group(group)) = tokens.get(index + macro_offset + 2)
                 && group.delimiter() == Delimiter::Parenthesis
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
                 if let Some(normalized) = evaluate_include_path(&arguments, source_rel) {
                     if name == "include" {
-                        targets.code.insert(normalized);
+                        record_include_target(&mut targets.code, normalized, owner);
                     } else {
-                        targets.data.insert(normalized);
+                        record_include_target(&mut targets.data, normalized, owner);
                     }
+                }
+                if qualified {
+                    index += macro_offset;
                 }
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_include_tokens(&group.stream().into_iter().collect::<Vec<_>>(), source_rel, targets);
+            let module_body = index >= 2
+                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == "mod")
+                && matches!(&tokens[index - 1], TokenTree::Ident(_));
+            let child_aliases = if module_body { HashMap::new() } else { aliases.clone() };
+            collect_include_tokens(
+                &group.stream().into_iter().collect::<Vec<_>>(),
+                source_rel,
+                owner,
+                &child_aliases,
+                targets,
+            );
         }
         index += 1;
     }

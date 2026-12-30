@@ -14,9 +14,9 @@
 
 //! Macro-risk and probe-configuration scanning for the DTO path guard.
 //!
-//! Responsible for: detecting metavariable-built attributes, collecting cfg atoms and feature
-//! mentions from source tokens, and choosing feature/target/debug probe variants for crates whose
-//! cfg predicates are synthesized by macros. NOT responsible for: source rewriting, rustc
+//! Responsible for: detecting metavariable-built attributes and attributed macro invocations,
+//! collecting cfg atoms and feature mentions from source tokens, and choosing feature/target/debug
+//! probe variants for crates whose cfg predicates are synthesized by macros. NOT responsible for: source rewriting, rustc
 //! invocation, or path classification. Upstream: token streams of tracked sources. Downstream:
 //! `cfg.rs`.
 
@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{CfgExpr, parse_cfg_expr, split_commas};
+use super::cfg_scan::{CfgExpr, cfg_always_false, parse_cfg_expr, split_commas};
 
 const MAX_EXHAUSTIVE_RISK_FEATURES: usize = 8;
 const MAX_SOLVED_RISK_FEATURES: usize = 12;
@@ -72,6 +72,16 @@ pub(super) fn tokens_contain_dollar(tokens: &[TokenTree]) -> bool {
 pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#') {
+            let inner = matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!');
+            let next = if inner { index + 2 } else { index + 1 };
+            if let Some(TokenTree::Group(group)) = tokens.get(next)
+                && group.delimiter() == Delimiter::Bracket
+            {
+                let contents: Vec<TokenTree> = group.stream().into_iter().collect();
+                collect_metavariable_predicate_atoms(&contents, atoms);
+            }
+        }
         if let TokenTree::Ident(ident) = &tokens[index]
             && (ident == "cfg" || ident == "cfg_attr")
         {
@@ -85,8 +95,12 @@ pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<Strin
             {
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
                 if ident == "cfg_attr" {
-                    if let Some(predicate) = split_commas(&arguments).first() {
+                    let parts = split_commas(&arguments);
+                    if let Some(predicate) = parts.first() {
                         collect_predicate_atoms(predicate, atoms);
+                    }
+                    for attribute in parts.iter().skip(1) {
+                        collect_metavariable_predicate_atoms(attribute, atoms);
                     }
                 } else {
                     collect_predicate_atoms(&arguments, atoms);
@@ -95,6 +109,228 @@ pub(super) fn collect_cfg_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<Strin
         }
         if let TokenTree::Group(group) = &tokens[index] {
             collect_cfg_atoms(&group.stream().into_iter().collect::<Vec<_>>(), atoms);
+        }
+        index += 1;
+    }
+}
+
+pub(super) fn collect_attributed_macro_names(sources: &[(String, String)]) -> BTreeSet<String> {
+    let mut definitions: Vec<(String, Vec<TokenTree>)> = Vec::new();
+    for (_, source) in sources {
+        if !source.contains("macro_rules") || !source.contains('$') {
+            continue;
+        }
+        let Ok(stream) = source.parse::<TokenStream>() else {
+            continue;
+        };
+        collect_macro_definitions(&stream.into_iter().collect::<Vec<_>>(), &mut definitions);
+    }
+    let mut attributed: BTreeSet<String> = definitions
+        .iter()
+        .filter(|(_, transcriber)| contains_metavariable_attributed_attribute(transcriber))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if attributed.is_empty() {
+        return attributed;
+    }
+    loop {
+        let mut changed = false;
+        for (name, transcriber) in &definitions {
+            if attributed.contains(name) {
+                continue;
+            }
+            if tokens_invoke_any(transcriber, &attributed) {
+                attributed.insert(name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    attributed
+}
+
+pub(super) fn collect_metavariable_macro_invocation_atoms(
+    tokens: &[TokenTree],
+    attributed: &BTreeSet<String>,
+    atoms: &mut BTreeSet<String>,
+) {
+    if attributed.is_empty() {
+        return;
+    }
+    collect_invocations_of(tokens, attributed, atoms);
+}
+
+pub(super) fn collect_metavariable_negated_invocations(
+    tokens: &[TokenTree],
+    attributed: &BTreeSet<String>,
+) -> Vec<(usize, usize, Vec<TokenTree>, bool)> {
+    let mut invocations = Vec::new();
+    if attributed.is_empty() {
+        return invocations;
+    }
+    collect_negated_invocations_of(tokens, attributed, &mut invocations);
+    invocations
+}
+
+fn expression_contains_negation(expression: &CfgExpr) -> bool {
+    match expression {
+        CfgExpr::Not(_) => true,
+        CfgExpr::Any(children) | CfgExpr::All(children) => children.iter().any(expression_contains_negation),
+        _ => false,
+    }
+}
+
+fn collect_negated_invocations_of(
+    tokens: &[TokenTree],
+    names: &BTreeSet<String>,
+    invocations: &mut Vec<(usize, usize, Vec<TokenTree>, bool)>,
+) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && names.contains(&ident.to_string())
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+        {
+            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+            for part in split_commas(&arguments) {
+                if part.is_empty()
+                    || tokens_contain_dollar_token(&part)
+                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if head == "cfg" || head == "cfg_attr")
+                {
+                    continue;
+                }
+                let (predicate, grouped) = match part.as_slice() {
+                    [TokenTree::Group(group)] if group.delimiter() == Delimiter::Parenthesis => {
+                        (group.stream().into_iter().collect::<Vec<_>>(), true)
+                    }
+                    _ => (part.clone(), false),
+                };
+                if parse_cfg_expr(&predicate)
+                    .as_ref()
+                    .is_some_and(|expression| expression_contains_negation(expression) || cfg_always_false(expression))
+                {
+                    let start = part[0].span().byte_range().start;
+                    let end = part[part.len() - 1].span().byte_range().end;
+                    invocations.push((start, end, predicate, grouped));
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_negated_invocations_of(&group.stream().into_iter().collect::<Vec<_>>(), names, invocations);
+        }
+        index += 1;
+    }
+}
+
+fn contains_metavariable_attributed_attribute(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#') {
+            let inner = matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!');
+            let next = if inner { index + 2 } else { index + 1 };
+            if let Some(TokenTree::Group(group)) = tokens.get(next)
+                && group.delimiter() == Delimiter::Bracket
+            {
+                let contents: Vec<TokenTree> = group.stream().into_iter().collect();
+                if matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '$')
+                    && (contents
+                        .iter()
+                        .skip(2)
+                        .any(|token| matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis))
+                        || contents
+                            .iter()
+                            .filter(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'))
+                            .count()
+                            >= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && contains_metavariable_attributed_attribute(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn collect_macro_definitions(tokens: &[TokenTree], definitions: &mut Vec<(String, Vec<TokenTree>)>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "macro_rules"
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
+        {
+            definitions.push((name.to_string(), group.stream().into_iter().collect()));
+            index += 4;
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_macro_definitions(&group.stream().into_iter().collect::<Vec<_>>(), definitions);
+        }
+        index += 1;
+    }
+}
+
+fn tokens_invoke_any(tokens: &[TokenTree], names: &BTreeSet<String>) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && names.contains(&ident.to_string())
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_invoke_any(&group.stream().into_iter().collect::<Vec<_>>(), names)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn tokens_contain_dollar_token(tokens: &[TokenTree]) -> bool {
+    tokens.iter().any(|token| match token {
+        TokenTree::Punct(punct) => punct.as_char() == '$',
+        TokenTree::Group(group) => tokens_contain_dollar_token(&group.stream().into_iter().collect::<Vec<_>>()),
+        _ => false,
+    })
+}
+
+fn collect_invocations_of(tokens: &[TokenTree], names: &BTreeSet<String>, atoms: &mut BTreeSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && names.contains(&ident.to_string())
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+        {
+            let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+            for part in split_commas(&arguments) {
+                if part.is_empty()
+                    || tokens_contain_dollar_token(&part)
+                    || matches!(part.as_slice(), [TokenTree::Ident(head)] if head == "cfg" || head == "cfg_attr")
+                {
+                    continue;
+                }
+                if !matches!(part.as_slice(), [TokenTree::Literal(_)]) {
+                    collect_predicate_atoms(&part, atoms);
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_invocations_of(&group.stream().into_iter().collect::<Vec<_>>(), names, atoms);
         }
         index += 1;
     }
@@ -254,6 +490,22 @@ fn solved_feature_sets(package_features: &[String], relevant: &[String], express
         uncovered.retain(|index| !covered_set.contains(index));
     }
     Some(chosen)
+}
+
+fn collect_metavariable_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
+    let mut index = 0usize;
+    while index + 2 < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '$')
+            && matches!(&tokens[index + 1], TokenTree::Ident(_))
+            && let TokenTree::Group(arguments) = &tokens[index + 2]
+            && arguments.delimiter() == Delimiter::Parenthesis
+        {
+            collect_predicate_atoms(&arguments.stream().into_iter().collect::<Vec<_>>(), atoms);
+            index += 3;
+            continue;
+        }
+        index += 1;
+    }
 }
 
 fn collect_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
