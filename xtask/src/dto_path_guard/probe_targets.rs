@@ -130,12 +130,22 @@ pub(super) fn collect_probe_include_targets(
     Ok(targets)
 }
 
+#[cfg(test)]
 pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Result<Vec<String>, String> {
     let mut macro_exports = HashSet::new();
     if let Ok(tokens) = tokenize(source) {
         collect_macro_export_names(&tokens, &mut macro_exports, IncludeGateMode::ProbeWidened);
     }
     collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new(), IncludeGateMode::ProbeWidened)
+}
+
+pub(super) fn collect_code_include_targets_with_env(
+    source: &str,
+    source_rel: &str,
+    macro_exports: &HashSet<String>,
+    inherited_aliases: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    collect_code_include_targets_inner(source, source_rel, macro_exports, inherited_aliases, IncludeGateMode::ProbeWidened)
 }
 
 fn collect_code_include_targets_inner(

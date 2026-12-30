@@ -458,7 +458,7 @@ pub(super) fn compute_include_bases(
     let raw_arguments: HashMap<String, Vec<Vec<TokenTree>>> = files
         .iter()
         .map(|(relative, source)| {
-            collect_raw_code_include_arguments(source, relative, Some(&file_macro_names))
+            collect_raw_code_include_arguments(source, relative, Some(&file_macro_names), None)
                 .map(|arguments| (relative.clone(), arguments))
         })
         .collect::<Result<_, _>>()?;
@@ -515,8 +515,9 @@ pub(super) fn raw_code_include_targets(
     source: &str,
     source_rel: &str,
     file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    inherited_aliases: Option<&HashMap<String, String>>,
 ) -> Result<Vec<String>, String> {
-    let arguments = collect_raw_code_include_arguments(source, source_rel, file_macro_names)?;
+    let arguments = collect_raw_code_include_arguments(source, source_rel, file_macro_names, inherited_aliases)?;
     let base = parent_dir(source_rel);
     let mut targets = Vec::new();
     for argument in arguments {
@@ -544,12 +545,13 @@ fn collect_raw_code_include_arguments(
     source: &str,
     source_rel: &str,
     file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    inherited_aliases: Option<&HashMap<String, String>>,
 ) -> Result<Vec<Vec<TokenTree>>, String> {
     if !source.contains('!') {
         return Ok(Vec::new());
     }
     let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
-    let mut aliases = HashMap::new();
+    let mut aliases = inherited_aliases.cloned().unwrap_or_default();
     let mut arguments = Vec::new();
     let module_dir = file_module_dir(source_rel);
     collect_raw_include_arguments(&tokens, &mut aliases, &mut arguments, None, &module_dir, file_macro_names);

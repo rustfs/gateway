@@ -88,6 +88,7 @@ impl CrateProbePlan {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Crate plan threads sources and workspace-level facts explicitly.
 pub(super) fn crate_probe_plan(
     root: &Path,
     tracked_sources: &[String],
@@ -96,6 +97,7 @@ pub(super) fn crate_probe_plan(
     crate_rel: &str,
     features: &[String],
     external_template_shadows: &HashSet<String>,
+    global_sources: &[String],
 ) -> CrateProbePlan {
     let prefix = format!("{crate_rel}/");
     let mut sources = Vec::new();
@@ -123,17 +125,23 @@ pub(super) fn crate_probe_plan(
             sources.push((relative.clone(), source));
         }
     }
-    plan_for_sources_with(features, &sources, false, external_template_shadows)
+    let mut global_pairs = Vec::new();
+    for relative in global_sources {
+        if let Ok(source) = fs::read_to_string(root.join(relative)) {
+            global_pairs.push((relative.clone(), source));
+        }
+    }
+    plan_for_sources_with(features, &sources, false, external_template_shadows, &global_pairs)
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, false, &HashSet::new())
+    plan_for_sources_with(features, sources, false, &HashSet::new(), &[])
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, true, &HashSet::new())
+    plan_for_sources_with(features, sources, true, &HashSet::new(), &[])
 }
 
 fn plan_for_sources_with(
@@ -141,6 +149,7 @@ fn plan_for_sources_with(
     sources: &[(String, String)],
     forced: bool,
     external_template_shadows: &HashSet<String>,
+    global_sources: &[(String, String)],
 ) -> CrateProbePlan {
     let mut needs_normal = false;
     let mut macro_cfg_risk = false;
@@ -165,10 +174,22 @@ fn plan_for_sources_with(
             BTreeSet::new()
         }
     };
-    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(sources, external_template_shadows);
+    let mut facts_sources = sources.to_vec();
+    facts_sources.extend(global_sources.iter().cloned());
+    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(&facts_sources, external_template_shadows);
     for error in &macro_guard_facts.errors {
         if !errors.contains(error) {
             errors.push(error.clone());
+        }
+    }
+    for (relative, source) in global_sources {
+        let hints = SourceHints::scan(source);
+        if let Ok(tokens) = super::rust_source::tokenize(source) {
+            if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints, &macro_guard_facts) {
+                errors.push(format!("{relative}: {detail}"));
+            }
+        } else {
+            errors.push(format!("{relative}: cannot tokenize Rust source"));
         }
     }
     let mut invoked_macro_names = HashSet::new();

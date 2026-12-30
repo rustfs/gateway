@@ -148,7 +148,7 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
         let line = strip_toml_comment(raw_line).trim();
         if line.starts_with('[') && line.ends_with(']') {
             let header = split_dotted_key(line[1..line.len() - 1].trim());
-            table_profile = if header.first().map(String::as_str) == Some("profile") && header.len() >= 2 {
+            table_profile = if header.first().map(String::as_str) == Some("profile") && header.len() == 2 {
                 Some(header[1].clone())
             } else {
                 None

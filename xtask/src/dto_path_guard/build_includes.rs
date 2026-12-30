@@ -182,6 +182,30 @@ pub(super) fn collect_file_includes_scan(
     Ok(includes)
 }
 
+fn qualified_macro_name(tokens: &[TokenTree], index: usize) -> Option<String> {
+    if !is_preceded_by_double_colon(tokens, index) {
+        return None;
+    }
+    let TokenTree::Ident(current) = tokens.get(index)? else {
+        return None;
+    };
+    let mut segments = vec![ident_name(current)];
+    let mut cursor = index;
+    while cursor >= 3
+        && matches!(tokens.get(cursor - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+        && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+        && let Some(TokenTree::Ident(segment)) = tokens.get(cursor - 3)
+    {
+        segments.push(ident_name(segment));
+        cursor -= 3;
+    }
+    segments.reverse();
+    if matches!(segments.first().map(String::as_str), Some("crate" | "self")) {
+        segments.remove(0);
+    }
+    (!segments.is_empty()).then(|| segments.join("::"))
+}
+
 #[allow(clippy::too_many_arguments)] // Recursive token scan threads lexical scope explicitly.
 pub(super) fn collect_include_tokens(
     tokens: &[TokenTree],
@@ -502,6 +526,48 @@ pub(super) fn collect_include_tokens(
             {
                 let name = ident_name(ident);
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                if let Some(qualified) = qualified_macro_name(tokens, index)
+                    && let Some(def) = macro_defs.get(&qualified)
+                {
+                    let mut expanded_ok = false;
+                    if expansion_depth < 16
+                        && let Some(expanded) = def.expand(&arguments)
+                    {
+                        expanded_ok = true;
+                        collect_include_tokens(
+                            &expanded,
+                            source_rel,
+                            module_dir,
+                            context,
+                            &aliases,
+                            Some(&module_aliases),
+                            &macro_defs,
+                            expansion_depth + 1,
+                            env,
+                            edges,
+                            targets,
+                            None,
+                        );
+                    }
+                    if !expanded_ok {
+                        collect_include_tokens(
+                            &arguments,
+                            source_rel,
+                            module_dir,
+                            context,
+                            &aliases,
+                            Some(&module_aliases),
+                            &macro_defs,
+                            expansion_depth,
+                            env,
+                            edges,
+                            targets,
+                            None,
+                        );
+                    }
+                    index += 3;
+                    continue;
+                }
                 let alias_target = aliases
                     .get(&name)
                     .and_then(|value| value.strip_prefix(MACRO_ALIAS_PREFIX))

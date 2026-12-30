@@ -208,6 +208,9 @@ fn match_fragment(
             }
             return vec![(end, args[pos..end].to_vec())];
         }
+        if !remainder.is_empty() {
+            return vec![(pos, Vec::new())];
+        }
         return Vec::new();
     }
     let Some(token) = args.get(pos) else {
@@ -217,6 +220,23 @@ fn match_fragment(
         fragment,
         "expr" | "expr_2021" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item" | "stmt"
     ) {
+        if in_repetition {
+            for end in pos + 1..=args.len() {
+                let boundary = if end == args.len() {
+                    true
+                } else if let Some(PatElem::Literal(expected)) = remainder.first() {
+                    args.get(end).is_some_and(|token| token_matches(token, expected))
+                } else if remainder.is_empty() {
+                    separator.is_none_or(|separator| args.get(end).is_some_and(|token| token_matches(token, separator)))
+                } else {
+                    true
+                };
+                if boundary && parses_fragment(fragment, &args[pos..end]) {
+                    return vec![(end, args[pos..end].to_vec())];
+                }
+            }
+            return Vec::new();
+        }
         return fragment_candidate_ends(args, pos, remainder, in_repetition, separator)
             .into_iter()
             .filter(|end| parses_fragment(fragment, &args[pos..*end]))
@@ -231,9 +251,11 @@ fn match_fragment(
         "literal" => match token {
             TokenTree::Literal(_) => Some(pos + 1),
             TokenTree::Ident(ident) if ident == "true" || ident == "false" => Some(pos + 1),
-            TokenTree::Punct(punct) if punct.as_char() == '-' && matches!(args.get(pos + 1), Some(TokenTree::Literal(_))) => {
-                Some(pos + 2)
-            }
+            TokenTree::Punct(punct) if punct.as_char() == '-' => match args.get(pos + 1) {
+                Some(TokenTree::Literal(_)) => Some(pos + 2),
+                Some(TokenTree::Ident(ident)) if ident == "true" || ident == "false" => Some(pos + 2),
+                _ => None,
+            },
             _ => None,
         },
         "tt" => Some(pos + 1),

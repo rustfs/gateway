@@ -75,6 +75,12 @@ fn collect_use_clause_aliases(clause: &[TokenTree], aliases: &mut HashMap<String
         }
     }
     for part in parts {
+        if part
+            .iter()
+            .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '*'))
+        {
+            continue;
+        }
         let mut last_ident = None;
         let mut as_alias = None;
         let mut position = 0usize;
@@ -93,7 +99,8 @@ fn collect_use_clause_aliases(clause: &[TokenTree], aliases: &mut HashMap<String
             }
             position += 1;
         }
-        if let (Some(original), Some(alias)) = (last_ident, as_alias) {
+        if let Some(original) = last_ident {
+            let alias = as_alias.unwrap_or_else(|| original.clone());
             aliases.insert(alias, original);
         }
     }

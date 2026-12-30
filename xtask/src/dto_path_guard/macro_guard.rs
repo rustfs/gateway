@@ -68,7 +68,13 @@ pub(super) fn collect_macro_guard_facts(
             }
         };
         if template_candidate {
-            collect_template_shadowing(&tokens, &mut facts.shadowed_template_macros);
+            let mut local_shadows = HashSet::new();
+            collect_template_shadowing(&tokens, &mut local_shadows);
+            for key in local_shadows {
+                if !super::macro_template::is_scoped_marker(&key) {
+                    facts.shadowed_template_macros.insert(key);
+                }
+            }
         }
         if macro_candidate {
             let defined: HashSet<String> =
