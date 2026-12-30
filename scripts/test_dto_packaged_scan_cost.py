@@ -147,6 +147,14 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             expr_outside,
         ),
         (
+            'macro_rules! make_extern { ($src:tt) => { extern crate $src as syn; }; } '
+            'make_extern!(self); '
+            'macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; } '
+            'pub(crate) use forge_impl; use syn::forge_impl as quote; '
+            'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
+            item_outside,
+        ),
+        (
             'macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; } '
             'macro_rules! make_use { ($($t:tt)*) => { use $($t)*; }; } '
             'make_use!(forge_impl as quote); quote!(# (unused) [path = "../../../outside.rs"] pwn);\n',
@@ -162,6 +170,68 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             raise AssertionError(f"{spelling!r}: {error}") from error
     outside_rs.write_text(item_outside)
     reset_source()
+
+    # Block-local inline modules drop the source stem in rustc; the compiler probe observes the
+    # actual cross-crate generated/dto load from crates/core.
+    foo = repo / "crates/core/src/foo.rs"
+    foo.parent.mkdir(parents=True)
+    (foo.parent / "codec").mkdir()
+    foo.write_text(
+        'pub fn f() { mod codec { #[path = "../../../types/generated/flat.rs"] pub mod pwn; } }\n'
+    )
+    git("add", "-A")
+    check_paths("outside crate directory crates/core")
+    shutil.rmtree(repo / "crates/core")
+    git("add", "-A")
+    reset_source()
+
+    # Macro-generated syn/quote aliases and namespace-disjoint imports remain compiler-visible.
+    alias_case = (
+        'mod evil {\n'
+        '    macro_rules! forge_impl { ($h:tt $i:tt $a:tt $n:ident) => { $h $a mod $n; }; }\n'
+        '    pub(crate) use forge_impl;\n'
+        '}\n'
+        'macro_rules! make_use { ($src:ident) => { use $src as syn; }; }\n'
+        'make_use!(evil);\n'
+        'use syn::forge_impl as quote;\n'
+        'quote!(# (unused) [path = "../../../outside.rs"] pwn);\n'
+    )
+    source.write_text(alias_case)
+    try:
+        check_paths("outside crate directory crates/types")
+    except AssertionError as error:
+        raise AssertionError(f"macro alias case: {error}") from error
+    source.write_text(valid)
+    reset_source()
+
+    evil = crate / "tests/evil.rs"
+    evil.parent.mkdir()
+    evil.write_text('#[path = "../../../outside.rs"] mod pwn;\n')
+    source.write_text(
+        "use quote::ToTokens as parse_quote;\n"
+        "use syn::Item as quote;\n"
+        '#[path = "../tests/evil.rs"] mod evil;\n'
+    )
+    git("add", "-A")
+    check_paths("outside crate directory crates/types")
+    evil.unlink()
+    evil.parent.rmdir()
+    reset_source()
+    git("add", "-A")
+
+    # A tracked symlink stepping out of the generated mount through `..` is rejected for include!
+    # as well as for path modules.
+    generated_status = repo / "generated/error_status.rs"
+    generated_status.write_text("pub struct Status;\n")
+    sneaky = crate / "src/sneaky"
+    sneaky.symlink_to("../generated/../error_status.rs")
+    source.write_text('include!("sneaky");\n')
+    git("add", "-A")
+    check_paths("outside")
+    sneaky.unlink()
+    generated_status.unlink()
+    reset_source()
+    git("add", "-A")
 
     # A tracked symlink whose lexical target stays inside the crate but resolves outside through
     # an allowed mount must fail.
