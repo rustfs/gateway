@@ -467,8 +467,12 @@ fn collect_include_aliases_inner(
         }
     }
     if unknown_glob {
-        aliases
-            .retain(|name, value| explicit_names.contains(name) || value.as_str() == LOCAL_SHADOW || name.starts_with("super::"));
+        aliases.retain(|name, value| {
+            explicit_names.contains(name)
+                || value.as_str() == LOCAL_SHADOW
+                || name.starts_with("super::")
+                || name.starts_with("crate::")
+        });
     }
     for (name, value) in glob_bindings {
         if explicit_names.contains(&name) || aliases.get(&name).is_some_and(|existing| existing.as_str() == LOCAL_SHADOW) {
@@ -614,7 +618,15 @@ pub(super) fn resolve_include_macro_path(
         && !is_preceded_by_ident_path(tokens, index)
         && !path_root_blocked(aliases, &segments[0])
     {
-        return trusted_std_include_path(&segments).map(|resolved| IncludeMacroPath { resolved, name_offset });
+        let root = &segments[0];
+        let root_trusted = match aliases.get(root) {
+            None => true,
+            Some(value) if value == LOCAL_SHADOW || is_include_macro_alias(value) => true,
+            Some(value) => value.strip_prefix(ROOT_ALIAS_PREFIX) == Some(root.as_str()) && !path_root_blocked(aliases, root),
+        };
+        if root_trusted {
+            return trusted_std_include_path(&segments).map(|resolved| IncludeMacroPath { resolved, name_offset });
+        }
     }
     None
 }

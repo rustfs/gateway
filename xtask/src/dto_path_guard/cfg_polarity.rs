@@ -224,6 +224,17 @@ impl TargetCfg {
         self.crate_values.insert(crate_rel.to_string(), values);
     }
 
+    pub(super) fn extend_crate_extra_cfgs(&mut self, crate_rel: &str, flags: &HashSet<String>, values: &HashSet<String>) {
+        self.crate_flags
+            .entry(crate_rel.to_string())
+            .or_default()
+            .extend(flags.iter().cloned());
+        self.crate_values
+            .entry(crate_rel.to_string())
+            .or_default()
+            .extend(values.iter().cloned());
+    }
+
     pub(super) fn set_debug_assertions(&mut self, enabled: bool) {
         if enabled {
             self.flag_keys.insert("debug_assertions".to_string());

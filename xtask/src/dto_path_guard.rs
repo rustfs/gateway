@@ -44,6 +44,7 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod profile_cfgs;
 mod rust_source;
 mod source_scan;
 #[cfg(test)]

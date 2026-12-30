@@ -35,6 +35,7 @@ use super::paths::{
     path_to_slash, target_matches,
 };
 use super::probe::parse_dep_info;
+use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions};
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let [root, deps_dir] = args else {
@@ -65,6 +66,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     let packages = load_packages(&root)?;
     let tracked = super::tracked_files(&root)?;
     let facts = package_feature_facts(&deps_dir, &packages);
+    let build_script_cfgs = build_script_cfgs(&deps_dir, &packages);
     let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir).as_deref())?;
     let mut baseline_cfg = base_target_cfg;
     baseline_cfg.set_debug_assertions(profile_debug_assertions(&root, &deps_dir));
@@ -78,6 +80,9 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 baseline_cfg.set_debug_assertions(*enabled);
             }
         }
+    }
+    for (crate_rel, (flags, values)) in &build_script_cfgs {
+        baseline_cfg.extend_crate_extra_cfgs(crate_rel, flags, values);
     }
     let sources: Vec<String> = tracked
         .sources
@@ -169,6 +174,9 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 if let Some(enabled) = extra.debug_assertions {
                     unit_cfg.set_debug_assertions(enabled);
                 }
+            }
+            if let Some((flags, values)) = build_script_cfgs.get(&crate_rel) {
+                unit_cfg.extend_crate_extra_cfgs(&crate_rel, flags, values);
             }
             include_cache.insert(key.clone(), collect_include_targets_for_target(&root, sources.iter(), &unit_cfg)?);
         }
@@ -564,47 +572,6 @@ fn unit_include_key(dep_file: &Path, crate_rel: &str, facts: &FeatureFacts) -> O
         )
     });
     Some((Some(crate_rel.to_string()), features, extra))
-}
-
-fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
-    let profile = deps_dir
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("debug");
-    let default = profile != "release";
-    let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
-        return default;
-    };
-    let mut table = String::new();
-    let mut override_value = None;
-    for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or(raw_line).trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            table = line[1..line.len() - 1].trim().to_string();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "debug-assertions" {
-            continue;
-        }
-        let applies = match table.as_str() {
-            "profile.dev" | "profile.test" if profile == "debug" => true,
-            "profile.release" if profile == "release" => true,
-            name if name.strip_prefix("profile.") == Some(profile) => true,
-            _ => false,
-        };
-        if applies {
-            override_value = match value.trim() {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => override_value,
-            };
-        }
-    }
-    override_value.unwrap_or(default)
 }
 
 fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {

@@ -202,6 +202,16 @@ fn leading_inner_path_targets<'a>(tokens: &'a [TokenTree], base: &str) -> (Vec<S
     (paths, &tokens[index..])
 }
 
+pub(super) fn path_attribute_targets(attributes: &[(Vec<TokenTree>, bool)], base: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    for (tokens, inner) in attributes {
+        if !inner {
+            collect_paths_in_attribute_tokens(tokens, base, &mut targets);
+        }
+    }
+    targets
+}
+
 fn join_base(base: &str, name: &str) -> String {
     if base.is_empty() {
         name.to_string()

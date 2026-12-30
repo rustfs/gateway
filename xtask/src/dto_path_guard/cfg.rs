@@ -37,7 +37,7 @@ use super::cfg_scan::{
     CfgOccurrence, ConflictGroup, collect_occurrences, ident_name, meta_predicate_occurrence, tokens_contain_ident,
 };
 use super::include_aliases::is_include_macro_alias;
-use super::macro_invocations::{collect_local_macro_aliases, collect_macro_invocations, collect_metavariable_invoking_macros};
+use super::macro_invocations::{collect_local_macro_aliases, collect_macro_invocations};
 use super::macro_rewrite::collect_qualified_macro_edits_with_env;
 use super::source_scan::SourceHints;
 
@@ -213,9 +213,7 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
         let mut source_text = source.clone();
         if hints.macro_invocation {
             let local_macro_aliases = collect_local_macro_aliases(&tokens);
-            let mut metavariable_macros = HashSet::new();
-            collect_metavariable_invoking_macros(&tokens, &mut metavariable_macros);
-            collect_macro_invocations(&tokens, &local_macro_aliases, &metavariable_macros, &mut invoked_macro_names);
+            collect_macro_invocations(&tokens, &local_macro_aliases, &macro_guard_facts.macro_defs, &mut invoked_macro_names);
         }
         let qualified_edits = if has_include || hints.qualified_macro_invocation || env_has_include_alias {
             collect_qualified_macro_edits_with_env(&tokens, module_alias_envs.get(relative).unwrap_or(&empty_alias_env))
@@ -339,9 +337,12 @@ fn plan_for_sources_with(features: &[String], sources: &[(String, String)], forc
             match super::rust_source::tokenize(source) {
                 Ok(tokens) => {
                     let local_macro_aliases = collect_local_macro_aliases(&tokens);
-                    let mut metavariable_macros = HashSet::new();
-                    collect_metavariable_invoking_macros(&tokens, &mut metavariable_macros);
-                    collect_macro_invocations(&tokens, &local_macro_aliases, &metavariable_macros, &mut invoked_macro_names);
+                    collect_macro_invocations(
+                        &tokens,
+                        &local_macro_aliases,
+                        &macro_guard_facts.macro_defs,
+                        &mut invoked_macro_names,
+                    );
                 }
                 Err(error) => errors.push(format!("{relative}: cannot tokenize Rust source: {error}")),
             }

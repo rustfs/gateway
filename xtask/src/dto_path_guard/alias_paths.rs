@@ -92,7 +92,7 @@ pub(super) fn collect_inline_module_aliases(
             shadow_local_macro(&mut child, &macro_name);
         }
         for (name, value) in &child {
-            if name.starts_with("super::") {
+            if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
                 continue;
             }
             let value = if let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) {
@@ -174,6 +174,12 @@ pub(super) fn parse_use_tree(
     );
 }
 
+fn path_root_locally_bound(inherited_aliases: &HashMap<String, String>, root: &str) -> bool {
+    inherited_aliases
+        .get(root)
+        .is_some_and(|value| value.as_str() == LOCAL_PATH_SHADOW || value.starts_with(MACRO_ALIAS_PREFIX) || value.is_empty())
+}
+
 fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
     if path.first().is_some_and(|segment| segment == "crate") && path.len() >= 2 {
         let root_key = path[1..].join("::");
@@ -193,10 +199,13 @@ fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashM
     {
         return Some(alias);
     }
-    if matches!(binding, "std" | "core") && path.first().is_some_and(|root| root == binding) {
+    if matches!(binding, "std" | "core")
+        && path.first().is_some_and(|root| root == binding)
+        && !path_root_locally_bound(inherited_aliases, binding)
+    {
         return Some(format!("{ROOT_ALIAS_PREFIX}{binding}"));
     }
-    if path.len() == 1 && matches!(path[0].as_str(), "std" | "core") {
+    if path.len() == 1 && matches!(path[0].as_str(), "std" | "core") && !path_root_locally_bound(inherited_aliases, &path[0]) {
         return Some(format!("{ROOT_ALIAS_PREFIX}{}", path[0]));
     }
     if let Some(original) = resolve_use_tree_alias(path, inherited_aliases) {

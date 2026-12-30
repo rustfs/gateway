@@ -43,10 +43,11 @@ use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_ru
 use super::module_scope::{
     ModuleEdge, ScanEnv, base_export_aliases, collect_inline_module_macro_defs, collect_top_level_macro_defs, file_module_dir,
     is_crate_root_file, item_out_of_line_mod_name, join_module_dir, macro_export_scope, macro_use_names_for_module,
-    module_file_candidates, source_contains_word,
+    merge_generated_owner, module_file_candidates, record_owner, source_contains_word,
 };
 use super::path_targets::{
     canonical_or_lexical, collect_path_attribute_targets_with_bases, compute_include_bases, evaluate_include_path, item_end,
+    path_attribute_targets,
 };
 use super::paths::crate_dir_for;
 use super::rust_source::{is_rust_source, tokenize};
@@ -61,7 +62,7 @@ impl IncludeOwners {
         self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
     }
 
-    fn merge(&mut self, crate_rel: &str, normal: bool) {
+    pub(super) fn merge(&mut self, crate_rel: &str, normal: bool) {
         let has_normal = self.crates.entry(crate_rel.to_string()).or_insert(false);
         *has_normal |= normal;
     }
@@ -220,9 +221,13 @@ pub(super) fn collect_include_targets_for_target<'a>(
                     }
                 }
                 if let Some(child) = per_file.get(candidate) {
+                    let child_inherited = inherited_envs.get(candidate);
                     let mut exports = HashMap::new();
                     for (name, value) in &child.top_aliases {
                         if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+                            continue;
+                        }
+                        if child_inherited.is_some_and(|env| env.get(name) == Some(value)) {
                             continue;
                         }
                         exports.insert(format!("{}::{name}", edge.module_name), value.clone());
@@ -299,44 +304,6 @@ pub(super) fn collect_include_targets_for_target<'a>(
         }
     }
     Ok(targets)
-}
-
-fn merge_generated_owner(
-    generated_owners: &mut HashMap<String, HashMap<String, bool>>,
-    queue: &mut Vec<String>,
-    generated: &str,
-    owner: &str,
-    normal: bool,
-) {
-    let owners = generated_owners.entry(generated.to_string()).or_default();
-    let changed = match owners.get_mut(owner) {
-        Some(existing) => {
-            let was_normal = *existing;
-            *existing |= normal;
-            !was_normal && *existing
-        }
-        None => {
-            owners.insert(owner.to_string(), normal);
-            true
-        }
-    };
-    if changed && !queue.iter().any(|queued| queued == generated) {
-        queue.push(generated.to_string());
-    }
-}
-
-fn record_owner(
-    map: &mut HashMap<String, IncludeOwners>,
-    root: &Path,
-    root_canon: &Path,
-    target: &str,
-    owner: &str,
-    normal: bool,
-) {
-    let canonical = canonical_or_lexical(root, root_canon, target);
-    for key in [target, canonical.as_str()] {
-        map.entry(key.to_string()).or_default().merge(owner, normal);
-    }
 }
 
 fn source_is_test_only(relative: &str) -> bool {
@@ -456,7 +423,7 @@ pub(super) fn collect_include_tokens(
     };
     if is_module_scope && is_crate_root_file(source_rel) {
         for (name, value) in &aliases {
-            if !name.contains("::") {
+            if !name.starts_with("super::") && !name.starts_with("crate::") && !name.starts_with("self::") {
                 module_aliases.insert(format!("crate::{name}"), value.clone());
             }
         }
@@ -512,6 +479,20 @@ pub(super) fn collect_include_tokens(
                 }
             }
             let end = item_end(tokens, current);
+            if !matches!(effective, GateState::Dead | GateState::Unknown)
+                && let Some(module_name) = item_out_of_line_mod_name(&tokens[current..end])
+            {
+                let candidates = path_attribute_targets(&attributes, module_dir);
+                if !candidates.is_empty() {
+                    edges.push(ModuleEdge {
+                        parent: source_rel.to_string(),
+                        module_name,
+                        candidates,
+                        aliases: child_module_aliases(&module_aliases, &aliases),
+                        macro_defs: (*macro_defs).clone(),
+                    });
+                }
+            }
             if !matches!(effective, GateState::Dead | GateState::Unknown) {
                 collect_include_tokens(
                     &tokens[current..end],
@@ -528,9 +509,13 @@ pub(super) fn collect_include_tokens(
                     None,
                 );
             }
-            if !matches!(effective, GateState::Dead)
-                && let Some(name) = defined_macro_name(&tokens[current..end])
-            {
+            let shadow_active = match effective {
+                GateState::Dead => false,
+                GateState::Normal | GateState::Unknown => true,
+                GateState::TestOnly => source_is_test_only(source_rel),
+                GateState::NormalOnly => !source_is_test_only(source_rel),
+            };
+            if shadow_active && let Some(name) = defined_macro_name(&tokens[current..end]) {
                 shadow_local_macro(&mut aliases, &name);
                 if is_module_scope {
                     shadow_local_macro(&mut module_aliases, &name);
@@ -542,7 +527,7 @@ pub(super) fn collect_include_tokens(
             let has_macro_use = attributes
                 .iter()
                 .any(|(inner_tokens, inner)| !inner && attribute_emits_ident(inner_tokens, "macro_use", mode));
-            if has_macro_use && !matches!(effective, GateState::Dead) {
+            if has_macro_use && shadow_active {
                 if let Some(names) = inline_module_macro_names(&tokens[current..end], mode) {
                     for name in names {
                         shadow_local_macro(&mut aliases, &name);

@@ -27,21 +27,30 @@ use proc_macro2::{Delimiter, TokenTree};
 use super::cfg_risk::tokens_contain_dollar;
 use super::cfg_scan::{attribute_start, ident_is, ident_name};
 use super::include_aliases::collect_include_aliases;
+use super::macro_expand::{MacroDef, collect_macro_definitions};
+use super::macro_invocations::collect_macro_use_requests;
 use super::source_scan::SourceHints;
 
 #[derive(Default)]
 pub(super) struct MacroGuardFacts {
     pub(super) shadowed_template_macros: HashSet<String>,
     pub(super) metavariable_macros: HashSet<String>,
+    pub(super) imported_macros: HashSet<String>,
+    pub(super) macro_defs: HashMap<String, MacroDef>,
     pub(super) errors: Vec<String>,
 }
 
 pub(super) fn collect_macro_guard_facts(sources: &[(String, String)]) -> MacroGuardFacts {
     let mut facts = MacroGuardFacts::default();
+    let mut file_defined_macros: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut inline_imported: HashSet<String> = HashSet::new();
+    let mut out_of_line_uses: Vec<(String, String)> = Vec::new();
     for (relative, source) in sources {
-        let template_candidate = source.contains("quote");
-        let metavariable_candidate = source.contains("macro_rules") && source.contains('$');
-        if !template_candidate && !metavariable_candidate {
+        let template_candidate = source.contains("quote") || source.contains("stringify");
+        let macro_candidate = source.contains("macro_rules");
+        let use_candidate = source.contains("macro_use");
+        let metavariable_candidate = macro_candidate && source.contains('$');
+        if !template_candidate && !macro_candidate && !use_candidate {
             continue;
         }
         let tokens = match super::rust_source::tokenize(source) {
@@ -54,8 +63,34 @@ pub(super) fn collect_macro_guard_facts(sources: &[(String, String)]) -> MacroGu
         if template_candidate {
             collect_template_shadowing(&tokens, &mut facts.shadowed_template_macros);
         }
+        if macro_candidate {
+            let defined: HashSet<String> =
+                super::include_aliases::collect_macro_use_export_names(&tokens, super::include_aliases::GateMode::ProbeWidened)
+                    .into_iter()
+                    .collect();
+            file_defined_macros.insert(relative.clone(), defined);
+            collect_macro_definitions(&tokens, &mut facts.macro_defs);
+            super::include_aliases::collect_macro_export_names(
+                &tokens,
+                &mut facts.imported_macros,
+                super::include_aliases::GateMode::ProbeWidened,
+            );
+        }
+        if use_candidate {
+            collect_macro_use_requests(&tokens, relative, &mut inline_imported, &mut out_of_line_uses);
+        }
         if metavariable_candidate {
             collect_metavariable_macro_names(&tokens, &mut facts.metavariable_macros);
+        }
+    }
+    facts.imported_macros.extend(inline_imported);
+    for (parent_relative, module_name) in out_of_line_uses {
+        let module_dir = super::module_scope::file_module_dir(&parent_relative);
+        for candidate in super::module_scope::module_file_candidates(&module_dir, &module_name) {
+            if let Some(names) = file_defined_macros.get(&candidate) {
+                facts.imported_macros.extend(names.iter().cloned());
+                break;
+            }
         }
     }
     facts
@@ -149,7 +184,7 @@ fn metavariable_macro_include_error(tokens: &[TokenTree], facts: &MacroGuardFact
     let mut alias_names = HashSet::new();
     let mut aliases = HashMap::new();
     collect_alias_names(tokens, &mut aliases, &mut alias_names);
-    scan_risky_macro_invocations(tokens, &facts.metavariable_macros, &HashSet::new(), &alias_names)
+    scan_risky_macro_invocations(tokens, &facts.metavariable_macros, &facts.imported_macros, &alias_names)
 }
 
 fn collect_alias_names(tokens: &[TokenTree], aliases: &mut HashMap<String, String>, alias_names: &mut HashSet<String>) {
@@ -440,17 +475,32 @@ fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: 
     }) else {
         return;
     };
-    for token in &collected {
-        if let TokenTree::Ident(ident) = token {
-            let name = ident_name(ident);
-            let trusted = match name.as_str() {
-                "quote" | "quote_spanned" => root == "quote",
-                "parse_quote" | "parse_quote_spanned" => root == "syn",
-                _ => continue,
-            };
-            if !trusted {
-                shadowed.insert(name);
+    let mut names = Vec::new();
+    collect_ident_names(&collected, &mut names);
+    for name in names {
+        if name == "stringify" {
+            shadowed.insert(name);
+            continue;
+        }
+        let trusted = match name.as_str() {
+            "quote" | "quote_spanned" => root == "quote",
+            "parse_quote" | "parse_quote_spanned" => root == "syn",
+            _ => continue,
+        };
+        if !trusted {
+            shadowed.insert(name);
+        }
+    }
+}
+
+fn collect_ident_names(tokens: &[TokenTree], names: &mut Vec<String>) {
+    for token in tokens {
+        match token {
+            TokenTree::Ident(ident) => names.push(ident_name(ident)),
+            TokenTree::Group(group) => {
+                collect_ident_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
             }
+            _ => {}
         }
     }
 }

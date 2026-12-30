@@ -151,7 +151,14 @@ fn match_fragment(fragment: &str, args: &[TokenTree], pos: usize) -> Vec<(usize,
         return Vec::new();
     }
     if matches!(fragment, "expr" | "ty" | "path" | "meta" | "pat" | "pat_param" | "item") {
-        return (pos + 1..=args.len()).map(|end| (end, args[pos..end].to_vec())).collect();
+        let limit = args[pos..]
+            .iter()
+            .position(|token| matches!(token, TokenTree::Punct(punct) if matches!(punct.as_char(), ',' | ';')))
+            .map_or(args.len(), |offset| pos + offset);
+        if limit <= pos {
+            return Vec::new();
+        }
+        return (pos + 1..=limit).map(|end| (end, args[pos..end].to_vec())).collect();
     }
     vec![(pos + 1, vec![token.clone()])]
 }
@@ -411,6 +418,19 @@ fn metavariable_names(tokens: &[TokenTree]) -> Vec<String> {
         index += 1;
     }
     names
+}
+
+pub(super) fn collect_macro_definitions(tokens: &[TokenTree], defs: &mut HashMap<String, MacroDef>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let Some((name, def)) = parse_macro_rules_definition(tokens, index) {
+            defs.entry(name).or_insert(def);
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_macro_definitions(&group.stream().into_iter().collect::<Vec<_>>(), defs);
+        }
+        index += 1;
+    }
 }
 
 pub(super) fn parse_macro_rules_definition(tokens: &[TokenTree], macro_index: usize) -> Option<(String, MacroDef)> {

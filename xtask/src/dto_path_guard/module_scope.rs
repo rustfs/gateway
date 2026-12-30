@@ -21,16 +21,18 @@
 //! `build_includes.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::build_includes::{FileIncludes, collect_file_includes_scan};
+use super::build_includes::{FileIncludes, IncludeOwners, collect_file_includes_scan};
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{
     GateMode as IncludeGateMode, collect_macro_use_export_names, merge_alias_maps, preceding_attribute_gate, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition};
+use super::path_targets::canonical_or_lexical;
 use super::paths::{ALLOWED_MOUNTS, crate_dir_for, is_under};
 use super::rust_source::tokenize;
 
@@ -231,9 +233,13 @@ pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<S
                     changed |= merge_alias_maps(inherited, &edge.aliases);
                 }
                 if let Some(child) = per_file.get(candidate) {
+                    let child_inherited = envs.get(candidate);
                     let mut exports = HashMap::new();
                     for (name, value) in &child.top_aliases {
                         if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+                            continue;
+                        }
+                        if child_inherited.is_some_and(|env| env.get(name) == Some(value)) {
                             continue;
                         }
                         exports.insert(format!("{}::{name}", edge.module_name), value.clone());
@@ -291,5 +297,43 @@ pub(super) fn collect_inline_module_macro_defs(
         }
         collect_inline_module_macro_defs(&body, mode, &qualified, defs);
         index += 3;
+    }
+}
+
+pub(super) fn merge_generated_owner(
+    generated_owners: &mut HashMap<String, HashMap<String, bool>>,
+    queue: &mut Vec<String>,
+    generated: &str,
+    owner: &str,
+    normal: bool,
+) {
+    let owners = generated_owners.entry(generated.to_string()).or_default();
+    let changed = match owners.get_mut(owner) {
+        Some(existing) => {
+            let was_normal = *existing;
+            *existing |= normal;
+            !was_normal && *existing
+        }
+        None => {
+            owners.insert(owner.to_string(), normal);
+            true
+        }
+    };
+    if changed && !queue.iter().any(|queued| queued == generated) {
+        queue.push(generated.to_string());
+    }
+}
+
+pub(super) fn record_owner(
+    map: &mut HashMap<String, IncludeOwners>,
+    root: &Path,
+    root_canon: &Path,
+    target: &str,
+    owner: &str,
+    normal: bool,
+) {
+    let canonical = canonical_or_lexical(root, root_canon, target);
+    for key in [target, canonical.as_str()] {
+        map.entry(key.to_string()).or_default().merge(owner, normal);
     }
 }
