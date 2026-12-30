@@ -54,6 +54,20 @@ pub(super) fn audit_mount_symlink(guard: &mut Audit) {
                     "{relative}: mount symlink -> {link_str} resolves to {}, expected {expected}",
                     resolved.as_deref().unwrap_or(link_str)
                 ));
+                return;
+            }
+            match fs::canonicalize(&path) {
+                Ok(actual) => {
+                    let expected_actual = guard.root_canon.join(expected);
+                    if actual != expected_actual {
+                        guard.issue(format!(
+                            "{relative}: mount symlink resolves to {}, expected {}",
+                            actual.display(),
+                            expected_actual.display()
+                        ));
+                    }
+                }
+                Err(error) => guard.issue(format!("{relative}: cannot resolve mount symlink: {error}")),
             }
         }
         Ok(metadata) if metadata.is_dir() => {

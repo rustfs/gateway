@@ -316,13 +316,8 @@ fn materialize_override(root: &Path, mirror: &Path, relative: &str, content: &st
 fn materialize_directory(real_dir: &Path, mirror_dir: &Path) -> Result<(), String> {
     match fs::symlink_metadata(mirror_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            if metadata.is_dir() {
-                fs::remove_dir_all(mirror_dir)
-                    .map_err(|error| format!("cannot replace mirror directory {}: {error}", mirror_dir.display()))?;
-            } else {
-                fs::remove_file(mirror_dir)
-                    .map_err(|error| format!("cannot replace mirror entry {}: {error}", mirror_dir.display()))?;
-            }
+            fs::remove_file(mirror_dir)
+                .map_err(|error| format!("cannot replace mirror entry {}: {error}", mirror_dir.display()))?;
             fs::create_dir_all(mirror_dir)
                 .map_err(|error| format!("cannot create mirror directory {}: {error}", mirror_dir.display()))?;
         }

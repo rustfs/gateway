@@ -251,7 +251,7 @@ require_equal(error_status_steps.last.keys, ["name", "run"],
               "error-status-self-test command can skip or hide failure")
 
 workspace_runs = [<<~'RUN', <<~'RUN', <<~'RUN']
-  scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
+  scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD" && cargo run --quiet --locked --package xtask -- check-dto-packaged-paths "$PWD"'
 RUN
   scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c 'cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
   scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh

@@ -463,6 +463,17 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     check_shell()
     check_invariants()
 
+    outside_dto = repo / "outside-dto"
+    outside_dto.mkdir()
+    dto_real = repo / "generated/dto-real"
+    shutil.move(str(repo / "generated/dto"), str(dto_real))
+    (repo / "generated/dto").symlink_to("../outside-dto")
+    check_invariants("mount symlink resolves to")
+    (repo / "generated/dto").unlink()
+    shutil.move(str(dto_real), str(repo / "generated/dto"))
+    outside_dto.rmdir()
+    check_invariants()
+
     # End-to-end packaging smoke: cargo packages and compiles the crate with the symlink mount.
     package_target = base / "package-target"
     packaged = subprocess.run(
@@ -577,6 +588,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     )
     (proc_repo / "crates/consumer/tests").mkdir(parents=True)
     (proc_repo / "crates/consumer/tests/clean.rs").write_text("pub fn clean() {}\n")
+    (proc_repo / "crates/consumer/src/helper.rs").write_text("pub fn helper() {}\n")
     (proc_repo / "crates/consumer/src/lib.rs").write_text(
         "use fixture_proc::inject;\n"
         "inject!();\n"
@@ -690,6 +702,36 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     assert tests_audit.returncode != 0, tests_output
     assert "crates/consumer/src/lib.rs: loads crates/consumer/tests/clean.rs" in tests_output, tests_output
     assert "outside crate directory crates/consumer" in tests_output, tests_output
+
+    helper_abs = (proc_repo / "crates/consumer/src/helper.rs").resolve()
+    proc_source.write_text(
+        "use proc_macro::TokenStream;\n"
+        "#[proc_macro]\n"
+        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
+        f'    r#"#[path = "{helper_abs}"] mod helper;"#.parse().expect("valid proc macro tokens")\n'
+        "}\n"
+    )
+    absolute_build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--manifest-path",
+            str(proc_repo / "Cargo.toml"),
+            "--target-dir",
+            str(proc_target),
+        ],
+        env=build_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert absolute_build.returncode == 0, absolute_build.stdout + absolute_build.stderr
+    absolute_audit = run_build_depinfo()
+    absolute_output = absolute_audit.stdout + absolute_audit.stderr
+    assert absolute_audit.returncode != 0, absolute_output
+    assert "absolute dependency path" in absolute_output, absolute_output
+    assert "helper.rs" in absolute_output, absolute_output
 
     # Real-crate packaging smoke for workspace crates whose dependencies are all external:
     # Cargo packages, extracts, and compiles the real crate in isolation, so a missing packaged

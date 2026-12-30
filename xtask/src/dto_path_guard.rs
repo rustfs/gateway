@@ -14,12 +14,14 @@
 
 //! Compiler-observed enforcement of ADR-0005's DTO package boundary.
 //!
-//! Responsible for: invoking rustc dep-info probes for every workspace target and unreachable
-//! tracked source, rejecting dependencies that resolve outside their crate or allowed generated
-//! mounts, auditing tracked symlinks under `crates/`, and checking `cargo package --list` includes
-//! the tracked generated dto tree. NOT responsible for: macro expansion semantics (rustc owns
-//! them), package compilation, or dependency resolution. Upstream: `cargo metadata`, rustc
-//! dep-info, git, and `cargo package --list`. Downstream: `scripts/check_generated_dto_packaged.sh`.
+//! Responsible for: invoking rustc dep-info probes for every workspace target, unmounted tracked
+//! source, and generated source loaded through mounts/includes; rejecting dependencies outside the
+//! crate or allowed generated mounts; auditing packaging invariants (mount symlink, tracked
+//! symlinks, package list); and auditing real Cargo build dep-info for proc-macro expansions.
+//! NOT responsible for: macro expansion semantics (rustc owns them), package compilation, or
+//! dependency resolution. Upstream: `cargo metadata`, rustc dep-info, git, Cargo build dep-info,
+//! and `cargo package --list`. Downstream: `scripts/check_generated_dto_packaged.sh` and the CI
+//! workspace-test jobs.
 
 mod build_depinfo;
 mod cfg;

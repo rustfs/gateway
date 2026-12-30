@@ -29,8 +29,7 @@ use std::process::ExitCode;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
-    path_to_slash,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, normalize_components, path_to_slash,
 };
 use super::probe::parse_dep_info;
 
@@ -170,12 +169,12 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             if direct_generated_non_dto(&lexical, &actual_rel) && is_include_target(&includes.code, &lexical, &actual_rel) {
                 continue;
             }
-            if Path::new(&dependency.raw).is_absolute() && !is_under(&actual_rel, &crate_rel) {
+            if Path::new(&dependency.raw).is_absolute() {
                 push_issue(
                     &mut issues,
                     &mut seen,
                     format!(
-                        "{name}: {unit_root_lexical}: loads {}, an absolute path reaching outside crate directory {crate_rel} and the allowed generated mounts",
+                        "{name}: {unit_root_lexical}: loads {}, which is an absolute dependency path; workspace sources must use relative paths",
                         dependency.raw
                     ),
                 );
@@ -202,7 +201,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     Ok(issues)
 }
 
-fn is_test_unit(dep_file: &Path) -> bool {
+pub(super) fn is_test_unit(dep_file: &Path) -> bool {
     let Some(stem) = dep_file.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
@@ -324,7 +323,7 @@ fn collect_include_tokens(tokens: &[TokenTree], source_rel: &str, targets: &mut 
     }
 }
 
-fn evaluate_include_path(arguments: &[TokenTree], source_rel: &str) -> Option<String> {
+pub(super) fn evaluate_include_path(arguments: &[TokenTree], source_rel: &str) -> Option<String> {
     let (value, anchored) = evaluate_string_tokens(arguments, source_rel)?;
     if anchored {
         if value.starts_with('/') {
@@ -399,4 +398,68 @@ fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     }
     parts.push(current);
     parts
+}
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use proc_macro2::TokenStream;
+
+    use super::{evaluate_include_path, is_test_unit};
+
+    fn evaluate(expression: &str, source: &str) -> Option<String> {
+        let stream: TokenStream = expression.parse().ok()?;
+        evaluate_include_path(&stream.into_iter().collect::<Vec<_>>(), source)
+    }
+
+    #[test]
+    fn evaluates_literal_concat_env_and_chained_include_paths() {
+        assert_eq!(
+            evaluate(r#""../../../conformance/case.schema.json""#, "crates/conformance/src/schema.rs").as_deref(),
+            Some("conformance/case.schema.json")
+        );
+        assert_eq!(
+            evaluate(
+                r#"concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/case.schema.json")"#,
+                "crates/conformance/src/schema.rs"
+            )
+            .as_deref(),
+            Some("conformance/case.schema.json")
+        );
+        assert_eq!(
+            evaluate(
+                r#"concat!(env!("CARGO_MANIFEST_DIR"), "/../../generated/contract.rs")"#,
+                "crates/types/src/lib.rs"
+            )
+            .as_deref(),
+            Some("generated/contract.rs")
+        );
+        assert_eq!(
+            evaluate(r#""nested.rs""#, "generated/contract.rs").as_deref(),
+            Some("generated/nested.rs")
+        );
+        assert!(evaluate(r#"concat!(env!("UNKNOWN_VAR"), "/../x.rs")"#, "crates/types/src/lib.rs").is_none());
+        assert!(evaluate(r#"concat!("a", "b")"#, "crates/types/src/lib.rs").is_some());
+    }
+
+    #[test]
+    fn classifies_cargo_fingerprint_test_units() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = std::env::temp_dir().join(format!("dto-build-depinfo-test-{}-{nonce}", std::process::id()));
+        let deps = root.join("target/debug/deps");
+        let fingerprint = root.join("target/debug/.fingerprint/foo-abc123");
+        fs::create_dir_all(&deps).expect("create deps directory");
+        fs::create_dir_all(&fingerprint).expect("create fingerprint directory");
+        let dep_file = deps.join("foo-abc123.d");
+        fs::write(&dep_file, "foo.d: src/main.rs\n").expect("write dep-info fixture");
+        fs::write(fingerprint.join("test-lib-foo.json"), "{}").expect("write test fingerprint");
+        assert!(is_test_unit(&dep_file));
+        fs::remove_file(fingerprint.join("test-lib-foo.json")).expect("remove test fingerprint");
+        fs::write(fingerprint.join("lib-foo.json"), "{}").expect("write lib fingerprint");
+        assert!(!is_test_unit(&dep_file));
+        let missing = deps.join("bar-def456.d");
+        assert!(!is_test_unit(&missing));
+        fs::remove_dir_all(&root).expect("remove test fixture directory");
+    }
 }
