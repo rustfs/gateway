@@ -389,10 +389,26 @@ fn collect_module_candidates(
                 continue;
             }
             if let Some(module) = module_after(tokens, current) {
+                let paths = path_attribute_values(&attributes, test_build, features, target);
                 match module.body_group {
                     Some(group_index) => {
                         if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                            let child_dir = join_module_dir(module_dir, &module.name);
+                            let child_dir = if let Some(path) = paths.first() {
+                                let base = if module_dir == file_module_dir(source_rel) {
+                                    parent_dir(source_rel)
+                                } else {
+                                    module_dir
+                                };
+                                let joined = if base.is_empty() {
+                                    path.clone()
+                                } else {
+                                    format!("{base}/{path}")
+                                };
+                                normalize_components(Path::new(&joined))
+                                    .unwrap_or_else(|| join_module_dir(module_dir, &module.name))
+                            } else {
+                                join_module_dir(module_dir, &module.name)
+                            };
                             let body: Vec<TokenTree> = group.stream().into_iter().collect();
                             collect_module_candidates(
                                 &body,
@@ -407,7 +423,6 @@ fn collect_module_candidates(
                         }
                     }
                     None => {
-                        let paths = path_attribute_values(&attributes, test_build, features, target);
                         if paths.is_empty() {
                             out.extend(
                                 module_file_candidates(module_dir, &module.name)

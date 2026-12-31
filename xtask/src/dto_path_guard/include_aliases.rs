@@ -239,6 +239,7 @@ const EVALUATING_MACROS: [&str; 19] = [
 ];
 pub(super) const LOCAL_SHADOW: &str = "\u{0}local-macro-shadow";
 pub(super) const LOCAL_PATH_SHADOW: &str = "\u{0}local-path-shadow";
+pub(super) const CRATE_ROOT_SHADOW: &str = "\u{0}crate-root-macro-export";
 pub(super) const ROOT_ALIAS_PREFIX: &str = "\u{0}root-alias:";
 pub(super) const MACRO_ALIAS_PREFIX: &str = "\u{0}macro-alias:";
 
@@ -248,6 +249,10 @@ pub(super) fn is_include_macro_alias(value: &str) -> bool {
 
 pub(super) fn shadow_local_macro(aliases: &mut HashMap<String, String>, name: &str) {
     aliases.insert(name.to_string(), LOCAL_SHADOW.to_string());
+}
+
+pub(super) fn shadow_crate_root_macro(aliases: &mut HashMap<String, String>, name: &str) {
+    aliases.insert(name.to_string(), CRATE_ROOT_SHADOW.to_string());
 }
 
 pub(super) fn shadow_all_include_macros(aliases: &mut HashMap<String, String>) {
@@ -305,7 +310,7 @@ fn compact_aliases(aliases: &mut HashMap<String, String>) {
         if !relevant {
             return false;
         }
-        value.as_str() == LOCAL_SHADOW || value.as_str() == LOCAL_PATH_SHADOW || value.is_empty()
+        matches!(value.as_str(), LOCAL_SHADOW | LOCAL_PATH_SHADOW | CRATE_ROOT_SHADOW) || value.is_empty()
     });
 }
 

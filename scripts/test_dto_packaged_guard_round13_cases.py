@@ -319,7 +319,7 @@ rf_check(
 check(
     "module file default feature shadow",
     "pub fn lib() {}\n",
-    None,
+    OUTSIDE,
     manifest_text=manifest(
         features='default = ["x"]\nx = []\n',
         extra_targets='[[test]]\nname = "t"\npath = "tests/t.rs"\n',

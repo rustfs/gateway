@@ -231,14 +231,14 @@ fn active_module_dir(relative: &str, lib_root: &str) -> String {
     relative.strip_suffix(".rs").unwrap_or(relative).to_string()
 }
 
-fn path_values_from_attribute(attribute: &[TokenTree]) -> Vec<String> {
+fn path_values_from_attribute(attribute: &[TokenTree]) -> Vec<(String, bool)> {
     let mut values = Vec::new();
     if matches!(attribute.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "path")
         && matches!(attribute.get(1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
         && let Some(token) = attribute.get(2)
         && let Ok(value) = syn::parse2::<syn::LitStr>(proc_macro2::TokenStream::from(token.clone()))
     {
-        values.push(value.value());
+        values.push((value.value(), false));
     }
     if matches!(attribute.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "cfg_attr")
         && let Some(TokenTree::Group(group)) = attribute.get(1)
@@ -246,13 +246,15 @@ fn path_values_from_attribute(attribute: &[TokenTree]) -> Vec<String> {
     {
         let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
         for part in split_commas(&arguments).into_iter().skip(1) {
-            values.extend(path_values_from_attribute(&part));
+            for (value, _) in path_values_from_attribute(&part) {
+                values.push((value, true));
+            }
         }
     }
     values
 }
 
-fn preceding_path_values(tokens: &[TokenTree], mod_index: usize) -> Vec<String> {
+fn preceding_path_values(tokens: &[TokenTree], mod_index: usize) -> Vec<(String, bool)> {
     let mut cursor = mod_index;
     if cursor >= 2
         && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
@@ -281,10 +283,11 @@ fn preceding_path_values(tokens: &[TokenTree], mod_index: usize) -> Vec<String> 
 struct OutOfLineModule {
     name: String,
     prefix: String,
-    paths: Vec<String>,
+    dir_suffix: String,
+    paths: Vec<(String, bool)>,
 }
 
-fn collect_out_of_line_modules(tokens: &[TokenTree], prefix: &str, out: &mut Vec<OutOfLineModule>) {
+fn collect_out_of_line_modules(tokens: &[TokenTree], prefix: &str, dir_suffix: &str, out: &mut Vec<OutOfLineModule>) {
     let mut index = 0usize;
     while index + 2 < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
@@ -296,15 +299,29 @@ fn collect_out_of_line_modules(tokens: &[TokenTree], prefix: &str, out: &mut Vec
                     out.push(OutOfLineModule {
                         name: super::cfg_scan::ident_name(name),
                         prefix: prefix.to_string(),
+                        dir_suffix: dir_suffix.to_string(),
                         paths: preceding_path_values(tokens, index),
                     });
                     index += 3;
                     continue;
                 }
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
-                    let child = qualify_module_path(prefix, &super::cfg_scan::ident_name(name));
+                    let module_name = super::cfg_scan::ident_name(name);
+                    let child = qualify_module_path(prefix, &module_name);
+                    let path_values = preceding_path_values(tokens, index);
+                    let component = path_values
+                        .iter()
+                        .find(|(_, conditional)| !*conditional)
+                        .map(|(value, _)| value.clone())
+                        .or_else(|| path_values.first().map(|(value, _)| value.clone()))
+                        .unwrap_or(module_name);
+                    let child_dir = if dir_suffix.is_empty() {
+                        component
+                    } else {
+                        format!("{dir_suffix}/{component}")
+                    };
                     let body: Vec<TokenTree> = group.stream().into_iter().collect();
-                    collect_out_of_line_modules(&body, &child, out);
+                    collect_out_of_line_modules(&body, &child, &child_dir, out);
                     index += 3;
                     continue;
                 }
@@ -313,7 +330,7 @@ fn collect_out_of_line_modules(tokens: &[TokenTree], prefix: &str, out: &mut Vec
         }
         if let Some(TokenTree::Group(group)) = tokens.get(index) {
             let body: Vec<TokenTree> = group.stream().into_iter().collect();
-            collect_out_of_line_modules(&body, prefix, out);
+            collect_out_of_line_modules(&body, prefix, dir_suffix, out);
         }
         index += 1;
     }
@@ -600,17 +617,27 @@ pub(super) fn propagate_reexports(
                 .cloned()
                 .unwrap_or_else(|| active_module_dir(&relative, &lib_root));
             let mut declarations = Vec::new();
-            collect_out_of_line_modules(tokens, "", &mut declarations);
+            collect_out_of_line_modules(tokens, "", "", &mut declarations);
             for declaration in declarations {
                 let full_prefix =
                     qualify_module_path(&current_prefix, &qualify_module_path(&declaration.prefix, &declaration.name));
-                let mut candidates: Vec<(String, bool)> =
-                    super::module_scope::module_file_candidates(&module_dir, &declaration.name)
-                        .into_iter()
-                        .map(|candidate| (candidate, false))
-                        .collect();
-                for path in declaration.paths {
-                    for base in [parent_dir(&relative).to_string(), module_dir.clone()] {
+                let inline_dir = if declaration.dir_suffix.is_empty() {
+                    module_dir.clone()
+                } else {
+                    super::paths::normalize_components(Path::new(&format!("{module_dir}/{}", declaration.dir_suffix)))
+                        .unwrap_or_else(|| module_dir.clone())
+                };
+                let has_unconditional_path = declaration.paths.iter().any(|(_, conditional)| !*conditional);
+                let conditional_paths = !declaration.paths.is_empty() && !has_unconditional_path;
+                let explicit_paths: Vec<String> = declaration
+                    .paths
+                    .into_iter()
+                    .filter(|(_, conditional)| !has_unconditional_path || !*conditional)
+                    .map(|(path, _)| path)
+                    .collect();
+                let mut candidates: Vec<(String, bool)> = Vec::new();
+                for path in explicit_paths {
+                    for base in [parent_dir(&relative).to_string(), module_dir.clone(), inline_dir.clone()] {
                         let joined = if base.is_empty() {
                             path.clone()
                         } else {
@@ -621,18 +648,34 @@ pub(super) fn propagate_reexports(
                         }
                     }
                 }
-                if let Some((candidate, path_mounted)) = candidates
-                    .into_iter()
-                    .find(|(candidate, _)| active_map.contains_key(candidate))
-                    && !prefixes.contains_key(&candidate)
-                {
+                if !has_unconditional_path {
+                    candidates.extend(
+                        super::module_scope::module_file_candidates(&inline_dir, &declaration.name)
+                            .into_iter()
+                            .map(|candidate| (candidate, false)),
+                    );
+                }
+                let mut selected: Vec<(String, bool)> = Vec::new();
+                for (candidate, path_mounted) in candidates {
+                    if !active_map.contains_key(&candidate)
+                        || prefixes.contains_key(&candidate)
+                        || selected.iter().any(|(chosen, _)| chosen == &candidate)
+                    {
+                        continue;
+                    }
+                    selected.push((candidate, path_mounted));
+                    if !conditional_paths {
+                        break;
+                    }
+                }
+                for (candidate, path_mounted) in selected {
                     let child_dir = if path_mounted {
                         parent_dir(&candidate).to_string()
                     } else {
                         active_module_dir(&candidate, &lib_root)
                     };
                     module_dirs.insert(candidate.clone(), child_dir);
-                    prefixes.insert(candidate.clone(), full_prefix);
+                    prefixes.insert(candidate.clone(), full_prefix.clone());
                     queue.push(candidate);
                 }
             }

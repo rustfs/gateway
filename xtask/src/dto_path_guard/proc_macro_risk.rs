@@ -229,10 +229,38 @@ fn collect_extern_crate_aliases(tokens: &[TokenTree], risks: &ProcMacroRisks, st
     }
 }
 
+fn bind_key(prefix: &str, binding: &str) -> String {
+    if prefix.is_empty() {
+        binding.to_string()
+    } else {
+        format!("{prefix}::{binding}")
+    }
+}
+
 fn collect_use_bindings(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &mut InvocationState) {
+    collect_use_bindings_in(tokens, "", risks, state);
+}
+
+fn collect_use_bindings_in(tokens: &[TokenTree], prefix: &str, risks: &ProcMacroRisks, state: &mut InvocationState) {
     let mut clauses = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && super::cfg_scan::ident_name(ident) == "mod"
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 1)
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            && group.delimiter() == Delimiter::Brace
+        {
+            let child_prefix = if prefix.is_empty() {
+                super::cfg_scan::ident_name(name)
+            } else {
+                format!("{prefix}::{}", super::cfg_scan::ident_name(name))
+            };
+            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+            collect_use_bindings_in(&body, &child_prefix, risks, state);
+            index += 3;
+            continue;
+        }
         if matches!(&tokens[index], TokenTree::Ident(ident) if super::cfg_scan::ident_name(ident) == "use")
             && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
         {
@@ -245,7 +273,7 @@ fn collect_use_bindings(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &mu
             continue;
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            collect_use_bindings(&group.stream().into_iter().collect::<Vec<_>>(), risks, state);
+            collect_use_bindings_in(&group.stream().into_iter().collect::<Vec<_>>(), prefix, risks, state);
         }
         index += 1;
     }
@@ -256,7 +284,7 @@ fn collect_use_bindings(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &mu
             let mut globs = Vec::new();
             let mut clause_index = 0usize;
             parse_use_entries(clause, &mut clause_index, &[], &mut entries, &mut globs);
-            changed |= apply_use_entries(&entries, &globs, risks, state);
+            changed |= apply_use_entries(&entries, &globs, prefix, risks, state);
         }
         if !changed {
             break;
@@ -296,6 +324,7 @@ fn dangerous_root_owner(relative: &str, risks: &ProcMacroRisks, state: &Invocati
 fn apply_use_entries(
     entries: &[(Vec<String>, String)],
     globs: &[Vec<String>],
+    prefix: &str,
     risks: &ProcMacroRisks,
     state: &mut InvocationState,
 ) -> bool {
@@ -308,7 +337,7 @@ fn apply_use_entries(
         };
         if rooted
             && let Some(package) = dangerous_root_owner(&normalized.join("::"), risks, state)
-            && state.bindings.insert(binding.clone(), package).is_none()
+            && state.bindings.insert(bind_key(prefix, binding), package).is_none()
         {
             changed = true;
             continue;
@@ -319,7 +348,7 @@ fn apply_use_entries(
                     changed = true;
                 }
             } else if let Some(package) = state.bindings.get(first).cloned()
-                && state.bindings.insert(binding.clone(), package).is_none()
+                && state.bindings.insert(bind_key(prefix, binding), package).is_none()
             {
                 changed = true;
             }
@@ -330,7 +359,7 @@ fn apply_use_entries(
         };
         if let Some(dangerous) = risks.dangerous_names(&package) {
             let relative = normalized[1..].join("::");
-            if dangerous.contains(&relative) && state.bindings.insert(binding.clone(), package).is_none() {
+            if dangerous.contains(&relative) && state.bindings.insert(bind_key(prefix, binding), package).is_none() {
                 changed = true;
             }
         }
@@ -348,7 +377,7 @@ fn apply_use_entries(
         };
         if normalized.len() == 1 {
             for name in dangerous {
-                if !name.contains("::") && state.bindings.insert(name.clone(), package.clone()).is_none() {
+                if !name.contains("::") && state.bindings.insert(bind_key(prefix, name), package.clone()).is_none() {
                     changed = true;
                 }
             }
@@ -357,7 +386,7 @@ fn apply_use_entries(
             for name in dangerous {
                 if let Some(suffix) = name.strip_prefix(&target_prefix)
                     && !suffix.contains("::")
-                    && state.bindings.insert(suffix.to_string(), package.clone()).is_none()
+                    && state.bindings.insert(bind_key(prefix, suffix), package.clone()).is_none()
                 {
                     changed = true;
                 }
@@ -376,10 +405,11 @@ fn risky_proc_macro_reference(
     if segments.is_empty() {
         return None;
     }
+    let joined = segments.join("::");
+    if state.bindings.contains_key(&joined) {
+        return Some(joined);
+    }
     if segments.len() == 1 {
-        if state.bindings.contains_key(&segments[0]) {
-            return Some(segments[0].clone());
-        }
         if root_relative && dangerous_root_owner(&segments[0], risks, state).is_some() {
             return Some(segments[0].clone());
         }

@@ -49,14 +49,37 @@ pub(super) fn collect_path_attribute_targets_with_bases(
     source_rel: &str,
     bases: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
+    collect_path_targets(source, source_rel, bases, true)
+}
+
+pub(super) fn collect_explicit_path_targets_with_bases(
+    source: &str,
+    source_rel: &str,
+    bases: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    collect_path_targets(source, source_rel, bases, false)
+}
+
+fn collect_path_targets(
+    source: &str,
+    source_rel: &str,
+    bases: &BTreeSet<String>,
+    include_default_modules: bool,
+) -> Result<Vec<String>, String> {
     let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
     let mut targets = HashSet::new();
     let crate_rel = crate_dir_for(source_rel);
     if bases.is_empty() {
-        walk_path_targets(&tokens, parent_dir(source_rel), crate_rel.as_deref(), &mut targets);
+        walk_path_targets(
+            &tokens,
+            parent_dir(source_rel),
+            crate_rel.as_deref(),
+            include_default_modules,
+            &mut targets,
+        );
     } else {
         for base in bases {
-            walk_path_targets(&tokens, base, crate_rel.as_deref(), &mut targets);
+            walk_path_targets(&tokens, base, crate_rel.as_deref(), include_default_modules, &mut targets);
         }
     }
     let mut result: Vec<String> = targets.into_iter().collect();
@@ -108,7 +131,13 @@ fn module_item(tokens: &[TokenTree], start: usize) -> Option<ModuleItem> {
     }
 }
 
-fn walk_path_targets(tokens: &[TokenTree], base: &str, crate_rel: Option<&str>, targets: &mut HashSet<String>) {
+fn walk_path_targets(
+    tokens: &[TokenTree],
+    base: &str,
+    crate_rel: Option<&str>,
+    include_default_modules: bool,
+    targets: &mut HashSet<String>,
+) {
     let mut index = 0usize;
     while index < tokens.len() {
         let mut attribute_paths = Vec::new();
@@ -146,22 +175,21 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, crate_rel: Option<&str>, 
                         } else {
                             join_base(base, &name)
                         };
-                        walk_path_targets(remaining, &child_base, crate_rel, targets);
-                        if child_base != base {
-                            walk_path_targets(remaining, base, crate_rel, targets);
-                        }
+                        walk_path_targets(remaining, &child_base, crate_rel, include_default_modules, targets);
                         index = brace_index + 1;
                         continue;
                     }
                 }
                 ModuleItem::OutOfLine { semicolon_index, name } => {
                     if attribute_paths.is_empty() {
-                        for candidate in [
-                            format!("{}.rs", join_base(base, &name)),
-                            format!("{}/mod.rs", join_base(base, &name)),
-                        ] {
-                            if let Some(normalized) = normalize_components(Path::new(&candidate)) {
-                                targets.insert(normalized);
+                        if include_default_modules {
+                            for candidate in [
+                                format!("{}.rs", join_base(base, &name)),
+                                format!("{}/mod.rs", join_base(base, &name)),
+                            ] {
+                                if let Some(normalized) = normalize_components(Path::new(&candidate)) {
+                                    targets.insert(normalized);
+                                }
                             }
                         }
                     } else {
@@ -183,7 +211,13 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, crate_rel: Option<&str>, 
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            walk_path_targets(&group.stream().into_iter().collect::<Vec<_>>(), base, crate_rel, targets);
+            walk_path_targets(
+                &group.stream().into_iter().collect::<Vec<_>>(),
+                base,
+                crate_rel,
+                include_default_modules,
+                targets,
+            );
         }
         index += 1;
     }

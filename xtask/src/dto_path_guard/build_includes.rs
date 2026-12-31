@@ -37,6 +37,7 @@ use super::include_aliases::{
     macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
     shadow_local_macro,
 };
+use super::include_syntax::{inline_module_path_dir, item_is_extern_crate, path_attribute_base, source_is_test_only};
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
 use super::module_macros;
 use super::module_scope::{
@@ -93,22 +94,6 @@ pub(super) struct FileIncludes {
 #[cfg(test)]
 pub(super) use super::static_targets::collect_include_targets;
 pub(super) use super::static_targets::collect_include_targets_for_target;
-
-fn source_is_test_only(relative: &str) -> bool {
-    relative
-        .split('/')
-        .any(|part| matches!(part, "tests" | "benches" | "examples"))
-}
-
-fn path_attribute_base(source_rel: &str, module_dir: &str) -> String {
-    if module_dir == file_module_dir(source_rel) {
-        source_rel
-            .rsplit_once('/')
-            .map_or(String::new(), |(parent, _)| parent.to_string())
-    } else {
-        module_dir.to_string()
-    }
-}
 
 #[allow(clippy::too_many_arguments)] // Per-file scan threads module context explicitly.
 pub(super) fn collect_file_includes_scan(
@@ -369,7 +354,7 @@ pub(super) fn collect_include_tokens(
                             }
                         }
                     }
-                } else {
+                } else if !item_is_extern_crate(&tokens[current..end]) {
                     aliases.clear();
                     shadow_all_include_macros(&mut aliases);
                     if is_module_scope {
@@ -736,7 +721,14 @@ pub(super) fn collect_include_tokens(
             if module_body {
                 if let Some(TokenTree::Ident(module_name)) = tokens.get(index - 1) {
                     let name = ident_name(module_name);
-                    next_module_dir = join_module_dir(module_dir, &name);
+                    next_module_dir = if let Some(path) = inline_module_path_dir(tokens, index - 2, mode) {
+                        let base = path_attribute_base(source_rel, module_dir);
+                        let joined = if base.is_empty() { path } else { format!("{base}/{path}") };
+                        super::paths::normalize_components(std::path::Path::new(&joined))
+                            .unwrap_or_else(|| join_module_dir(module_dir, &name))
+                    } else {
+                        join_module_dir(module_dir, &name)
+                    };
                     next_module_path = if module_path.is_empty() {
                         name
                     } else {

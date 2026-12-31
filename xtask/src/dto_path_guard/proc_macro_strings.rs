@@ -12,270 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! String-expression evaluation and risky-text classification for proc-macro scanning.
+//! String-expression evaluation for proc-macro scanning.
 //!
 //! Responsible for: folding string literals, `format!`/`concat!`/`include_str!`/`include_bytes!`,
-//! local `let`/String-builder/assignment updates, and classifying synthesized text for path/include
-//! markers while ignoring Rust string/comment contents. NOT responsible for: walking proc-macro source
-//! files, collecting exports, or reporting invocation errors. Upstream: token streams and workspace
-//! source files. Downstream: `proc_macro_scan.rs`.
+//! array/Vec joins, binary `+`, initializers, and local `let`/String-builder/assignment updates.
+//! NOT responsible for: risky-text classification, token-construction APIs, walking proc-macro
+//! source files, collecting exports, or reporting invocation errors. Upstream: token streams and
+//! workspace source files. Downstream: `proc_macro_scan.rs` and `proc_macro_tokens.rs`.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use proc_macro2::{Spacing, TokenStream, TokenTree};
-
-use super::proc_macro_risk::RISKY_STRING_MARKERS;
-
-pub(super) fn skip_trivia(chars: &[char], mut cursor: usize) -> usize {
-    loop {
-        while cursor < chars.len() && chars[cursor].is_whitespace() {
-            cursor += 1;
-        }
-        if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '/' {
-            cursor += 2;
-            while cursor < chars.len() && chars[cursor] != '\n' {
-                cursor += 1;
-            }
-            continue;
-        }
-        if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '*' {
-            cursor += 2;
-            let mut depth = 1usize;
-            while cursor + 1 < chars.len() && depth > 0 {
-                if chars[cursor] == '/' && chars[cursor + 1] == '*' {
-                    depth += 1;
-                    cursor += 2;
-                } else if chars[cursor] == '*' && chars[cursor + 1] == '/' {
-                    depth -= 1;
-                    cursor += 2;
-                } else {
-                    cursor += 1;
-                }
-            }
-            continue;
-        }
-        break;
-    }
-    cursor
-}
-
-pub(super) fn has_hash_attr_marker(value: &str) -> bool {
-    let chars: Vec<char> = value.chars().collect();
-    let mut index = 0usize;
-    while index < chars.len() {
-        if chars[index] != '#' {
-            index += 1;
-            continue;
-        }
-        let mut cursor = skip_trivia(&chars, index + 1);
-        if cursor < chars.len() && chars[cursor] == '!' {
-            cursor = skip_trivia(&chars, cursor + 1);
-        }
-        if cursor < chars.len() && chars[cursor] == '[' {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-pub(super) fn attr_brackets_contain_placeholder(value: &str) -> bool {
-    let chars: Vec<char> = value.chars().collect();
-    let mut index = 0usize;
-    while index < chars.len() {
-        if chars[index] != '#' {
-            index += 1;
-            continue;
-        }
-        let mut cursor = skip_trivia(&chars, index + 1);
-        if cursor < chars.len() && chars[cursor] == '!' {
-            cursor = skip_trivia(&chars, cursor + 1);
-        }
-        if cursor >= chars.len() || chars[cursor] != '[' {
-            index += 1;
-            continue;
-        }
-        let mut depth = 1usize;
-        cursor += 1;
-        let mut in_string = false;
-        while cursor < chars.len() && depth > 0 {
-            let ch = chars[cursor];
-            if in_string {
-                if ch == '\\' {
-                    cursor += 2;
-                    continue;
-                }
-                if ch == '"' {
-                    in_string = false;
-                }
-                cursor += 1;
-                continue;
-            }
-            match ch {
-                '"' => in_string = true,
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                '{' | '}' => return true,
-                _ => {}
-            }
-            cursor += 1;
-        }
-        index = cursor;
-    }
-    false
-}
-
-pub(super) fn raw_string_start(chars: &[char], index: usize) -> Option<(usize, usize)> {
-    let mut cursor = index;
-    if chars.get(cursor) == Some(&'b') {
-        cursor += 1;
-    }
-    if chars.get(cursor) != Some(&'r') {
-        return None;
-    }
-    cursor += 1;
-    let mut hashes = 0usize;
-    while chars.get(cursor) == Some(&'#') {
-        hashes += 1;
-        cursor += 1;
-    }
-    (chars.get(cursor) == Some(&'"')).then_some((cursor, hashes))
-}
-
-pub(super) fn char_literal_end(chars: &[char], index: usize) -> Option<usize> {
-    let mut cursor = index + 1;
-    if cursor >= chars.len() {
-        return None;
-    }
-    if chars[cursor] == '\\' {
-        cursor += 2;
-        while cursor < chars.len() && chars[cursor] != '\'' {
-            cursor += 1;
-        }
-        return (cursor < chars.len()).then_some(cursor + 1);
-    }
-    cursor += 1;
-    (chars.get(cursor) == Some(&'\'')).then_some(cursor + 1)
-}
-
-pub(super) fn strip_rust_literals_and_comments(value: &str) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    let mut output = String::new();
-    let mut index = 0usize;
-    while index < chars.len() {
-        let ch = chars[index];
-        if ch == '/' && chars.get(index + 1) == Some(&'/') {
-            index += 2;
-            while index < chars.len() && chars[index] != '\n' {
-                index += 1;
-            }
-            output.push(' ');
-            continue;
-        }
-        if ch == '/' && chars.get(index + 1) == Some(&'*') {
-            index += 2;
-            let mut depth = 1usize;
-            while index + 1 < chars.len() && depth > 0 {
-                if chars[index] == '/' && chars[index + 1] == '*' {
-                    depth += 1;
-                    index += 2;
-                } else if chars[index] == '*' && chars[index + 1] == '/' {
-                    depth -= 1;
-                    index += 2;
-                } else {
-                    index += 1;
-                }
-            }
-            output.push(' ');
-            continue;
-        }
-        if let Some((quote, hashes)) = raw_string_start(&chars, index) {
-            index = quote + 1;
-            while index < chars.len() {
-                if chars[index] == '"' {
-                    let mut end = index + 1;
-                    let mut matched = 0usize;
-                    while matched < hashes && chars.get(end) == Some(&'#') {
-                        matched += 1;
-                        end += 1;
-                    }
-                    if matched == hashes {
-                        index = end;
-                        break;
-                    }
-                }
-                index += 1;
-            }
-            output.push(' ');
-            continue;
-        }
-        if ch == '"' {
-            index += 1;
-            while index < chars.len() {
-                if chars[index] == '\\' {
-                    index += 2;
-                    continue;
-                }
-                if chars[index] == '"' {
-                    index += 1;
-                    break;
-                }
-                index += 1;
-            }
-            output.push(' ');
-            continue;
-        }
-        if ch == '\''
-            && let Some(end) = char_literal_end(&chars, index)
-        {
-            index = end;
-            output.push(' ');
-            continue;
-        }
-        output.push(ch);
-        index += 1;
-    }
-    output
-}
-
-#[derive(Default)]
-pub(super) struct SynthesisSummary {
-    pub(super) risky: bool,
-}
-
-pub(super) fn is_risky_text(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let code = strip_rust_literals_and_comments(&lower);
-    if RISKY_STRING_MARKERS.iter().any(|marker| code.contains(marker)) {
-        return true;
-    }
-    let words: Vec<&str> = code
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .filter(|word| !word.is_empty())
-        .collect();
-    let has_hash_attr = has_hash_attr_marker(&code);
-    let has_attr_word = words.contains(&"path") || words.contains(&"mod") || words.contains(&"cfg_attr");
-    if has_hash_attr && (has_attr_word || attr_brackets_contain_placeholder(&code)) {
-        return true;
-    }
-    if has_attr_word && code.contains('{') && code.contains('}') && code.contains('#') && code.contains('[') {
-        return true;
-    }
-    let has_include_word = words
-        .iter()
-        .any(|word| matches!(*word, "include" | "include_str" | "include_bytes"));
-    has_include_word && code.contains('!')
-}
-
-impl SynthesisSummary {
-    pub(super) fn record_text(&mut self, value: &str) {
-        if is_risky_text(value) {
-            self.risky = true;
-        }
-    }
-}
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
 pub(super) fn literal_text(literal: &proc_macro2::Literal) -> Option<String> {
     if let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))) {
@@ -402,6 +151,41 @@ pub(super) fn parse_method_call(tokens: &[TokenTree]) -> Option<(&[TokenTree], S
     ))
 }
 
+fn evaluate_element_list(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    locals: &HashMap<String, String>,
+    depth: usize,
+) -> Option<Vec<String>> {
+    if tokens.len() == 1
+        && let TokenTree::Group(group) = &tokens[0]
+        && group.delimiter() == Delimiter::Bracket
+    {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut values = Vec::new();
+        for part in split_commas(&inner) {
+            if part.is_empty() {
+                continue;
+            }
+            values.push(evaluate_string_expr(&part, context, locals, depth + 1)?);
+        }
+        return Some(values);
+    }
+    if let Some((segments, arguments)) = parse_call(tokens)
+        && segments.last().is_some_and(|name| name == "vec")
+    {
+        let mut values = Vec::new();
+        for part in split_commas(&arguments) {
+            if part.is_empty() {
+                continue;
+            }
+            values.push(evaluate_string_expr(&part, context, locals, depth + 1)?);
+        }
+        return Some(values);
+    }
+    None
+}
+
 pub(super) fn evaluate_method_call(
     receiver: &[TokenTree],
     method: &str,
@@ -410,9 +194,22 @@ pub(super) fn evaluate_method_call(
     locals: &HashMap<String, String>,
     depth: usize,
 ) -> Option<String> {
+    if matches!(method, "concat" | "join") {
+        let parts = evaluate_element_list(receiver, context, locals, depth)?;
+        if method == "concat" {
+            return Some(parts.concat());
+        }
+        let separator = split_commas(arguments)
+            .first()
+            .and_then(|part| evaluate_string_expr(part, context, locals, depth + 1))
+            .unwrap_or_default();
+        return Some(parts.join(&separator));
+    }
     let value = evaluate_string_expr(receiver, context, locals, depth + 1)?;
     match method {
-        "to_string" | "to_owned" | "as_str" | "clone" | "trim" | "trim_matches" | "trim_start" | "trim_end" => Some(value),
+        "to_string" | "to_owned" | "as_str" | "clone" | "trim" | "trim_matches" | "trim_start" | "trim_end" | "into" => {
+            Some(value)
+        }
         "replace" => {
             let parts = split_commas(arguments);
             if parts.len() == 2 {
@@ -512,13 +309,21 @@ pub(super) fn evaluate_string_expr(
     {
         let last = segments.last().map(String::as_str).unwrap_or("");
         let owner = segments.get(segments.len() - 2).map(String::as_str).unwrap_or("");
-        if owner == "String" && last == "new" {
+        if owner == "String" && matches!(last, "new" | "default" | "with_capacity") {
             return Some(String::new());
         }
         if owner == "String" && last == "from" {
             let parts = split_commas(&arguments);
             return evaluate_string_expr(parts.first()?, context, locals, depth + 1);
         }
+    }
+    if let Some(plus) = tokens
+        .iter()
+        .position(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '+'))
+    {
+        let left = evaluate_string_expr(&tokens[..plus], context, locals, depth + 1)?;
+        let right = evaluate_string_expr(&tokens[plus + 1..], context, locals, depth + 1)?;
+        return Some(format!("{left}{right}"));
     }
     if tokens.len() == 1 {
         match &tokens[0] {
@@ -685,6 +490,22 @@ pub(super) fn parse_let_binding(
     Some((super::cfg_scan::ident_name(name), value))
 }
 
+fn push_update(
+    receiver_name: &str,
+    method_name: &str,
+    group: &proc_macro2::Group,
+    context: &ScanContext<'_>,
+    locals: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let current = locals.get(receiver_name)?;
+    if !matches!(method_name, "push_str" | "push") {
+        return None;
+    }
+    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+    let appended = evaluate_string_expr(&arguments, context, locals, 0).unwrap_or_else(|| "{}".to_string());
+    Some((receiver_name.to_string(), format!("{current}{appended}")))
+}
+
 pub(super) fn string_method_update(
     tokens: &[TokenTree],
     index: usize,
@@ -695,7 +516,6 @@ pub(super) fn string_method_update(
         return None;
     };
     let receiver_name = super::cfg_scan::ident_name(receiver);
-    let current = locals.get(&receiver_name)?;
     let TokenTree::Punct(dot) = tokens.get(index + 1)? else {
         return None;
     };
@@ -708,13 +528,44 @@ pub(super) fn string_method_update(
     let TokenTree::Group(group) = tokens.get(index + 3)? else {
         return None;
     };
-    let method_name = super::cfg_scan::ident_name(method);
-    if !matches!(method_name.as_str(), "push_str" | "push") {
+    push_update(&receiver_name, &super::cfg_scan::ident_name(method), group, context, locals)
+}
+
+pub(super) fn parenthesized_string_method_update(
+    tokens: &[TokenTree],
+    index: usize,
+    context: &ScanContext<'_>,
+    locals: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let TokenTree::Group(parenthesized) = tokens.get(index)? else {
+        return None;
+    };
+    if parenthesized.delimiter() != Delimiter::Parenthesis {
         return None;
     }
-    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-    let appended = evaluate_string_expr(&arguments, context, locals, 0).unwrap_or_else(|| "{}".to_string());
-    Some((receiver_name, format!("{current}{appended}")))
+    let inner: Vec<TokenTree> = parenthesized.stream().into_iter().collect();
+    let [TokenTree::Ident(receiver)] = inner.as_slice() else {
+        return None;
+    };
+    let TokenTree::Punct(dot) = tokens.get(index + 1)? else {
+        return None;
+    };
+    if dot.as_char() != '.' {
+        return None;
+    }
+    let TokenTree::Ident(method) = tokens.get(index + 2)? else {
+        return None;
+    };
+    let TokenTree::Group(group) = tokens.get(index + 3)? else {
+        return None;
+    };
+    push_update(
+        &super::cfg_scan::ident_name(receiver),
+        &super::cfg_scan::ident_name(method),
+        group,
+        context,
+        locals,
+    )
 }
 
 pub(super) fn assignment_update(
