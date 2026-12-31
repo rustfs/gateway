@@ -26,9 +26,10 @@ use std::path::Path;
 
 use super::build_includes::collect_file_includes_with_env;
 use super::include_aliases::GateMode as IncludeGateMode;
-use super::include_aliases::collect_macro_export_names;
+use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names};
+use super::macro_expand::MacroDef;
 use super::module_scope::macro_export_scope;
-use super::module_scope::module_alias_environments;
+use super::module_scope::{collect_top_level_macro_defs, module_alias_environments};
 use super::path_targets::{collect_path_attribute_targets_with_bases, compute_include_bases};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
@@ -64,14 +65,22 @@ pub(super) fn collect_probe_include_targets(
         .map(|(relative, source)| (relative.clone(), source.clone()))
         .collect();
     let alias_envs = module_alias_environments(&env_files);
+    let mode = IncludeGateMode::ProbePolarity { test_build: test_cfg };
     let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
+    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     for (relative, source) in &source_files {
+        file_macro_names.insert(relative.clone(), Vec::new());
         if let Ok(tokens) = tokenize(source) {
-            collect_macro_export_names(
-                &tokens,
-                macro_exports_by_scope.entry(macro_export_scope(relative)).or_default(),
-                IncludeGateMode::ProbePolarity { test_build: test_cfg },
-            );
+            collect_macro_export_names(&tokens, macro_exports_by_scope.entry(macro_export_scope(relative)).or_default(), mode);
+            if source.contains("macro_rules") {
+                file_macro_names.insert(relative.clone(), collect_macro_use_export_names(&tokens, mode));
+                let mut defs = HashMap::new();
+                collect_top_level_macro_defs(&tokens, mode, &mut defs);
+                if !defs.is_empty() {
+                    file_macro_defs.insert(relative.clone(), defs);
+                }
+            }
         }
     }
     let empty_exports = HashSet::new();
@@ -93,7 +102,9 @@ pub(super) fn collect_probe_include_targets(
             &relative,
             exports,
             aliases,
-            IncludeGateMode::ProbePolarity { test_build: test_cfg },
+            Some(&file_macro_names),
+            Some(&file_macro_defs),
+            mode,
         )? {
             if targets.insert(target.clone()) {
                 pending.push(target);
@@ -109,17 +120,38 @@ pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Re
     if let Ok(tokens) = tokenize(source) {
         collect_macro_export_names(&tokens, &mut macro_exports, IncludeGateMode::ProbeWidened);
     }
-    collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new(), IncludeGateMode::ProbeWidened)
+    collect_code_include_targets_inner(
+        source,
+        source_rel,
+        &macro_exports,
+        &HashMap::new(),
+        None,
+        None,
+        IncludeGateMode::ProbeWidened,
+    )
 }
 
+#[allow(clippy::too_many_arguments)] // Probe include scans thread shared file macro maps explicitly.
 fn collect_code_include_targets_inner(
     source: &str,
     source_rel: &str,
     macro_exports: &HashSet<String>,
     inherited_aliases: &HashMap<String, String>,
+    file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
     mode: IncludeGateMode<'_>,
 ) -> Result<Vec<String>, String> {
-    let mut includes = collect_file_includes_with_env(source, source_rel, false, mode, macro_exports, inherited_aliases, None)?;
+    let mut includes = collect_file_includes_with_env(
+        source,
+        source_rel,
+        false,
+        mode,
+        macro_exports,
+        inherited_aliases,
+        file_macro_names,
+        file_macro_defs,
+        None,
+    )?;
     let mut targets: Vec<String> = includes.code.drain(..).map(|(target, _)| target).collect();
     targets.sort();
     targets.dedup();

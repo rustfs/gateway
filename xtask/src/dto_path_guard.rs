@@ -49,6 +49,7 @@ mod paths;
 mod probe;
 mod probe_targets;
 mod proc_macro_risk;
+mod proc_macro_scan;
 mod profile_cfgs;
 mod rust_source;
 mod source_scan;
@@ -192,6 +193,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         .iter()
         .map(|package| {
             let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
+            let proc_macro_roots = proc_macro_risk::package_proc_macro_roots(package);
             (
                 package.crate_rel.clone(),
                 crate_probe_plan(
@@ -204,7 +206,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &template_shadows,
                     &tracked.support_sources,
                     &proc_macro_risks,
-                    &package.dependency_roots,
+                    &proc_macro_roots,
                 ),
             )
         })
@@ -270,6 +272,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             });
         if !plans.contains_key(&package.crate_rel) {
             let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
+            let proc_macro_roots = proc_macro_risk::package_proc_macro_roots(&package);
             let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
@@ -280,7 +283,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &template_shadows,
                 &tracked.support_sources,
                 &proc_macro_risks,
-                &package.dependency_roots,
+                &proc_macro_roots,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());
@@ -350,6 +353,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             });
         if !plans.contains_key(&package.crate_rel) {
             let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
+            let proc_macro_roots = proc_macro_risk::package_proc_macro_roots(&package);
             let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
@@ -360,7 +364,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &template_shadows,
                 &tracked.support_sources,
                 &proc_macro_risks,
-                &package.dependency_roots,
+                &proc_macro_roots,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());

@@ -68,45 +68,92 @@ pub(super) fn collect_inline_module_aliases(
     mode: GateMode<'_>,
     out: &mut HashMap<String, String>,
 ) {
-    let mut index = 0usize;
-    while index + 2 < tokens.len() {
-        let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
-            (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
-        else {
-            index += 1;
-            continue;
-        };
-        if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
-            index += 1;
-            continue;
-        }
-        if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
-            index += 3;
-            continue;
-        }
-        let module_name = ident_name(name);
-        let mut child = child_module_aliases(parent_aliases, parent_aliases);
-        let body: Vec<TokenTree> = group.stream().into_iter().collect();
-        collect_include_aliases_with_gate(&body, &mut child, mode);
-        for macro_name in collect_macro_use_export_names(&body, mode) {
-            shadow_local_macro(&mut child, &macro_name);
-        }
-        for (name, value) in &child {
-            if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+    let mut visible = parent_aliases.clone();
+    let mut top_level_exports: HashMap<String, String> = HashMap::new();
+    let max_rounds = tokens.len().saturating_add(2).min(32);
+    for _ in 0..max_rounds {
+        let before = visible.len().saturating_add(out.len());
+        let mut index = 0usize;
+        while index + 2 < tokens.len() {
+            let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
+                (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
+            else {
+                index += 1;
+                continue;
+            };
+            if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
+                index += 1;
                 continue;
             }
-            let value = if let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) {
-                if target.contains("::") {
-                    format!("{MACRO_ALIAS_PREFIX}{target}")
-                } else {
-                    format!("{MACRO_ALIAS_PREFIX}{module_name}::{target}")
+            if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
+                index += 3;
+                continue;
+            }
+            let module_name = ident_name(name);
+            let mut child = child_module_aliases(&visible, &visible);
+            for (name, value) in &top_level_exports {
+                child.insert(format!("crate::{name}"), value.clone());
+            }
+            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+            collect_include_aliases_with_gate(&body, &mut child, mode);
+            for macro_name in collect_macro_use_export_names(&body, mode) {
+                shadow_local_macro(&mut child, &macro_name);
+            }
+            for (name, value) in &child {
+                if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+                    continue;
                 }
-            } else {
-                value.clone()
-            };
-            out.insert(format!("{module_name}::{name}"), value);
+                let exported_value = if let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) {
+                    if target.contains("::") {
+                        format!("{MACRO_ALIAS_PREFIX}{target}")
+                    } else {
+                        format!("{MACRO_ALIAS_PREFIX}{module_name}::{target}")
+                    }
+                } else {
+                    value.clone()
+                };
+                let key = format!("{module_name}::{name}");
+                out.insert(key.clone(), exported_value.clone());
+                visible.insert(key.clone(), exported_value.clone());
+                top_level_exports.insert(key, exported_value);
+            }
+            index += 3;
         }
-        index += 3;
+        if visible.len().saturating_add(out.len()) == before {
+            break;
+        }
+    }
+}
+
+pub(super) fn propagate_module_renames(aliases: &mut HashMap<String, String>) {
+    for _ in 0..8 {
+        let snapshot: Vec<(String, String)> = aliases.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+        let mut changed = false;
+        for (binding, value) in &snapshot {
+            let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) else {
+                continue;
+            };
+            if target.is_empty() || target.contains("::") {
+                continue;
+            }
+            let prefix = format!("{target}::");
+            let copies: Vec<(String, String)> = aliases
+                .iter()
+                .filter_map(|(name, value)| {
+                    let suffix = name.strip_prefix(&prefix)?;
+                    (!suffix.is_empty() && !suffix.contains("::")).then(|| (format!("{binding}::{suffix}"), value.clone()))
+                })
+                .collect();
+            for (name, value) in copies {
+                if let std::collections::hash_map::Entry::Vacant(slot) = aliases.entry(name) {
+                    slot.insert(value);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
 }
 

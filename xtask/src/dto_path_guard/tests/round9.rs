@@ -187,6 +187,24 @@ fn module_alias_analysis_resolves_reexports_and_include_fragments() {
             .map(String::as_str),
         Some("include")
     );
+
+    let files = vec![
+        (
+            "crates/consumer/src/lib.rs".to_string(),
+            "mod m;\nmod k;\npub const D: &str = k::s!(\"../../../data.txt\");\n".to_string(),
+        ),
+        ("crates/consumer/src/m.rs".to_string(), "pub use std::include_str as s;\n".to_string()),
+        ("crates/consumer/src/k.rs".to_string(), "pub use super::m::s;\n".to_string()),
+    ];
+    let analysis = module_alias_analysis(&files, None, None, None);
+    assert_eq!(
+        analysis
+            .inherited
+            .get("crates/consumer/src/lib.rs")
+            .and_then(|aliases| aliases.get("k::s"))
+            .map(String::as_str),
+        Some("include_str")
+    );
 }
 
 #[test]

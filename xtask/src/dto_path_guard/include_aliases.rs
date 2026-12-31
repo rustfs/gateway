@@ -58,7 +58,9 @@ impl GateMode<'_> {
                 test_build,
             } => gate_state_at_polarity(expression, target, crate_rel, test_build),
             Self::ProbePolarity { test_build } => {
-                if expression_active_at(expression, test_build) {
+                if cfg_always_false(expression) {
+                    GateState::Dead
+                } else if expression_active_at(expression, test_build) {
                     GateState::Normal
                 } else {
                     GateState::Dead
@@ -432,6 +434,7 @@ fn collect_include_aliases_inner(
             for (name, value) in &explicit {
                 lookup.insert(name.clone(), value.clone().unwrap_or_default());
             }
+            super::alias_paths::propagate_module_renames(&mut lookup);
             let mut clause_index = 0usize;
             parse_use_tree(clause, &mut clause_index, &[], &mut next_explicit, &mut next_globs, *conditional, &lookup);
         }
@@ -451,6 +454,7 @@ fn collect_include_aliases_inner(
     for (name, value) in &modules {
         aliases.entry(name.clone()).or_insert_with(|| value.clone());
     }
+    super::alias_paths::propagate_module_renames(aliases);
     let mut glob_bindings: HashMap<String, String> = HashMap::new();
     let mut unknown_glob = false;
     for glob in &globs {

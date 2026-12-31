@@ -138,8 +138,13 @@ pub(super) fn collect_include_targets_for_target<'a>(
                 continue;
             }
             let crate_rel = crate_dir_for(relative);
+            let example_source = relative.starts_with("crates/") && relative.split('/').nth(2) == Some("examples");
             let excluded_source = is_excluded_source(relative);
-            let passes: &[bool] = if excluded_source { &[true] } else { &[false, true] };
+            let passes: &[bool] = if excluded_source && !example_source {
+                &[true]
+            } else {
+                &[false, true]
+            };
             let mut combined = FileIncludes::default();
             for &test_build in passes {
                 let pass = test_build as usize;
@@ -247,6 +252,9 @@ pub(super) fn collect_include_targets_for_target<'a>(
             continue;
         }
         if is_excluded_source(relative) {
+            if relative.split('/').nth(2) == Some("examples") {
+                normal_roots.push(relative.clone());
+            }
             test_roots.push(relative.clone());
             continue;
         }
@@ -272,13 +280,14 @@ pub(super) fn collect_include_targets_for_target<'a>(
             None if is_under(relative, "fuzz/support") => "*".to_string(),
             None => continue,
         };
-        let excluded_source = is_excluded_source(relative) || is_under(relative, "fuzz/support");
+        let example_source = relative.starts_with("crates/") && relative.split('/').nth(2) == Some("examples");
+        let test_only_source = (is_excluded_source(relative) && !example_source) || is_under(relative, "fuzz/support");
         let reachable_normal = normal_reachable.contains(relative);
         let reachable_test = test_reachable.contains(relative);
-        let fallback = !excluded_source && !reachable_normal && !reachable_test;
+        let fallback = !test_only_source && !reachable_normal && !reachable_test;
         let passes: [(bool, bool); 2] = [
-            (false, !excluded_source && (reachable_normal || fallback)),
-            (true, excluded_source || reachable_test || fallback),
+            (false, !test_only_source && (reachable_normal || fallback)),
+            (true, test_only_source || reachable_test || fallback),
         ];
         for (test_build, include) in passes {
             if !include {

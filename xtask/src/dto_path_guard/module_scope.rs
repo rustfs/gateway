@@ -37,18 +37,44 @@ use super::path_targets::canonical_or_lexical;
 use super::paths::{ALLOWED_MOUNTS, crate_dir_for, is_under};
 use super::rust_source::tokenize;
 
+fn excluded_unit_key(path: &str) -> String {
+    if let Some(name) = path.strip_suffix(".rs").filter(|name| !name.contains('/')) {
+        return name.to_string();
+    }
+    if let Some(name) = path.strip_suffix("/main.rs").filter(|name| !name.contains('/')) {
+        return name.to_string();
+    }
+    path.split('/').next().unwrap_or(path).to_string()
+}
+
 pub(super) fn macro_export_scope(relative: &str) -> Option<String> {
     if let Some(crate_rel) = crate_dir_for(relative) {
-        return Some(crate_rel);
+        let rest = relative.strip_prefix(&crate_rel)?.strip_prefix('/')?;
+        for folder in ["tests", "benches", "examples"] {
+            if let Some(after) = rest.strip_prefix(folder).and_then(|rest| rest.strip_prefix('/')) {
+                return Some(format!("{crate_rel}::{folder}::{}", excluded_unit_key(after)));
+            }
+        }
+        if let Some(after) = rest.strip_prefix("src/bin/") {
+            return Some(format!("{crate_rel}::bin::{}", excluded_unit_key(after)));
+        }
+        if rest == "src/main.rs" {
+            return Some(format!("{crate_rel}::bin::main"));
+        }
+        if rest == "build.rs" {
+            return Some(format!("{crate_rel}::build"));
+        }
+        return Some(format!("{crate_rel}::lib"));
     }
     for (mount, target) in ALLOWED_MOUNTS {
         if is_under(relative, target) {
-            return mount.rsplit_once('/').map(|(crate_rel, _)| crate_rel.to_string());
+            return mount.rsplit_once('/').map(|(crate_rel, _)| format!("{crate_rel}::lib"));
         }
     }
     None
 }
 
+#[derive(Clone)]
 pub(super) struct ModuleEdge {
     pub(super) parent: String,
     pub(super) module_name: String,
@@ -259,14 +285,16 @@ pub(super) fn module_alias_analysis(
     }
     let mut top_aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    let mut all_edges: Vec<ModuleEdge> = Vec::new();
     let max_iterations = files.len().saturating_mul(4).max(4);
     for _ in 0..max_iterations {
         if dirty.is_empty() {
             break;
         }
-        let mut edges: Vec<ModuleEdge> = Vec::new();
+        let dirty_snapshot = dirty.clone();
+        let mut fresh_edges: Vec<ModuleEdge> = Vec::new();
         for (relative, source) in files {
-            if !dirty.contains(relative) {
+            if !dirty_snapshot.contains(relative) {
                 continue;
             }
             let initial_aliases = envs.get(relative).cloned().unwrap_or_default();
@@ -286,8 +314,11 @@ pub(super) fn module_alias_analysis(
             ) {
                 top_aliases.insert(relative.clone(), includes.top_aliases);
             }
-            edges.extend(file_edges);
+            fresh_edges.extend(file_edges);
         }
+        all_edges.retain(|edge| !dirty_snapshot.contains(&edge.parent));
+        all_edges.extend(fresh_edges);
+        let edges = all_edges.clone();
         let mut next_dirty = HashSet::new();
         for edge in edges {
             if edge.include {

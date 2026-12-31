@@ -110,6 +110,7 @@ fn path_attribute_base(source_rel: &str, module_dir: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Probe include scans thread shared file macro maps explicitly.
 pub(super) fn collect_file_includes_with_env(
     source: &str,
     source_rel: &str,
@@ -117,6 +118,8 @@ pub(super) fn collect_file_includes_with_env(
     mode: IncludeGateMode<'_>,
     macro_exports: &HashSet<String>,
     inherited_aliases: &HashMap<String, String>,
+    file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
     root: Option<&std::path::Path>,
 ) -> Result<FileIncludes, String> {
     let mut initial_aliases = HashMap::new();
@@ -131,8 +134,8 @@ pub(super) fn collect_file_includes_with_env(
         baseline_test_only,
         mode,
         None,
-        None,
-        None,
+        file_macro_names,
+        file_macro_defs,
         initial_aliases,
         HashMap::new(),
         root,
