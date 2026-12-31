@@ -121,14 +121,14 @@ impl AdminOperation for PostV5LocksByLockForceUnlock {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 682,
+    precedence: 683,
     selector: "PathTemplate(\"/rustfs/admin/v5/locks/{lock}:forceUnlock\") ∧ Method(POST)",
     action: "admin:ForceUnlock",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/diagnostics/locks_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/diagnostics/locks_v5.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

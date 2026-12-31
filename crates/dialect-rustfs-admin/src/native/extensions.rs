@@ -26,7 +26,7 @@ use crate::admin::ExtensionOperation;
 use rustfs_gateway_core::dialect::{DialectBuilder, DialectRoute};
 
 /// The host revision from which these registrations were collected.
-pub const RUSTFS_SOURCE_COMMIT: &str = "a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e";
+pub const RUSTFS_SOURCE_COMMIT: &str = "23721016dfce1561a23430432badc75d33d30a98";
 
 /// A step over an operation and its route in one particular host table.
 pub trait ExtensionRouteFold {

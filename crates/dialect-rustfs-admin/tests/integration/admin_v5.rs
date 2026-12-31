@@ -347,6 +347,37 @@ fn native_v5_access_key_search_requires_the_literal_buffered_post() {
 }
 
 #[test]
+fn native_v5_session_revocation_requires_the_literal_buffered_post() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let path = "/rustfs/admin/v5/accessKeys:revokeSessions";
+    let operation = "rustfs:PostV5AccessKeysRevokeSessions";
+    assert_eq!(resolve("POST", path), Some(operation));
+    let row = native::ROUTES
+        .iter()
+        .find(|row| row.operation == operation)
+        .expect("session revocation");
+    assert_eq!((row.method, row.path, row.group), ("POST", path, "admin_v5"));
+    assert!(row.alias.is_none() && row.query.is_none() && row.bucket.is_none() && row.subject.is_none());
+    assert!(!row.anonymous && !row.caller_secret);
+    assert_eq!(row.action, "admin:RemoveServiceAccount");
+    assert_eq!(row.ruled, Some("ContextualAuthorization"));
+    assert_eq!(row.request_body, BodyKind::Buffered);
+    assert_eq!(row.retained, ["access-key-revocation-scope-authorization"]);
+    for method in ["GET", "PUT", "PATCH", "HEAD", "DELETE", "OPTIONS"] {
+        assert_eq!(resolve(method, path), Some("rustfs:AdminFallback"), "{method} {path}");
+    }
+    for altered in [
+        "/minio/admin/v5/accessKeys:revokeSessions",
+        "/rustfs/admin/v5/accessKeys%3ArevokeSessions",
+        "/rustfs/admin/v5/accessKeys/revokeSessions",
+        "/rustfs/admin/v5/accessKeys:revokeSessions/",
+    ] {
+        assert_eq!(resolve("POST", altered), Some("rustfs:AdminFallback"), "{altered}");
+    }
+}
+
+#[test]
 fn native_v5_mfa_challenge_is_a_signed_caller_only_post() {
     let dialect = native::dialect().expect("the native dialect assembles");
     let resolve = resolver(Some(&dialect));

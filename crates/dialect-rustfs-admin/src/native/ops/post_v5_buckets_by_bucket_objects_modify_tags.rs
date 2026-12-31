@@ -141,14 +141,14 @@ impl AdminOperation for PostV5BucketsByBucketObjectsModifyTags {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 618,
+    precedence: 619,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/objects:modifyTags\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(s3:GetObjectTagging, s3:PutObjectTagging, s3:DeleteObjectTagging, s3:GetObjectVersionTagging, s3:PutObjectVersionTagging, s3:DeleteObjectVersionTagging)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/object_tags_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/object_tags_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

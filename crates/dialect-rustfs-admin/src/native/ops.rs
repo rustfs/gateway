@@ -41,7 +41,7 @@ pub mod delete_v5_users_by_user;
 pub(super) const GET_ICEBERG_BUCKETS_BY_WAREHOUSE_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] =
     &[rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/router.rs",
             record::ADR_0027,
             record::ADR_0031,
         ],
@@ -272,7 +272,7 @@ pub(super) const POST_V3_SERVICE_UNFREEZE_RECORD: record::RouteRecord = record::
 pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::ShadowingDecl] = &[
     rustfs_gateway_core::route::ShadowingDecl {
         evidence: &[
-            "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/router.rs",
+            "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/router.rs",
             record::ADR_0027,
         ],
         ..post_v3_tier_clear::SHADOWS[0]
@@ -282,6 +282,7 @@ pub(super) const POST_V3_TIER_CLEAR_SHADOWS: &[rustfs_gateway_core::route::Shado
 pub mod post_v4_account_permissions;
 pub mod post_v4_heal_delete_residue_discard;
 pub mod post_v4_heal_mrf_cluster_responsibilities_actions;
+pub mod post_v5_access_keys_revoke_sessions;
 pub mod post_v5_access_keys_search;
 pub mod post_v5_account_begin_mfa_challenge;
 pub mod post_v5_account_change_password;
