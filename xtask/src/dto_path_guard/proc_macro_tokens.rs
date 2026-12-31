@@ -68,7 +68,8 @@ pub(super) fn note_token_api_call(
         return;
     }
     let last = segments.last().map(String::as_str).unwrap_or("");
-    let owner = segments.get(segments.len() - 2).map(String::as_str).unwrap_or("");
+    let raw_owner = segments.get(segments.len() - 2).map(String::as_str).unwrap_or("");
+    let owner = summary.resolve_token_owner(raw_owner);
     let parts = split_commas(&arguments);
     let first = parts.first().map(Vec::as_slice).unwrap_or(&[]);
     if first.is_empty() {
@@ -82,32 +83,89 @@ pub(super) fn note_token_api_call(
                 summary.risky = true;
             }
         }
-        ("Punct", "new") => {
-            if evaluate_string_expr(first, context, locals, 0).is_some_and(|value| value == "#") {
-                summary.record_punct_hash();
+        ("Punct", "new") => match evaluate_string_expr(first, context, locals, 0) {
+            Some(value) if value == "#" => summary.record_punct_hash(),
+            Some(_) => {}
+            None => summary.record_punct_hash(),
+        },
+        ("Group", "new") => {
+            let mut static_delimiter = None;
+            for token in first {
+                if let TokenTree::Ident(ident) = token {
+                    let name = ident_name(ident);
+                    if matches!(name.as_str(), "Bracket" | "Brace" | "Parenthesis" | "None") {
+                        static_delimiter = Some(name);
+                    }
+                }
             }
-        }
-        ("Group", "new")
-            if first
-                .iter()
-                .any(|token| matches!(token, TokenTree::Ident(ident) if ident_name(ident) == "Bracket")) =>
-        {
-            summary.record_bracket_group();
+            match static_delimiter.as_deref() {
+                Some("Bracket") => summary.record_bracket_group(),
+                Some(_) => {}
+                None => summary.record_bracket_group(),
+            }
         }
         _ => {}
     }
 }
 
-pub(super) fn quote_attr_bracket_is_dynamic(contents: &[TokenTree], tokens: &[TokenTree]) -> bool {
-    let interpolated = contents
-        .iter()
-        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '#'));
-    if !interpolated {
+pub(super) fn collect_token_aliases(tokens: &[TokenTree]) -> HashMap<String, String> {
+    let mut entries: Vec<(Vec<String>, String)> = Vec::new();
+    let mut globs: Vec<Vec<String>> = Vec::new();
+    collect_use_entries_recursive(tokens, &mut entries, &mut globs);
+    let mut crate_aliases: HashMap<String, String> = HashMap::new();
+    for (path, binding) in &entries {
+        if path.len() == 1 && matches!(path[0].as_str(), "proc_macro" | "proc_macro2") {
+            crate_aliases.insert(binding.clone(), path[0].clone());
+        }
+    }
+    let mut aliases = HashMap::new();
+    for (path, binding) in entries {
+        if path.len() == 2 && matches!(path[1].as_str(), "Ident" | "Punct" | "Group") {
+            let root = path[0].as_str();
+            if matches!(root, "proc_macro" | "proc_macro2")
+                || crate_aliases
+                    .get(root)
+                    .is_some_and(|canonical| matches!(canonical.as_str(), "proc_macro" | "proc_macro2"))
+            {
+                aliases.insert(binding, path[1].clone());
+            }
+        }
+    }
+    aliases
+}
+
+fn collect_use_entries_recursive(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>, globs: &mut Vec<Vec<String>>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_name(ident) == "use"
+            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
+        {
+            let mut cursor = index + 1;
+            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                cursor += 1;
+            }
+            let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
+            let mut clause_index = 0usize;
+            super::proc_macro_reexport::parse_use_entries(&clause, &mut clause_index, &[], entries, globs);
+            index = cursor.saturating_add(1);
+            continue;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_use_entries_recursive(&group.stream().into_iter().collect::<Vec<_>>(), entries, globs);
+        }
+        index += 1;
+    }
+}
+
+pub(super) fn interpolated_attr_bracket_is_risky(contents: &[TokenTree], in_repetition: bool) -> bool {
+    if !matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
         return false;
     }
-    tokens
-        .iter()
-        .any(|token| matches!(token, TokenTree::Ident(ident) if ident_name(ident) == "mod"))
+    if in_repetition && contents.len() == 2 && matches!(contents.get(1), Some(TokenTree::Ident(_))) {
+        return false;
+    }
+    true
 }
 
 pub(super) fn bracket_mentions_path_or_cfg_attr(contents: &[TokenTree]) -> bool {

@@ -34,7 +34,9 @@ use super::include_aliases::{
 use super::macro_expand::MacroDef;
 use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis, reachable_module_files, root_shadow_exports};
 use super::package_scan::PackageInfo;
-use super::path_targets::{collect_explicit_path_targets_with_bases, collect_path_attribute_targets_with_bases};
+use super::path_targets::{
+    collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context, parent_dir as path_parent_dir,
+};
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
     test_support_allowed,
@@ -156,14 +158,6 @@ pub(super) fn audit_excluded_sources(
         .iter()
         .map(|(relative, source)| (relative.clone(), source.clone()))
         .collect();
-    let mut mounted_files: HashSet<String> = HashSet::new();
-    for (relative, source) in &all_source_pairs {
-        let mut bases = BTreeSet::new();
-        bases.insert(parent_dir(relative).to_string());
-        if let Ok(targets) = collect_explicit_path_targets_with_bases(source, relative, &bases) {
-            mounted_files.extend(targets);
-        }
-    }
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     for (relative, source) in &all_sources {
@@ -192,8 +186,10 @@ pub(super) fn audit_excluded_sources(
             let required: BTreeSet<String> = target.required_features.iter().cloned().collect();
             let mut with_default: BTreeSet<String> = package.default_features.iter().cloned().collect();
             with_default.extend(required.iter().cloned());
+            let mut all_features = with_default.clone();
+            all_features.extend(package.features.iter().cloned());
             let mut feature_sets: Vec<Vec<String>> = Vec::new();
-            for set in [with_default, required] {
+            for set in [with_default, required, all_features] {
                 let features: Vec<String> = set.into_iter().collect();
                 if !feature_sets.contains(&features) {
                     feature_sets.push(features);
@@ -213,6 +209,19 @@ pub(super) fn audit_excluded_sources(
                     polarities: polarities.clone(),
                 });
             }
+        }
+    }
+    let mut mounted_files: HashSet<String> = HashSet::new();
+    for (relative, source) in &all_source_pairs {
+        let mut bases = BTreeSet::new();
+        bases.insert(path_parent_dir(relative).to_string());
+        let default_base = if target_root_files.contains(relative) {
+            parent_dir(relative).to_string()
+        } else {
+            module_role_dir(relative)
+        };
+        if let Ok(targets) = collect_explicit_path_targets_with_context(source, relative, &bases, &default_base) {
+            mounted_files.extend(targets);
         }
     }
     let mut child_files: HashSet<String> = HashSet::new();
@@ -399,8 +408,9 @@ pub(super) fn audit_excluded_sources(
         let mut bases = BTreeSet::new();
         let module_dir_override =
             (target_root_files.contains(&relative) || mounted_files.contains(&relative)).then(|| parent_dir(&relative));
-        bases.insert(module_dir_override.clone().unwrap_or_else(|| module_role_dir(&relative)));
-        for target in collect_path_attribute_targets_with_bases(&source, &relative, &bases)? {
+        let module_base = module_dir_override.clone().unwrap_or_else(|| module_role_dir(&relative));
+        bases.insert(path_parent_dir(&relative).to_string());
+        for target in collect_path_attribute_targets_with_context(&source, &relative, &bases, &module_base)? {
             references.push(target.clone());
             audit_excluded_target(guard, &relative, &scope, &target);
         }

@@ -34,11 +34,14 @@ use super::package_scan::PackageInfo;
 use super::path_targets::item_end;
 use super::paths::is_excluded_source;
 use super::proc_macro_strings::{
-    ScanContext, assignment_update, collect_const_strings, evaluate_string_expr, literal_text,
-    parenthesized_string_method_update, parse_let_binding, string_method_update,
+    BuilderUpdate, ScanContext, assignment_update, collect_const_strings, evaluate_string_expr, expression_risky_text,
+    is_diagnostic_macro, is_parse_sink_name, parenthesized_string_method_update, parse_let_binding, parse_path_call_at,
+    string_method_update, ufcs_string_update, write_macro_update,
 };
 use super::proc_macro_text::SynthesisSummary;
-use super::proc_macro_tokens::{bracket_mentions_path_or_cfg_attr, note_token_api_call, quote_attr_bracket_is_dynamic};
+use super::proc_macro_tokens::{
+    bracket_mentions_path_or_cfg_attr, collect_token_aliases, interpolated_attr_bracket_is_risky, note_token_api_call,
+};
 use super::rust_source::tokenize;
 
 const PROC_MACRO_ATTRIBUTES: [&str; 3] = ["proc_macro", "proc_macro_attribute", "proc_macro_derive"];
@@ -244,9 +247,66 @@ fn merge_child_scope(parent: &mut HashMap<String, String>, child: ScopeState) {
     }
 }
 
+fn apply_builder_update(update: Option<BuilderUpdate>, _summary: &mut SynthesisSummary, scoped: &mut HashMap<String, String>) {
+    match update {
+        Some(BuilderUpdate::Updated(binding, value)) => {
+            let value = if value.contains(super::proc_macro_strings::UNKNOWN_BUILDER) {
+                super::proc_macro_strings::UNKNOWN_BUILDER.to_string()
+            } else {
+                value
+            };
+            scoped.insert(binding, value);
+        }
+        Some(BuilderUpdate::Failed(binding)) => {
+            scoped.insert(binding, super::proc_macro_strings::UNKNOWN_BUILDER.to_string());
+        }
+        None => {}
+    }
+}
+
+fn receiver_start(tokens: &[TokenTree], dot_index: usize) -> usize {
+    let mut start = dot_index;
+    while start > 0 {
+        match &tokens[start - 1] {
+            TokenTree::Punct(punct) if matches!(punct.as_char(), ';' | ',' | '=' | '{' | '}') => break,
+            TokenTree::Ident(ident)
+                if matches!(
+                    super::cfg_scan::ident_name(ident).as_str(),
+                    "let" | "return" | "if" | "else" | "match" | "in" | "for" | "while" | "fn" | "pub" | "const" | "static"
+                ) =>
+            {
+                break;
+            }
+            _ => start -= 1,
+        }
+    }
+    start
+}
+
+fn note_parse_sink(
+    tokens: &[TokenTree],
+    index: usize,
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+    summary: &mut SynthesisSummary,
+) {
+    if index == 0 || !matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '.') {
+        return;
+    }
+    let dot_index = index - 1;
+    let start = receiver_start(tokens, dot_index);
+    if start < dot_index && expression_risky_text(&tokens[start..dot_index], context, scoped) {
+        summary.risky = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Source scanning threads lexical scope and context flags explicitly.
 fn scan_risky_slice(
     tokens: &[TokenTree],
     inside_macro: bool,
+    in_repetition: bool,
+    diagnostic: bool,
+    tail_risk: bool,
     depth: usize,
     context: &ScanContext<'_>,
     locals: &HashMap<String, String>,
@@ -293,11 +353,7 @@ fn scan_risky_slice(
             continue;
         }
         match &tokens[index] {
-            TokenTree::Literal(literal) => {
-                if let Some(value) = literal_text(literal) {
-                    summary.record_text(&value);
-                }
-            }
+            TokenTree::Literal(_) => {}
             TokenTree::Punct(punct) if inside_macro && punct.as_char() == '#' => {
                 if let Some(TokenTree::Group(group)) = tokens.get(index + 1)
                     && group.delimiter() == Delimiter::Bracket
@@ -307,7 +363,7 @@ fn scan_risky_slice(
                         matches!(token, TokenTree::Ident(ident)
                             if matches!(super::cfg_scan::ident_name(ident).as_str(), "path" | "cfg_attr"))
                     }) || bracket_mentions_path_or_cfg_attr(&contents)
-                        || quote_attr_bracket_is_dynamic(&contents, tokens)
+                        || interpolated_attr_bracket_is_risky(&contents, in_repetition)
                     {
                         summary.risky = true;
                     }
@@ -336,14 +392,28 @@ fn scan_risky_slice(
                     declared.insert(binding.clone());
                     scoped.insert(binding, value);
                 }
-                if let Some((binding, value)) = string_method_update(tokens, index, context, &scoped) {
-                    summary.record_text(&value);
-                    scoped.insert(binding, value);
+                if name == "parse" {
+                    note_parse_sink(tokens, index, context, &scoped, summary);
+                } else if name == "return" {
+                    let mut end = index + 1;
+                    while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                        end += 1;
+                    }
+                    if expression_risky_text(&tokens[index + 1..end], context, &scoped) {
+                        summary.risky = true;
+                    }
+                } else if is_parse_sink_name(&name)
+                    && let Some((_, _, arguments)) = parse_path_call_at(tokens, index)
+                {
+                    for part in super::proc_macro_strings::split_commas(&arguments) {
+                        if !part.is_empty() && expression_risky_text(&part, context, &scoped) {
+                            summary.risky = true;
+                        }
+                    }
                 }
-                if let Some((binding, value)) = assignment_update(tokens, index, context, &scoped) {
-                    summary.record_text(&value);
-                    scoped.insert(binding, value);
-                }
+                apply_builder_update(string_method_update(tokens, index, context, &scoped), summary, &mut scoped);
+                apply_builder_update(ufcs_string_update(tokens, index, context, &scoped), summary, &mut scoped);
+                apply_builder_update(assignment_update(tokens, index, context, &scoped), summary, &mut scoped);
                 note_token_api_call(tokens, index, context, &scoped, summary);
                 if name == "macro_rules"
                     && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
@@ -351,7 +421,7 @@ fn scan_risky_slice(
                     && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
                 {
                     let inner: Vec<TokenTree> = body.stream().into_iter().collect();
-                    let _ = scan_risky_slice(&inner, true, depth + 1, context, &scoped, summary);
+                    let _ = scan_risky_slice(&inner, true, false, diagnostic, true, depth + 1, context, &scoped, summary);
                     index += 4;
                     continue;
                 }
@@ -361,30 +431,70 @@ fn scan_risky_slice(
                     if inside_macro && matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
                         summary.risky = true;
                     }
-                    if matches!(name.as_str(), "format" | "concat" | "include_str" | "include_bytes") {
+                    let macro_is_diagnostic = is_diagnostic_macro(&name);
+                    if !diagnostic
+                        && !macro_is_diagnostic
+                        && matches!(name.as_str(), "format" | "concat" | "include_str" | "include_bytes")
+                    {
                         let call_tokens = tokens[index..index + 3].to_vec();
                         if let Some(value) = evaluate_string_expr(&call_tokens, context, &scoped, 0) {
                             summary.record_text(&value);
                         }
                     }
+                    let write_arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                    if !diagnostic && !macro_is_diagnostic {
+                        apply_builder_update(write_macro_update(&name, &write_arguments, context, &scoped), summary, &mut scoped);
+                    }
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let _ = scan_risky_slice(&inner, true, depth + 1, context, &scoped, summary);
+                    let _ = scan_risky_slice(
+                        &inner,
+                        true,
+                        false,
+                        diagnostic || macro_is_diagnostic,
+                        false,
+                        depth + 1,
+                        context,
+                        &scoped,
+                        summary,
+                    );
                     index += 3;
                     continue;
                 }
             }
             TokenTree::Group(group) => {
-                if let Some((binding, value)) = parenthesized_string_method_update(tokens, index, context, &scoped) {
-                    summary.record_text(&value);
-                    scoped.insert(binding, value);
-                }
+                apply_builder_update(parenthesized_string_method_update(tokens, index, context, &scoped), summary, &mut scoped);
+                let child_repetition = inside_macro
+                    && (in_repetition
+                        || (index > 0 && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '#')));
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                let child = scan_risky_slice(&inner, inside_macro, depth + 1, context, &scoped, summary);
+                let child = scan_risky_slice(
+                    &inner,
+                    inside_macro,
+                    child_repetition,
+                    diagnostic,
+                    tail_risk,
+                    depth + 1,
+                    context,
+                    &scoped,
+                    summary,
+                );
                 merge_child_scope(&mut scoped, child);
             }
             _ => {}
         }
         index += 1;
+    }
+    if tail_risk
+        && !diagnostic
+        && let Some(TokenTree::Ident(ident)) = tokens.last()
+    {
+        let name = super::cfg_scan::ident_name(ident);
+        if scoped
+            .get(&name)
+            .is_some_and(|value| super::proc_macro_text::is_risky_text(value))
+        {
+            summary.risky = true;
+        }
     }
     ScopeState {
         values: scoped,
@@ -393,21 +503,30 @@ fn scan_risky_slice(
 }
 
 pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]) -> Result<bool, String> {
+    let mut parsed = Vec::new();
     for (relative, source) in files {
         let tokens = tokenize(source).map_err(|error| format!("{relative}: cannot tokenize proc-macro source: {error}"))?;
         if inner_attributes_dead(&tokens) {
             continue;
         }
-        let mut consts = HashMap::new();
-        collect_const_strings(&tokens, &mut consts, Some(root), relative);
+        parsed.push((relative.clone(), tokens));
+    }
+    let mut shared_consts = HashMap::new();
+    for (relative, tokens) in &parsed {
+        collect_const_strings(tokens, &mut shared_consts, Some(root), relative);
+    }
+    let empty_locals = HashMap::new();
+    for (relative, tokens) in &parsed {
         let context = ScanContext {
             root: Some(root),
             source_rel: relative,
-            consts: &consts,
+            consts: &shared_consts,
         };
-        let empty_locals = HashMap::new();
-        let mut summary = SynthesisSummary::default();
-        let _ = scan_risky_slice(&tokens, false, 0, &context, &empty_locals, &mut summary);
+        let mut summary = SynthesisSummary {
+            token_aliases: collect_token_aliases(tokens),
+            ..SynthesisSummary::default()
+        };
+        let _ = scan_risky_slice(tokens, false, false, false, true, 0, &context, &empty_locals, &mut summary);
         if summary.risky {
             return Ok(true);
         }

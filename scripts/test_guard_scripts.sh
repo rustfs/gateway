@@ -24279,7 +24279,10 @@ if guard_case_owned "$cases"; then
         python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round12_cases.py" &&
         python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round13_cases.py" &&
         python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round14_cases.py" &&
-        python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round15_cases.py"; then
+        python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round15_cases.py" &&
+        python3 "${SCRIPT_DIR}/test_dto_packaged_guard_round16_cases.py" &&
+        python3 "${SCRIPT_DIR}/test_dto_packaged_guard_differential.py" &&
+        python3 "${SCRIPT_DIR}/check_dto_guard_class_coverage.py"; then
         pass_msg 'DTO compiler-observed guard and packaging fixtures passed'
     else
         fail_msg 'DTO compiler-observed guard fixture cases failed'

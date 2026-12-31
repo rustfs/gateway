@@ -44,26 +44,47 @@ pub(super) fn collect_path_attribute_targets(source: &str, source_rel: &str) -> 
     collect_path_attribute_targets_with_bases(source, source_rel, &bases)
 }
 
+#[cfg(test)]
 pub(super) fn collect_path_attribute_targets_with_bases(
     source: &str,
     source_rel: &str,
     bases: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
-    collect_path_targets(source, source_rel, bases, true)
+    let default_base = default_module_base(source_rel, false);
+    collect_path_targets(source, source_rel, bases, &default_base, true)
 }
 
-pub(super) fn collect_explicit_path_targets_with_bases(
+pub(super) fn collect_path_attribute_targets_with_context(
     source: &str,
     source_rel: &str,
     bases: &BTreeSet<String>,
+    default_base: &str,
 ) -> Result<Vec<String>, String> {
-    collect_path_targets(source, source_rel, bases, false)
+    collect_path_targets(source, source_rel, bases, default_base, true)
+}
+
+pub(super) fn collect_explicit_path_targets_with_context(
+    source: &str,
+    source_rel: &str,
+    bases: &BTreeSet<String>,
+    default_base: &str,
+) -> Result<Vec<String>, String> {
+    collect_path_targets(source, source_rel, bases, default_base, false)
+}
+
+pub(super) fn default_module_base(source_rel: &str, root_or_included: bool) -> String {
+    if root_or_included {
+        parent_dir(source_rel).to_string()
+    } else {
+        file_module_dir(source_rel)
+    }
 }
 
 fn collect_path_targets(
     source: &str,
     source_rel: &str,
     bases: &BTreeSet<String>,
+    default_base: &str,
     include_default_modules: bool,
 ) -> Result<Vec<String>, String> {
     let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
@@ -73,17 +94,23 @@ fn collect_path_targets(
         walk_path_targets(
             &tokens,
             parent_dir(source_rel),
+            default_base,
             crate_rel.as_deref(),
             include_default_modules,
             &mut targets,
         );
     } else {
         for base in bases {
-            walk_path_targets(&tokens, base, crate_rel.as_deref(), include_default_modules, &mut targets);
+            walk_path_targets(&tokens, base, default_base, crate_rel.as_deref(), include_default_modules, &mut targets);
         }
     }
     let mut result: Vec<String> = targets.into_iter().collect();
     result.sort();
+    if let Some(target) = result.iter().find(|target| {
+        (target.starts_with('/') && target.as_str() != "/") || target.split('/').any(|component| component == "..")
+    }) {
+        return Err(format!("{source_rel}: path attribute target `{target}` escapes the repository root"));
+    }
     Ok(result)
 }
 
@@ -133,7 +160,8 @@ fn module_item(tokens: &[TokenTree], start: usize) -> Option<ModuleItem> {
 
 fn walk_path_targets(
     tokens: &[TokenTree],
-    base: &str,
+    attribute_base: &str,
+    default_base: &str,
     crate_rel: Option<&str>,
     include_default_modules: bool,
     targets: &mut HashSet<String>,
@@ -148,7 +176,7 @@ fn walk_path_targets(
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    collect_paths_in_attribute_tokens(&inner, base, crate_rel, &mut attribute_paths);
+                    collect_paths_in_attribute_tokens(&inner, attribute_base, crate_rel, &mut attribute_paths);
                 }
                 current = group_index + 1;
             }
@@ -159,7 +187,7 @@ fn walk_path_targets(
                 ModuleItem::Inline { brace_index, name } => {
                     if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
                         let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                        let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, base, crate_rel);
+                        let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, attribute_base, crate_rel);
                         let effective_paths = if attribute_paths.is_empty() {
                             &inner_paths
                         } else {
@@ -173,9 +201,9 @@ fn walk_path_targets(
                         } else if let Some(target) = inner_paths.first() {
                             target.clone()
                         } else {
-                            join_base(base, &name)
+                            join_base(default_base, &name)
                         };
-                        walk_path_targets(remaining, &child_base, crate_rel, include_default_modules, targets);
+                        walk_path_targets(remaining, &child_base, &child_base, crate_rel, include_default_modules, targets);
                         index = brace_index + 1;
                         continue;
                     }
@@ -184,8 +212,8 @@ fn walk_path_targets(
                     if attribute_paths.is_empty() {
                         if include_default_modules {
                             for candidate in [
-                                format!("{}.rs", join_base(base, &name)),
-                                format!("{}/mod.rs", join_base(base, &name)),
+                                format!("{}.rs", join_base(default_base, &name)),
+                                format!("{}/mod.rs", join_base(default_base, &name)),
                             ] {
                                 if let Some(normalized) = normalize_components(Path::new(&candidate)) {
                                     targets.insert(normalized);
@@ -213,7 +241,8 @@ fn walk_path_targets(
         if let TokenTree::Group(group) = &tokens[index] {
             walk_path_targets(
                 &group.stream().into_iter().collect::<Vec<_>>(),
-                base,
+                attribute_base,
+                default_base,
                 crate_rel,
                 include_default_modules,
                 targets,
@@ -381,7 +410,7 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
 pub(super) use super::include_eval::evaluate_include_path;
 pub(super) use super::include_eval::{EvalContext, evaluate_include_path_in_base, evaluate_include_path_with};
 
-fn parent_dir(source_rel: &str) -> &str {
+pub(super) fn parent_dir(source_rel: &str) -> &str {
     source_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
@@ -399,11 +428,12 @@ pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     parts
 }
 
-pub(super) fn compute_include_bases(
-    root: &Path,
-    root_canon: &Path,
-    files: &[(String, String)],
-) -> Result<HashMap<String, BTreeSet<String>>, String> {
+pub(super) struct IncludeBases {
+    pub(super) bases: HashMap<String, BTreeSet<String>>,
+    pub(super) included: HashSet<String>,
+}
+
+pub(super) fn compute_include_bases(root: &Path, root_canon: &Path, files: &[(String, String)]) -> Result<IncludeBases, String> {
     let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
     let mut bases: HashMap<String, BTreeSet<String>> = files
         .iter()
@@ -413,6 +443,7 @@ pub(super) fn compute_include_bases(
             (relative.clone(), set)
         })
         .collect();
+    let mut included: HashSet<String> = HashSet::new();
     let file_macro_names = raw_file_macro_names(files);
     let raw_arguments: HashMap<String, Vec<Vec<TokenTree>>> = files
         .iter()
@@ -435,8 +466,11 @@ pub(super) fn compute_include_bases(
                     };
                     let canonical = canonical_or_lexical(root, root_canon, &target);
                     for key in [target, canonical] {
-                        if file_set.contains(key.as_str()) && bases.entry(key).or_default().insert(base.clone()) {
-                            changed = true;
+                        if file_set.contains(key.as_str()) {
+                            included.insert(key.clone());
+                            if bases.entry(key).or_default().insert(base.clone()) {
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -446,7 +480,7 @@ pub(super) fn compute_include_bases(
             break;
         }
     }
-    Ok(bases)
+    Ok(IncludeBases { bases, included })
 }
 
 pub(super) fn canonical_or_lexical(root: &Path, root_canon: &Path, target: &str) -> String {

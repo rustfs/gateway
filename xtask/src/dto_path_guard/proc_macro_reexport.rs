@@ -636,8 +636,13 @@ pub(super) fn propagate_reexports(
                     .map(|(path, _)| path)
                     .collect();
                 let mut candidates: Vec<(String, bool)> = Vec::new();
+                let base_order = if declaration.dir_suffix.is_empty() {
+                    [parent_dir(&relative), module_dir.as_str(), inline_dir.as_str()]
+                } else {
+                    [inline_dir.as_str(), module_dir.as_str(), parent_dir(&relative)]
+                };
                 for path in explicit_paths {
-                    for base in [parent_dir(&relative).to_string(), module_dir.clone(), inline_dir.clone()] {
+                    for base in base_order {
                         let joined = if base.is_empty() {
                             path.clone()
                         } else {

@@ -27,6 +27,7 @@ mod alias_paths;
 mod attribute_includes;
 mod build_depinfo;
 mod build_includes;
+mod cargo_oracle;
 mod cfg;
 mod cfg_conflicts;
 mod cfg_polarity;
@@ -50,6 +51,7 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod proc_macro_format;
 mod proc_macro_reexport;
 mod proc_macro_risk;
 mod proc_macro_scan;
@@ -100,6 +102,10 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
 
 pub(crate) fn build_depinfo_command(args: &[String]) -> ExitCode {
     build_depinfo::command(args)
+}
+
+pub(crate) fn cargo_oracle_command(args: &[String]) -> ExitCode {
+    cargo_oracle::command(args)
 }
 
 pub(crate) fn invariants_command(args: &[String]) -> ExitCode {

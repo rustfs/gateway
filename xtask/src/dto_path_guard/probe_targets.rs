@@ -29,7 +29,7 @@ use super::include_aliases::GateMode as IncludeGateMode;
 use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names, merge_alias_maps, shadow_local_macro};
 use super::macro_expand::MacroDef;
 use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_environments};
-use super::path_targets::{collect_path_attribute_targets_with_bases, compute_include_bases};
+use super::path_targets::{collect_path_attribute_targets_with_context, compute_include_bases, default_module_base};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
 
@@ -218,10 +218,12 @@ pub(super) fn collect_probe_path_targets(
             files.push((relative, source));
         }
     }
-    let bases = compute_include_bases(root, root_canon, &files)?;
+    let include_bases = compute_include_bases(root, root_canon, &files)?;
     for (relative, source) in &files {
-        let file_bases = bases.get(relative).cloned().unwrap_or_default();
-        for target in collect_path_attribute_targets_with_bases(source, relative, &file_bases)? {
+        let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
+        let root_or_included = relative == source_rel || include_bases.included.contains(relative);
+        let default_base = default_module_base(relative, root_or_included);
+        for target in collect_path_attribute_targets_with_context(source, relative, &file_bases, &default_base)? {
             targets.insert(target);
         }
     }

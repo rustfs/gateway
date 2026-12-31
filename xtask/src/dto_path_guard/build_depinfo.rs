@@ -57,7 +57,7 @@ pub(super) fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
+pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
     if !deps_dir.is_dir() {
@@ -109,8 +109,12 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             dep_files.push(path);
         }
     }
-    if let Some(build_dir) = deps_dir.parent().map(|parent| parent.join("build")) {
-        collect_build_dep_files(&build_dir, 0, &mut dep_files);
+    if deps_dir.file_name().and_then(|name| name.to_str()) == Some("deps")
+        && let Some(profile_dir) = deps_dir.parent()
+        && profile_dir.join(".fingerprint").is_dir()
+    {
+        collect_profile_dep_files(&profile_dir.join("build"), 0, &mut dep_files);
+        collect_profile_dep_files(&profile_dir.join("examples"), 0, &mut dep_files);
     }
     dep_files.sort();
     dep_files.dedup();
@@ -614,8 +618,8 @@ fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {
     (between.len() == 1).then(|| between[0].clone())
 }
 
-fn collect_build_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {
-    if depth > 2 {
+pub(super) fn collect_profile_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {
+    if depth > 8 {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -624,7 +628,10 @@ fn collect_build_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_build_dep_files(&path, depth + 1, dep_files);
+            if path.file_name().and_then(|name| name.to_str()) == Some("incremental") {
+                continue;
+            }
+            collect_profile_dep_files(&path, depth + 1, dep_files);
         } else if path.extension().and_then(|extension| extension.to_str()) == Some("d") {
             dep_files.push(path);
         }
@@ -638,7 +645,16 @@ pub(super) fn is_test_unit(dep_file: &Path) -> bool {
     let Some((_, hash)) = stem.rsplit_once('-') else {
         return false;
     };
-    let Some(profile_dir) = dep_file.parent().and_then(Path::parent) else {
+    let Some(profile_dir) = dep_file.parent().and_then(|parent| {
+        let mut current = Some(parent);
+        while let Some(directory) = current {
+            if directory.join(".fingerprint").is_dir() {
+                return Some(directory);
+            }
+            current = directory.parent();
+        }
+        None
+    }) else {
         return false;
     };
     let fingerprint = profile_dir.join(".fingerprint");

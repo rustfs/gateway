@@ -101,8 +101,37 @@ pub(super) fn collect_proc_macro_risks(
             let tokens = tokenize(source)?;
             collect_export_names(&tokens, &mut exports);
         }
-        if !exports.is_empty() && risky_synthesis_in_sources(root, &active)? {
-            risks.dangerous.insert(normalize_ident(&package.name), exports);
+        if !exports.is_empty() {
+            let mut scan_files = active.clone();
+            let mut visited: HashSet<String> = HashSet::new();
+            let mut queue: Vec<String> = package
+                .dependency_roots
+                .iter()
+                .map(|(_, dependency)| dependency.clone())
+                .collect();
+            while let Some(name) = queue.pop() {
+                let normalized = normalize_ident(&name);
+                if !visited.insert(normalized.clone()) {
+                    continue;
+                }
+                let Some(dependency) = packages
+                    .iter()
+                    .find(|candidate| normalize_ident(&candidate.name) == normalized)
+                else {
+                    continue;
+                };
+                if let Some(dependency_root) = package_lib_root(dependency) {
+                    for file in active_package_sources(root, dependency, &dependency_root, sources)? {
+                        if !scan_files.iter().any(|(relative, _)| relative == &file.0) {
+                            scan_files.push(file);
+                        }
+                    }
+                }
+                queue.extend(dependency.dependency_roots.iter().map(|(_, name)| name.clone()));
+            }
+            if risky_synthesis_in_sources(root, &scan_files)? {
+                risks.dangerous.insert(normalize_ident(&package.name), exports);
+            }
         }
     }
     propagate_reexports(root, packages, sources, &mut risks)?;

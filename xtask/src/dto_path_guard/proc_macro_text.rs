@@ -19,6 +19,8 @@
 //! folding string expressions, token-API detection, or source traversal. Upstream: literal text and
 //! token groups. Downstream: `proc_macro_strings.rs`, `proc_macro_tokens.rs`, `proc_macro_scan.rs`.
 
+use std::collections::HashMap;
+
 use super::proc_macro_risk::RISKY_STRING_MARKERS;
 
 pub(super) fn skip_trivia(chars: &[char], mut cursor: usize) -> usize {
@@ -238,6 +240,7 @@ pub(super) struct SynthesisSummary {
     pub(super) risky: bool,
     pub(super) punct_hash: bool,
     pub(super) bracket_group: bool,
+    pub(super) token_aliases: HashMap<String, String>,
 }
 
 pub(super) fn is_risky_text(value: &str) -> bool {
@@ -285,5 +288,9 @@ impl SynthesisSummary {
         if self.punct_hash && self.bracket_group {
             self.risky = true;
         }
+    }
+
+    pub(super) fn resolve_token_owner<'a>(&'a self, owner: &'a str) -> &'a str {
+        self.token_aliases.get(owner).map(String::as_str).unwrap_or(owner)
     }
 }
