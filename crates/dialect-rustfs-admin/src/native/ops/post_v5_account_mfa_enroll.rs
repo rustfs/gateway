@@ -127,14 +127,14 @@ impl AdminOperation for PostV5AccountMfaEnroll {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 589,
+    precedence: 590,
     selector: "PathTemplate(\"/rustfs/admin/v5/account/mfa:enroll\") ∧ Method(POST)",
     action: "rustfs:EnrollAccountMfaV5 about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/a09ae7430aa4214ba2cc4c04f6bb20727d0dff0e/rustfs/src/admin/handlers/mfa.rs",
+        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/mfa.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

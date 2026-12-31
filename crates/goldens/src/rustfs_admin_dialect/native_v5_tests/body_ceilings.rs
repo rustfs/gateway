@@ -39,8 +39,8 @@ use rustfs_gateway_core::codec::RequestBodyMode;
 use rustfs_gateway_core::dialect::ClaimedRoute;
 use rustfs_gateway_dialect_rustfs_admin::native::ops::{
     patch_v5_buckets_by_bucket_quota as patch_quota, patch_v5_buckets_by_bucket_settings as patch_settings,
-    post_v5_access_keys_search as access_keys_search, post_v5_account_begin_mfa_challenge as begin_mfa,
-    post_v5_buckets_by_bucket_backfill_cancel as backfill_cancel,
+    post_v5_access_keys_revoke_sessions as revoke_sessions, post_v5_access_keys_search as access_keys_search,
+    post_v5_account_begin_mfa_challenge as begin_mfa, post_v5_buckets_by_bucket_backfill_cancel as backfill_cancel,
     post_v5_buckets_by_bucket_lifecycle_remove_rule as remove_lifecycle,
     post_v5_buckets_by_bucket_lifecycle_save_rule as save_lifecycle,
     post_v5_buckets_by_bucket_notifications_remove_rule as remove_notification,
@@ -117,6 +117,7 @@ fn records_sixteen_json(operation: &str) -> bool {
             | backfill_cancel::NAME
             | create_upload::NAME
             | cancel_operation::NAME
+            | revoke_sessions::NAME
             | access_keys_search::NAME
             | iam_exports::NAME
             | begin_mfa::NAME
@@ -205,6 +206,7 @@ impl ProfiledAssembly {
         .register::<backfill_cancel::PostV5BucketsByBucketBackfillCancel, _>(recorder())
         .register::<create_upload::PostV5Uploads, _>(recorder())
         .register::<cancel_operation::PostV5OperationsByOperationCancel, _>(recorder())
+        .register::<revoke_sessions::PostV5AccessKeysRevokeSessions, _>(recorder())
         .register::<access_keys_search::PostV5AccessKeysSearch, _>(recorder())
         .register::<iam_exports::PostV5IamExports, _>(recorder())
         .register::<begin_mfa::PostV5AccountBeginMfaChallenge, _>(recorder())
@@ -353,8 +355,8 @@ fn every_v5_buffered_json_operation_enforces_signed_digest_and_v5_ceiling_under_
     let rows = all_v5_buffered_json_records();
     assert_eq!(
         rows.len(),
-        193,
-        "expected all 193 RequestBodyMode::Full buffered-JSON Admin v5 operations"
+        194,
+        "expected all 194 RequestBodyMode::Full buffered-JSON Admin v5 operations"
     );
 
     let unsigned_service = ProfiledAssembly::new(true);
@@ -405,10 +407,10 @@ fn every_v5_buffered_json_operation_enforces_signed_digest_and_v5_ceiling_under_
 }
 
 #[test]
-fn the_sixteen_newly_bounded_v5_operations_enforce_exact_limits_after_authorization() {
+fn the_seventeen_newly_bounded_v5_operations_enforce_exact_limits_after_authorization() {
     let allowed = ProfiledAssembly::new(true);
     let denied = ProfiledAssembly::new(false);
-    let cases: [(&RouteRecord, usize, u16); 16] = [
+    let cases: [(&RouteRecord, usize, u16); 17] = [
         (&patch_settings::RECORD, 128 * 1024, 200),
         (&clear_settings::RECORD, 16 * 1024, 200),
         (&patch_quota::RECORD, 16 * 1024, 200),
@@ -422,6 +424,7 @@ fn the_sixteen_newly_bounded_v5_operations_enforce_exact_limits_after_authorizat
         (&backfill_cancel::RECORD, 16 * 1024, 200),
         (&create_upload::RECORD, 16 * 1024, 200),
         (&cancel_operation::RECORD, 16 * 1024, 200),
+        (&revoke_sessions::RECORD, 16 * 1024, 200),
         (&access_keys_search::RECORD, 16 * 1024, 200),
         (&iam_exports::RECORD, 2 * 1024, 200),
         (&begin_mfa::RECORD, 1024, 200),

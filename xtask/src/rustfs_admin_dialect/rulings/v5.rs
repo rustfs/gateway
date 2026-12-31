@@ -40,6 +40,7 @@ const V5_SEARCH_VERSIONS: &str = "/rustfs/admin/v5/buckets/{bucket}/objectVersio
 const V5_INSPECT_OBJECT: &str = "/rustfs/admin/v5/buckets/{bucket}/objects:inspect";
 const V5_USER: &str = "/rustfs/admin/v5/users/{user}";
 const V5_ACCESS_KEYS: &str = "/rustfs/admin/v5/accessKeys";
+const V5_REVOKE_SESSIONS: &str = "/rustfs/admin/v5/accessKeys:revokeSessions";
 const V5_SEARCH_ACCESS_KEYS: &str = "/rustfs/admin/v5/accessKeys:search";
 const V5_ACCESS_KEY: &str = "/rustfs/admin/v5/accessKeys/{key}";
 const V5_SERVICE_ACCOUNTS: &str = "/rustfs/admin/v5/serviceAccounts";
@@ -174,6 +175,12 @@ pub(super) const READS: &[Ruling] = &[
     ),
     ruling("GET", V5_USER, "ContextualAuthorization", &[one("admin:GetUser")]),
     ruling("GET", V5_ACCESS_KEYS, "ContextualAuthorization", &[one("admin:ListServiceAccounts")]),
+    ruling(
+        "POST",
+        V5_REVOKE_SESSIONS,
+        "ContextualAuthorization",
+        &[one("admin:RemoveServiceAccount")],
+    ),
     ruling(
         "POST",
         V5_SEARCH_ACCESS_KEYS,
@@ -615,6 +622,13 @@ pub(super) const CHECKS: &[Retained] = &[
         checks: &["access-key-provider-and-parent-authorization"],
         hand_on_body: false,
         note: "The handler reauthorizes each page and requires ListUsers when the requested provider or parent differs from the caller.",
+    },
+    Retained {
+        method: "POST",
+        path: V5_REVOKE_SESSIONS,
+        checks: &["access-key-revocation-scope-authorization"],
+        hand_on_body: false,
+        note: "The handler requires RemoveServiceAccount and checks ListUsers when the provider or parent differs from the caller.",
     },
     Retained {
         method: "POST",
