@@ -31,8 +31,8 @@ use super::include_aliases::{
 };
 use super::macro_expand::MacroDef;
 use super::module_scope::{
-    base_export_aliases, collect_top_level_macro_defs, is_crate_root_file, macro_export_scope, merge_generated_owner,
-    record_owner, source_contains_word,
+    aggregate_macro_exports, collect_top_level_macro_defs, export_aliases_for, is_crate_root_file, macro_export_scope,
+    merge_generated_owner, record_owner, source_contains_word,
 };
 use super::path_targets::{canonical_or_lexical, collect_path_attribute_targets_with_bases, compute_include_bases};
 use super::paths::{crate_dir_for, is_excluded_source, is_under};
@@ -70,7 +70,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
             blocked_code_targets.insert(target);
         }
     }
-    let mut macro_exports_by_scope: [HashMap<Option<String>, HashSet<String>>; 2] = Default::default();
+    let mut macro_exports_by_file: [HashMap<String, HashSet<String>>; 2] = Default::default();
     let mut file_macro_names: [HashMap<String, Vec<String>>; 2] = Default::default();
     let mut file_macro_defs: [HashMap<String, HashMap<String, MacroDef>>; 2] = Default::default();
     for test_build in [false, true] {
@@ -87,10 +87,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
             {
                 let mut file_exports = HashSet::new();
                 collect_macro_export_names(&tokens, &mut file_exports, mode);
-                macro_exports_by_scope[pass]
-                    .entry(scope.clone())
-                    .or_default()
-                    .extend(file_exports);
+                macro_exports_by_file[pass].insert(relative.clone(), file_exports);
             }
             if !source_contains_word(source, "macro_rules") {
                 file_macro_names[pass].insert(relative.clone(), Vec::new());
@@ -109,6 +106,10 @@ pub(super) fn collect_include_targets_for_target<'a>(
             }
         }
     }
+    let effective_macro_exports: [HashMap<String, HashSet<String>>; 2] = [
+        aggregate_macro_exports(&files, &macro_exports_by_file[0]),
+        aggregate_macro_exports(&files, &macro_exports_by_file[1]),
+    ];
     let sources_map: HashMap<String, String> = files.iter().cloned().collect();
     let empty_envs = || {
         files
@@ -153,7 +154,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
                     crate_rel: crate_rel.as_deref(),
                     test_build,
                 };
-                let mut initial_aliases = base_export_aliases(relative, &macro_exports_by_scope[pass]);
+                let mut initial_aliases = export_aliases_for(effective_macro_exports[pass].get(relative));
                 if let Some(inherited) = inherited_envs[pass].get(relative) {
                     merge_alias_maps(&mut initial_aliases, inherited);
                 }

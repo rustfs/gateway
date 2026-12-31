@@ -31,14 +31,14 @@ use super::include_aliases::{
     is_include_macro_alias, shadow_local_macro,
 };
 use super::macro_expand::MacroDef;
-use super::module_scope::{collect_top_level_macro_defs, macro_export_scope, module_alias_analysis};
+use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_analysis};
 use super::package_scan::PackageInfo;
 use super::path_targets::collect_path_attribute_targets_with_bases;
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
     test_support_allowed,
 };
-use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error};
+use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error_with_polarity};
 use super::rust_source::{is_rust_source, tokenize};
 
 fn normalize_package(name: &str) -> String {
@@ -152,9 +152,8 @@ pub(super) fn audit_excluded_sources(
     }
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
-    let mut macro_exports_by_scope: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut raw_macro_exports: HashMap<String, HashSet<String>> = HashMap::new();
     for (relative, source) in &all_sources {
-        let scope = export_scope_for(relative);
         file_macro_names.insert(relative.clone(), Vec::new());
         if source.contains("macro_rules")
             && let Ok(tokens) = tokenize(source)
@@ -172,9 +171,16 @@ pub(super) fn audit_excluded_sources(
             let mode = IncludeGateMode::ProbePolarity {
                 test_build: file_build_polarity(relative),
             };
-            collect_macro_export_names(&tokens, macro_exports_by_scope.entry(scope).or_default(), mode);
+            let mut exports = HashSet::new();
+            collect_macro_export_names(&tokens, &mut exports, mode);
+            raw_macro_exports.insert(relative.clone(), exports);
         }
     }
+    let all_source_pairs: Vec<(String, String)> = all_sources
+        .iter()
+        .map(|(relative, source)| (relative.clone(), source.clone()))
+        .collect();
+    let effective_macro_exports = aggregate_macro_exports(&all_source_pairs, &raw_macro_exports);
     let mut package_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut package_idents: HashMap<String, Vec<String>> = HashMap::new();
     let mut crate_exports_by_ident: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -256,7 +262,6 @@ pub(super) fn audit_excluded_sources(
         }
     }
     let all_dependency_roots: Vec<(String, String)> = packages.iter().flat_map(package_proc_macro_roots).collect();
-    let empty_names: HashSet<String> = HashSet::new();
     let mut visited: HashSet<(String, String)> = HashSet::new();
     while let Some((relative, scope)) = queue.pop() {
         if !visited.insert((relative.clone(), scope.clone())) {
@@ -295,14 +300,19 @@ pub(super) fn audit_excluded_sources(
                 .and_then(|scope| packages.iter().find(|package| package.crate_rel == scope))
                 .map(package_proc_macro_roots)
                 .unwrap_or_else(|| all_dependency_roots.clone());
-            if let Some(detail) = proc_macro_synthesis_error(&tokens, proc_macro_risks, &dependency_roots) {
+            if let Some(detail) = proc_macro_synthesis_error_with_polarity(
+                &tokens,
+                proc_macro_risks,
+                &dependency_roots,
+                Some(file_build_polarity(&relative)),
+            ) {
                 guard.issue(format!("{relative}: {detail}"));
             }
         }
-        let export_scope = export_scope_for(&relative);
-        let exports = macro_exports_by_scope.get(&export_scope).unwrap_or(&empty_names);
-        for name in exports {
-            shadow_local_macro(&mut inherited, name);
+        if let Some(exports) = effective_macro_exports.get(&relative) {
+            for name in exports {
+                shadow_local_macro(&mut inherited, name);
+            }
         }
         let mut references = Vec::new();
         let mut bases = BTreeSet::new();
@@ -374,10 +384,6 @@ fn scope_for(relative: &str, fallback: &str) -> String {
     } else {
         crate_dir_for(relative).unwrap_or_else(|| fallback.to_string())
     }
-}
-
-fn export_scope_for(relative: &str) -> String {
-    macro_export_scope(relative).unwrap_or_else(|| scope_for(relative, ""))
 }
 
 fn file_build_polarity(relative: &str) -> bool {

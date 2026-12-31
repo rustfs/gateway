@@ -133,7 +133,7 @@ pub(super) fn propagate_module_renames(aliases: &mut HashMap<String, String>) {
             let Some(target) = value.strip_prefix(MACRO_ALIAS_PREFIX) else {
                 continue;
             };
-            if target.is_empty() || target.contains("::") {
+            if target.is_empty() {
                 continue;
             }
             let prefix = format!("{target}::");
@@ -141,7 +141,7 @@ pub(super) fn propagate_module_renames(aliases: &mut HashMap<String, String>) {
                 .iter()
                 .filter_map(|(name, value)| {
                     let suffix = name.strip_prefix(&prefix)?;
-                    (!suffix.is_empty() && !suffix.contains("::")).then(|| (format!("{binding}::{suffix}"), value.clone()))
+                    (!suffix.is_empty()).then(|| (format!("{binding}::{suffix}"), value.clone()))
                 })
                 .collect();
             for (name, value) in copies {
@@ -259,6 +259,20 @@ fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashM
         && !path_root_locally_bound(inherited_aliases, binding)
     {
         return Some(format!("{ROOT_ALIAS_PREFIX}{binding}"));
+    }
+    let normalized_path: Vec<String> = {
+        let mut target = path.to_vec();
+        if target.len() > 1 && matches!(target[0].as_str(), "crate" | "self") {
+            target.remove(0);
+        }
+        target
+    };
+    if !normalized_path.is_empty() {
+        let candidate = normalized_path.join("::");
+        let prefix = format!("{candidate}::");
+        if inherited_aliases.keys().any(|name| name.starts_with(&prefix)) {
+            return Some(format!("{MACRO_ALIAS_PREFIX}{candidate}"));
+        }
     }
     if path.len() == 1 && matches!(path[0].as_str(), "std" | "core") && !path_root_locally_bound(inherited_aliases, &path[0]) {
         return Some(format!("{ROOT_ALIAS_PREFIX}{}", path[0]));

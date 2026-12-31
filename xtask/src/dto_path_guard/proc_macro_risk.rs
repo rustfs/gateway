@@ -31,16 +31,7 @@ use super::package_scan::PackageInfo;
 use super::path_targets::item_end;
 use super::rust_source::tokenize;
 
-const PROC_MACRO_ATTRIBUTES: [&str; 3] = ["proc_macro", "proc_macro_attribute", "proc_macro_derive"];
-pub(super) const RISKY_STRING_MARKERS: [&str; 7] = [
-    "#[path",
-    "#[cfg_attr",
-    "path =",
-    "path=",
-    "include!",
-    "include_str!",
-    "include_bytes!",
-];
+pub(super) const RISKY_STRING_MARKERS: [&str; 5] = ["#[path", "#[cfg_attr", "include!", "include_str!", "include_bytes!"];
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ProcMacroRisks {
@@ -51,93 +42,27 @@ impl ProcMacroRisks {
     fn dangerous_names(&self, package: &str) -> Option<&HashSet<String>> {
         self.dangerous.get(package)
     }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.dangerous.is_empty()
+    }
+}
+
+pub(super) fn source_proc_macro_polarity(relative: &str) -> Option<bool> {
+    if super::paths::is_excluded_source(relative) {
+        return Some(relative.split('/').nth(2) != Some("examples"));
+    }
+    if super::paths::is_under(relative, "fuzz/support") {
+        return Some(true);
+    }
+    None
 }
 
 fn normalize_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
-fn collect_export_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
-            && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
-            && attribute.delimiter() == Delimiter::Bracket
-        {
-            let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
-            let is_proc_macro = PROC_MACRO_ATTRIBUTES
-                .iter()
-                .any(|expected| attribute_emits_ident(&contents, expected, GateMode::ProbeWidened));
-            if is_proc_macro {
-                if attribute_emits_ident(&contents, "proc_macro_derive", GateMode::ProbeWidened)
-                    && let Some(derive_name) = derive_export_name(&contents)
-                {
-                    names.insert(derive_name);
-                }
-                let mut cursor = index + 2;
-                while cursor < tokens.len() {
-                    match &tokens[cursor] {
-                        TokenTree::Ident(ident) => {
-                            let name = super::cfg_scan::ident_name(ident);
-                            if matches!(name.as_str(), "pub" | "unsafe" | "const" | "async" | "extern" | "default") {
-                                cursor += 1;
-                                if matches!(tokens.get(cursor), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
-                                {
-                                    cursor += 1;
-                                }
-                                continue;
-                            }
-                            if name == "fn"
-                                && let Some(TokenTree::Ident(fn_name)) = tokens.get(cursor + 1)
-                            {
-                                names.insert(super::cfg_scan::ident_name(fn_name));
-                            }
-                            break;
-                        }
-                        TokenTree::Punct(punct) if punct.as_char() == '#' => {
-                            cursor += 1;
-                            if let Some(TokenTree::Group(group)) = tokens.get(cursor)
-                                && group.delimiter() == Delimiter::Bracket
-                            {
-                                cursor += 1;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            collect_export_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
-        }
-        index += 1;
-    }
-}
-
-fn derive_export_name(tokens: &[TokenTree]) -> Option<String> {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && super::cfg_scan::ident_name(ident) == "proc_macro_derive"
-            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
-            && group.delimiter() == Delimiter::Parenthesis
-        {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            if let Some(TokenTree::Ident(name)) = inner.first() {
-                return Some(super::cfg_scan::ident_name(name));
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && let Some(name) = derive_export_name(&group.stream().into_iter().collect::<Vec<_>>())
-        {
-            return Some(name);
-        }
-        index += 1;
-    }
-    None
-}
-
-use super::proc_macro_scan::{active_package_sources, package_lib_root, risky_synthesis_in_sources};
+use super::proc_macro_scan::{active_package_sources, collect_export_names, package_lib_root, risky_synthesis_in_sources};
 
 pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, String)> {
     let own = normalize_ident(&package.name);
@@ -151,19 +76,47 @@ pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, St
     roots
 }
 
-fn collect_top_level_use_entries(tokens: &[TokenTree]) -> Vec<(Vec<String>, String)> {
-    let mut entries = Vec::new();
+#[derive(Clone)]
+enum ReexportBinding {
+    Name(String),
+    Glob,
+}
+
+struct ReexportEntry {
+    module_prefix: String,
+    path: Vec<String>,
+    binding: ReexportBinding,
+}
+
+fn qualify_module_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    }
+}
+
+fn collect_reexport_entries_slice(tokens: &[TokenTree], module_prefix: &str, entries: &mut Vec<ReexportEntry>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if super::cfg_scan::attribute_start(tokens, index).is_some() {
             let mut current = index;
             let mut gate = GateState::Normal;
-            while let Some((group_index, _, _)) = super::cfg_scan::attribute_start(tokens, current) {
+            let mut inner_gate = GateState::Normal;
+            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    gate = combine_gate_states(gate, attribute_gate_state(&inner, GateMode::ProbePolarity { test_build: false }));
+                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
+                    if inner {
+                        inner_gate = combine_gate_states(inner_gate, state);
+                    } else {
+                        gate = combine_gate_states(gate, state);
+                    }
                 }
                 current = group_index + 1;
+            }
+            if inner_gate == GateState::Dead {
+                return true;
             }
             if gate == GateState::Dead {
                 index = item_end(tokens, current).max(current);
@@ -172,28 +125,57 @@ fn collect_top_level_use_entries(tokens: &[TokenTree]) -> Vec<(Vec<String>, Stri
             index = current;
             continue;
         }
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && super::cfg_scan::ident_name(ident) == "use"
-            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-        {
-            let mut cursor = index + 1;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                cursor += 1;
-            }
-            let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
-            let mut globs = Vec::new();
-            let mut clause_index = 0usize;
-            parse_use_entries(&clause, &mut clause_index, &[], &mut entries, &mut globs);
-            for glob in globs {
-                if let Some(last) = glob.last() {
-                    entries.push((glob.clone(), format!("*{last}")));
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = super::cfg_scan::ident_name(ident);
+            if name == "mod"
+                && let Some(TokenTree::Ident(module_name)) = tokens.get(index + 1)
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                && group.delimiter() == Delimiter::Brace
+            {
+                let child_prefix = qualify_module_path(module_prefix, &super::cfg_scan::ident_name(module_name));
+                let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                if collect_reexport_entries_slice(&body, &child_prefix, entries) {
+                    return true;
                 }
+                index += 3;
+                continue;
             }
-            index = cursor.saturating_add(1);
-            continue;
+            if name == "use" && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
+                let mut cursor = index + 1;
+                while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                    cursor += 1;
+                }
+                let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
+                let mut parsed_entries = Vec::new();
+                let mut globs = Vec::new();
+                let mut clause_index = 0usize;
+                parse_use_entries(&clause, &mut clause_index, &[], &mut parsed_entries, &mut globs);
+                for (path, binding) in parsed_entries {
+                    entries.push(ReexportEntry {
+                        module_prefix: module_prefix.to_string(),
+                        path,
+                        binding: ReexportBinding::Name(binding),
+                    });
+                }
+                for path in globs {
+                    entries.push(ReexportEntry {
+                        module_prefix: module_prefix.to_string(),
+                        path,
+                        binding: ReexportBinding::Glob,
+                    });
+                }
+                index = cursor.saturating_add(1);
+                continue;
+            }
         }
         index += 1;
     }
+    false
+}
+
+fn collect_reexport_entries(tokens: &[TokenTree]) -> Vec<ReexportEntry> {
+    let mut entries = Vec::new();
+    let _ = collect_reexport_entries_slice(tokens, "", &mut entries);
     entries
 }
 
@@ -230,27 +212,51 @@ fn propagate_reexports(
                 for (relative, source) in files {
                     let tokens =
                         tokenize(source).map_err(|error| format!("{relative}: cannot tokenize workspace source: {error}"))?;
-                    for (path, binding) in collect_top_level_use_entries(&tokens) {
-                        let Some(root) = path.first() else {
+                    for entry in collect_reexport_entries(&tokens) {
+                        let Some(root_name) = entry.path.first() else {
                             continue;
                         };
-                        if path.len() < 2 || matches!(root.as_str(), "crate" | "self" | "super") {
+                        if matches!(root_name.as_str(), "crate" | "self" | "super") {
                             continue;
                         }
-                        let Some(dependency) = dependency_roots.get(root) else {
+                        let Some(dependency) = dependency_roots.get(root_name) else {
                             continue;
                         };
                         let Some(dangerous) = risks.dangerous.get(dependency) else {
                             continue;
                         };
-                        if binding.starts_with('*') {
-                            if path.last().is_some_and(|last| last == "*") {
-                                exported.extend(dangerous.iter().cloned());
+                        match &entry.binding {
+                            ReexportBinding::Name(binding) => {
+                                if entry.path.len() == 1 {
+                                    for dangerous_name in dangerous {
+                                        exported.insert(qualify_module_path(
+                                            &entry.module_prefix,
+                                            &format!("{binding}::{dangerous_name}"),
+                                        ));
+                                    }
+                                } else {
+                                    let relative_target = entry.path[1..].join("::");
+                                    if dangerous.contains(&relative_target) {
+                                        exported.insert(qualify_module_path(&entry.module_prefix, binding));
+                                    }
+                                }
                             }
-                            continue;
-                        }
-                        if path.last().is_some_and(|last| dangerous.contains(last)) {
-                            exported.insert(binding.clone());
+                            ReexportBinding::Glob => {
+                                if entry.path.len() == 1 {
+                                    for dangerous_name in dangerous {
+                                        if !dangerous_name.contains("::") {
+                                            exported.insert(qualify_module_path(&entry.module_prefix, dangerous_name));
+                                        }
+                                    }
+                                } else {
+                                    let target_prefix = format!("{}::", entry.path[1..].join("::"));
+                                    for dangerous_name in dangerous {
+                                        if let Some(suffix) = dangerous_name.strip_prefix(&target_prefix) {
+                                            exported.insert(qualify_module_path(&entry.module_prefix, suffix));
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -290,7 +296,7 @@ pub(super) fn collect_proc_macro_risks(
             let tokens = tokenize(source)?;
             collect_export_names(&tokens, &mut exports);
         }
-        if !exports.is_empty() && risky_synthesis_in_sources(&active)? {
+        if !exports.is_empty() && risky_synthesis_in_sources(root, &active)? {
             risks.dangerous.insert(normalize_ident(&package.name), exports);
         }
     }
@@ -304,10 +310,20 @@ struct InvocationState {
     bindings: HashMap<String, String>,
 }
 
+#[cfg(test)]
 pub(super) fn proc_macro_synthesis_error(
     tokens: &[TokenTree],
     risks: &ProcMacroRisks,
     dependency_roots: &[(String, String)],
+) -> Option<String> {
+    proc_macro_synthesis_error_with_polarity(tokens, risks, dependency_roots, None)
+}
+
+pub(super) fn proc_macro_synthesis_error_with_polarity(
+    tokens: &[TokenTree],
+    risks: &ProcMacroRisks,
+    dependency_roots: &[(String, String)],
+    test_build: Option<bool>,
 ) -> Option<String> {
     if risks.dangerous.is_empty() {
         return None;
@@ -321,7 +337,7 @@ pub(super) fn proc_macro_synthesis_error(
     }
     collect_extern_crate_aliases(tokens, risks, &mut state);
     collect_use_bindings(tokens, risks, &mut state);
-    find_risky_invocation(tokens, risks, &state)
+    find_risky_invocation(tokens, risks, &state, test_build)
 }
 
 fn preceded_by_macro_use(tokens: &[TokenTree], index: usize) -> bool {
@@ -485,6 +501,14 @@ fn parse_use_entries(
     entries.push((path, binding));
 }
 
+fn normalize_use_path(path: &[String]) -> Vec<String> {
+    let mut normalized = path.to_vec();
+    while matches!(normalized.first().map(String::as_str), Some("crate" | "self")) {
+        normalized.remove(0);
+    }
+    normalized
+}
+
 fn apply_use_entries(
     entries: &[(Vec<String>, String)],
     globs: &[Vec<String>],
@@ -493,37 +517,56 @@ fn apply_use_entries(
 ) -> bool {
     let mut changed = false;
     for (path, binding) in entries {
-        if path.len() == 1
-            && let Some(package) = state.root_packages.get(&path[0]).cloned()
-        {
-            if state.root_packages.insert(binding.clone(), package).is_none() {
+        let normalized = normalize_use_path(path);
+        let Some(first) = normalized.first() else {
+            continue;
+        };
+        if normalized.len() == 1 {
+            if let Some(package) = state.root_packages.get(first).cloned() {
+                if state.root_packages.insert(binding.clone(), package).is_none() {
+                    changed = true;
+                }
+            } else if let Some(package) = state.bindings.get(first).cloned()
+                && state.bindings.insert(binding.clone(), package).is_none()
+            {
                 changed = true;
             }
             continue;
         }
-        let Some(first) = path.first() else {
+        let Some(package) = state.root_packages.get(first).cloned() else {
+            continue;
+        };
+        if let Some(dangerous) = risks.dangerous_names(&package) {
+            let relative = normalized[1..].join("::");
+            if dangerous.contains(&relative) && state.bindings.insert(binding.clone(), package).is_none() {
+                changed = true;
+            }
+        }
+    }
+    for glob in globs {
+        let normalized = normalize_use_path(glob);
+        let Some(first) = normalized.first() else {
             continue;
         };
         let Some(package) = state.root_packages.get(first).cloned() else {
             continue;
         };
-        if let Some(dangerous) = risks.dangerous_names(&package)
-            && path.len() >= 2
-            && path.last().is_some_and(|last| dangerous.contains(last))
-            && state.bindings.insert(binding.clone(), package).is_none()
-        {
-            changed = true;
-        }
-    }
-    for glob in globs {
-        let Some(first) = glob.first() else {
+        let Some(dangerous) = risks.dangerous_names(&package) else {
             continue;
         };
-        if let Some(package) = state.root_packages.get(first).cloned()
-            && let Some(dangerous) = risks.dangerous_names(&package)
-        {
+        if normalized.len() == 1 {
             for name in dangerous {
-                if state.bindings.insert(name.clone(), package.clone()).is_none() {
+                if !name.contains("::") && state.bindings.insert(name.clone(), package.clone()).is_none() {
+                    changed = true;
+                }
+            }
+        } else {
+            let target_prefix = format!("{}::", normalized[1..].join("::"));
+            for name in dangerous {
+                if let Some(suffix) = name.strip_prefix(&target_prefix)
+                    && !suffix.contains("::")
+                    && state.bindings.insert(suffix.to_string(), package.clone()).is_none()
+                {
                     changed = true;
                 }
             }
@@ -540,12 +583,12 @@ fn risky_proc_macro_reference(segments: &[String], risks: &ProcMacroRisks, state
         return state.bindings.contains_key(&segments[0]).then(|| segments[0].clone());
     }
     let root = &segments[0];
-    let name = segments.last()?;
     let package = state.root_packages.get(root)?;
+    let relative = segments[1..].join("::");
     risks
         .dangerous_names(package)
-        .is_some_and(|dangerous| dangerous.contains(name))
-        .then(|| format!("{root}::{name}"))
+        .is_some_and(|dangerous| dangerous.contains(&relative))
+        .then(|| segments.join("::"))
 }
 
 fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
@@ -618,9 +661,31 @@ fn has_preceding_path_ident(tokens: &[TokenTree], index: usize) -> bool {
     cursor != index
 }
 
-fn find_risky_invocation(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &InvocationState) -> Option<String> {
+fn find_risky_invocation(
+    tokens: &[TokenTree],
+    risks: &ProcMacroRisks,
+    state: &InvocationState,
+    test_build: Option<bool>,
+) -> Option<String> {
     let mut index = 0usize;
     while index < tokens.len() {
+        if let Some(test_build) = test_build
+            && super::cfg_scan::attribute_start(tokens, index).is_some()
+        {
+            let mut current = index;
+            let mut gate = GateState::Normal;
+            while let Some((group_index, _, _)) = super::cfg_scan::attribute_start(tokens, current) {
+                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    gate = combine_gate_states(gate, attribute_gate_state(&inner, GateMode::ProbePolarity { test_build }));
+                }
+                current = group_index + 1;
+            }
+            if gate == GateState::Dead {
+                index = item_end(tokens, current).max(current);
+                continue;
+            }
+        }
         if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
             && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
             && attribute.delimiter() == Delimiter::Bracket
@@ -653,7 +718,7 @@ fn find_risky_invocation(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &I
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && let Some(error) = find_risky_invocation(&group.stream().into_iter().collect::<Vec<_>>(), risks, state)
+            && let Some(error) = find_risky_invocation(&group.stream().into_iter().collect::<Vec<_>>(), risks, state, test_build)
         {
             return Some(error);
         }

@@ -28,8 +28,7 @@ use super::build_includes::collect_file_includes_with_env;
 use super::include_aliases::GateMode as IncludeGateMode;
 use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names};
 use super::macro_expand::MacroDef;
-use super::module_scope::macro_export_scope;
-use super::module_scope::{collect_top_level_macro_defs, module_alias_environments};
+use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_environments};
 use super::path_targets::{collect_path_attribute_targets_with_bases, compute_include_bases};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
@@ -66,13 +65,15 @@ pub(super) fn collect_probe_include_targets(
         .collect();
     let alias_envs = module_alias_environments(&env_files);
     let mode = IncludeGateMode::ProbePolarity { test_build: test_cfg };
-    let mut macro_exports_by_scope: HashMap<Option<String>, HashSet<String>> = HashMap::new();
+    let mut raw_macro_exports: HashMap<String, HashSet<String>> = HashMap::new();
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     for (relative, source) in &source_files {
         file_macro_names.insert(relative.clone(), Vec::new());
         if let Ok(tokens) = tokenize(source) {
-            collect_macro_export_names(&tokens, macro_exports_by_scope.entry(macro_export_scope(relative)).or_default(), mode);
+            let mut file_exports = HashSet::new();
+            collect_macro_export_names(&tokens, &mut file_exports, mode);
+            raw_macro_exports.insert(relative.clone(), file_exports);
             if source.contains("macro_rules") {
                 file_macro_names.insert(relative.clone(), collect_macro_use_export_names(&tokens, mode));
                 let mut defs = HashMap::new();
@@ -83,6 +84,7 @@ pub(super) fn collect_probe_include_targets(
             }
         }
     }
+    let effective_macro_exports = aggregate_macro_exports(&env_files, &raw_macro_exports);
     let empty_exports = HashSet::new();
     let empty_aliases = HashMap::new();
     let mut scanned = HashSet::new();
@@ -93,9 +95,7 @@ pub(super) fn collect_probe_include_targets(
         let Some(source) = source_files.get(&relative) else {
             continue;
         };
-        let exports = macro_exports_by_scope
-            .get(&macro_export_scope(&relative))
-            .unwrap_or(&empty_exports);
+        let exports = effective_macro_exports.get(&relative).unwrap_or(&empty_exports);
         let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
         for target in collect_code_include_targets_inner(
             source,

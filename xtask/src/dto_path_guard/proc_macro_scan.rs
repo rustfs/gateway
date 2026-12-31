@@ -15,8 +15,9 @@
 //! Active-source scanning and synthesis-risk classification for workspace proc macros.
 //!
 //! Responsible for: walking the non-test module graph of workspace proc-macro crates, collecting
-//! string/token synthesis markers while skipping `cfg(test)` items, and returning active source
-//! files. NOT responsible for: proc-macro invocation resolution, reexport propagation, or report
+//! string/token synthesis markers while skipping `cfg(test)` items and file-level inner cfg gates,
+//! folding literal `format!`/`concat!`/`include_str!` expressions, collecting exported proc-macro
+//! names, and returning active source files. NOT responsible for: proc-macro invocation resolution, reexport propagation, or report
 //! formatting. Upstream: workspace source files and package metadata. Downstream:
 //! `proc_macro_risk.rs`.
 
@@ -24,16 +25,98 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
 use super::build_includes::collect_file_includes_scan;
 use super::cfg_polarity::{GateState, combine_gate_states};
-use super::include_aliases::{GateMode, attribute_gate_state};
+use super::include_aliases::{GateMode, attribute_emits_ident, attribute_gate_state};
 use super::package_scan::PackageInfo;
 use super::path_targets::item_end;
 use super::paths::is_excluded_source;
 use super::proc_macro_risk::RISKY_STRING_MARKERS;
 use super::rust_source::tokenize;
+
+const PROC_MACRO_ATTRIBUTES: [&str; 3] = ["proc_macro", "proc_macro_attribute", "proc_macro_derive"];
+
+pub(super) fn collect_export_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
+            && attribute.delimiter() == Delimiter::Bracket
+        {
+            let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
+            let is_proc_macro = PROC_MACRO_ATTRIBUTES
+                .iter()
+                .any(|expected| attribute_emits_ident(&contents, expected, GateMode::ProbeWidened));
+            if is_proc_macro {
+                if attribute_emits_ident(&contents, "proc_macro_derive", GateMode::ProbeWidened)
+                    && let Some(derive_name) = derive_export_name(&contents)
+                {
+                    names.insert(derive_name);
+                }
+                let mut cursor = index + 2;
+                while cursor < tokens.len() {
+                    match &tokens[cursor] {
+                        TokenTree::Ident(ident) => {
+                            let name = super::cfg_scan::ident_name(ident);
+                            if matches!(name.as_str(), "pub" | "unsafe" | "const" | "async" | "extern" | "default") {
+                                cursor += 1;
+                                if matches!(tokens.get(cursor), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+                                {
+                                    cursor += 1;
+                                }
+                                continue;
+                            }
+                            if name == "fn"
+                                && let Some(TokenTree::Ident(fn_name)) = tokens.get(cursor + 1)
+                            {
+                                names.insert(super::cfg_scan::ident_name(fn_name));
+                            }
+                            break;
+                        }
+                        TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                            cursor += 1;
+                            if let Some(TokenTree::Group(group)) = tokens.get(cursor)
+                                && group.delimiter() == Delimiter::Bracket
+                            {
+                                cursor += 1;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_export_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        }
+        index += 1;
+    }
+}
+
+fn derive_export_name(tokens: &[TokenTree]) -> Option<String> {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && super::cfg_scan::ident_name(ident) == "proc_macro_derive"
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            if let Some(TokenTree::Ident(name)) = inner.first() {
+                return Some(super::cfg_scan::ident_name(name));
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && let Some(name) = derive_export_name(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return Some(name);
+        }
+        index += 1;
+    }
+    None
+}
 
 pub(super) fn package_lib_root(package: &PackageInfo) -> Option<String> {
     package
@@ -41,6 +124,25 @@ pub(super) fn package_lib_root(package: &PackageInfo) -> Option<String> {
         .iter()
         .find(|target| !target.test_target && matches!(target.crate_type.as_str(), "lib" | "proc-macro"))
         .map(|target| target.src_rel.clone())
+}
+
+fn inner_attributes_dead(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    let mut gate = GateState::Normal;
+    while index + 2 < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && matches!(&tokens[index + 1], TokenTree::Punct(punct) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            && group.delimiter() == Delimiter::Bracket
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            gate = combine_gate_states(gate, attribute_gate_state(&inner, GateMode::ProbePolarity { test_build: false }));
+            index += 3;
+            continue;
+        }
+        break;
+    }
+    gate == GateState::Dead
 }
 
 pub(super) fn active_package_sources(
@@ -67,6 +169,11 @@ pub(super) fn active_package_sources(
         let Ok(source) = fs::read_to_string(root.join(&relative)) else {
             continue;
         };
+        if let Ok(tokens) = tokenize(&source)
+            && inner_attributes_dead(&tokens)
+        {
+            continue;
+        }
         let mut edges = Vec::new();
         let includes = collect_file_includes_scan(
             &source,
@@ -100,53 +207,278 @@ pub(super) fn active_package_sources(
 
 #[derive(Default)]
 struct SynthesisSummary {
-    risky_literal: bool,
-    has_hash_attr: bool,
-    has_path_word: bool,
-    has_mod_word: bool,
-    has_include_word: bool,
-    has_bang: bool,
-    token_risk: bool,
+    risky: bool,
+}
+
+fn is_risky_text(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    if RISKY_STRING_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has_hash_attr = lower.contains("#[");
+    let has_path_word = words.contains(&"path");
+    let has_mod_word = words.contains(&"mod");
+    if has_hash_attr && (has_path_word || has_mod_word) {
+        return true;
+    }
+    let has_include_word = words
+        .iter()
+        .any(|word| matches!(*word, "include" | "include_str" | "include_bytes"));
+    has_include_word && value.contains('!')
 }
 
 impl SynthesisSummary {
-    fn record_literal(&mut self, value: &str) {
-        let lower = value.to_ascii_lowercase();
-        if RISKY_STRING_MARKERS.iter().any(|marker| lower.contains(marker)) {
-            self.risky_literal = true;
+    fn record_text(&mut self, value: &str) {
+        if is_risky_text(value) {
+            self.risky = true;
         }
-        if lower.contains("#[") {
-            self.has_hash_attr = true;
-        }
-        if lower == "path" || lower.contains("path =") || lower.contains("path=") || lower.contains("path =") {
-            self.has_path_word = true;
-        }
-        if lower
-            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-            .any(|word| word == "mod")
-        {
-            self.has_mod_word = true;
-        }
-        if matches!(lower.as_str(), "include" | "include_str" | "include_bytes") {
-            self.has_include_word = true;
-        }
-        if value.contains('!') {
-            self.has_bang = true;
-        }
-    }
-
-    fn is_risky(&self) -> bool {
-        self.token_risk
-            || self.risky_literal
-            || (self.has_hash_attr && (self.has_path_word || self.has_mod_word))
-            || (self.has_path_word && self.has_mod_word)
-            || (self.has_include_word && self.has_bang)
     }
 }
 
-fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summary: &mut SynthesisSummary) {
+fn literal_text(literal: &proc_macro2::Literal) -> Option<String> {
+    if let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))) {
+        return Some(value.value());
+    }
+    syn::parse2::<syn::LitByteStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes.value()).into_owned())
+}
+
+fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for token in tokens {
+        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(token.clone());
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+struct ScanContext<'a> {
+    root: Option<&'a Path>,
+    source_rel: &'a str,
+    consts: &'a HashMap<String, String>,
+}
+
+fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
+    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == Spacing::Joint)
+        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+}
+
+fn parse_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<TokenTree>)> {
+    let TokenTree::Group(group) = tokens.last()? else {
+        return None;
+    };
+    let mut end = tokens.len().checked_sub(1)?;
+    if end == 0 || !matches!(&tokens[end - 1], TokenTree::Punct(punct) if punct.as_char() == '!') {
+        return None;
+    }
+    end -= 1;
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    if is_double_colon(tokens, cursor) {
+        cursor += 2;
+    }
+    loop {
+        let TokenTree::Ident(ident) = tokens.get(cursor)? else {
+            return None;
+        };
+        segments.push(super::cfg_scan::ident_name(ident));
+        cursor += 1;
+        if cursor == end {
+            break;
+        }
+        if !is_double_colon(tokens, cursor) {
+            return None;
+        }
+        cursor += 2;
+    }
+    Some((segments, group.stream().into_iter().collect()))
+}
+
+fn simulate_format(fmt: &str, args: &[Option<String>]) -> String {
+    let mut output = String::new();
+    let chars: Vec<char> = fmt.chars().collect();
+    let mut index = 0usize;
+    let mut next_arg = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '{' => {
+                if chars.get(index + 1) == Some(&'{') {
+                    output.push('{');
+                    index += 2;
+                    continue;
+                }
+                let Some(relative_end) = chars[index + 1..].iter().position(|ch| *ch == '}') else {
+                    output.push('{');
+                    index += 1;
+                    continue;
+                };
+                let end = index + 1 + relative_end;
+                let placeholder: String = chars[index + 1..end].iter().collect();
+                let position = placeholder.split(':').next().unwrap_or("");
+                let arg_index = if position.is_empty() {
+                    let current = next_arg;
+                    next_arg += 1;
+                    Some(current)
+                } else {
+                    position.parse::<usize>().ok()
+                };
+                if let Some(Some(value)) = arg_index.and_then(|position| args.get(position)) {
+                    output.push_str(value);
+                } else {
+                    output.push('{');
+                    output.push_str(&placeholder);
+                    output.push('}');
+                }
+                index = end + 1;
+            }
+            '}' => {
+                output.push('}');
+                index += if chars.get(index + 1) == Some(&'}') { 2 } else { 1 };
+            }
+            ch => {
+                output.push(ch);
+                index += 1;
+            }
+        }
+    }
+    output
+}
+
+fn evaluate_string_expr(tokens: &[TokenTree], context: &ScanContext<'_>, depth: usize) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    if tokens.len() == 1 {
+        match &tokens[0] {
+            TokenTree::Literal(literal) => return literal_text(literal),
+            TokenTree::Ident(ident) => return context.consts.get(&super::cfg_scan::ident_name(ident)).cloned(),
+            TokenTree::Group(group) => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                return evaluate_string_expr(&inner, context, depth + 1);
+            }
+            _ => return None,
+        }
+    }
+    let (segments, arguments) = parse_call(tokens)?;
+    let name = segments.last()?;
+    match name.as_str() {
+        "concat" => {
+            let mut value = String::new();
+            for part in split_commas(&arguments) {
+                if part.is_empty() {
+                    continue;
+                }
+                value.push_str(&evaluate_string_expr(&part, context, depth + 1)?);
+            }
+            Some(value)
+        }
+        "format" => {
+            let parts = split_commas(&arguments);
+            let fmt = evaluate_string_expr(parts.first()?, context, depth + 1)?;
+            let mut values = Vec::new();
+            for part in parts.iter().skip(1) {
+                if part.len() >= 3
+                    && matches!(&part[0], TokenTree::Ident(_))
+                    && matches!(&part[1], TokenTree::Punct(punct) if punct.as_char() == '=')
+                {
+                    values.push(evaluate_string_expr(&part[2..], context, depth + 1));
+                } else {
+                    values.push(evaluate_string_expr(part, context, depth + 1));
+                }
+            }
+            Some(simulate_format(&fmt, &values))
+        }
+        "include_str" => {
+            let path = evaluate_string_expr(&split_commas(&arguments).first()?.clone(), context, depth + 1)?;
+            let root = context.root?;
+            let parent = context.source_rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+            let joined = if parent.is_empty() { path } else { format!("{parent}/{path}") };
+            let normalized = super::paths::normalize_components(Path::new(&joined))?;
+            let root_canon = fs::canonicalize(root).ok()?;
+            let file = fs::canonicalize(root.join(normalized)).ok()?;
+            if !file.starts_with(&root_canon) {
+                return None;
+            }
+            fs::read_to_string(file).ok()
+        }
+        "include_bytes" => {
+            let path = evaluate_string_expr(&split_commas(&arguments).first()?.clone(), context, depth + 1)?;
+            let root = context.root?;
+            let parent = context.source_rel.rsplit_once('/').map_or("", |(parent, _)| parent);
+            let joined = if parent.is_empty() { path } else { format!("{parent}/{path}") };
+            let normalized = super::paths::normalize_components(Path::new(&joined))?;
+            let root_canon = fs::canonicalize(root).ok()?;
+            let file = fs::canonicalize(root.join(normalized)).ok()?;
+            if !file.starts_with(&root_canon) {
+                return None;
+            }
+            fs::read(file).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        }
+        _ => None,
+    }
+}
+
+fn collect_const_strings(tokens: &[TokenTree], consts: &mut HashMap<String, String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && matches!(super::cfg_scan::ident_name(ident).as_str(), "const" | "static")
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 1)
+        {
+            let mut cursor = index + 2;
+            while cursor < tokens.len()
+                && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == '=')
+                && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';')
+            {
+                if let TokenTree::Group(group) = &tokens[cursor] {
+                    collect_const_strings(&group.stream().into_iter().collect::<Vec<_>>(), consts);
+                }
+                cursor += 1;
+            }
+            if matches!(&tokens.get(cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '=') {
+                let start = cursor + 1;
+                let mut end = start;
+                while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                    end += 1;
+                }
+                let context = ScanContext {
+                    root: None,
+                    source_rel: "",
+                    consts,
+                };
+                if let Some(value) = evaluate_string_expr(&tokens[start..end], &context, 0) {
+                    consts.insert(super::cfg_scan::ident_name(name), value);
+                }
+                index = end.saturating_add(1);
+                continue;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_const_strings(&group.stream().into_iter().collect::<Vec<_>>(), consts);
+        }
+        index += 1;
+    }
+}
+
+fn scan_risky_slice(
+    tokens: &[TokenTree],
+    inside_macro: bool,
+    depth: usize,
+    context: &ScanContext<'_>,
+    summary: &mut SynthesisSummary,
+) {
     if depth > 64 {
-        summary.token_risk = true;
+        summary.risky = true;
         return;
     }
     let mut index = 0usize;
@@ -154,13 +486,21 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
         if !inside_macro && super::cfg_scan::attribute_start(tokens, index).is_some() {
             let mut current = index;
             let mut gate = GateState::Normal;
-            while let Some((group_index, _, _)) = super::cfg_scan::attribute_start(tokens, current) {
+            let mut inner_gate = GateState::Normal;
+            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let state = attribute_gate_state(&inner, GateMode::ProbePolarity { test_build: false });
-                    gate = combine_gate_states(gate, state);
+                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
+                    if inner {
+                        inner_gate = combine_gate_states(inner_gate, state);
+                    } else {
+                        gate = combine_gate_states(gate, state);
+                    }
                 }
                 current = group_index + 1;
+            }
+            if inner_gate == GateState::Dead {
+                return;
             }
             if gate == GateState::Dead {
                 index = item_end(tokens, current).max(current);
@@ -171,8 +511,8 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
         }
         match &tokens[index] {
             TokenTree::Literal(literal) => {
-                if let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))) {
-                    summary.record_literal(&value.value());
+                if let Some(value) = literal_text(literal) {
+                    summary.record_text(&value);
                 }
             }
             TokenTree::Punct(punct) if inside_macro && punct.as_char() == '#' => {
@@ -184,7 +524,7 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
                         matches!(token, TokenTree::Ident(ident)
                             if matches!(super::cfg_scan::ident_name(ident).as_str(), "path" | "cfg_attr"))
                     }) {
-                        summary.token_risk = true;
+                        summary.risky = true;
                     }
                 }
             }
@@ -196,7 +536,7 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
                     && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
                 {
                     let inner: Vec<TokenTree> = body.stream().into_iter().collect();
-                    scan_risky_slice(&inner, true, depth + 1, summary);
+                    scan_risky_slice(&inner, true, depth + 1, context, summary);
                     index += 4;
                     continue;
                 }
@@ -204,17 +544,23 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
                     && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
                 {
                     if inside_macro && matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
-                        summary.token_risk = true;
+                        summary.risky = true;
+                    }
+                    if matches!(name.as_str(), "format" | "concat" | "include_str" | "include_bytes") {
+                        let call_tokens = tokens[index..index + 3].to_vec();
+                        if let Some(value) = evaluate_string_expr(&call_tokens, context, 0) {
+                            summary.record_text(&value);
+                        }
                     }
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    scan_risky_slice(&inner, true, depth + 1, summary);
+                    scan_risky_slice(&inner, true, depth + 1, context, summary);
                     index += 3;
                     continue;
                 }
             }
             TokenTree::Group(group) => {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                scan_risky_slice(&inner, inside_macro, depth + 1, summary);
+                scan_risky_slice(&inner, inside_macro, depth + 1, context, summary);
             }
             _ => {}
         }
@@ -222,11 +568,24 @@ fn scan_risky_slice(tokens: &[TokenTree], inside_macro: bool, depth: usize, summ
     }
 }
 
-pub(super) fn risky_synthesis_in_sources(files: &[(String, String)]) -> Result<bool, String> {
-    let mut summary = SynthesisSummary::default();
+pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]) -> Result<bool, String> {
     for (relative, source) in files {
         let tokens = tokenize(source).map_err(|error| format!("{relative}: cannot tokenize proc-macro source: {error}"))?;
-        scan_risky_slice(&tokens, false, 0, &mut summary);
+        if inner_attributes_dead(&tokens) {
+            continue;
+        }
+        let mut consts = HashMap::new();
+        collect_const_strings(&tokens, &mut consts);
+        let context = ScanContext {
+            root: Some(root),
+            source_rel: relative,
+            consts: &consts,
+        };
+        let mut summary = SynthesisSummary::default();
+        scan_risky_slice(&tokens, false, 0, &context, &mut summary);
+        if summary.risky {
+            return Ok(true);
+        }
     }
-    Ok(summary.is_risky())
+    Ok(false)
 }

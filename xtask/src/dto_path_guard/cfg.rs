@@ -205,9 +205,12 @@ fn plan_for_sources_with(
                 if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints, &global_facts) {
                     errors.push(format!("{relative}: {detail}"));
                 }
-                if let Some(detail) =
-                    super::proc_macro_risk::proc_macro_synthesis_error(&tokens, proc_macro_risks, dependency_roots)
-                {
+                if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error_with_polarity(
+                    &tokens,
+                    proc_macro_risks,
+                    dependency_roots,
+                    super::proc_macro_risk::source_proc_macro_polarity(relative),
+                ) {
                     errors.push(format!("{relative}: {detail}"));
                 }
             } else {
@@ -243,6 +246,7 @@ fn plan_for_sources_with(
             && !calls_attributed_macro
             && !calls_risky_macro
             && !env_has_include_alias
+            && proc_macro_risks.is_empty()
         {
             // A skipped file can still name a macro defined elsewhere; its invocation names
             // must stay in `invoked_macro_names` so a defined-but-uninvoked check is accurate.
@@ -258,7 +262,12 @@ fn plan_for_sources_with(
                 continue;
             }
         };
-        if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error(&tokens, proc_macro_risks, dependency_roots) {
+        if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error_with_polarity(
+            &tokens,
+            proc_macro_risks,
+            dependency_roots,
+            super::proc_macro_risk::source_proc_macro_polarity(relative),
+        ) {
             errors.push(format!("{relative}: {detail}"));
         }
         let has_cfg_syntax = hints.has_cfg_syntax();
