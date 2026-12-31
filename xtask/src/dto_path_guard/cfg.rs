@@ -31,11 +31,12 @@ use super::cfg_conflicts::{collect_macro_conflict_groups, collect_macro_definiti
 use super::cfg_risk::{
     collect_attributed_macro_names, collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions,
     collect_metavariable_macro_invocation_atoms, collect_metavariable_negated_invocations, contains_metavariable_attribute,
-    risk_feature_sets,
+    has_shadow_macro_source, risk_feature_sets_with_defaults,
 };
 use super::cfg_scan::{
     CfgOccurrence, ConflictGroup, collect_occurrences, ident_name, meta_predicate_occurrence, tokens_contain_ident,
 };
+use super::feature_solver::{self, FeatureExpr};
 use super::include_aliases::is_include_macro_alias;
 use super::macro_invocations::{collect_local_macro_aliases, collect_macro_invocations};
 use super::macro_rewrite::collect_qualified_macro_edits_with_env;
@@ -56,6 +57,10 @@ pub(super) struct CrateProbePlan {
     pub(super) narrow_overrides: HashMap<String, String>,
     pub(super) narrow_probe: bool,
     pub(super) errors: Vec<String>,
+    package_features: Vec<String>,
+    default_features: Vec<String>,
+    narrow_relevant: Vec<String>,
+    narrow_predicates: Vec<FeatureExpr>,
 }
 
 impl CrateProbePlan {
@@ -72,7 +77,22 @@ impl CrateProbePlan {
             narrow_overrides: HashMap::new(),
             narrow_probe: false,
             errors: Vec::new(),
+            package_features: features.to_vec(),
+            default_features: Vec::new(),
+            narrow_relevant: Vec::new(),
+            narrow_predicates: Vec::new(),
         }
+    }
+
+    pub(super) fn narrow_feature_worlds(&self, required_features: &[String]) -> Vec<Vec<String>> {
+        feature_solver::enabled_feature_worlds(
+            &self.package_features,
+            &self.default_features,
+            required_features,
+            &self.narrow_relevant,
+            &self.narrow_predicates,
+            feature_solver::MAX_FEATURE_WORLDS,
+        )
     }
 
     pub(super) fn overrides_for(&self, test_cfg: bool) -> &[HashMap<String, String>] {
@@ -101,6 +121,7 @@ pub(super) fn crate_probe_plan(
     crate_rel: &str,
     own_package: Option<&str>,
     features: &[String],
+    default_features: &[String],
     external_template_shadows: &HashSet<String>,
     global_sources: &[String],
     proc_macro_risks: &super::proc_macro_risk::ProcMacroRisks,
@@ -140,6 +161,7 @@ pub(super) fn crate_probe_plan(
     }
     plan_for_sources_with(
         features,
+        default_features,
         &sources,
         false,
         external_template_shadows,
@@ -152,49 +174,46 @@ pub(super) fn crate_probe_plan(
 
 #[cfg(test)]
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, false, &HashSet::new(), &[], &Default::default(), &[], None)
+    plan_for_sources_with_with_defaults(features, &[], sources)
+}
+
+#[cfg(test)]
+pub(super) fn plan_for_sources_with_defaults(
+    features: &[String],
+    default_features: &[String],
+    sources: &[(String, String)],
+) -> CrateProbePlan {
+    plan_for_sources_with_with_defaults(features, default_features, sources)
+}
+
+#[cfg(test)]
+fn plan_for_sources_with_with_defaults(
+    features: &[String],
+    default_features: &[String],
+    sources: &[(String, String)],
+) -> CrateProbePlan {
+    plan_for_sources_with(
+        features,
+        default_features,
+        sources,
+        false,
+        &HashSet::new(),
+        &[],
+        &Default::default(),
+        &[],
+        None,
+    )
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
-}
-
-fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_name(ident) == "macro_rules"
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && matches!(ident_name(name).as_str(), "include" | "include_str" | "include_bytes")
-        {
-            return true;
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            let body: Vec<TokenTree> = group.stream().into_iter().collect();
-            if tokens_have_include_macro_rules(&body) {
-                return true;
-            }
-        }
-        index += 1;
-    }
-    false
-}
-
-fn has_shadow_macro_source(source: &str) -> bool {
-    if source.contains("macro_export") || source.contains("macro_use") {
-        return true;
-    }
-    if !source.contains("macro_rules") {
-        return false;
-    }
-    super::rust_source::tokenize(source).is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens))
+    plan_for_sources_with(features, &[], sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
 }
 
 #[allow(clippy::too_many_arguments)] // Crate plan threads sources and workspace-level facts explicitly.
 fn plan_for_sources_with(
     features: &[String],
+    default_features: &[String],
     sources: &[(String, String)],
     forced: bool,
     external_template_shadows: &HashSet<String>,
@@ -484,25 +503,41 @@ fn plan_for_sources_with(
     if narrow_probe {
         needs_normal = true;
     }
-    let (feature_sets, extra_cfg_sets, debug_variants) = if macro_cfg_risk {
+    let narrow_predicates = feature_solver::feature_expressions(&cfg_expressions);
+    let mut narrow_relevant_set: HashSet<String> = feature_mentions
+        .iter()
+        .filter(|feature| features.contains(feature) && feature.as_str() != "default")
+        .cloned()
+        .collect();
+    for predicate in &narrow_predicates {
+        let mut predicate_features = HashSet::new();
+        predicate.collect_features(&mut predicate_features);
+        for feature in predicate_features {
+            if features.contains(&feature) && feature != "default" {
+                narrow_relevant_set.insert(feature);
+            }
+        }
+    }
+    let mut narrow_relevant: Vec<String> = narrow_relevant_set.into_iter().collect();
+    narrow_relevant.sort();
+    let debug_variants = if mentions_debug_assertions || narrow_probe {
+        vec![true, false]
+    } else {
+        vec![true]
+    };
+    let (feature_sets, extra_cfg_sets) = if macro_cfg_risk {
         needs_normal = true;
         let extra_cfg_sets = if cfg_atoms.is_empty() {
             vec![Vec::new()]
         } else {
             vec![Vec::new(), cfg_atoms.into_iter().collect()]
         };
-        let debug_variants = if mentions_debug_assertions {
-            vec![true, false]
-        } else {
-            vec![true]
-        };
         (
-            risk_feature_sets(features, &feature_mentions, &cfg_expressions),
+            risk_feature_sets_with_defaults(features, default_features, &feature_mentions, &cfg_expressions),
             extra_cfg_sets,
-            debug_variants,
         )
     } else {
-        (vec![features.to_vec()], vec![Vec::new()], vec![true])
+        (vec![features.to_vec()], vec![Vec::new()])
     };
     CrateProbePlan {
         needs_normal,
@@ -516,6 +551,10 @@ fn plan_for_sources_with(
         narrow_overrides,
         narrow_probe,
         errors,
+        package_features: features.to_vec(),
+        default_features: default_features.to_vec(),
+        narrow_relevant,
+        narrow_predicates,
     }
 }
 

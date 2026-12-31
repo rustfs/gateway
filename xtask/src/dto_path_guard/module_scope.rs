@@ -401,7 +401,10 @@ pub(super) fn module_alias_analysis(
                             continue;
                         }
                         if is_include_macro_alias(&value) || value.starts_with(ROOT_ALIAS_PREFIX) {
-                            exports.insert(format!("{}::{name}", edge.module_path), value);
+                            exports.insert(format!("{}::{name}", edge.module_path), value.clone());
+                            if !edge.module_path.is_empty() {
+                                exports.insert(format!("crate::{}::{name}", edge.module_path), value);
+                            }
                         }
                     }
                     if !exports.is_empty()

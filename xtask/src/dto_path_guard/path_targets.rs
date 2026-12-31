@@ -27,18 +27,10 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{attribute_start, ident_is, ident_name};
-use super::include_aliases::{
-    GateMode as IncludeGateMode, child_module_aliases, collect_include_aliases, collect_macro_use_export_names,
-    macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
-    shadow_local_macro,
-};
-use super::include_eval::evaluate_include_path_in_base_with;
+use super::cfg_scan::{attribute_start, cfg_always_false, ident_is, ident_name, parse_cfg_expr};
+use super::include_aliases::{GateMode as IncludeGateMode, collect_macro_use_export_names};
 use super::macro_expand::MacroDef;
-use super::module_scope::{
-    collect_inline_module_macro_defs, collect_top_level_macro_defs, file_module_dir, join_module_dir, macro_use_names_for_module,
-    source_contains_word,
-};
+use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis};
 use super::paths::{crate_dir_for, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash};
 use super::rust_source::tokenize;
 
@@ -184,11 +176,15 @@ fn walk_path_targets(
         let mut conditional_attribute_paths = Vec::new();
         let has_attributes = attribute_start(tokens, index).is_some();
         let mut item_start = index;
+        let mut dead_attributes = false;
         if has_attributes {
             let mut current = index;
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    if attribute_always_false(&inner) {
+                        dead_attributes = true;
+                    }
                     let conditional = matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg_attr"));
                     if conditional {
                         collect_paths_in_attribute_tokens(&inner, attribute_base, crate_rel, &mut conditional_attribute_paths);
@@ -200,12 +196,22 @@ fn walk_path_targets(
             }
             item_start = current;
         }
+        if dead_attributes {
+            let end = item_end(tokens, item_start);
+            index = end.max(item_start.saturating_add(1));
+            continue;
+        }
         if let Some(item) = module_item(tokens, item_start) {
             match item {
                 ModuleItem::Inline { brace_index, name } => {
                     if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
                         let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                        let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, attribute_base, crate_rel);
+                        let (inner_paths, remaining, inner_dead) =
+                            leading_inner_path_targets(&child_tokens, attribute_base, crate_rel);
+                        if inner_dead {
+                            index = brace_index + 1;
+                            continue;
+                        }
                         let effective_paths: Vec<String> = if !attribute_paths.is_empty() {
                             attribute_paths.clone()
                         } else {
@@ -282,20 +288,38 @@ fn leading_inner_path_targets<'a>(
     tokens: &'a [TokenTree],
     base: &str,
     crate_rel: Option<&str>,
-) -> (Vec<String>, &'a [TokenTree]) {
+) -> (Vec<String>, &'a [TokenTree], bool) {
     let mut paths = Vec::new();
     let mut index = 0usize;
+    let mut dead = false;
     while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
         if !inner {
             break;
         }
         if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
             let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+            if attribute_always_false(&inner_tokens) {
+                dead = true;
+            }
             collect_paths_in_attribute_tokens(&inner_tokens, base, crate_rel, &mut paths);
         }
         index = group_index + 1;
     }
-    (paths, &tokens[index..])
+    (paths, &tokens[index..], dead)
+}
+
+fn attribute_always_false(tokens: &[TokenTree]) -> bool {
+    if !matches!(tokens.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg")) {
+        return false;
+    }
+    let Some(TokenTree::Group(group)) = tokens.get(1) else {
+        return false;
+    };
+    if group.delimiter() != Delimiter::Parenthesis {
+        return false;
+    }
+    let predicate: Vec<TokenTree> = group.stream().into_iter().collect();
+    parse_cfg_expr(&predicate).is_some_and(|expression| cfg_always_false(&expression))
 }
 
 pub(super) fn path_attribute_targets(attributes: &[(Vec<TokenTree>, bool)], base: &str) -> Vec<String> {
@@ -345,7 +369,14 @@ fn collect_paths_in_attribute_tokens(tokens: &[TokenTree], base: &str, crate_rel
         && group.delimiter() == Delimiter::Parenthesis
     {
         let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-        for attribute in split_commas(&arguments).iter().skip(1) {
+        let parts = split_commas(&arguments);
+        if parts
+            .first()
+            .is_some_and(|predicate| parse_cfg_expr(predicate).is_some_and(|expression| cfg_always_false(&expression)))
+        {
+            return;
+        }
+        for attribute in parts.iter().skip(1) {
             collect_paths_in_attribute_tokens(attribute, base, crate_rel, out);
         }
     }
@@ -457,9 +488,44 @@ pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
 pub(super) struct IncludeBases {
     pub(super) bases: HashMap<String, BTreeSet<String>>,
     pub(super) included: HashSet<String>,
+    pub(super) ambiguous: HashSet<String>,
+    pub(super) includes: HashMap<String, HashSet<String>>,
+}
+
+pub(super) type FileMacroNames = HashMap<String, Vec<String>>;
+pub(super) type FileMacroDefs = HashMap<String, HashMap<String, MacroDef>>;
+
+pub(super) fn collect_file_macro_environment(files: &[(String, String)]) -> (FileMacroNames, FileMacroDefs) {
+    let mut file_macro_names = HashMap::new();
+    let mut file_macro_defs = HashMap::new();
+    for (relative, source) in files {
+        file_macro_names.insert(relative.clone(), Vec::new());
+        if source.contains("macro_rules")
+            && let Ok(tokens) = tokenize(source)
+        {
+            file_macro_names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
+            let mut defs = HashMap::new();
+            collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut defs);
+            if !defs.is_empty() {
+                file_macro_defs.insert(relative.clone(), defs);
+            }
+        }
+    }
+    (file_macro_names, file_macro_defs)
 }
 
 pub(super) fn compute_include_bases(root: &Path, root_canon: &Path, files: &[(String, String)]) -> Result<IncludeBases, String> {
+    let (file_macro_names, file_macro_defs) = collect_file_macro_environment(files);
+    compute_include_bases_with_macros(root, root_canon, files, &file_macro_names, &file_macro_defs)
+}
+
+pub(super) fn compute_include_bases_with_macros(
+    root: &Path,
+    root_canon: &Path,
+    files: &[(String, String)],
+    file_macro_names: &FileMacroNames,
+    file_macro_defs: &FileMacroDefs,
+) -> Result<IncludeBases, String> {
     let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
     let bases: HashMap<String, BTreeSet<String>> = files
         .iter()
@@ -469,60 +535,68 @@ pub(super) fn compute_include_bases(root: &Path, root_canon: &Path, files: &[(St
             (relative.clone(), set)
         })
         .collect();
+    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
+    let alias_analysis = module_alias_analysis(files, Some(file_macro_names), Some(file_macro_defs), None);
     let mut included: HashSet<String> = HashSet::new();
-    let file_macro_names = raw_file_macro_names(files);
-    let raw_arguments: HashMap<String, Vec<Vec<TokenTree>>> = files
-        .iter()
-        .map(|(relative, source)| {
-            collect_raw_code_include_arguments(source, relative, Some(&file_macro_names), None)
-                .map(|arguments| (relative.clone(), arguments))
-        })
-        .collect::<Result<_, _>>()?;
-    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
+    let mut ambiguous: HashSet<String> = HashSet::new();
+    let mut includes: HashMap<String, HashSet<String>> = HashMap::new();
+    let resolve_file_key = |target: &str| -> Option<String> {
+        if file_set.contains(target) {
+            return Some(target.to_string());
+        }
+        let canonical = canonical_or_lexical(root, root_canon, target);
+        file_set.contains(canonical.as_str()).then_some(canonical)
+    };
     for (relative, source) in files {
-        if !source_contains_word(source, "macro_rules") {
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
-            let mut defs = HashMap::new();
-            collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut defs);
-            collect_inline_module_macro_defs(&tokens, IncludeGateMode::ProbeWidened, "", &mut defs);
-            if !defs.is_empty() {
-                file_macro_defs.insert(relative.clone(), defs);
+        let initial_aliases = alias_analysis.inherited.get(relative).cloned().unwrap_or_default();
+        for test_build in [false, true] {
+            let mut edges = Vec::new();
+            let includes_result = super::build_includes::collect_file_includes_scan(
+                source,
+                relative,
+                None,
+                false,
+                IncludeGateMode::ProbePolarity { test_build },
+                Some(&sources_map),
+                Some(file_macro_names),
+                Some(file_macro_defs),
+                initial_aliases.clone(),
+                HashMap::new(),
+                Some(root),
+                &mut edges,
+            )?;
+            if !includes_result.unresolved.is_empty() {
+                ambiguous.insert(relative.clone());
             }
-        }
-    }
-    let empty_defs = HashMap::new();
-    let empty_aliases = HashMap::new();
-    for (relative, _) in files {
-        let Some(arguments_list) = raw_arguments.get(relative) else {
-            continue;
-        };
-        let current_bases: Vec<String> = bases.get(relative).cloned().unwrap_or_default().into_iter().collect();
-        let defs = file_macro_defs.get(relative).unwrap_or(&empty_defs);
-        let context = EvalContext {
-            aliases: &empty_aliases,
-            macro_defs: defs,
-            root: Some(root),
-            module_path: "",
-            crate_rel: None,
-            code_include: false,
-        };
-        for arguments in arguments_list {
-            for base in &current_bases {
-                let Some(target) = evaluate_include_path_in_base_with(arguments, base, relative, &context) else {
-                    continue;
-                };
-                let canonical = canonical_or_lexical(root, root_canon, &target);
-                for key in [target, canonical] {
-                    if file_set.contains(key.as_str()) {
-                        included.insert(key);
+            let mut mark = |candidate: &str| {
+                if let Some(key) = resolve_file_key(candidate) {
+                    included.insert(key.clone());
+                    includes.entry(relative.clone()).or_default().insert(key);
+                }
+            };
+            for (target, _) in &includes_result.code {
+                mark(target);
+            }
+            for (target, _) in &includes_result.data {
+                if target.ends_with(".rs") {
+                    mark(target);
+                }
+            }
+            for edge in &edges {
+                if edge.include {
+                    for candidate in &edge.candidates {
+                        mark(candidate);
                     }
                 }
             }
         }
     }
-    Ok(IncludeBases { bases, included })
+    Ok(IncludeBases {
+        bases,
+        included,
+        ambiguous,
+        includes,
+    })
 }
 
 pub(super) fn canonical_or_lexical(root: &Path, root_canon: &Path, target: &str) -> String {
@@ -530,140 +604,4 @@ pub(super) fn canonical_or_lexical(root: &Path, root_canon: &Path, target: &str)
         .ok()
         .and_then(|actual| actual.strip_prefix(root_canon).ok().and_then(path_to_slash))
         .unwrap_or_else(|| target.to_string())
-}
-
-fn raw_file_macro_names(files: &[(String, String)]) -> HashMap<String, Vec<String>> {
-    let mut names = HashMap::new();
-    for (relative, source) in files {
-        if !source_contains_word(source, "macro_rules") {
-            names.insert(relative.clone(), Vec::new());
-            continue;
-        }
-        if let Ok(tokens) = tokenize(source) {
-            names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
-        }
-    }
-    names
-}
-
-fn collect_raw_code_include_arguments(
-    source: &str,
-    source_rel: &str,
-    file_macro_names: Option<&HashMap<String, Vec<String>>>,
-    inherited_aliases: Option<&HashMap<String, String>>,
-) -> Result<Vec<Vec<TokenTree>>, String> {
-    if !source.contains('!') {
-        return Ok(Vec::new());
-    }
-    let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
-    let mut aliases = inherited_aliases.cloned().unwrap_or_default();
-    let mut arguments = Vec::new();
-    let module_dir = file_module_dir(source_rel);
-    collect_raw_include_arguments(&tokens, &mut aliases, &mut arguments, None, &module_dir, file_macro_names);
-    Ok(arguments)
-}
-
-fn collect_raw_include_arguments(
-    tokens: &[TokenTree],
-    aliases: &mut HashMap<String, String>,
-    arguments: &mut Vec<Vec<TokenTree>>,
-    inherited_module_aliases: Option<&HashMap<String, String>>,
-    module_dir: &str,
-    file_macro_names: Option<&HashMap<String, Vec<String>>>,
-) {
-    let is_module_scope = inherited_module_aliases.is_none();
-    collect_include_aliases(tokens, aliases);
-    let mut module_aliases = match inherited_module_aliases {
-        Some(parent) => parent.clone(),
-        None => aliases.clone(),
-    };
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            if ident_is(ident, "mod") && out_of_line_macro_use_module(tokens, index) {
-                let module_name = tokens.get(index + 1).and_then(|token| match token {
-                    TokenTree::Ident(name) => Some(ident_name(name)),
-                    _ => None,
-                });
-                if let Some(names) = module_name.and_then(|name| macro_use_names_for_module(module_dir, &name, file_macro_names))
-                {
-                    for name in names {
-                        shadow_local_macro(aliases, &name);
-                        if is_module_scope {
-                            shadow_local_macro(&mut module_aliases, &name);
-                        }
-                    }
-                } else {
-                    aliases.clear();
-                    shadow_all_include_macros(aliases);
-                    if is_module_scope {
-                        module_aliases.clear();
-                        shadow_all_include_macros(&mut module_aliases);
-                    }
-                }
-            }
-            if ident_is(ident, "macro_rules")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-            {
-                let name = ident_name(name);
-                shadow_local_macro(aliases, &name);
-                if is_module_scope {
-                    shadow_local_macro(&mut module_aliases, &name);
-                }
-                if matches!(tokens.get(index + 3), Some(TokenTree::Group(_))) {
-                    index += 4;
-                    continue;
-                }
-            }
-            if let Some(resolved) = resolve_include_macro_path(tokens, index, aliases, &module_aliases)
-                && resolved.resolved == "include"
-                && matches!(tokens.get(index + resolved.name_offset + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(group)) = tokens.get(index + resolved.name_offset + 2)
-            {
-                arguments.push(group.stream().into_iter().collect());
-                index += resolved.name_offset + 3;
-                continue;
-            }
-            if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
-            {
-                index += 3;
-                continue;
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            let module_body = index >= 2
-                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident_is(ident, "mod"))
-                && matches!(&tokens[index - 1], TokenTree::Ident(_));
-            let mut next_module_dir = module_dir.to_string();
-            if module_body {
-                if let Some(TokenTree::Ident(module_name)) = tokens.get(index - 1) {
-                    next_module_dir = join_module_dir(module_dir, &ident_name(module_name));
-                }
-                for name in macro_use_module_macro_names(tokens, index, super::include_aliases::GateMode::ProbeWidened) {
-                    shadow_local_macro(aliases, &name);
-                    if is_module_scope {
-                        shadow_local_macro(&mut module_aliases, &name);
-                    }
-                }
-            }
-            let mut child_aliases = if module_body {
-                child_module_aliases(&module_aliases, aliases)
-            } else {
-                aliases.clone()
-            };
-            let child_module_aliases = if module_body { None } else { Some(&module_aliases) };
-            collect_raw_include_arguments(
-                &inner,
-                &mut child_aliases,
-                arguments,
-                child_module_aliases,
-                &next_module_dir,
-                file_macro_names,
-            );
-        }
-        index += 1;
-    }
 }

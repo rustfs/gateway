@@ -260,10 +260,13 @@ fn proc_macro_scan_models_string_builders_and_ignores_benign_messages() {
         r#\"compile_error!(\"expected #[inject] on an item, not a mod block {}\");\"#.parse().expect(\"ok\")\n}\n";
     assert!(!invokes(benign_message), "benign message with bracketed marker words");
 
-    let benign_format = "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(input: TokenStream) -> TokenStream {\n\
+    let format_sink = "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(input: TokenStream) -> TokenStream {\n\
         let name = input.to_string();\n\
         format!(\"compile_error!(\\\"unknown option #[{}]\\\");\", name).parse().expect(\"ok\")\n}\n";
-    assert!(!invokes(benign_format), "benign format message with bracketed placeholder");
+    assert!(
+        invokes(format_sink),
+        "format message with bracketed placeholder at parse sink fails closed"
+    );
     fs::remove_dir_all(&root).expect("remove round14 proc-scan root");
 }
 

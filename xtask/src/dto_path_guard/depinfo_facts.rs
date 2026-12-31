@@ -24,6 +24,120 @@ use std::path::Path;
 
 use super::package_scan::PackageInfo;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UnitTargetKind {
+    Lib,
+    Test,
+    Bench,
+    BuildScript,
+    Other,
+}
+
+impl UnitTargetKind {
+    pub(super) fn is_test(self) -> bool {
+        matches!(self, Self::Test | Self::Bench)
+    }
+}
+
+pub(super) fn package_crate_map(root: &Path, packages: &[PackageInfo]) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = packages
+        .iter()
+        .map(|package| (package.name.clone(), package.crate_rel.clone()))
+        .collect();
+    let Ok(entries) = fs::read_dir(root.join("crates")) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let crate_rel = format!("crates/{dir_name}");
+        if map.values().any(|known| known == &crate_rel) {
+            continue;
+        }
+        if let Some(name) = super::proc_macro_deps::manifest_package_name(root, &crate_rel) {
+            map.entry(name).or_insert(crate_rel);
+        }
+    }
+    map
+}
+
+fn target_kind_from_file_name(name: &str) -> Option<UnitTargetKind> {
+    let name = name.strip_suffix(".json")?;
+    if name.starts_with("test-bench-") || name.starts_with("bench-") {
+        Some(UnitTargetKind::Bench)
+    } else if name.starts_with("test-") {
+        Some(UnitTargetKind::Test)
+    } else if name.starts_with("build-script-") || name.starts_with("run-build-script-") {
+        Some(UnitTargetKind::BuildScript)
+    } else if name.starts_with("lib-") {
+        Some(UnitTargetKind::Lib)
+    } else if name.starts_with("bin-") || name.starts_with("example-") {
+        Some(UnitTargetKind::Other)
+    } else {
+        None
+    }
+}
+
+fn kind_priority(kind: UnitTargetKind) -> u8 {
+    match kind {
+        UnitTargetKind::Bench => 5,
+        UnitTargetKind::Test => 4,
+        UnitTargetKind::BuildScript => 3,
+        UnitTargetKind::Lib => 2,
+        UnitTargetKind::Other => 1,
+    }
+}
+
+pub(super) fn unit_target_kind(dep_file: &Path) -> UnitTargetKind {
+    let Some(stem) = dep_file.file_stem().and_then(|stem| stem.to_str()) else {
+        return UnitTargetKind::Other;
+    };
+    let Some((_, hash)) = stem.rsplit_once('-') else {
+        return UnitTargetKind::Other;
+    };
+    let Some(profile_dir) = dep_file.parent().and_then(|parent| {
+        let mut current = Some(parent);
+        while let Some(directory) = current {
+            if directory.join(".fingerprint").is_dir() {
+                return Some(directory);
+            }
+            current = directory.parent();
+        }
+        None
+    }) else {
+        return UnitTargetKind::Other;
+    };
+    let Ok(entries) = fs::read_dir(profile_dir.join(".fingerprint")) else {
+        return UnitTargetKind::Other;
+    };
+    let mut best: Option<UnitTargetKind> = None;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().ends_with(&format!("-{hash}")) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(kind) = target_kind_from_file_name(name)
+                && best.is_none_or(|current| kind_priority(kind) > kind_priority(current))
+            {
+                best = Some(kind);
+            }
+        }
+    }
+    best.unwrap_or(UnitTargetKind::Other)
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(super) struct ExtraCfgs {
     pub(super) flags: BTreeSet<String>,
@@ -41,7 +155,6 @@ pub(super) struct FeatureFacts {
 
 #[derive(Clone)]
 pub(super) struct UnitFacts {
-    pub(super) crate_rel: String,
     pub(super) features: Option<BTreeSet<String>>,
     pub(super) extra: Option<ExtraCfgs>,
 }
@@ -107,11 +220,12 @@ fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<Extra
     Some(extra)
 }
 
-fn feature_sets_by_crate_hash(deps_dir: &Path, packages: &[PackageInfo]) -> HashMap<String, HashMap<String, ObservedUnit>> {
-    let package_crates: HashMap<&str, &str> = packages
-        .iter()
-        .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
-        .collect();
+fn feature_sets_by_crate_hash(
+    root: &Path,
+    deps_dir: &Path,
+    packages: &[PackageInfo],
+) -> HashMap<String, HashMap<String, ObservedUnit>> {
+    let package_crates = package_crate_map(root, packages);
     let mut observed: HashMap<String, HashMap<String, ObservedUnit>> = HashMap::new();
     let Some(fingerprint_dir) = deps_dir.parent().map(|profile| profile.join(".fingerprint")) else {
         return observed;
@@ -127,7 +241,7 @@ fn feature_sets_by_crate_hash(deps_dir: &Path, packages: &[PackageInfo]) -> Hash
         if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let Some(crate_rel) = package_crates.get(package_name) else {
+        let Some(crate_rel) = package_crates.get(package_name).map(String::as_str) else {
             continue;
         };
         let Ok(json_entries) = fs::read_dir(entry.path()) else {
@@ -175,8 +289,8 @@ fn feature_sets_by_crate_hash(deps_dir: &Path, packages: &[PackageInfo]) -> Hash
     observed
 }
 
-pub(super) fn package_feature_facts(deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
-    let observed = feature_sets_by_crate_hash(deps_dir, packages);
+pub(super) fn package_feature_facts(root: &Path, deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
+    let observed = feature_sets_by_crate_hash(root, deps_dir, packages);
     let mut by_crate: HashMap<String, Option<HashSet<String>>> = HashMap::new();
     let mut by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>> = HashMap::new();
     let mut by_hash: HashMap<String, UnitFacts> = HashMap::new();
@@ -196,16 +310,11 @@ pub(super) fn package_feature_facts(deps_dir: &Path, packages: &[PackageInfo]) -
             } else {
                 None
             };
-            let entry = UnitFacts {
-                crate_rel: crate_rel.clone(),
-                features,
-                extra,
-            };
+            let entry = UnitFacts { features, extra };
             if by_hash.insert(hash.clone(), entry).is_some() {
                 by_hash.insert(
                     hash.clone(),
                     UnitFacts {
-                        crate_rel: crate_rel.clone(),
                         features: None,
                         extra: None,
                     },

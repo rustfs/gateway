@@ -295,6 +295,14 @@ impl TargetCfg {
         let Some(crate_rel) = crate_rel else {
             return CfgTruth::Unknown;
         };
+        let build_script_value = format!("feature={feature}");
+        if self
+            .crate_values
+            .get(crate_rel)
+            .is_some_and(|values| values.contains(&build_script_value))
+        {
+            return CfgTruth::True;
+        }
         match self.features.get(crate_rel) {
             Some(Some(features)) => {
                 if features.contains(feature) {

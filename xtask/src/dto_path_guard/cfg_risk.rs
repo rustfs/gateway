@@ -26,9 +26,6 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas};
 
-const MAX_EXHAUSTIVE_RISK_FEATURES: usize = 8;
-const MAX_SOLVED_RISK_FEATURES: usize = 12;
-
 pub(super) fn contains_metavariable_attribute(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
@@ -413,131 +410,6 @@ pub(super) fn collect_cfg_expressions(tokens: &[TokenTree], expressions: &mut Ve
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Truth {
-    False,
-    True,
-    Both,
-}
-
-fn evaluate_cfg(expression: &CfgExpr, active: &HashSet<&str>) -> Truth {
-    match expression {
-        CfgExpr::Feature(feature) => {
-            if active.contains(feature.as_str()) {
-                Truth::True
-            } else {
-                Truth::False
-            }
-        }
-        CfgExpr::Test | CfgExpr::Other | CfgExpr::Atom { .. } => Truth::Both,
-        CfgExpr::Not(child) => match evaluate_cfg(child, active) {
-            Truth::False => Truth::True,
-            Truth::True => Truth::False,
-            Truth::Both => Truth::Both,
-        },
-        CfgExpr::Any(children) => combine_any(children, active),
-        CfgExpr::All(children) => combine_all(children, active),
-    }
-}
-
-fn combine_any(children: &[CfgExpr], active: &HashSet<&str>) -> Truth {
-    let mut result = Truth::False;
-    for child in children {
-        result = match (result, evaluate_cfg(child, active)) {
-            (Truth::True, _) | (_, Truth::True) => Truth::True,
-            (Truth::Both, _) | (_, Truth::Both) => Truth::Both,
-            _ => Truth::False,
-        };
-    }
-    result
-}
-
-fn combine_all(children: &[CfgExpr], active: &HashSet<&str>) -> Truth {
-    let mut result = Truth::True;
-    for child in children {
-        result = match (result, evaluate_cfg(child, active)) {
-            (Truth::False, _) | (_, Truth::False) => Truth::False,
-            (Truth::Both, _) | (_, Truth::Both) => Truth::Both,
-            _ => Truth::True,
-        };
-    }
-    result
-}
-
-fn expression_features(expression: &CfgExpr, features: &mut HashSet<String>) {
-    match expression {
-        CfgExpr::Feature(feature) => {
-            features.insert(feature.clone());
-        }
-        CfgExpr::Not(child) => expression_features(child, features),
-        CfgExpr::Any(children) | CfgExpr::All(children) => {
-            for child in children {
-                expression_features(child, features);
-            }
-        }
-        CfgExpr::Test | CfgExpr::Other | CfgExpr::Atom { .. } => {}
-    }
-}
-
-fn solved_feature_sets(package_features: &[String], relevant: &[String], expressions: &[&CfgExpr]) -> Option<Vec<Vec<String>>> {
-    if relevant.len() > MAX_SOLVED_RISK_FEATURES || expressions.is_empty() {
-        return None;
-    }
-    let mut parsed_features = HashSet::new();
-    for expression in expressions {
-        expression_features(expression, &mut parsed_features);
-    }
-    if !relevant.iter().all(|feature| parsed_features.contains(feature)) {
-        return None;
-    }
-    let mut candidates: Vec<(usize, HashSet<&str>)> = Vec::new();
-    for mask in 0usize..(1usize << relevant.len()) {
-        let disabled: HashSet<&str> = relevant
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| mask & (1usize << index) != 0)
-            .map(|(_, feature)| feature.as_str())
-            .collect();
-        let active: HashSet<&str> = package_features
-            .iter()
-            .filter(|feature| !disabled.contains(feature.as_str()))
-            .map(String::as_str)
-            .collect();
-        candidates.push((mask.count_ones() as usize, active));
-    }
-    let mut uncovered: Vec<usize> = (0..expressions.len()).collect();
-    let mut chosen: Vec<Vec<String>> = Vec::new();
-    while !uncovered.is_empty() {
-        let mut best: Option<(usize, usize, &HashSet<&str>, Vec<usize>)> = None;
-        for (disabled_count, active) in &candidates {
-            let covered: Vec<usize> = uncovered
-                .iter()
-                .copied()
-                .filter(|index| evaluate_cfg(expressions[*index], active) != Truth::False)
-                .collect();
-            if covered.is_empty() {
-                continue;
-            }
-            let better = match &best {
-                None => true,
-                Some((best_count, best_disabled, _, _)) => {
-                    covered.len() > *best_count || (covered.len() == *best_count && *disabled_count < *best_disabled)
-                }
-            };
-            if better {
-                best = Some((covered.len(), *disabled_count, active, covered));
-            }
-        }
-        let (_, _, active, covered) = best?;
-        let mut set: Vec<String> = active.iter().map(|feature| (*feature).to_string()).collect();
-        set.sort();
-        chosen.push(set);
-        let covered_set: HashSet<usize> = covered.into_iter().collect();
-        uncovered.retain(|index| !covered_set.contains(index));
-    }
-    Some(chosen)
-}
-
 fn collect_metavariable_predicate_atoms(tokens: &[TokenTree], atoms: &mut BTreeSet<String>) {
     let mut index = 0usize;
     while index + 2 < tokens.len() {
@@ -682,8 +554,50 @@ fn literal_is_string_like(literal: &proc_macro2::Literal) -> bool {
     text.starts_with('"') || text.starts_with("r\"") || text.starts_with("r#")
 }
 
+pub(super) fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_name(ident) == "macro_rules"
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(ident_name(name).as_str(), "include" | "include_str" | "include_bytes")
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+            if tokens_have_include_macro_rules(&body) {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+pub(super) fn has_shadow_macro_source(source: &str) -> bool {
+    if source.contains("macro_export") || source.contains("macro_use") {
+        return true;
+    }
+    if !source.contains("macro_rules") {
+        return false;
+    }
+    super::rust_source::tokenize(source).is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens))
+}
+
+#[cfg(test)]
 pub(super) fn risk_feature_sets(
     package_features: &[String],
+    mentions: &HashSet<String>,
+    cfg_expressions: &[Option<CfgExpr>],
+) -> Vec<Vec<String>> {
+    risk_feature_sets_with_defaults(package_features, &[], mentions, cfg_expressions)
+}
+
+pub(super) fn risk_feature_sets_with_defaults(
+    package_features: &[String],
+    default_features: &[String],
     mentions: &HashSet<String>,
     cfg_expressions: &[Option<CfgExpr>],
 ) -> Vec<Vec<String>> {
@@ -693,79 +607,13 @@ pub(super) fn risk_feature_sets(
         .cloned()
         .collect();
     relevant.sort();
-    if relevant.is_empty() {
-        return vec![package_features.to_vec()];
-    }
-    if relevant.len() > MAX_EXHAUSTIVE_RISK_FEATURES {
-        let feature_expressions: Vec<&CfgExpr> = cfg_expressions
-            .iter()
-            .flatten()
-            .filter(|expression| {
-                let mut features = HashSet::new();
-                expression_features(expression, &mut features);
-                !features.is_empty()
-            })
-            .collect();
-        if let Some(solved) = solved_feature_sets(package_features, &relevant, &feature_expressions) {
-            let mut sets = fallback_feature_sets(package_features, &relevant);
-            for set in solved {
-                if !sets.contains(&set) {
-                    sets.push(set);
-                }
-            }
-            return sets;
-        }
-    }
-    if relevant.len() <= MAX_EXHAUSTIVE_RISK_FEATURES {
-        let mut sets = Vec::new();
-        for mask in 0usize..(1usize << relevant.len()) {
-            let disabled: HashSet<&str> = relevant
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| mask & (1usize << index) != 0)
-                .map(|(_, feature)| feature.as_str())
-                .collect();
-            sets.push(
-                package_features
-                    .iter()
-                    .filter(|feature| !disabled.contains(feature.as_str()))
-                    .cloned()
-                    .collect(),
-            );
-        }
-        return sets;
-    }
-    fallback_feature_sets(package_features, &relevant)
-}
-
-fn fallback_feature_sets(package_features: &[String], relevant: &[String]) -> Vec<Vec<String>> {
-    let mut sets = vec![package_features.to_vec()];
-    for feature in relevant {
-        sets.push(
-            package_features
-                .iter()
-                .filter(|candidate| *candidate != feature)
-                .cloned()
-                .collect(),
-        );
-    }
-    for (left, first) in relevant.iter().enumerate() {
-        for second in &relevant[left + 1..] {
-            sets.push(
-                package_features
-                    .iter()
-                    .filter(|candidate| *candidate != first && *candidate != second)
-                    .cloned()
-                    .collect(),
-            );
-        }
-    }
-    sets.push(
-        package_features
-            .iter()
-            .filter(|candidate| !relevant.contains(candidate))
-            .cloned()
-            .collect(),
-    );
-    sets
+    relevant.dedup();
+    let expressions = super::feature_solver::feature_expressions(cfg_expressions);
+    super::feature_solver::risk_probe_worlds(
+        package_features,
+        default_features,
+        &relevant,
+        &expressions,
+        super::feature_solver::MAX_FEATURE_WORLDS,
+    )
 }

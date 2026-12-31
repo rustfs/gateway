@@ -22,26 +22,73 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn unit_matches_package(unit_dir: &str, package_name: &str) -> bool {
+    if package_name.is_empty() {
+        return false;
+    }
+    let normalized = package_name.replace('-', "_");
+    let matches_unit = |prefix: &str| {
+        unit_dir == prefix
+            || unit_dir
+                .strip_prefix(&format!("{prefix}-"))
+                .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    matches_unit(package_name) || matches_unit(&normalized)
+}
+
 pub(super) fn crate_out_dir_dependency(actual_rel: &str, package_name: &str) -> bool {
     if package_name.is_empty() {
         return false;
     }
     let parts: Vec<&str> = actual_rel.split('/').collect();
-    let Some(build_index) = parts.iter().position(|part| *part == "build") else {
-        return false;
+    parts.iter().enumerate().any(|(index, part)| {
+        *part == "build"
+            && parts
+                .get(index + 1)
+                .is_some_and(|unit_dir| unit_matches_package(unit_dir, package_name))
+            && parts.get(index + 2) == Some(&"out")
+    })
+}
+
+/// Anchors an OUT_DIR path to `<layout>/[<triple>/]<profile>/build/<pkg>-<hash>/out/...` and
+/// returns the unit directory name plus the relative profile prefix (e.g. `debug` or
+/// `<triple>/debug`).
+pub(super) fn anchored_out_dir<'a>(
+    relative: &'a str,
+    package_name: &str,
+    profile_name: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    if !crate_out_dir_dependency(relative, package_name) {
+        return None;
+    }
+    let parts: Vec<&str> = relative.split('/').collect();
+    let (unit_index, profile_index) = if parts.len() >= 5 && parts.get(1) == Some(&"build") {
+        (2, 0)
+    } else if parts.len() >= 6 && parts.get(2) == Some(&"build") {
+        (3, 1)
+    } else {
+        return None;
     };
-    let Some(unit_dir) = parts.get(build_index + 1) else {
-        return false;
+    if parts.get(unit_index + 1) != Some(&"out") {
+        return None;
+    }
+    let unit_dir = *parts.get(unit_index)?;
+    if !unit_matches_package(unit_dir, package_name) {
+        return None;
+    }
+    let profile = *parts.get(profile_index)?;
+    if profile_name.is_some_and(|expected| expected != profile) {
+        return None;
+    }
+    let prefix = if profile_index == 0 {
+        parts[0]
+    } else {
+        let mut segments = relative.splitn(3, '/');
+        let first = segments.next()?;
+        let second = segments.next()?;
+        relative.get(..first.len() + 1 + second.len())?
     };
-    let normalized = package_name.replace('-', "_");
-    let matches_unit = |prefix: &str| {
-        *unit_dir == prefix
-            || unit_dir
-                .strip_prefix(&format!("{prefix}-"))
-                .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    };
-    let matches_package = matches_unit(package_name) || matches_unit(&normalized);
-    matches_package && parts.iter().skip(build_index + 2).any(|part| *part == "out")
+    Some((unit_dir, prefix))
 }
 
 pub(super) fn collect_build_script_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {

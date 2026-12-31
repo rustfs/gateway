@@ -331,7 +331,7 @@ fn path_targets_walk_all_cfg_attr_inline_bases_and_depinfo_preserves_newlines() 
     .expect("collect multi-base inline targets");
     assert!(targets.contains(&"crates/outside.rs".to_string()), "{targets:?}");
 
-    let text = "target.d: crates/consumer/src/lib.rs crates/consumer/src/lib.rs\n/../../../../outside.rs\n\n# env-dep:OUT_DIR=/tmp/out\ntarget.d: crates/consumer/src/lib.rs\n";
+    let text = "target.d: crates/consumer/src/lib.rs crates/consumer/src/lib.rs\n/../../../../outside.rs\n\ncrates/consumer/src/lib.rs:\ncrates/consumer/src/lib.rs\n/../../../../outside.rs:\n\n# env-dep:OUT_DIR=/tmp/out\n";
     let parsed = parse_dep_info(text).expect("parse multi-rule dep-info");
     assert!(parsed.iter().any(|dependency| dependency.contains('\n')), "{parsed:?}");
     assert!(

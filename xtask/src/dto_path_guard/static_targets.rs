@@ -22,7 +22,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use super::build_includes::{FileIncludes, IncludeTargets, collect_file_includes_scan};
 use super::cfg_polarity::TargetCfg;
@@ -46,19 +47,46 @@ pub(super) fn compute_mounted_files(
     include_bases: &super::path_targets::IncludeBases,
     root_file: impl Fn(&str) -> bool,
 ) -> HashSet<String> {
+    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
+    let source_map: HashMap<&str, &str> = files
+        .iter()
+        .map(|(relative, source)| (relative.as_str(), source.as_str()))
+        .collect();
+    let mut reachable: HashSet<String> = HashSet::new();
     let mut mounted = HashSet::new();
-    for _ in 0..files.len().max(1) * 2 + 1 {
-        let before = mounted.len();
-        for (relative, source) in files {
-            let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
-            let root_or_included = root_file(relative) || include_bases.included.contains(relative) || mounted.contains(relative);
-            let default_base = default_module_base(relative, root_or_included);
-            if let Ok(targets) = collect_explicit_path_targets_with_context(source, relative, &file_bases, &default_base) {
-                mounted.extend(targets);
+    let mut stack: Vec<String> = files
+        .iter()
+        .filter(|(relative, _)| root_file(relative))
+        .map(|(relative, _)| relative.clone())
+        .collect();
+    while let Some(relative) = stack.pop() {
+        if !reachable.insert(relative.clone()) {
+            continue;
+        }
+        let Some(source) = source_map.get(relative.as_str()) else {
+            continue;
+        };
+        let file_bases = include_bases.bases.get(&relative).cloned().unwrap_or_default();
+        let root_or_included = root_file(&relative)
+            || include_bases.included.contains(&relative)
+            || include_bases.ambiguous.contains(&relative)
+            || mounted.contains(&relative);
+        let default_base = default_module_base(&relative, root_or_included);
+        if let Ok(targets) = collect_explicit_path_targets_with_context(source, &relative, &file_bases, &default_base) {
+            for target in targets {
+                if file_set.contains(target.as_str()) {
+                    mounted.insert(target.clone());
+                    stack.push(target);
+                }
             }
         }
-        if mounted.len() == before {
-            break;
+        if let Ok(tokens) = tokenize(source) {
+            let mut declared = HashSet::new();
+            collect_declared_modules(&tokens, &default_base, &file_set, &mut declared);
+            stack.extend(declared);
+        }
+        if let Some(children) = include_bases.includes.get(&relative) {
+            stack.extend(children.iter().cloned());
         }
     }
     mounted
@@ -123,6 +151,46 @@ fn declared_module_files(files: &[(String, String)]) -> HashSet<String> {
     declared
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TargetPolarity {
+    pub(super) example_target: bool,
+    pub(super) test_target: bool,
+}
+
+pub(super) type TargetMetadata = HashMap<String, TargetPolarity>;
+
+static TARGET_METADATA_CACHE: OnceLock<Mutex<HashMap<PathBuf, TargetMetadata>>> = OnceLock::new();
+
+fn target_metadata_for_root(root: &Path) -> TargetMetadata {
+    let Ok(canonical) = fs::canonicalize(root) else {
+        return TargetMetadata::new();
+    };
+    if !canonical.join("Cargo.toml").is_file() {
+        return TargetMetadata::new();
+    }
+    let cache = TARGET_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(metadata) = guard.get(&canonical)
+    {
+        return metadata.clone();
+    }
+    let mut metadata = TargetMetadata::new();
+    if let Ok(packages) = super::package_scan::load_packages(&canonical) {
+        for package in packages {
+            for target in package.targets {
+                metadata.entry(target.src_rel.clone()).or_insert(TargetPolarity {
+                    example_target: target.example_target,
+                    test_target: target.test_target,
+                });
+            }
+        }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(canonical, metadata.clone());
+    }
+    metadata
+}
+
 #[cfg(test)]
 pub(super) fn collect_include_targets<'a>(
     root: &Path,
@@ -135,6 +203,16 @@ pub(super) fn collect_include_targets_for_target<'a>(
     root: &Path,
     sources: impl Iterator<Item = &'a String>,
     target: &TargetCfg,
+) -> Result<IncludeTargets, String> {
+    let metadata = target_metadata_for_root(root);
+    collect_include_targets_for_target_with_metadata(root, sources, target, &metadata)
+}
+
+pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
+    root: &Path,
+    sources: impl Iterator<Item = &'a String>,
+    target: &TargetCfg,
+    metadata: &TargetMetadata,
 ) -> Result<IncludeTargets, String> {
     let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut files = Vec::new();
@@ -149,13 +227,22 @@ pub(super) fn collect_include_targets_for_target<'a>(
     }
     let include_bases = compute_include_bases(root, &root_canon, &files)?;
     let declared_modules = declared_module_files(&files);
-    let root_file = |relative: &str| is_crate_root_file(relative) && !declared_modules.contains(relative);
+    let metadata_known = !metadata.is_empty();
+    let root_file = |relative: &str| {
+        if metadata_known {
+            metadata.contains_key(relative) && !declared_modules.contains(relative)
+        } else {
+            is_crate_root_file(relative) && !declared_modules.contains(relative)
+        }
+    };
     let mounted_files = compute_mounted_files(&files, &include_bases, |relative| root_file(relative));
     let mut blocked_code_targets = HashSet::new();
     for (relative, source) in &files {
         let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
-        let root_or_included =
-            root_file(relative) || include_bases.included.contains(relative) || mounted_files.contains(relative);
+        let root_or_included = root_file(relative)
+            || include_bases.included.contains(relative)
+            || include_bases.ambiguous.contains(relative)
+            || mounted_files.contains(relative);
         let default_base = default_module_base(relative, root_or_included);
         for target in collect_path_attribute_targets_with_context(source, relative, &file_bases, &default_base)? {
             blocked_code_targets.insert(target);
@@ -230,13 +317,12 @@ pub(super) fn collect_include_targets_for_target<'a>(
                 continue;
             }
             let crate_rel = crate_dir_for(relative);
-            let example_source = relative.starts_with("crates/") && relative.split('/').nth(2) == Some("examples");
-            let excluded_source = is_excluded_source(relative);
-            let passes: &[bool] = if excluded_source && !example_source {
-                &[true]
-            } else {
-                &[false, true]
-            };
+            let example_source = example_source_for(relative, metadata);
+            let metadata_test_only = metadata
+                .get(relative)
+                .is_some_and(|polarity| polarity.test_target && !polarity.example_target);
+            let test_only_pass = (is_excluded_source(relative) && !example_source) || metadata_test_only;
+            let passes: &[bool] = if test_only_pass { &[true] } else { &[false, true] };
             let mut combined = FileIncludes::default();
             for &test_build in passes {
                 let pass = test_build as usize;
@@ -349,6 +435,21 @@ pub(super) fn collect_include_targets_for_target<'a>(
         if !relative.starts_with("crates/") {
             continue;
         }
+        if let Some(polarity) = metadata.get(relative) {
+            if polarity.example_target {
+                normal_roots.push(relative.clone());
+                test_roots.push(relative.clone());
+            } else if polarity.test_target {
+                test_roots.push(relative.clone());
+            } else if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
+                normal_roots.push(relative.clone());
+                test_roots.push(relative.clone());
+            }
+            continue;
+        }
+        if metadata_known {
+            continue;
+        }
         if is_excluded_source(relative) {
             if relative.split('/').nth(2) == Some("examples") {
                 normal_roots.push(relative.clone());
@@ -378,8 +479,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
             None if is_under(relative, "fuzz/support") => "*".to_string(),
             None => continue,
         };
-        let example_source = relative.starts_with("crates/") && relative.split('/').nth(2) == Some("examples");
-        let test_only_source = (is_excluded_source(relative) && !example_source) || is_under(relative, "fuzz/support");
+        let test_only_source = test_only_source_for(relative, metadata);
         let reachable_normal = normal_reachable.contains(relative);
         let reachable_test = test_reachable.contains(relative);
         let fallback = !test_only_source && !reachable_normal && !reachable_test;
@@ -439,6 +539,23 @@ pub(super) fn collect_include_targets_for_target<'a>(
         }
     }
     Ok(targets)
+}
+
+fn example_source_for(relative: &str, metadata: &TargetMetadata) -> bool {
+    metadata.get(relative).map_or(
+        relative.starts_with("crates/") && relative.split('/').nth(2) == Some("examples"),
+        |polarity| polarity.example_target,
+    )
+}
+
+fn test_only_source_for(relative: &str, metadata: &TargetMetadata) -> bool {
+    if is_under(relative, "fuzz/support") {
+        return true;
+    }
+    if let Some(polarity) = metadata.get(relative) {
+        return polarity.test_target && !polarity.example_target;
+    }
+    is_excluded_source(relative) && !example_source_for(relative, metadata)
 }
 
 fn reachable_files(roots: &[String], adjacency: &HashMap<String, Vec<String>>) -> HashSet<String> {

@@ -36,6 +36,8 @@ mod cfg_scan;
 mod depinfo_facts;
 mod depinfo_scan;
 mod excluded_audit;
+mod feature_solver;
+mod guard_probes;
 mod include_aliases;
 mod include_eval;
 mod include_syntax;
@@ -47,6 +49,7 @@ mod macro_rewrite;
 mod macro_template;
 mod module_macros;
 mod module_scope;
+mod out_dir_stubs;
 mod package_scan;
 mod packaging;
 mod path_targets;
@@ -73,21 +76,19 @@ mod source_scan;
 mod static_targets;
 #[cfg(test)]
 mod tests;
+mod toml_lite;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cfg::{CrateProbePlan, crate_probe_plan};
+use guard_probes::{TargetJob, run_target_probes};
 use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files};
 use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
-use paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
-    normalize_dependency_path, path_to_slash, sorted_target_matches,
-};
-use probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
+use paths::crate_dir_for;
 
 pub(crate) fn command(args: &[String]) -> ExitCode {
     let [root] = args else {
@@ -175,6 +176,14 @@ impl Audit {
 }
 
 fn run(root: &Path) -> Result<Vec<String>, String> {
+    run_with(root, false)
+}
+
+pub(super) fn run_for_oracle(root: &Path) -> Result<Vec<String>, String> {
+    run_with(root, true)
+}
+
+fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let packages = load_packages(&root)?;
     let tracked = tracked_files(&root)?;
@@ -227,6 +236,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &package.crate_rel,
                     Some(&package.name),
                     &package.features,
+                    &package.default_features,
                     &template_shadows,
                     &tracked.support_sources,
                     &proc_macro_risks,
@@ -263,7 +273,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 plan,
                 tag: "probe",
             };
-            run_target_probes(&mut guard, &scratch.path, &mut index, &job);
+            run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
         }
     }
     let unloaded: Vec<String> = tracked_sources
@@ -306,6 +316,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &package.crate_rel,
                 Some(&package.name),
                 &package.features,
+                &package.default_features,
                 &template_shadows,
                 &tracked.support_sources,
                 &proc_macro_risks,
@@ -335,7 +346,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             plan,
             tag: "unreachable",
         };
-        run_target_probes(&mut guard, &scratch.path, &mut index, &job);
+        run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
     }
     let unloaded_generated: Vec<String> = tracked
         .generated_sources
@@ -392,6 +403,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &package.crate_rel,
                 Some(&package.name),
                 &package.features,
+                &package.default_features,
                 &template_shadows,
                 &tracked.support_sources,
                 &proc_macro_risks,
@@ -421,7 +433,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             plan,
             tag: "generated",
         };
-        run_target_probes(&mut guard, &scratch.path, &mut index, &job);
+        run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
     }
     excluded_audit::audit_excluded_sources(
         &mut guard,
@@ -436,382 +448,12 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     Ok(guard.issues)
 }
 
-fn crate_dir_rel_support_allowed(lexical: &str, actual_rel: &str) -> bool {
-    crate_dir_for(actual_rel).is_none() && actual_rel.starts_with("fuzz/support/") && lexical.starts_with("fuzz/support/")
-}
-
 fn package_template_shadows(dependency_roots: &[(String, String)], workspace_shadows: &HashSet<String>) -> HashSet<String> {
     let mut shadows = workspace_shadows.clone();
     for marker in macro_template::dependency_template_markers(dependency_roots) {
         shadows.insert(marker);
     }
     shadows
-}
-
-struct TargetJob<'a> {
-    package: &'a PackageInfo,
-    target: &'a TargetInfo,
-    source: &'a str,
-    plan: &'a CrateProbePlan,
-    tag: &'a str,
-}
-
-fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: &TargetJob<'_>) {
-    guard.observed.clear();
-    for overrides in job
-        .plan
-        .overrides_for(true)
-        .iter()
-        .chain(job.plan.conservative_for(true).iter())
-    {
-        for features in &job.plan.feature_sets {
-            for extra_cfgs in &job.plan.extra_cfg_sets {
-                for debug_assertions in &job.plan.debug_variants {
-                    let test_request = ProbeRequest {
-                        target: job.target,
-                        source: job.source,
-                        features,
-                        extra_cfgs,
-                        test_cfg: true,
-                        debug_assertions: *debug_assertions,
-                        overrides,
-                        tag: job.tag,
-                    };
-                    run_probe_pass(guard, scratch, index, job.package, &test_request);
-                }
-            }
-        }
-    }
-    let omitted_excluded = guard
-        .observed
-        .iter()
-        .any(|path| is_excluded_crate_subpath(path, &job.package.crate_rel));
-    if job.plan.needs_normal || omitted_excluded {
-        for overrides in job
-            .plan
-            .overrides_for(false)
-            .iter()
-            .chain(job.plan.conservative_for(false).iter())
-        {
-            for features in &job.plan.feature_sets {
-                for extra_cfgs in &job.plan.extra_cfg_sets {
-                    for debug_assertions in &job.plan.debug_variants {
-                        let normal_request = ProbeRequest {
-                            target: job.target,
-                            source: job.source,
-                            features,
-                            extra_cfgs,
-                            test_cfg: false,
-                            debug_assertions: *debug_assertions,
-                            overrides,
-                            tag: job.tag,
-                        };
-                        run_probe_pass(guard, scratch, index, job.package, &normal_request);
-                    }
-                }
-            }
-        }
-    }
-    if job.plan.narrow_probe {
-        let required: BTreeSet<String> = job.target.required_features.iter().cloned().collect();
-        let mut with_default = required.clone();
-        with_default.extend(job.package.default_features.iter().cloned());
-        let optional: Vec<String> = job
-            .package
-            .features
-            .iter()
-            .filter(|feature| feature.as_str() != "default" && !job.package.default_features.contains(*feature))
-            .cloned()
-            .collect();
-        let mut candidate_sets = vec![with_default.clone(), required.clone()];
-        if optional.len() <= 6 {
-            for mask in 1usize..(1usize << optional.len()) {
-                let mut base = with_default.clone();
-                let mut bare = required.clone();
-                for (index, feature) in optional.iter().enumerate() {
-                    if mask & (1usize << index) != 0 {
-                        base.insert(feature.clone());
-                        bare.insert(feature.clone());
-                    }
-                }
-                candidate_sets.push(base);
-                candidate_sets.push(bare);
-            }
-        } else {
-            for feature in &optional {
-                let mut base = with_default.clone();
-                base.insert(feature.clone());
-                candidate_sets.push(base);
-            }
-            let mut all = with_default.clone();
-            all.extend(optional.iter().cloned());
-            candidate_sets.push(all);
-        }
-        let mut narrow_feature_sets: Vec<Vec<String>> = Vec::new();
-        for set in candidate_sets {
-            let features: Vec<String> = set.into_iter().collect();
-            if !narrow_feature_sets.contains(&features) {
-                narrow_feature_sets.push(features);
-            }
-        }
-        let narrow_overrides = &job.plan.narrow_overrides;
-        for narrow_features in &narrow_feature_sets {
-            for test_build in [true, false] {
-                if !test_build && !(job.plan.needs_normal || omitted_excluded) {
-                    continue;
-                }
-                let covered = job
-                    .plan
-                    .overrides_for(test_build)
-                    .iter()
-                    .chain(job.plan.conservative_for(test_build).iter())
-                    .any(|overrides| overrides == narrow_overrides)
-                    && job.plan.feature_sets.contains(narrow_features);
-                if covered {
-                    continue;
-                }
-                for extra_cfgs in &job.plan.extra_cfg_sets {
-                    for debug_assertions in &job.plan.debug_variants {
-                        let request = ProbeRequest {
-                            target: job.target,
-                            source: job.source,
-                            features: narrow_features,
-                            extra_cfgs,
-                            test_cfg: test_build,
-                            debug_assertions: *debug_assertions,
-                            overrides: narrow_overrides,
-                            tag: job.tag,
-                        };
-                        run_probe_pass(guard, scratch, index, job.package, &request);
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct ProbeRequest<'a> {
-    target: &'a TargetInfo,
-    source: &'a str,
-    features: &'a [String],
-    extra_cfgs: &'a [String],
-    test_cfg: bool,
-    debug_assertions: bool,
-    overrides: &'a HashMap<String, String>,
-    tag: &'a str,
-}
-
-fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package: &PackageInfo, request: &ProbeRequest<'_>) {
-    let current = *index;
-    *index += 1;
-    let context = ProbeContext {
-        source_rel: &request.target.src_rel,
-        crate_rel: &package.crate_rel,
-        edition: &package.edition,
-        crate_type: &request.target.crate_type,
-        features: request.features,
-        package_name: &package.name,
-        package_version: &package.version,
-        extra_cfgs: request.extra_cfgs,
-        test_cfg: request.test_cfg,
-    };
-    let invocation = ProbeInvocation {
-        scratch,
-        index: current,
-        tag: request.tag,
-        overrides: request.overrides,
-    };
-    let outcome = match probe(
-        &guard.root,
-        &context,
-        request.source,
-        ProbeMode {
-            test_cfg: request.test_cfg,
-            shadow_include: false,
-            debug_assertions: request.debug_assertions,
-        },
-        &invocation,
-    ) {
-        Ok(outcome) => outcome,
-        Err(detail) => {
-            guard.issue(format!("{}: {detail}", request.target.src_rel));
-            return;
-        }
-    };
-    let tentative = audit_probe_dependencies(guard, &outcome.mirror, &context, &outcome.dependencies);
-    if tentative.is_empty() {
-        return;
-    }
-    let include_targets = match probe_targets::collect_probe_include_targets(
-        &guard.root,
-        &guard.root_canon,
-        &outcome.mirror,
-        context.source_rel,
-        &outcome.dependencies,
-        request.test_cfg,
-    ) {
-        Ok(targets) => targets,
-        Err(detail) => {
-            guard.issue(format!("{}: {detail}", context.source_rel));
-            return;
-        }
-    };
-    let path_targets = match probe_targets::collect_probe_path_targets(
-        &guard.root,
-        &guard.root_canon,
-        &outcome.mirror,
-        context.source_rel,
-        &outcome.dependencies,
-    ) {
-        Ok(targets) => targets,
-        Err(detail) => {
-            guard.issue(format!("{}: {detail}", context.source_rel));
-            return;
-        }
-    };
-    let shadow_index = *index;
-    *index += 1;
-    let shadow_tag = format!("{}-no-include", request.tag);
-    let shadow_invocation = ProbeInvocation {
-        scratch,
-        index: shadow_index,
-        tag: &shadow_tag,
-        overrides: request.overrides,
-    };
-    match probe(
-        &guard.root,
-        &context,
-        request.source,
-        ProbeMode {
-            test_cfg: request.test_cfg,
-            shadow_include: true,
-            debug_assertions: request.debug_assertions,
-        },
-        &shadow_invocation,
-    ) {
-        Ok(shadowed) => {
-            let remaining: BTreeSet<String> = shadowed
-                .dependencies
-                .iter()
-                .filter_map(|dependency| normalize_dependency_path(dependency, &shadowed.mirror, &guard.root_canon).ok())
-                .collect();
-            for dependency in tentative {
-                if remaining.contains(&dependency)
-                    || !include_targets.contains(&dependency)
-                    || sorted_target_matches(&path_targets, &dependency)
-                {
-                    guard.issue(format!(
-                        "{}: loads {dependency} as a path or module dependency, outside crate directory {} and the allowed generated mounts",
-                        context.source_rel, context.crate_rel
-                    ));
-                }
-            }
-        }
-        Err(detail) => guard.issue(format!(
-            "{}: cannot classify generated include dependencies: {detail}",
-            context.source_rel
-        )),
-    }
-}
-
-fn audit_probe_dependencies(
-    guard: &mut Audit,
-    mirror: &Path,
-    context: &ProbeContext<'_>,
-    dependencies: &[String],
-) -> BTreeSet<String> {
-    let mut tentative = BTreeSet::new();
-    for dependency in dependencies {
-        audit_dependency(guard, mirror, context, dependency, &mut tentative);
-    }
-    tentative
-}
-fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>, raw: &str, tentative: &mut BTreeSet<String>) {
-    let raw_path = Path::new(raw);
-    if raw_path.is_absolute() && !raw_path.starts_with(mirror) {
-        guard.issue(format!(
-            "{}: loads {raw}, which is an absolute dependency path; sources must reach files through the crate directory or its generated mounts",
-            context.source_rel
-        ));
-        return;
-    }
-    let lexical = match normalize_dependency_path(raw, mirror, &guard.root_canon) {
-        Ok(lexical) => lexical,
-        Err(detail) => {
-            guard.issue(format!("{}: {detail}", context.source_rel));
-            return;
-        }
-    };
-    guard.observed.insert(lexical.clone());
-    let relative_raw = if raw_path.is_absolute() {
-        raw_path
-            .strip_prefix(mirror)
-            .ok()
-            .or_else(|| raw_path.strip_prefix(&guard.root_canon).ok())
-            .and_then(path_to_slash)
-    } else {
-        Some(raw.to_string())
-    };
-    let filesystem_path = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        mirror.join(raw_path)
-    };
-    let actual = match fs::canonicalize(&filesystem_path) {
-        Ok(actual) => actual,
-        Err(error) => {
-            guard.issue(format!(
-                "{}: loads {lexical}, which cannot be resolved through symlinks: {error}",
-                context.source_rel
-            ));
-            return;
-        }
-    };
-    let actual_rel = match actual
-        .strip_prefix(&guard.root_canon)
-        .or_else(|_| actual.strip_prefix(mirror))
-        .ok()
-        .and_then(path_to_slash)
-    {
-        Some(actual_rel) => actual_rel,
-        None => {
-            guard.issue(format!(
-                "{}: loads {lexical}, which resolves outside the repository to {}",
-                context.source_rel,
-                actual.display()
-            ));
-            return;
-        }
-    };
-    guard.observed.insert(actual_rel.clone());
-    if context.crate_rel.starts_with("crates/")
-        && relative_raw
-            .as_deref()
-            .is_some_and(|relative| lexical_climbs_above_crate(relative, context.crate_rel))
-        && is_under(&lexical, context.crate_rel)
-        && is_under(&actual_rel, context.crate_rel)
-        && !crate_dir_rel_support_allowed(&lexical, &actual_rel)
-        && !is_under(&lexical, "generated")
-        && !is_under(&actual_rel, "generated")
-    {
-        guard.issue(format!(
-            "{}: loads {lexical}, which climbs above crate directory {}",
-            context.source_rel, context.crate_rel
-        ));
-        return;
-    }
-    if (lexical == context.source_rel && actual_rel == context.source_rel)
-        || dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg)
-    {
-        guard.loaded.insert(actual_rel);
-    } else if direct_generated_non_dto(&lexical, &actual_rel) {
-        tentative.insert(lexical);
-    } else {
-        guard.issue(format!(
-            "{}: loads {lexical}, which resolves to {actual_rel}, outside crate directory {} and the allowed generated mounts",
-            context.source_rel, context.crate_rel
-        ));
-    }
 }
 
 struct Scratch {

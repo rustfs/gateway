@@ -218,8 +218,11 @@ pub(super) fn tokenize(source: &str) -> Result<Vec<TokenTree>, String> {
 
 pub(super) fn is_rust_source(source: &str) -> bool {
     let body = strip_bom_and_shebang(source);
-    if syn::parse_file(body).is_ok() || syn::parse_str::<syn::Block>(body).is_ok() {
-        return true;
+    if let Ok(file) = syn::parse_file(body) {
+        return !file.items.is_empty();
+    }
+    if let Ok(block) = syn::parse_str::<syn::Block>(body) {
+        return !block.stmts.is_empty();
     }
     if let Ok(expr) = syn::parse_str::<syn::Expr>(body) {
         return !is_simple_data_expr(&expr);
@@ -248,6 +251,15 @@ fn is_simple_data_expr(expr: &syn::Expr) -> bool {
         syn::Expr::Tuple(tuple) => tuple.attrs.is_empty() && tuple.elems.iter().all(is_simple_data_expr),
         syn::Expr::Paren(paren) => paren.attrs.is_empty() && is_simple_data_expr(&paren.expr),
         syn::Expr::Group(group) => group.attrs.is_empty() && is_simple_data_expr(&group.expr),
+        syn::Expr::Block(block) => {
+            block.attrs.is_empty()
+                && block.label.is_none()
+                && block
+                    .block
+                    .stmts
+                    .iter()
+                    .all(|stmt| matches!(stmt, syn::Stmt::Expr(expr, _) if is_simple_data_expr(expr)))
+        }
         _ => false,
     }
 }

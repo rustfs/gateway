@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared fixture helpers for DTO package-boundary guard regression and oracle scripts."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -25,6 +26,20 @@ def build_xtask():
     xtask = target_dir / "debug/xtask"
     assert xtask.is_file(), f"prebuild did not produce {xtask}"
     return xtask
+
+
+def assert_excluded_package(repo, package_name):
+    result = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
+        env=build_env,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    metadata = json.loads(result.stdout)
+    names = {package["name"] for package in metadata["packages"]}
+    assert package_name not in names, f"fixture {package_name} is not excluded: {sorted(names)}"
 
 
 def run_xtask(xtask, command, repo, *extra, timeout=180):

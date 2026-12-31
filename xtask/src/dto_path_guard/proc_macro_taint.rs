@@ -12,16 +12,111 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Taint and let-range helpers for proc-macro source scanning.
+//! Taint, pattern, and scope-state helpers for proc-macro source scanning.
 //!
 //! Responsible for: extracting per-function parameter taint sets, propagating reference aliases and
-//! unknown builder calls, pattern bindings, and identifier mentions. NOT responsible for: token
-//! stream risk classification, quote analysis, or source traversal. Upstream: proc-macro token
-//! trees. Downstream: `proc_macro_scan.rs`.
+//! unknown builder calls, pattern bindings (including typed and destructured forms), lexical scope
+//! snapshots, and identifier mentions. NOT responsible for: token stream risk classification, quote
+//! analysis, or source traversal. Upstream: proc-macro token trees. Downstream:
+//! `proc_macro_scan.rs`.
 
 use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
+
+use super::proc_macro_text::SynthesisSummary;
+
+/// Lexical state tracked per source-token scope.
+#[derive(Clone, Default)]
+pub(super) struct ScopeState {
+    pub(super) values: HashMap<String, String>,
+    pub(super) aliases: HashMap<String, String>,
+    pub(super) constructors: HashMap<String, String>,
+    pub(super) declared: HashSet<String>,
+}
+
+/// Snapshot of the cross-scope summary sets and scope maps taken before entering a child scope.
+pub(super) struct ScopeSnapshot {
+    pub(super) tainted: HashSet<String>,
+    pub(super) safe: HashSet<String>,
+    pub(super) dangerous: HashSet<String>,
+    pub(super) values: HashMap<String, String>,
+    pub(super) aliases: HashMap<String, String>,
+    pub(super) constructors: HashMap<String, String>,
+}
+
+pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> ScopeSnapshot {
+    ScopeSnapshot {
+        tainted: summary.tainted.clone(),
+        safe: summary.safe_attr_vars.clone(),
+        dangerous: summary.dangerous_idents.clone(),
+        values: scope.values.clone(),
+        aliases: scope.aliases.clone(),
+        constructors: scope.constructors.clone(),
+    }
+}
+
+fn merged_set(current: &HashSet<String>, before: &HashSet<String>, declared: &HashSet<String>) -> HashSet<String> {
+    let mut merged = current.clone();
+    for name in declared {
+        if before.contains(name) {
+            merged.insert(name.clone());
+        } else {
+            merged.remove(name);
+        }
+    }
+    merged
+}
+
+fn merged_map(
+    current: &HashMap<String, String>,
+    before: &HashMap<String, String>,
+    declared: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut merged = current.clone();
+    for name in declared {
+        match before.get(name) {
+            Some(value) => {
+                merged.insert(name.clone(), value.clone());
+            }
+            None => {
+                merged.remove(name);
+            }
+        }
+    }
+    merged
+}
+
+/// Restores the captured state for `names` only, keeping mutations to all other bindings.
+pub(super) fn restore_names(
+    scope: &mut ScopeState,
+    summary: &mut SynthesisSummary,
+    snapshot: &ScopeSnapshot,
+    names: &HashSet<String>,
+) {
+    summary.tainted = merged_set(&summary.tainted, &snapshot.tainted, names);
+    summary.safe_attr_vars = merged_set(&summary.safe_attr_vars, &snapshot.safe, names);
+    summary.dangerous_idents = merged_set(&summary.dangerous_idents, &snapshot.dangerous, names);
+    scope.values = merged_map(&scope.values, &snapshot.values, names);
+    scope.aliases = merged_map(&scope.aliases, &snapshot.aliases, names);
+    scope.constructors = merged_map(&scope.constructors, &snapshot.constructors, names);
+}
+
+/// Merges a scanned child scope into its parent: declared names are restored to the parent state,
+/// while mutations of outer bindings propagate.
+pub(super) fn merge_child_scope(
+    parent: &mut ScopeState,
+    child: ScopeState,
+    snapshot: &ScopeSnapshot,
+    summary: &mut SynthesisSummary,
+) {
+    summary.tainted = merged_set(&summary.tainted, &snapshot.tainted, &child.declared);
+    summary.safe_attr_vars = merged_set(&summary.safe_attr_vars, &snapshot.safe, &child.declared);
+    summary.dangerous_idents = merged_set(&summary.dangerous_idents, &snapshot.dangerous, &child.declared);
+    parent.values = merged_map(&child.values, &snapshot.values, &child.declared);
+    parent.aliases = merged_map(&child.aliases, &snapshot.aliases, &child.declared);
+    parent.constructors = merged_map(&child.constructors, &snapshot.constructors, &child.declared);
+}
 
 fn split_top_level(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     let mut parts = Vec::new();
@@ -53,7 +148,7 @@ fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
             || (index > 0 && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')))
 }
 
-fn split_pattern_and_type(part: &[TokenTree]) -> &[TokenTree] {
+pub(super) fn split_pattern_and_type(part: &[TokenTree]) -> &[TokenTree] {
     let mut angle_depth = 0usize;
     for (index, token) in part.iter().enumerate() {
         match token {
@@ -132,7 +227,7 @@ pub(super) fn let_rhs_range(tokens: &[TokenTree], index: usize) -> Option<(usize
     while cursor < tokens.len() {
         match &tokens[cursor] {
             TokenTree::Punct(punct) if punct.as_char() == '=' && equals.is_none() => {
-                if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(next)) if next.as_char() == '=') {
+                if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(next)) if matches!(next.as_char(), '=' | '>')) {
                     return None;
                 }
                 equals = Some(cursor + 1);
@@ -147,12 +242,30 @@ pub(super) fn let_rhs_range(tokens: &[TokenTree], index: usize) -> Option<(usize
     None
 }
 
+/// Returns the bound names of a `let` pattern, including typed and destructured patterns.
+pub(super) fn let_pattern_bindings(tokens: &[TokenTree], index: usize) -> Vec<String> {
+    let Some((rhs_start, _)) = let_rhs_range(tokens, index) else {
+        return Vec::new();
+    };
+    let equals = rhs_start.saturating_sub(1);
+    if equals <= index + 1 {
+        return Vec::new();
+    }
+    let pattern = split_pattern_and_type(&tokens[index + 1..equals]);
+    let mut names = Vec::new();
+    collect_pattern_bindings(pattern, &mut names);
+    names
+}
+
 pub(super) fn rhs_reference_aliases(tokens: &[TokenTree], scoped: &HashMap<String, String>, out: &mut Vec<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
         if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '&') {
             let mut cursor = index + 1;
             if matches!(tokens.get(cursor), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "mut") {
+                cursor += 1;
+            }
+            while matches!(tokens.get(cursor), Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '*' | '&')) {
                 cursor += 1;
             }
             if let Some(TokenTree::Ident(ident)) = tokens.get(cursor) {
@@ -170,13 +283,38 @@ pub(super) fn rhs_reference_aliases(tokens: &[TokenTree], scoped: &HashMap<Strin
     }
 }
 
+pub(super) fn rhs_has_mutable_reference(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '&')
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "mut")
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && rhs_has_mutable_reference(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
 pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = super::cfg_scan::ident_name(ident);
             if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Group(_)) = tokens.get(index + 2)
+                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
             {
+                if name != "quote" {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    if rhs_has_unknown_call(&inner) {
+                        return true;
+                    }
+                }
                 index += 3;
                 continue;
             }
@@ -184,7 +322,7 @@ pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
                 && group.delimiter() == Delimiter::Parenthesis
                 && !matches!(tokens.get(index.wrapping_sub(1)), Some(TokenTree::Punct(punct)) if punct.as_char() == '.')
                 && !matches!(
-                    super::cfg_scan::ident_name(ident).as_str(),
+                    name.as_str(),
                     "String"
                         | "vec"
                         | "format"
@@ -253,6 +391,58 @@ pub(super) fn collect_pattern_bindings(tokens: &[TokenTree], names: &mut Vec<Str
             }
             _ => index += 1,
         }
+    }
+}
+
+/// Extracts `for <pattern> in <iter> { ... }` binding names and `&mut` iterator targets.
+pub(super) fn for_loop_info(tokens: &[TokenTree], index: usize) -> Option<(Vec<String>, Vec<String>)> {
+    if !matches!(tokens.get(index), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "for") {
+        return None;
+    }
+    let mut cursor = index + 1;
+    let mut in_index = None;
+    while cursor < tokens.len() {
+        if matches!(&tokens[cursor], TokenTree::Ident(ident) if super::cfg_scan::ident_name(ident) == "in") {
+            in_index = Some(cursor);
+            break;
+        }
+        cursor += 1;
+    }
+    let in_index = in_index?;
+    let pattern = split_pattern_and_type(&tokens[index + 1..in_index]);
+    let mut bindings = Vec::new();
+    collect_pattern_bindings(pattern, &mut bindings);
+    let mut iter_end = in_index + 1;
+    while iter_end < tokens.len() {
+        if matches!(tokens.get(iter_end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) {
+            break;
+        }
+        iter_end += 1;
+    }
+    let mut targets = Vec::new();
+    collect_mutable_reference_targets(&tokens[in_index + 1..iter_end], &mut targets);
+    Some((bindings, targets))
+}
+
+pub(super) fn collect_mutable_reference_targets(tokens: &[TokenTree], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '&')
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "mut")
+        {
+            let mut cursor = index + 2;
+            while matches!(tokens.get(cursor), Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '*' | '&')) {
+                cursor += 1;
+            }
+            if let Some(TokenTree::Ident(ident)) = tokens.get(cursor) {
+                out.push(super::cfg_scan::ident_name(ident));
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            collect_mutable_reference_targets(&inner, out);
+        }
+        index += 1;
     }
 }
 

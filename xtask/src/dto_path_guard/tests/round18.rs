@@ -96,8 +96,11 @@ fn dep_info_parser_preserves_special_filenames_and_multiline_paths() {
     let text = concat!(
         "/out/probe.d: crates/consumer/src/lib.rs crates/consumer/src/li\nne.rs ",
         "crates/consumer/src/ta\tb.rs crates/consumer/src/ba\\\\ ck.rs crates/consumer/src/../../../outside.txt:\n#pwn.rs\n\n",
-        "/out/probe.rmeta: crates/consumer/src/lib.rs crates/consumer/src/li\nne.rs\n\n",
-        "crates/consumer/src/lib.rs:\ncrates/consumer/src/li\nne.rs:\n"
+        "/out/probe.rmeta: crates/consumer/src/lib.rs crates/consumer/src/li\nne.rs ",
+        "crates/consumer/src/ta\tb.rs crates/consumer/src/ba\\\\ ck.rs crates/consumer/src/../../../outside.txt:\n#pwn.rs\n\n",
+        "crates/consumer/src/lib.rs:\ncrates/consumer/src/li\nne.rs:\n",
+        "crates/consumer/src/ta\tb.rs:\ncrates/consumer/src/ba\\\\ ck.rs:\n",
+        "crates/consumer/src/../../../outside.txt:\n#pwn.rs:\n"
     );
     let parsed = parse_dep_info(text).expect("dep-info parses");
     assert!(parsed.iter().any(|path| path == "crates/consumer/src/li\nne.rs"));

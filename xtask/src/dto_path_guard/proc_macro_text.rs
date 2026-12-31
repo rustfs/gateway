@@ -245,6 +245,8 @@ pub(super) struct SynthesisSummary {
     pub(super) bracket_group: bool,
     pub(super) ident_danger: bool,
     pub(super) token_aliases: HashMap<String, String>,
+    pub(super) token_modules: HashMap<String, HashMap<String, String>>,
+    pub(super) source_module: String,
     pub(super) tainted: HashSet<String>,
     pub(super) safe_attr_vars: HashSet<String>,
     pub(super) dangerous_idents: HashSet<String>,
@@ -274,6 +276,23 @@ pub(super) fn is_risky_text(value: &str) -> bool {
     has_include_word && code.contains('!')
 }
 
+/// Classifies a folded string value as risky for parse/token sinks.
+///
+/// Every unresolved marker (`UNKNOWN_BUILDER`, `PARAM_TOKEN`, `UNKNOWN_FORMAT`) is always risky
+/// at a parse/token sink, regardless of surrounding string-literal or comment text: a substituted
+/// value can close a literal or comment and reach token syntax. Diagnostic macros are the only
+/// context allowed to carry unresolved placeholders, and that is decided by the caller's explicit
+/// diagnostic-macro context, never by inspecting the folded text.
+pub(super) fn value_is_risky_text(value: &str) -> bool {
+    if value.contains(super::proc_macro_strings::UNKNOWN_BUILDER)
+        || value.contains(super::proc_macro_strings::PARAM_TOKEN)
+        || value.contains(UNKNOWN_FORMAT)
+    {
+        return true;
+    }
+    is_risky_text(value)
+}
+
 impl SynthesisSummary {
     pub(super) fn record_punct_hash(&mut self) {
         self.punct_hash = true;
@@ -299,9 +318,5 @@ impl SynthesisSummary {
         if (self.punct_hash && self.bracket_group) || (self.ident_danger && (self.punct_hash || self.punct_bang)) {
             self.risky = true;
         }
-    }
-
-    pub(super) fn resolve_token_owner<'a>(&'a self, owner: &'a str) -> &'a str {
-        self.token_aliases.get(owner).map(String::as_str).unwrap_or(owner)
     }
 }

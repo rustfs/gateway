@@ -25,8 +25,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 
 use super::Audit;
-use super::build_includes::collect_file_includes_scan;
+use super::build_includes::{FileIncludes, collect_file_includes_scan};
 use super::cfg_polarity::TargetCfg;
+use super::cfg_risk::collect_cfg_expressions;
+use super::feature_solver;
 use super::include_aliases::{
     GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_use_export_names, is_include_macro_alias,
     shadow_crate_root_macro,
@@ -34,7 +36,9 @@ use super::include_aliases::{
 use super::macro_expand::MacroDef;
 use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis, reachable_module_files, root_shadow_exports};
 use super::package_scan::PackageInfo;
-use super::path_targets::{collect_path_attribute_targets_with_context, compute_include_bases, parent_dir as path_parent_dir};
+use super::path_targets::{
+    collect_path_attribute_targets_with_context, compute_include_bases_with_macros, parent_dir as path_parent_dir,
+};
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
     test_support_allowed,
@@ -157,7 +161,6 @@ pub(super) fn audit_excluded_sources(
         .iter()
         .map(|(relative, source)| (relative.clone(), source.clone()))
         .collect();
-    let include_bases = compute_include_bases(&guard.root, &guard.root_canon, &all_source_pairs)?;
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     for (relative, source) in &all_sources {
@@ -173,6 +176,23 @@ pub(super) fn audit_excluded_sources(
             }
         }
     }
+    let include_bases = compute_include_bases_with_macros(
+        &guard.root,
+        &guard.root_canon,
+        &all_source_pairs,
+        &file_macro_names,
+        &file_macro_defs,
+    )?;
+    let debug_assertions_mentioned = all_sources.values().any(|source| source.contains("debug_assertions"));
+    let target_cfgs: Vec<TargetCfg> = if debug_assertions_mentioned {
+        let mut enabled = target_cfg.clone();
+        enabled.set_debug_assertions(true);
+        let mut disabled = target_cfg.clone();
+        disabled.set_debug_assertions(false);
+        vec![enabled, disabled]
+    } else {
+        vec![target_cfg.clone()]
+    };
     struct RootInfo {
         src_rel: String,
         features: HashSet<String>,
@@ -181,8 +201,9 @@ pub(super) fn audit_excluded_sources(
     let mut roots: Vec<RootInfo> = Vec::new();
     let mut target_root_files: HashSet<String> = HashSet::new();
     for package in packages {
-        let mentioned = mentioned_features_for_package(&all_source_pairs, &package.crate_rel, &package.features);
-        let worlds = feature_worlds(package, &mentioned);
+        let (mentioned, cfg_expressions) =
+            mentioned_features_for_package(&all_source_pairs, &package.crate_rel, &package.features);
+        let worlds = feature_worlds(package, &mentioned, &cfg_expressions);
         for target in &package.targets {
             target_root_files.insert(target.src_rel.clone());
             let required: BTreeSet<String> = target.required_features.iter().cloned().collect();
@@ -215,11 +236,12 @@ pub(super) fn audit_excluded_sources(
     let mut child_files: HashSet<String> = HashSet::new();
     for root in &roots {
         for &test_build in &root.polarities {
-            for file in
-                reachable_module_files(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(&target_cfg))
-            {
-                if file != root.src_rel {
-                    child_files.insert(file);
+            for cfg in &target_cfgs {
+                for file in reachable_module_files(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(cfg))
+                {
+                    if file != root.src_rel {
+                        child_files.insert(file);
+                    }
                 }
             }
         }
@@ -231,8 +253,15 @@ pub(super) fn audit_excluded_sources(
             continue;
         }
         for &test_build in &root.polarities {
-            let exports =
-                root_shadow_exports(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(&target_cfg));
+            let mut exports: Option<HashSet<String>> = None;
+            for cfg in &target_cfgs {
+                let next = root_shadow_exports(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(cfg));
+                exports = Some(match exports {
+                    None => next,
+                    Some(previous) => previous.intersection(&next).cloned().collect(),
+                });
+            }
+            let exports = exports.unwrap_or_default();
             let target_map = if test_build {
                 &mut effective_test
             } else {
@@ -420,7 +449,8 @@ pub(super) fn audit_excluded_sources(
         let mut bases = BTreeSet::new();
         let module_dir_override = (target_root_files.contains(&relative)
             || mounted_files.contains(&relative)
-            || include_bases.included.contains(&relative))
+            || include_bases.included.contains(&relative)
+            || include_bases.ambiguous.contains(&relative))
         .then(|| parent_dir(&relative));
         let module_base = module_dir_override.clone().unwrap_or_else(|| module_role_dir(&relative));
         bases.insert(path_parent_dir(&relative).to_string());
@@ -428,21 +458,37 @@ pub(super) fn audit_excluded_sources(
             references.push(target.clone());
             audit_excluded_target(guard, &relative, &scope, &target);
         }
+        let debug_variants: Vec<bool> = if debug_assertions_mentioned {
+            vec![true, false]
+        } else {
+            vec![true]
+        };
         let mut edges = Vec::new();
-        let includes = collect_file_includes_scan(
-            &source,
-            &relative,
-            module_dir_override.as_deref(),
-            test_build,
-            IncludeGateMode::ProbePolarity { test_build },
-            Some(&all_sources),
-            Some(&file_macro_names),
-            Some(&file_macro_defs),
-            inherited,
-            HashMap::new(),
-            Some(&guard.root),
-            &mut edges,
-        )?;
+        let mut includes = FileIncludes::default();
+        for debug_assertions in &debug_variants {
+            let mut config_edges = Vec::new();
+            let config_includes = collect_file_includes_scan(
+                &source,
+                &relative,
+                module_dir_override.as_deref(),
+                test_build,
+                IncludeGateMode::ProbePolarityDebug {
+                    test_build,
+                    debug_assertions: *debug_assertions,
+                },
+                Some(&all_sources),
+                Some(&file_macro_names),
+                Some(&file_macro_defs),
+                inherited.clone(),
+                HashMap::new(),
+                Some(&guard.root),
+                &mut config_edges,
+            )?;
+            includes.code.extend(config_includes.code);
+            includes.data.extend(config_includes.data);
+            includes.unresolved.extend(config_includes.unresolved);
+            edges.extend(config_edges);
+        }
         for kind in &includes.unresolved {
             guard.issue(format!("{relative}: cannot evaluate {kind}! path expression to a repository path"));
         }
@@ -504,23 +550,37 @@ fn collect_feature_mentions(tokens: &[proc_macro2::TokenTree], mentioned: &mut H
     }
 }
 
-fn mentioned_features_for_package(sources: &[(String, String)], crate_rel: &str, package_features: &[String]) -> HashSet<String> {
+fn mentioned_features_for_package(
+    sources: &[(String, String)],
+    crate_rel: &str,
+    package_features: &[String],
+) -> (HashSet<String>, Vec<Option<super::cfg_scan::CfgExpr>>) {
     let prefix = format!("{crate_rel}/");
     let mut mentioned = HashSet::new();
+    let mut expressions = Vec::new();
     for (relative, source) in sources {
         if !relative.starts_with(&prefix) {
             continue;
         }
         match super::rust_source::tokenize(source) {
-            Ok(tokens) => collect_feature_mentions(&tokens, &mut mentioned),
-            Err(_) => return package_features.iter().cloned().collect(),
+            Ok(tokens) => {
+                collect_feature_mentions(&tokens, &mut mentioned);
+                collect_cfg_expressions(&tokens, &mut expressions);
+            }
+            Err(_) => {
+                return (package_features.iter().cloned().collect(), Vec::new());
+            }
         }
     }
     mentioned.retain(|feature| package_features.contains(feature));
-    mentioned
+    (mentioned, expressions)
 }
 
-fn feature_worlds(package: &PackageInfo, mentioned: &HashSet<String>) -> Vec<Vec<String>> {
+fn feature_worlds(
+    package: &PackageInfo,
+    mentioned: &HashSet<String>,
+    cfg_expressions: &[Option<super::cfg_scan::CfgExpr>],
+) -> Vec<Vec<String>> {
     let mut relevant: Vec<String> = package
         .features
         .iter()
@@ -529,57 +589,15 @@ fn feature_worlds(package: &PackageInfo, mentioned: &HashSet<String>) -> Vec<Vec
         .collect();
     relevant.sort();
     relevant.dedup();
-    let mut subsets: Vec<Vec<String>> = Vec::new();
-    if relevant.len() <= 8 {
-        for mask in 0usize..(1usize << relevant.len()) {
-            subsets.push(
-                relevant
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| mask & (1usize << index) != 0)
-                    .map(|(_, feature)| feature.clone())
-                    .collect(),
-            );
-        }
-    } else {
-        fn enumerate_limited(
-            relevant: &[String],
-            start: usize,
-            limit: usize,
-            current: &mut Vec<String>,
-            subsets: &mut Vec<Vec<String>>,
-        ) {
-            if current.len() == limit {
-                subsets.push(current.clone());
-                return;
-            }
-            for index in start..relevant.len() {
-                current.push(relevant[index].clone());
-                enumerate_limited(relevant, index + 1, limit, current, subsets);
-                current.pop();
-            }
-        }
-        subsets.push(Vec::new());
-        let mut current = Vec::new();
-        enumerate_limited(&relevant, 0, 4.min(relevant.len()), &mut current, &mut subsets);
-        subsets.push(relevant.clone());
-    }
-    let default_set: BTreeSet<String> = package.default_features.iter().cloned().collect();
-    let mut worlds: Vec<Vec<String>> = Vec::new();
-    for subset in subsets {
-        let with_default: BTreeSet<String> = default_set.iter().cloned().chain(subset.iter().cloned()).collect();
-        let features: Vec<String> = with_default.into_iter().collect();
-        if !worlds.contains(&features) {
-            worlds.push(features);
-        }
-        let mut without_default: Vec<String> = subset;
-        without_default.sort();
-        without_default.dedup();
-        if !worlds.contains(&without_default) {
-            worlds.push(without_default);
-        }
-    }
-    worlds
+    let expressions = feature_solver::feature_expressions(cfg_expressions);
+    feature_solver::enabled_feature_worlds(
+        &package.features,
+        &package.default_features,
+        &[],
+        &relevant,
+        &expressions,
+        feature_solver::MAX_FEATURE_WORLDS,
+    )
 }
 
 fn module_role_dir(relative: &str) -> String {

@@ -4,15 +4,18 @@
 """Deterministic class-ledger check for the DTO package-boundary guard.
 
 Verifies that every guard source module is owned by a review class, every class has both a
-positive escape fixture and a benign control marker in the test corpus, guard files stay under
-800 lines, and the round-16/17 and compiler-oracle differential fixtures are wired into the suite.
-The compiler oracle is also documented as a dedicated non-gating full-matrix gate.
+positive escape fixture and a benign control marker bound to an executed fixture file, guard files
+stay under 800 lines, and the round-15..19 and compiler-oracle differential fixtures are wired
+into the suite. Python markers are matched only against non-docstring string literals (so a
+docstring or comment cannot satisfy a class), and Rust markers only against comment-stripped test
+sources.
 """
 
+import ast
 from pathlib import Path
+import io
 import re
 import tokenize
-import io
 
 root = Path(__file__).resolve().parent.parent
 guard_dir = root / "xtask/src/dto_path_guard"
@@ -21,35 +24,107 @@ max_lines = 800
 classes = {
     "paths-modules": {
         "modules": ["path_targets", "paths", "include_syntax", "include_eval", "alias_paths", "static_targets", "probe_targets", "package_scan", "packaging"],
-        "positive": "escapes the repository root",
-        "negative": "benign",
+        "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "escaping path attribute fails closed"),
+        "negative": ("scripts/test_dto_packaged_guard_round19_cases.py", "benign exact path attribute inside crate"),
     },
     "cfg-features": {
-        "modules": ["cfg", "cfg_conflicts", "cfg_polarity", "cfg_risk", "cfg_scan", "profile_cfgs", "module_scope", "macro_exports"],
-        "positive": "optional feature cfg_attr path shadow alternative",
-        "negative": "cfg_attr path alternatives both shadowed",
+        "modules": ["cfg", "cfg_conflicts", "cfg_polarity", "cfg_risk", "cfg_scan", "feature_solver", "profile_cfgs", "module_scope", "macro_exports"],
+        "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "optional feature cfg_attr path shadow alternative"),
+        "negative": ("scripts/test_dto_packaged_guard_round16_cases.py", "cfg_attr path alternatives both shadowed"),
     },
     "includes-aliases": {
         "modules": ["build_includes", "include_aliases", "attribute_includes", "module_macros", "macro_expand", "macro_guard", "macro_invocations", "macro_rewrite", "macro_template"],
-        "positive": "macro_use extern crate std keeps include",
-        "negative": "benign formatted placeholder message",
+        "positive": ("scripts/test_dto_packaged_guard_round15_cases.py", "macro_use extern crate std keeps include"),
+        "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "benign bracketed compile_error message"),
     },
     "proc-macro-synthesis": {
         "modules": ["proc_macro_risk", "proc_macro_invocation", "proc_macro_deps", "proc_macro_reexport", "proc_macro_scan", "proc_macro_safety", "proc_macro_builders", "proc_macro_strings", "proc_macro_sink", "proc_macro_taint", "proc_macro_allowlist", "proc_macro_text", "proc_macro_tokens", "proc_macro_format"],
-        "positive": "split quote attribute interpolation",
-        "negative": "benign diagnostic builder",
+        "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "split quote attribute interpolation"),
+        "negative": ("scripts/test_dto_packaged_guard_round16_cases.py", "benign diagnostic builder"),
     },
     "excluded-audit": {
         "modules": ["excluded_audit", "rust_source", "source_scan"],
-        "positive": "top level path in non mod rs uses parent dir",
-        "negative": "required feature shadow excluded test passes",
+        "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "top level path in non mod rs uses parent dir"),
+        "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "required feature shadow excluded test passes"),
     },
     "compiler-oracle": {
-        "modules": ["probe", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle"],
-        "positive": "check-dto-cargo-oracle",
-        "negative": "benign diagnostic proc macro control",
+        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle", "toml_lite"],
+        "positive": ("scripts/test_dto_packaged_guard_differential.py", "check-dto-cargo-oracle"),
+        "negative": ("scripts/test_dto_packaged_guard_differential.py", "benign diagnostic proc macro control"),
     },
 }
+
+REQUIRED_SUITE_SCRIPTS = (
+    "test_dto_packaged_guard_round15_cases.py",
+    "test_dto_packaged_guard_round16_cases.py",
+    "test_dto_packaged_guard_round17_cases.py",
+    "test_dto_packaged_guard_round18_cases.py",
+    "test_dto_packaged_guard_round19_cases.py",
+    "test_dto_packaged_guard_differential.py",
+    "check_dto_guard_class_coverage.py",
+)
+
+
+def strip_rust_comments(text):
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", text)
+
+
+def python_string_literals(text):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise SystemExit(f"test corpus Python file cannot be parsed: {error}")
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                docstrings.add(id(body[0].value))
+    parts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docstrings:
+                parts.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+    return "\n".join(parts)
+
+
+def fixture_source_text(relative):
+    path = root / relative
+    if not path.is_file():
+        raise SystemExit(f"class marker source {relative} does not exist")
+    text = path.read_text()
+    if relative.endswith(".py"):
+        return python_string_literals(text)
+    if relative.endswith(".rs"):
+        return strip_rust_comments(text)
+    raise SystemExit(f"class marker source {relative} has an unsupported file type")
+
+
+def assert_fixture_source_wired(relative):
+    if relative.startswith("scripts/"):
+        suite_lines = (root / "scripts/test_guard_scripts.sh").read_text().splitlines()
+        name = Path(relative).name
+        needle = f'python3 "${{SCRIPT_DIR}}/{name}"'
+        if not any(needle in line and not line.lstrip().startswith("#") for line in suite_lines):
+            raise SystemExit(f"{relative} is not invoked by scripts/test_guard_scripts.sh")
+        return
+    if relative.startswith("xtask/src/dto_path_guard/tests/"):
+        stem = Path(relative).stem
+        tests_rs = (guard_dir / "tests.rs").read_text()
+        if not re.search(rf"^\s*mod\s+{re.escape(stem)}\s*;", tests_rs, flags=re.M):
+            raise SystemExit(f"{relative} is not registered with `mod {stem};` in tests.rs")
+        return
+    raise SystemExit(f"class marker source {relative} is not wired into a test suite")
 
 
 def main():
@@ -75,38 +150,18 @@ def main():
         if not re.search(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", text):
             raise SystemExit(f"{path.relative_to(root)} is a stub: no function definition")
 
-    def strip_python_comments(text):
-        try:
-            tokens = tokenize.generate_tokens(io.StringIO(text).readline)
-            return " ".join(token.string for token in tokens if token.type != tokenize.COMMENT)
-        except tokenize.TokenError:
-            raise SystemExit("test corpus Python file cannot be tokenized")
-
-    def strip_rust_comments(text):
-        text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-        return re.sub(r"//[^\n]*", " ", text)
-
-    corpus_parts = []
-    for path in (guard_dir / "tests").glob("*.rs"):
-        corpus_parts.append(strip_rust_comments(path.read_text()))
-    for path in sorted((root / "scripts").glob("test_dto_packaged_guard*.py")):
-        corpus_parts.append(strip_python_comments(path.read_text()))
-    corpus_parts.append(strip_python_comments((root / "scripts/test_dto_packaged_scan_cost.py").read_text()))
-    corpus = "\n".join(corpus_parts)
     for name, entry in classes.items():
-        if entry["positive"] not in corpus:
-            raise SystemExit(f"class {name} missing positive fixture marker {entry['positive']!r}")
-        if entry["negative"] not in corpus:
-            raise SystemExit(f"class {name} missing benign control marker {entry['negative']!r}")
+        for polarity in ("positive", "negative"):
+            relative, marker = entry[polarity]
+            assert_fixture_source_wired(relative)
+            corpus = fixture_source_text(relative)
+            if marker not in corpus:
+                raise SystemExit(
+                    f"class {name} missing {polarity} fixture marker {marker!r} in non-docstring literals of {relative}"
+                )
 
     suite_lines = (root / "scripts/test_guard_scripts.sh").read_text().splitlines()
-    for script in (
-        "test_dto_packaged_guard_round16_cases.py",
-        "test_dto_packaged_guard_round17_cases.py",
-        "test_dto_packaged_guard_round18_cases.py",
-        "test_dto_packaged_guard_differential.py",
-        "check_dto_guard_class_coverage.py",
-    ):
+    for script in REQUIRED_SUITE_SCRIPTS:
         needle = f'python3 "${{SCRIPT_DIR}}/{script}"'
         if not any(needle in line and not line.lstrip().startswith("#") for line in suite_lines):
             raise SystemExit(f"{script} is not invoked by scripts/test_guard_scripts.sh")

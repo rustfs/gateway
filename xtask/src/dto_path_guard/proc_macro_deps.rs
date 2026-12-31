@@ -12,258 +12,223 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Manifest path-dependency discovery for workspace proc-macro risk analysis.
+//! Manifest path-dependency discovery and active-source enumeration for workspace proc-macro risk
+//! analysis.
 //!
-//! Responsible for: reading crate `Cargo.toml` path dependencies, resolving their package
-//! directories even when excluded from the workspace, and constructing minimal package records for
-//! active-source scanning. NOT responsible for: proc-macro body scanning, reexport propagation, or
-//! invocation detection. Upstream: workspace manifests. Downstream: `proc_macro_risk.rs`.
+//! Responsible for: parsing crate `Cargo.toml` files with `toml_lite` (inline/dotted/quoted keys,
+//! workspace-inherited dependencies, target-qualified tables, custom `[lib]` paths), resolving
+//! dependency directories even when excluded from the workspace, failing closed on escaping paths,
+//! discovering non-workspace path dependencies, and enumerating the active module graph of a
+//! package. NOT responsible for: proc-macro body scanning, reexport propagation, or invocation
+//! detection. Upstream: workspace manifests. Downstream: `proc_macro_risk.rs`.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use super::package_scan::PackageInfo;
+use proc_macro2::{Delimiter, TokenTree};
 
-fn toml_quoted(value: &str) -> Option<String> {
-    let value = value.trim();
-    let quote = value.chars().next()?;
-    if !matches!(quote, '"' | '\'') {
-        return None;
-    }
-    let rest = &value[1..];
-    if quote == '\'' {
-        return rest.find('\'').map(|end| rest[..end].to_string());
-    }
-    let mut out = String::new();
-    let mut escaped = false;
-    for ch in rest.chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
-        }
-    }
-    None
-}
+use super::build_includes::collect_file_includes_scan;
+use super::cfg_polarity::{GateState, combine_gate_states};
+use super::include_aliases::{GateMode, attribute_gate_state};
+use super::package_scan::{PackageInfo, TargetInfo};
+use super::paths::{is_excluded_source, normalize_components};
+use super::rust_source::tokenize;
+use super::toml_lite::{self, TomlTable, TomlValue};
 
-fn inline_path_value(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut index = 0usize;
-    while index + 4 <= bytes.len() {
-        if &bytes[index..index + 4] == b"path" {
-            let before_ok = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
-            let after = index + 4;
-            if before_ok && after < bytes.len() && !bytes[after].is_ascii_alphanumeric() {
-                let mut cursor = after;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'=' {
-                    let quoted = toml_quoted(&value[cursor + 1..])?;
-                    return Some(quoted);
-                }
+fn strip_array_tables(text: &str) -> String {
+    let mut output = String::new();
+    let mut skip = false;
+    let mut multiline: Option<&str> = None;
+    for line in text.lines() {
+        if multiline.is_none() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("[[") {
+                skip = true;
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                skip = false;
             }
         }
-        index += 1;
-    }
-    None
-}
-
-fn section_segments(header: &str) -> Vec<String> {
-    let mut segments = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut bracket_depth = 0usize;
-    for ch in header.chars() {
-        match quote {
-            Some(active) => {
-                current.push(ch);
-                if ch == active {
-                    quote = None;
-                }
-            }
-            None => match ch {
-                '"' | '\'' => {
-                    quote = Some(ch);
-                    current.push(ch);
-                }
-                '(' => {
-                    bracket_depth += 1;
-                    current.push(ch);
-                }
-                ')' => {
-                    bracket_depth = bracket_depth.saturating_sub(1);
-                    current.push(ch);
-                }
-                '.' if bracket_depth == 0 => {
-                    segments.push(std::mem::take(&mut current));
-                }
-                _ => current.push(ch),
-            },
+        let double = line.matches("\"\"\"").count();
+        let literal = line.matches("'''").count();
+        if double % 2 == 1 {
+            multiline = if multiline == Some("\"\"\"") { None } else { Some("\"\"\"") };
+        }
+        if literal % 2 == 1 {
+            multiline = if multiline == Some("'''") { None } else { Some("'''") };
+        }
+        if !skip {
+            output.push_str(line);
+            output.push('\n');
         }
     }
-    segments.push(current);
-    segments
-        .into_iter()
-        .map(|segment| {
-            let trimmed = segment.trim();
-            trimmed
-                .strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'))
-                .or_else(|| trimmed.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
-                .unwrap_or(trimmed)
-                .to_string()
-        })
-        .filter(|segment| !segment.is_empty())
-        .collect()
+    output
 }
 
-fn dependency_header(section: &str) -> Option<(String, Option<String>)> {
-    let mut segments = section_segments(section);
-    if segments.first().map(String::as_str) == Some("target") {
-        if segments.len() < 3 {
-            return None;
-        }
-        segments.drain(0..2);
+fn parse_manifest_table(text: &str) -> Result<TomlTable, String> {
+    match toml_lite::parse(text) {
+        Ok(table) => Ok(table),
+        Err(error) if error.contains("array-of-tables") => toml_lite::parse(&strip_array_tables(text)),
+        Err(error) => Err(error),
     }
-    let kind = segments.first()?.clone();
-    if !matches!(kind.as_str(), "dependencies" | "build-dependencies" | "dev-dependencies") {
-        return None;
-    }
-    match segments.len() {
-        1 => Some((kind, None)),
-        2 => Some((kind, Some(segments.remove(1)))),
-        _ => None,
-    }
+}
+
+fn read_manifest(root: &Path, crate_rel: &str) -> Result<Option<TomlTable>, String> {
+    let relative = if crate_rel.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{crate_rel}/Cargo.toml")
+    };
+    let text = match fs::read_to_string(root.join(&relative)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{relative}: cannot read manifest: {error}")),
+    };
+    parse_manifest_table(&text)
+        .map(Some)
+        .map_err(|error| format!("{relative}: {error}"))
 }
 
 pub(super) fn manifest_package_name(root: &Path, crate_rel: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(crate_rel).join("Cargo.toml")).ok()?;
-    let mut in_package = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            in_package = line[1..line.len() - 1].trim() == "package";
-            continue;
-        }
-        if in_package
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "name"
-            && let Some(name) = toml_quoted(value)
-        {
-            return Some(name);
-        }
-    }
-    None
+    let table = read_manifest(root, crate_rel).ok()??;
+    toml_lite::lookup(&table, &["package", "name"])
+        .and_then(TomlValue::as_str)
+        .map(str::to_string)
 }
 
-fn manifest_lib_root(root: &Path, crate_rel: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(crate_rel).join("Cargo.toml")).ok()?;
-    let mut in_lib = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            in_lib = line[1..line.len() - 1].trim() == "lib";
-            continue;
-        }
-        if in_lib
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "path"
-            && let Some(path) = toml_quoted(value)
-        {
-            let joined = format!("{crate_rel}/{path}");
-            return super::paths::normalize_components(Path::new(&joined));
-        }
-    }
-    Some(format!("{crate_rel}/src/lib.rs"))
-}
-
-fn normalize_ident(name: &str) -> String {
-    name.replace('-', "_")
-}
-
-pub(super) fn manifest_path_dependencies(root: &Path, crate_rel: &str) -> Vec<(String, String, String)> {
-    let Ok(text) = fs::read_to_string(root.join(crate_rel).join("Cargo.toml")) else {
-        return Vec::new();
-    };
-    let parent = crate_rel;
-    let mut section = String::new();
-    let mut dependencies = Vec::new();
-    let mut add = |alias: &str, path: &str| {
-        let joined = if parent.is_empty() {
-            path.to_string()
-        } else {
-            format!("{parent}/{path}")
-        };
-        let Some(dependency_rel) = super::paths::normalize_components(Path::new(&joined)) else {
-            return;
-        };
-        let name = manifest_package_name(root, &dependency_rel).unwrap_or_else(|| alias.to_string());
-        dependencies.push((alias.to_string(), dependency_rel, name));
-    };
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_string();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().trim_matches('"');
-        let value = value.trim();
-        let Some((kind, section_alias)) = dependency_header(&section) else {
-            continue;
-        };
-        if matches!(kind.as_str(), "dev-dependencies") {
-            continue;
-        }
-        if let Some(alias) = section_alias {
-            if key == "path"
-                && let Some(path) = toml_quoted(value)
-            {
-                add(&alias, &path);
+fn dependency_entries<'a>(table: &'a TomlTable) -> Vec<(String, &'a TomlValue, bool)> {
+    let mut out = Vec::new();
+    let mut collect = |container: &'a TomlTable| {
+        for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            if let Some(dependencies) = container.get_table(kind) {
+                for (alias, value) in dependencies.entries() {
+                    out.push((alias.clone(), value, kind == "dev-dependencies"));
+                }
             }
-        } else if let Some(path) = inline_path_value(value) {
-            add(key, &path);
+        }
+    };
+    collect(table);
+    if let Some(targets) = table.get_table("target") {
+        for (_cfg, target) in targets.entries() {
+            if let Some(target_table) = target.as_table() {
+                collect(target_table);
+            }
         }
     }
-    dependencies
+    out
 }
 
-pub(super) fn manifest_dev_only_dependencies(root: &Path, crate_rel: &str) -> std::collections::HashSet<String> {
-    let Ok(text) = fs::read_to_string(root.join(crate_rel).join("Cargo.toml")) else {
-        return std::collections::HashSet::new();
+fn resolve_relative(base_crate_rel: &str, path: &str, alias: &str) -> Result<String, String> {
+    let joined = if base_crate_rel.is_empty() {
+        path.to_string()
+    } else {
+        format!("{base_crate_rel}/{path}")
     };
-    let mut section = String::new();
-    let mut normal = std::collections::HashSet::new();
-    let mut dev = std::collections::HashSet::new();
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+    let Some(normalized) = normalize_components(Path::new(&joined)) else {
+        return Err(format!("path dependency `{alias}` at `{path}` escapes the repository root"));
+    };
+    if normalized.is_empty() {
+        return Err(format!("path dependency `{alias}` at `{path}` does not name a directory"));
+    }
+    Ok(normalized)
+}
+
+fn resolve_dependency_path(
+    base_crate_rel: &str,
+    alias: &str,
+    value: &TomlValue,
+    workspace_dependencies: Option<&TomlTable>,
+) -> Result<Option<String>, String> {
+    let Some(table) = value.as_table() else {
+        return Ok(None);
+    };
+    if let Some(path_value) = table.get("path") {
+        let Some(path) = path_value.as_str() else {
+            return Err(format!("dependency `{alias}` path is not a string"));
+        };
+        return resolve_relative(base_crate_rel, path, alias).map(Some);
+    }
+    if table.get_bool("workspace") == Some(true) {
+        let Some(workspace) = workspace_dependencies else {
+            return Err(format!(
+                "dependency `{alias}` inherits from workspace.dependencies but no workspace table exists"
+            ));
+        };
+        let Some(entry) = workspace.get(alias) else {
+            return Err(format!(
+                "dependency `{alias}` inherits from workspace.dependencies but has no workspace entry"
+            ));
+        };
+        let Some(entry_table) = entry.as_table() else {
+            return Ok(None);
+        };
+        let Some(path_value) = entry_table.get("path") else {
+            return Ok(None);
+        };
+        let Some(path) = path_value.as_str() else {
+            return Err(format!("workspace dependency `{alias}` path is not a string"));
+        };
+        return resolve_relative("", path, alias).map(Some);
+    }
+    Ok(None)
+}
+
+/// Resolves non-dev path dependencies of a manifest, failing closed on escaping paths and
+/// workspace-inherited dependencies that cannot be resolved.
+pub(super) fn manifest_path_dependencies_checked(root: &Path, crate_rel: &str) -> Result<Vec<(String, String, String)>, String> {
+    manifest_path_dependencies_with_policy(root, crate_rel, true)
+}
+
+fn manifest_path_dependencies_with_policy(
+    root: &Path,
+    crate_rel: &str,
+    fail_on_external: bool,
+) -> Result<Vec<(String, String, String)>, String> {
+    let Some(table) = read_manifest(root, crate_rel)? else {
+        return Ok(Vec::new());
+    };
+    let root_table = read_manifest(root, "")?;
+    let workspace_dependencies = root_table
+        .as_ref()
+        .and_then(|manifest| manifest.get_table("workspace"))
+        .and_then(|workspace| workspace.get_table("dependencies"));
+    let mut dependencies = Vec::new();
+    let mut seen = HashSet::new();
+    for (alias, value, dev) in dependency_entries(&table) {
+        if dev {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_string();
+        let dependency_rel = match resolve_dependency_path(crate_rel, &alias, value, workspace_dependencies) {
+            Ok(Some(dependency_rel)) => dependency_rel,
+            Ok(None) => continue,
+            Err(error) if !fail_on_external && error.ends_with("escapes the repository root") => continue,
+            Err(error) => return Err(error),
+        };
+        if !seen.insert((alias.clone(), dependency_rel.clone())) {
             continue;
         }
-        let Some((key, _)) = line.split_once('=') else {
-            continue;
-        };
-        let key = normalize_ident(key.trim().trim_matches('"'));
-        let Some((kind, alias)) = dependency_header(&section) else {
-            continue;
-        };
-        let name = alias.map_or(key, |alias| normalize_ident(&alias));
-        if kind == "dev-dependencies" {
+        let name = manifest_package_name(root, &dependency_rel).unwrap_or_else(|| alias.clone());
+        dependencies.push((alias, dependency_rel, name));
+    }
+    Ok(dependencies)
+}
+
+#[cfg(test)]
+pub(super) fn manifest_path_dependencies(root: &Path, crate_rel: &str) -> Vec<(String, String, String)> {
+    manifest_path_dependencies_checked(root, crate_rel).unwrap_or_default()
+}
+
+pub(super) fn manifest_dev_only_dependencies(root: &Path, crate_rel: &str) -> HashSet<String> {
+    let Ok(Some(table)) = read_manifest(root, crate_rel) else {
+        return HashSet::new();
+    };
+    let mut normal = HashSet::new();
+    let mut dev = HashSet::new();
+    for (alias, _value, is_dev) in dependency_entries(&table) {
+        let name = alias.replace('-', "_");
+        if is_dev {
             dev.insert(name);
         } else {
             normal.insert(name);
@@ -273,29 +238,255 @@ pub(super) fn manifest_dev_only_dependencies(root: &Path, crate_rel: &str) -> st
     dev
 }
 
-pub(super) fn dependency_package_source(root: &Path, crate_rel: &str, name: &str) -> Option<(PackageInfo, String)> {
-    let lib_root = manifest_lib_root(root, crate_rel)?;
-    if !root.join(&lib_root).is_file() {
-        return None;
+fn manifest_proc_macro(root: &Path, crate_rel: &str) -> Result<bool, String> {
+    let Some(table) = read_manifest(root, crate_rel)? else {
+        return Ok(false);
+    };
+    Ok(toml_lite::lookup(&table, &["lib", "proc-macro"])
+        .and_then(TomlValue::as_bool)
+        .unwrap_or(false))
+}
+
+fn manifest_lib_root_checked(root: &Path, crate_rel: &str) -> Result<Option<String>, String> {
+    let Some(table) = read_manifest(root, crate_rel)? else {
+        return Ok(None);
+    };
+    if let Some(lib_value) = table.get("lib") {
+        let Some(lib_table) = lib_value.as_table() else {
+            return Err(format!("{crate_rel}: [lib] must be a table"));
+        };
+        if lib_table.get("path").is_some() {
+            let Some(path) = lib_table.get_str("path") else {
+                return Err(format!("{crate_rel}: lib.path must be a string"));
+            };
+            let joined = if crate_rel.is_empty() {
+                path.to_string()
+            } else {
+                format!("{crate_rel}/{path}")
+            };
+            let Some(normalized) = normalize_components(Path::new(&joined)) else {
+                return Err(format!("{crate_rel}: lib path `{path}` escapes the repository"));
+            };
+            if !root.join(&normalized).is_file() {
+                return Err(format!("{crate_rel}: declared lib path `{path}` does not exist"));
+            }
+            return Ok(Some(normalized));
+        }
     }
+    let default = if crate_rel.is_empty() {
+        "src/lib.rs".to_string()
+    } else {
+        format!("{crate_rel}/src/lib.rs")
+    };
+    Ok(root.join(&default).is_file().then_some(default))
+}
+
+/// Builds a package record for an excluded path dependency; custom lib targets that cannot be
+/// resolved fail closed.
+pub(super) fn dependency_package_source(
+    root: &Path,
+    crate_rel: &str,
+    name: &str,
+) -> Result<Option<(PackageInfo, String)>, String> {
+    let Some(lib_root) = manifest_lib_root_checked(root, crate_rel)? else {
+        return Ok(None);
+    };
+    let proc_macro = manifest_proc_macro(root, crate_rel)?;
     let name = manifest_package_name(root, crate_rel).unwrap_or_else(|| name.to_string());
+    let crate_type = if proc_macro { "proc-macro" } else { "lib" };
+    let mut kinds = vec!["lib".to_string()];
+    if proc_macro {
+        kinds.push("proc-macro".to_string());
+    }
     let package = PackageInfo {
         crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
+        name: name.clone(),
         version: "0.0.0".to_string(),
         edition: "2021".to_string(),
         features: Vec::new(),
         default_features: Vec::new(),
-        targets: vec![super::package_scan::TargetInfo {
+        targets: vec![TargetInfo {
             src_rel: lib_root.clone(),
-            crate_type: "lib".to_string(),
+            crate_type: crate_type.to_string(),
             test_target: false,
             example_target: false,
-            name: normalize_ident(&name),
-            kinds: Vec::new(),
+            name: name.replace('-', "_"),
+            kinds,
             required_features: Vec::new(),
         }],
         dependency_roots: Vec::new(),
     };
-    Some((package, lib_root))
+    Ok(Some((package, lib_root)))
+}
+
+/// Discovers non-workspace path dependencies reachable from the given packages.
+pub(super) fn discover_path_dependencies(root: &Path, packages: &[PackageInfo]) -> Result<Vec<PackageInfo>, String> {
+    let mut discovered = Vec::new();
+    let mut seen: HashSet<String> = packages.iter().map(|package| package.crate_rel.clone()).collect();
+    let mut queue: Vec<String> = packages.iter().map(|package| package.crate_rel.clone()).collect();
+    while let Some(crate_rel) = queue.pop() {
+        for (_alias, dependency_rel, dependency_name) in manifest_path_dependencies_with_policy(root, &crate_rel, false)? {
+            if !seen.insert(dependency_rel.clone()) {
+                continue;
+            }
+            match dependency_package_source(root, &dependency_rel, &dependency_name)? {
+                Some((package, _lib_root)) => {
+                    queue.push(package.crate_rel.clone());
+                    discovered.push(package);
+                }
+                None => queue.push(dependency_rel),
+            }
+        }
+    }
+    Ok(discovered)
+}
+
+pub(super) fn package_lib_root(package: &PackageInfo) -> Option<String> {
+    package
+        .targets
+        .iter()
+        .find(|target| !target.test_target && matches!(target.crate_type.as_str(), "lib" | "proc-macro"))
+        .map(|target| target.src_rel.clone())
+}
+
+pub(super) fn inner_attributes_dead(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    let mut gate = GateState::Normal;
+    while index + 2 < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && matches!(&tokens[index + 1], TokenTree::Punct(punct) if punct.as_char() == '!')
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+            && group.delimiter() == Delimiter::Bracket
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            gate = combine_gate_states(gate, attribute_gate_state(&inner, GateMode::ProbePolarity { test_build: false }));
+            index += 3;
+            continue;
+        }
+        break;
+    }
+    gate == GateState::Dead
+}
+
+fn enumerate_crate_sources(root: &Path, crate_rel: &str) -> Vec<String> {
+    fn walk(root: &Path, dir_rel: &str, out: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(root.join(dir_rel)) else {
+            return;
+        };
+        let mut items: Vec<_> = entries.filter_map(Result::ok).collect();
+        items.sort_by_key(|entry| entry.file_name());
+        for entry in items {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "target" || name.starts_with('.') {
+                continue;
+            }
+            let relative = if dir_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir_rel}/{name}")
+            };
+            if file_type.is_dir() {
+                walk(root, &relative, out);
+            } else if file_type.is_file() && name.ends_with(".rs") {
+                out.push(relative);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if !crate_rel.is_empty() {
+        walk(root, crate_rel, &mut out);
+    }
+    out.sort();
+    out
+}
+
+pub(super) fn active_package_sources(
+    root: &Path,
+    package: &PackageInfo,
+    lib_root: &str,
+    sources: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let prefix = format!("{}/", package.crate_rel);
+    let mut available: HashSet<String> = sources
+        .iter()
+        .filter(|relative| relative.starts_with(&prefix) && !is_excluded_source(relative))
+        .cloned()
+        .collect();
+    for relative in enumerate_crate_sources(root, &package.crate_rel) {
+        if !is_excluded_source(&relative) {
+            available.insert(relative);
+        }
+    }
+    let mut pending = vec![lib_root.to_string()];
+    let mut module_dirs: HashMap<String, String> = HashMap::new();
+    module_dirs.insert(
+        lib_root.to_string(),
+        lib_root.rsplit_once('/').map_or("", |(parent, _)| parent).to_string(),
+    );
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    let empty_names = HashMap::new();
+    let empty_defs = HashMap::new();
+    while let Some(relative) = pending.pop() {
+        if !seen.insert(relative.clone()) {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(root.join(&relative)) else {
+            continue;
+        };
+        if let Ok(tokens) = tokenize(&source)
+            && inner_attributes_dead(&tokens)
+        {
+            continue;
+        }
+        let module_dir = module_dirs
+            .get(&relative)
+            .cloned()
+            .unwrap_or_else(|| relative.strip_suffix(".rs").unwrap_or(&relative).to_string());
+        let mut edges = Vec::new();
+        let includes = collect_file_includes_scan(
+            &source,
+            &relative,
+            Some(&module_dir),
+            false,
+            GateMode::ProbePolarity { test_build: false },
+            None,
+            Some(&empty_names),
+            Some(&empty_defs),
+            HashMap::new(),
+            HashMap::new(),
+            Some(root),
+            &mut edges,
+        )?;
+        for target in includes.code.iter().map(|(target, _)| target) {
+            if available.contains(target.as_str()) {
+                let target_dir = target.rsplit_once('/').map_or("", |(parent, _)| parent).to_string();
+                module_dirs.entry(target.clone()).or_insert(target_dir);
+                pending.push(target.clone());
+            }
+        }
+        for edge in edges {
+            for candidate in edge.candidates {
+                if available.contains(candidate.as_str()) {
+                    let child_dir = if edge.path_mounted {
+                        candidate.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
+                    } else if let Some(prefix) = candidate.strip_suffix("/mod.rs") {
+                        prefix.to_string()
+                    } else {
+                        candidate.strip_suffix(".rs").unwrap_or(&candidate).to_string()
+                    };
+                    module_dirs.entry(candidate.clone()).or_insert(child_dir);
+                    pending.push(candidate);
+                }
+            }
+        }
+        files.push((relative, source));
+    }
+    Ok(files)
 }

@@ -55,7 +55,7 @@ PROC_BENIGN_MSG = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {\n"
     '    r#"compile_error!("expected #[inject] on an item, not a mod block {}");"#.parse().expect("ok")\n}\n'
 )
-PROC_BENIGN_ATTR_PLACEHOLDER = (
+PROC_FORMAT_PARSE_SINK = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(input: TokenStream) -> TokenStream {\n"
     "    let name = input.to_string();\n"
     '    format!("compile_error!(\\"unknown option #[{}]\\");", name).parse().expect("ok")\n}\n'
@@ -498,9 +498,9 @@ rf_check(
     '    r#"compile_error!("expected #[inject] on an item, not a mod block {}");"#.parse().expect("ok")\n}\n',
 )
 rf_check(
-    "benign formatted placeholder message",
+    "formatted placeholder at parse sink fails closed",
     "fixture_proc::inject!();\n",
-    None,
+    f"{PROC_MSG} `fixture_proc::inject`",
     proc_lib="use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(input: TokenStream) -> TokenStream {\n"
     "    let name = input.to_string();\n"
     '    format!("compile_error!(\\"unknown option #[{}]\\");", name).parse().expect("ok")\n}\n',

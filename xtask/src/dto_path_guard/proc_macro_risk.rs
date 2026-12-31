@@ -60,8 +60,12 @@ fn normalize_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
-use super::proc_macro_deps::{dependency_package_source, manifest_dev_only_dependencies, manifest_path_dependencies};
-use super::proc_macro_scan::{active_package_sources, collect_export_names, package_lib_root, risky_synthesis_in_sources};
+use super::proc_macro_deps::{
+    active_package_sources, dependency_package_source, discover_path_dependencies, manifest_dev_only_dependencies,
+    manifest_path_dependencies_checked, package_lib_root,
+};
+use super::proc_macro_invocation::collect_export_names;
+use super::proc_macro_scan::risky_synthesis_in_sources;
 
 pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, String)> {
     let own = normalize_ident(&package.name);
@@ -84,7 +88,10 @@ pub(super) fn collect_proc_macro_risks(
     sources: &[String],
 ) -> Result<ProcMacroRisks, String> {
     let mut risks = ProcMacroRisks::default();
-    for package in packages {
+    let discovered = discover_path_dependencies(root, packages)?;
+    let mut all_packages: Vec<PackageInfo> = packages.to_vec();
+    all_packages.extend(discovered);
+    for package in &all_packages {
         if !package
             .targets
             .iter()
@@ -96,7 +103,7 @@ pub(super) fn collect_proc_macro_risks(
             continue;
         };
         let active = active_package_sources(root, package, &lib_root, sources)?;
-        if super::proc_macro_allowlist::trusted_workspace_proc_macro(package, &active).is_some() {
+        if super::proc_macro_allowlist::trusted_workspace_proc_macro(root, package, &active).is_some() {
             continue;
         }
         let mut exports = HashSet::new();
@@ -115,7 +122,7 @@ pub(super) fn collect_proc_macro_risks(
                 .filter(|dependency| !dev_only.contains(&normalize_ident(dependency)))
                 .collect();
             let mut extra_dependencies: HashMap<String, (String, String)> = HashMap::new();
-            for (alias, dependency_rel, dependency_name) in manifest_path_dependencies(root, &package.crate_rel) {
+            for (alias, dependency_rel, dependency_name) in manifest_path_dependencies_checked(root, &package.crate_rel)? {
                 extra_dependencies.insert(normalize_ident(&alias), (dependency_rel.clone(), dependency_name.clone()));
                 extra_dependencies.insert(normalize_ident(&dependency_name), (dependency_rel, dependency_name));
             }
@@ -124,7 +131,7 @@ pub(super) fn collect_proc_macro_risks(
                 if !visited.insert(normalized.clone()) {
                     continue;
                 }
-                if let Some(dependency) = packages
+                if let Some(dependency) = all_packages
                     .iter()
                     .find(|candidate| normalize_ident(&candidate.name) == normalized)
                 {
@@ -135,7 +142,9 @@ pub(super) fn collect_proc_macro_risks(
                             }
                         }
                     }
-                    for (alias, dependency_rel, dependency_name) in manifest_path_dependencies(root, &dependency.crate_rel) {
+                    for (alias, dependency_rel, dependency_name) in
+                        manifest_path_dependencies_checked(root, &dependency.crate_rel)?
+                    {
                         extra_dependencies.insert(normalize_ident(&alias), (dependency_rel.clone(), dependency_name.clone()));
                         extra_dependencies.insert(normalize_ident(&dependency_name), (dependency_rel, dependency_name));
                     }
@@ -151,7 +160,7 @@ pub(super) fn collect_proc_macro_risks(
                 }
                 if let Some((dependency_rel, dependency_name)) = extra_dependencies.get(&normalized).cloned() {
                     if let Some((dependency, dependency_root)) =
-                        dependency_package_source(root, &dependency_rel, &dependency_name)
+                        dependency_package_source(root, &dependency_rel, &dependency_name)?
                     {
                         for file in active_package_sources(root, &dependency, &dependency_root, sources)? {
                             if !scan_files.iter().any(|(relative, _)| relative == &file.0) {
@@ -159,7 +168,7 @@ pub(super) fn collect_proc_macro_risks(
                             }
                         }
                     }
-                    for (alias, nested_rel, nested_name) in manifest_path_dependencies(root, &dependency_rel) {
+                    for (alias, nested_rel, nested_name) in manifest_path_dependencies_checked(root, &dependency_rel)? {
                         let alias_norm = normalize_ident(&alias);
                         let nested_norm = normalize_ident(&nested_name);
                         extra_dependencies.insert(alias_norm.clone(), (nested_rel.clone(), nested_name.clone()));
@@ -174,7 +183,7 @@ pub(super) fn collect_proc_macro_risks(
             }
         }
     }
-    propagate_reexports(root, packages, sources, &mut risks)?;
+    propagate_reexports(root, &all_packages, sources, &mut risks)?;
     Ok(risks)
 }
 
@@ -399,18 +408,53 @@ fn apply_use_entries(
     state: &mut InvocationState,
 ) -> bool {
     let mut changed = false;
+    let own_info: Option<(String, HashSet<String>)> = state
+        .own_package
+        .as_ref()
+        .and_then(|own| risks.dangerous_names(own).map(|dangerous| (own.clone(), dangerous.clone())));
     for (path, binding) in entries {
         let rooted = matches!(path.first().map(String::as_str), Some("crate" | "self" | "super"));
         let normalized = normalize_use_path(path);
         let Some(first) = normalized.first() else {
             continue;
         };
+        let joined = normalized.join("::");
         if rooted
-            && let Some(package) = dangerous_root_owner(&normalized.join("::"), risks, state)
+            && let Some(package) = dangerous_root_owner(&joined, risks, state)
             && state.bindings.insert(bind_key(prefix, binding), package).is_none()
         {
             changed = true;
             continue;
+        }
+        if let Some((own, dangerous)) = &own_info {
+            if dangerous.contains(&joined) {
+                if state.bindings.insert(bind_key(prefix, binding), own.clone()).is_none() {
+                    changed = true;
+                }
+                continue;
+            }
+            let nested_prefix = format!("{joined}::");
+            if dangerous.iter().any(|name| name.starts_with(&nested_prefix)) {
+                if state
+                    .module_bindings
+                    .insert(binding.clone(), (own.clone(), joined.clone()))
+                    .is_none()
+                {
+                    changed = true;
+                }
+                continue;
+            }
+            if normalized.len() == 1 {
+                let first_prefix = format!("{}::", normalized[0]);
+                if dangerous.iter().any(|name| name.starts_with(&first_prefix))
+                    && state
+                        .module_bindings
+                        .insert(binding.clone(), (own.clone(), normalized[0].clone()))
+                        .is_none()
+                {
+                    changed = true;
+                }
+            }
         }
         if normalized.len() == 1 {
             if let Some(package) = state.root_packages.get(first).cloned() {
@@ -470,6 +514,38 @@ fn apply_use_entries(
         let Some(first) = normalized.first() else {
             continue;
         };
+        if let Some((own, dangerous)) = &own_info {
+            let target_prefix = if normalized.len() == 1 {
+                format!("{}::", normalized[0])
+            } else {
+                format!("{}::", normalized[1..].join("::"))
+            };
+            let mut any = false;
+            for name in dangerous {
+                if let Some(suffix) = name.strip_prefix(&target_prefix) {
+                    any = true;
+                    if let Some((module, _)) = suffix.split_once("::") {
+                        let full = if normalized.len() == 1 {
+                            format!("{}::{}", normalized[0], module)
+                        } else {
+                            format!("{}::{}", normalized[1..].join("::"), module)
+                        };
+                        if state
+                            .module_bindings
+                            .insert(module.to_string(), (own.clone(), full))
+                            .is_none()
+                        {
+                            changed = true;
+                        }
+                    } else if state.bindings.insert(bind_key(prefix, suffix), own.clone()).is_none() {
+                        changed = true;
+                    }
+                }
+            }
+            if any {
+                continue;
+            }
+        }
         if let Some((package, module_prefix)) = state.module_bindings.get(first).cloned() {
             let Some(dangerous) = risks.dangerous_names(&package) else {
                 continue;
@@ -560,6 +636,13 @@ pub(super) fn risky_proc_macro_reference(
     }
     let joined = segments.join("::");
     if state.bindings.contains_key(&bind_key(module_prefix, &joined)) || state.bindings.contains_key(&joined) {
+        return Some(joined);
+    }
+    if let Some(own) = &state.own_package
+        && risks
+            .dangerous_names(own)
+            .is_some_and(|dangerous| dangerous.contains(&joined))
+    {
         return Some(joined);
     }
     if let Some((package, prefix)) = state.module_bindings.get(&segments[0]) {

@@ -26,11 +26,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
-use super::build_includes::{collect_include_targets_for_target, is_include_target};
+use super::build_includes::{IncludeTargets, collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
-use super::depinfo_facts::{SortedExtraCfgs, dep_file_hash, package_feature_facts};
-use super::depinfo_scan::{collect_build_script_dep_files, collect_profile_dep_files, crate_out_dir_dependency};
+use super::depinfo_facts::{SortedExtraCfgs, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind};
+use super::depinfo_scan::{anchored_out_dir, collect_build_script_dep_files, collect_profile_dep_files};
 use super::package_scan::load_packages;
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
@@ -38,18 +39,75 @@ use super::paths::{
 };
 use super::probe::parse_dep_info;
 use super::proc_macro_deps::manifest_package_name;
-use super::profile_cfgs::{
-    build_script_cfgs, profile_debug_assertions, profile_debug_assertions_for, profile_debug_assertions_for_package,
-};
+use super::profile_cfgs::{CfgWorld, ProfileResolver, build_script_cfgs};
+
+type SortedCfgWorld = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(super) struct UnitIncludeKey {
     crate_rel: Option<String>,
     features: Option<Vec<String>>,
     extra: Option<SortedExtraCfgs>,
-    debug_assertions: Option<bool>,
+    debug_assertions: Option<Vec<bool>>,
     test_unit: bool,
     proc_macro: bool,
+    build_script_worlds: Option<Vec<SortedCfgWorld>>,
+}
+
+struct MergedIncludes {
+    worlds: Vec<IncludeTargets>,
+}
+
+impl MergedIncludes {
+    fn code(&self, lexical: &str, actual_rel: &str, crate_rel: &str, test_unit: bool) -> bool {
+        self.worlds
+            .iter()
+            .any(|targets| is_include_target(&targets.code, lexical, actual_rel, crate_rel, test_unit))
+    }
+
+    fn data(&self, lexical: &str, actual_rel: &str, crate_rel: &str, test_unit: bool) -> bool {
+        self.worlds
+            .iter()
+            .any(|targets| is_include_target(&targets.data, lexical, actual_rel, crate_rel, test_unit))
+    }
+
+    fn blocked(&self, lexical: &str, actual_rel: &str) -> bool {
+        self.worlds.iter().any(|targets| {
+            target_matches(&targets.blocked_code_targets, lexical) || target_matches(&targets.blocked_code_targets, actual_rel)
+        })
+    }
+}
+
+fn candidate_profiles(dir_profile: &str, kind: UnitTargetKind) -> Vec<String> {
+    match dir_profile {
+        "debug" => match kind {
+            UnitTargetKind::Test => vec!["test".to_string(), "dev".to_string()],
+            UnitTargetKind::Bench => vec!["bench".to_string(), "release".to_string(), "dev".to_string()],
+            _ => vec!["dev".to_string()],
+        },
+        "release" => match kind {
+            UnitTargetKind::Test => vec!["test".to_string(), "bench".to_string(), "release".to_string()],
+            UnitTargetKind::Bench => vec!["bench".to_string(), "release".to_string()],
+            _ => vec!["release".to_string()],
+        },
+        other => vec![other.to_string()],
+    }
+}
+
+fn sorted_worlds(worlds: &[CfgWorld]) -> Vec<SortedCfgWorld> {
+    let mut sorted: Vec<SortedCfgWorld> = worlds
+        .iter()
+        .map(|(flags, values)| {
+            let mut sorted_flags: Vec<String> = flags.iter().cloned().collect();
+            sorted_flags.sort();
+            let mut sorted_values: Vec<String> = values.iter().cloned().collect();
+            sorted_values.sort();
+            (sorted_flags, sorted_values)
+        })
+        .collect();
+    sorted.sort();
+    sorted.dedup();
+    sorted
 }
 
 pub(super) fn command(args: &[String]) -> ExitCode {
@@ -81,7 +139,7 @@ pub(super) fn run_filtered(
     deps_dir: &Path,
     allowed_dep_files: Option<&HashSet<PathBuf>>,
 ) -> Result<Vec<String>, String> {
-    run_filtered_with(root, deps_dir, allowed_dep_files, None, None)
+    run_filtered_with(root, deps_dir, allowed_dep_files, None, None, None)
 }
 
 pub(super) fn run_filtered_with(
@@ -90,6 +148,7 @@ pub(super) fn run_filtered_with(
     allowed_dep_files: Option<&HashSet<PathBuf>>,
     profile_override: Option<&str>,
     layout_root: Option<&Path>,
+    allowed_out_dirs: Option<&HashSet<PathBuf>>,
 ) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
@@ -98,12 +157,18 @@ pub(super) fn run_filtered_with(
     }
     let packages = load_packages(&root)?;
     let tracked = super::tracked_files(&root)?;
-    let facts = package_feature_facts(&deps_dir, &packages);
-    let build_script_cfgs = build_script_cfgs(&deps_dir, &packages);
-    let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir, layout_root).as_deref())?;
+    let facts = package_feature_facts(&root, &deps_dir, &packages);
+    let build_script_cfgs = build_script_cfgs(&root, &deps_dir, &packages);
+    let profiles = ProfileResolver::load(&root);
+    let derived_layout_root = derive_layout_root(&deps_dir);
+    let layout_root = layout_root.unwrap_or(&derived_layout_root);
+    let profile_name = deps_dir.parent().and_then(Path::file_name).and_then(|name| name.to_str());
+    let dir_profile = profile_name.unwrap_or("debug");
+    let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir, Some(layout_root)).as_deref())?;
     let mut baseline_cfg = base_target_cfg;
     baseline_cfg.set_concrete_default_false();
-    let mut baseline_debug = profile_debug_assertions(&root, &deps_dir);
+    let baseline_requested = if dir_profile == "debug" { "dev" } else { dir_profile };
+    let mut baseline_debug = profiles.debug_assertions(baseline_requested);
     baseline_cfg.set_debug_assertions(baseline_debug);
     for (crate_rel, features) in &facts.by_crate {
         baseline_cfg.set_crate_features(crate_rel, features.clone());
@@ -117,9 +182,6 @@ pub(super) fn run_filtered_with(
             }
         }
     }
-    for (crate_rel, (flags, values)) in &build_script_cfgs {
-        baseline_cfg.extend_crate_extra_cfgs(crate_rel, flags, values);
-    }
     let sources: Vec<String> = tracked
         .sources
         .iter()
@@ -130,10 +192,12 @@ pub(super) fn run_filtered_with(
         .cloned()
         .collect();
     let baseline_key = UnitIncludeKey::default();
-    let mut include_cache: HashMap<UnitIncludeKey, super::build_includes::IncludeTargets> = HashMap::new();
+    let mut include_cache: HashMap<UnitIncludeKey, MergedIncludes> = HashMap::new();
     include_cache.insert(
         baseline_key.clone(),
-        collect_include_targets_for_target(&root, sources.iter(), &baseline_cfg)?,
+        MergedIncludes {
+            worlds: vec![collect_include_targets_for_target(&root, sources.iter(), &baseline_cfg)?],
+        },
     );
     let mut dep_files = Vec::new();
     for entry in
@@ -154,12 +218,6 @@ pub(super) fn run_filtered_with(
     }
     dep_files.sort();
     dep_files.dedup();
-    let test_crates: HashSet<String> = dep_files
-        .iter()
-        .filter(|dep_file| is_test_unit(dep_file))
-        .filter_map(|dep_file| dep_file_hash(dep_file).and_then(|hash| facts.by_hash.get(hash)))
-        .map(|unit| unit.crate_rel.clone())
-        .collect();
     if let Some(allowed) = allowed_dep_files {
         dep_files.retain(|dep_file| allowed.contains(dep_file));
     }
@@ -205,14 +263,15 @@ pub(super) fn run_filtered_with(
         let Some(crate_rel) = crate_dir_for(unit_root_lexical) else {
             continue;
         };
-        let test_unit = is_test_unit(&dep_file);
+        let unit_kind = unit_target_kind(&dep_file);
+        let test_unit = unit_kind.is_test();
+        let workspace_member = packages.iter().any(|package| package.crate_rel == crate_rel);
         let package_name = packages
             .iter()
             .find(|package| package.crate_rel == crate_rel)
             .map(|package| package.name.clone())
             .or_else(|| manifest_package_name(&root, &crate_rel))
             .unwrap_or_default();
-        let normalized_package = package_name.replace('-', "_");
         let proc_macro_crate = packages.iter().any(|package| {
             package.crate_rel == crate_rel
                 && package
@@ -221,30 +280,22 @@ pub(super) fn run_filtered_with(
                     .any(|target| !target.test_target && target.crate_type == "proc-macro")
         });
         let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
-        let requested_profile = if let Some(profile) = profile_override {
-            profile.to_string()
-        } else if test_unit || test_crates.contains(&crate_rel) {
-            "test".to_string()
-        } else {
-            let dir_profile = deps_dir
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or("debug");
-            if dir_profile == "debug" {
-                "dev".to_string()
-            } else {
-                dir_profile.to_string()
-            }
+        let candidate_profiles = match profile_override {
+            Some(profile) => vec![profile.to_string()],
+            None => candidate_profiles(dir_profile, unit_kind),
         };
-        let mut effective_debug = profile_debug_assertions_for_package(&root, &requested_profile, &package_name)
-            .unwrap_or_else(|| profile_debug_assertions_for(&root, &requested_profile));
-        if let Some(enabled) = unit_facts
+        let unit_extra_debug = unit_facts
             .and_then(|unit| unit.extra.as_ref())
-            .and_then(|extra| extra.debug_assertions)
-        {
-            effective_debug = enabled;
+            .and_then(|extra| extra.debug_assertions);
+        let mut debug_values: Vec<bool> = Vec::new();
+        for profile in &candidate_profiles {
+            let debug_assertions =
+                unit_extra_debug.unwrap_or_else(|| profiles.effective_debug_assertions(profile, &package_name, workspace_member));
+            if !debug_values.contains(&debug_assertions) {
+                debug_values.push(debug_assertions);
+            }
         }
+        debug_values.sort();
         let unit_features = unit_facts
             .and_then(|unit| unit.features.as_ref())
             .map(|features| features.iter().cloned().collect::<HashSet<String>>());
@@ -256,12 +307,15 @@ pub(super) fn run_filtered_with(
             )
         });
         let ambiguous = facts.by_crate.get(&crate_rel) == Some(&None) || facts.by_crate_cfgs.get(&crate_rel) == Some(&None);
-        let proc_macro_unit = proc_macro_crate && !test_unit;
-        let extra_debug_differs = unit_facts
-            .and_then(|unit| unit.extra.as_ref())
-            .and_then(|extra| extra.debug_assertions)
-            .is_some_and(|enabled| enabled != baseline_debug);
-        let needs_unit_key = ambiguous || proc_macro_unit || effective_debug != baseline_debug || extra_debug_differs;
+        let proc_macro_unit = proc_macro_crate && unit_kind == UnitTargetKind::Lib;
+        let extra_debug_differs = unit_extra_debug.is_some_and(|enabled| enabled != baseline_debug);
+        let has_build_script_outputs = build_script_cfgs.contains_key(&crate_rel);
+        let crate_worlds = build_script_cfgs
+            .get(&crate_rel)
+            .map(|worlds| sorted_worlds(worlds))
+            .unwrap_or_default();
+        let debug_differs = debug_values.len() != 1 || debug_values.first() != Some(&baseline_debug);
+        let needs_unit_key = ambiguous || proc_macro_unit || debug_differs || extra_debug_differs || has_build_script_outputs;
         let unit_key = needs_unit_key.then(|| UnitIncludeKey {
             crate_rel: Some(crate_rel.clone()),
             features: unit_features.as_ref().map(|features| {
@@ -270,41 +324,54 @@ pub(super) fn run_filtered_with(
                 sorted
             }),
             extra: unit_extra,
-            debug_assertions: Some(effective_debug),
+            debug_assertions: Some(debug_values.clone()),
             test_unit,
             proc_macro: proc_macro_unit,
+            build_script_worlds: has_build_script_outputs.then(|| crate_worlds.clone()),
         });
         if let Some(key) = &unit_key
             && !include_cache.contains_key(key)
         {
-            let mut unit_cfg = baseline_cfg.clone();
-            unit_cfg.set_debug_assertions(effective_debug);
-            unit_cfg.set_crate_features(&crate_rel, unit_features);
-            if let Some(unit) = unit_facts
-                && let Some(extra) = unit.extra.as_ref()
-            {
-                unit_cfg.set_crate_extra_cfgs(
-                    &crate_rel,
-                    extra.flags.iter().cloned().collect(),
-                    extra.values.iter().cloned().collect(),
-                );
-            }
-            if let Some((flags, values)) = build_script_cfgs
-                .get(&crate_rel)
-                .or_else(|| build_script_cfgs.get(&normalized_package))
-            {
-                unit_cfg.extend_crate_extra_cfgs(&crate_rel, flags, values);
-            }
-            if proc_macro_unit {
-                unit_cfg.extend_crate_extra_cfgs(&crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
-            }
             let crate_prefix = format!("{crate_rel}/");
             let crate_sources: Vec<String> = sources
                 .iter()
-                .filter(|source| source.starts_with(&crate_prefix))
+                .filter(|source| {
+                    source.starts_with(&crate_prefix) || source.starts_with("generated/") || source.starts_with("fuzz/support/")
+                })
                 .cloned()
                 .collect();
-            include_cache.insert(key.clone(), collect_include_targets_for_target(&root, crate_sources.iter(), &unit_cfg)?);
+            let world_options: Vec<Option<&SortedCfgWorld>> = if crate_worlds.is_empty() {
+                vec![None]
+            } else {
+                crate_worlds.iter().map(Some).collect()
+            };
+            let mut worlds_targets = Vec::new();
+            for debug_assertions in &debug_values {
+                for world in &world_options {
+                    let mut unit_cfg = baseline_cfg.clone();
+                    unit_cfg.set_debug_assertions(*debug_assertions);
+                    unit_cfg.set_crate_features(&crate_rel, unit_features.clone());
+                    if let Some(unit) = unit_facts
+                        && let Some(extra) = unit.extra.as_ref()
+                    {
+                        unit_cfg.set_crate_extra_cfgs(
+                            &crate_rel,
+                            extra.flags.iter().cloned().collect(),
+                            extra.values.iter().cloned().collect(),
+                        );
+                    }
+                    if let Some((flags, values)) = world {
+                        let flags: HashSet<String> = flags.iter().cloned().collect();
+                        let values: HashSet<String> = values.iter().cloned().collect();
+                        unit_cfg.extend_crate_extra_cfgs(&crate_rel, &flags, &values);
+                    }
+                    if proc_macro_unit {
+                        unit_cfg.extend_crate_extra_cfgs(&crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
+                    }
+                    worlds_targets.push(collect_include_targets_for_target(&root, crate_sources.iter(), &unit_cfg)?);
+                }
+            }
+            include_cache.insert(key.clone(), MergedIncludes { worlds: worlds_targets });
         }
         let selected_key = unit_key.as_ref().unwrap_or(&baseline_key);
         let includes = include_cache
@@ -335,9 +402,7 @@ pub(super) fn run_filtered_with(
         }
         if let Ok(dep_modified) = fs::metadata(&dep_file).and_then(|metadata| metadata.modified())
             && let Some(stale) = resolved_dependencies.iter().flatten().find(|dependency| {
-                fs::metadata(&dependency.filesystem)
-                    .and_then(|metadata| metadata.modified())
-                    .is_ok_and(|modified| modified > dep_modified)
+                fs::metadata(&dependency.filesystem).is_ok_and(|metadata| dependency_stale(&metadata, dep_modified))
             })
         {
             // Source files changed after this cached dep-info was written; Cargo has not rebuilt it
@@ -376,7 +441,7 @@ pub(super) fn run_filtered_with(
             let Some(actual) = dependency.actual else {
                 continue;
             };
-            if build_script_out_dir_allowed(&actual, &package_name, layout_root) {
+            if build_script_out_dir_allowed(&actual, &package_name, layout_root, profile_name, allowed_out_dirs) {
                 continue;
             }
             let actual_rel = match actual.strip_prefix(&root).ok().and_then(path_to_slash) {
@@ -398,35 +463,26 @@ pub(super) fn run_filtered_with(
             if lexical == unit_root_lexical && actual_rel == unit_root_actual_rel {
                 continue;
             }
+            let blocked_target = includes.blocked(&lexical, &actual_rel);
+            let code_target = includes.code(&lexical, &actual_rel, &crate_rel, test_context);
             let data_candidate = !is_under(&lexical, "generated/dto")
                 && !is_under(&actual_rel, "generated/dto")
-                && !target_matches(&includes.blocked_code_targets, &lexical)
-                && !target_matches(&includes.blocked_code_targets, &actual_rel)
-                && !is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_context)
-                && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_context);
+                && !blocked_target
+                && !code_target
+                && includes.data(&lexical, &actual_rel, &crate_rel, test_context);
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
             let data_target = data_candidate && !rust_module_source;
-            if crate_out_dir_dependency(&actual_rel, &package_name) {
+            if Path::new(&dependency.raw).is_absolute() && !data_target && !code_target {
+                push_issue(
+                    &mut issues,
+                    &mut seen,
+                    format!(
+                        "{name}: {unit_root_lexical}: loads {}, which is an absolute dependency path; workspace sources must use relative paths",
+                        dependency.raw
+                    ),
+                );
                 continue;
-            }
-            if Path::new(&dependency.raw).is_absolute() {
-                let raw_has_parent = Path::new(&dependency.raw)
-                    .components()
-                    .any(|component| matches!(component, std::path::Component::ParentDir));
-                let canonical_inside_crate =
-                    actual.starts_with(root.join(&crate_rel)) && !raw_has_parent && is_under(&lexical, &crate_rel);
-                if !(data_target && canonical_inside_crate) {
-                    push_issue(
-                        &mut issues,
-                        &mut seen,
-                        format!(
-                            "{name}: {unit_root_lexical}: loads {}, which is an absolute dependency path; workspace sources must use relative paths",
-                            dependency.raw
-                        ),
-                    );
-                    continue;
-                }
             }
             if is_cargo_manifest(&lexical, &actual_rel) {
                 continue;
@@ -461,11 +517,7 @@ pub(super) fn run_filtered_with(
                 );
                 continue;
             }
-            if direct_generated_non_dto(&lexical, &actual_rel)
-                && is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_context)
-                && !target_matches(&includes.blocked_code_targets, &lexical)
-                && !target_matches(&includes.blocked_code_targets, &actual_rel)
-            {
+            if direct_generated_non_dto(&lexical, &actual_rel) && code_target && !blocked_target {
                 continue;
             }
             if dependency_allowed(&crate_rel, &lexical, &actual_rel, allow_excluded)
@@ -491,17 +543,65 @@ pub(super) fn run_filtered_with(
     Ok(issues)
 }
 
-fn build_script_out_dir_allowed(actual: &Path, package_name: &str, layout_root: Option<&Path>) -> bool {
+pub(super) fn build_script_out_dir_allowed(
+    actual: &Path,
+    package_name: &str,
+    layout_root: &Path,
+    profile_name: Option<&str>,
+    allowed_out_dirs: Option<&HashSet<PathBuf>>,
+) -> bool {
     if package_name.is_empty() {
         return false;
     }
-    let Some(layout_root) = layout_root else {
-        return false;
-    };
     let Ok(relative) = actual.strip_prefix(layout_root) else {
         return false;
     };
-    path_to_slash(relative).is_some_and(|relative| crate_out_dir_dependency(&relative, package_name))
+    let Some(relative) = path_to_slash(relative) else {
+        return false;
+    };
+    let Some((unit_dir, profile_prefix)) = anchored_out_dir(&relative, package_name, profile_name) else {
+        return false;
+    };
+    if let Some(allowed) = allowed_out_dirs {
+        return allowed.iter().any(|directory| actual.starts_with(directory));
+    }
+    let profile_dir = layout_root.join(profile_prefix);
+    let fingerprint_dir = profile_dir.join(".fingerprint").join(unit_dir);
+    let run_marker = fingerprint_dir.join("run-build-script-build-script-build");
+    let run_marker_json = fingerprint_dir.join("run-build-script-build-script-build.json");
+    (run_marker.exists() || run_marker_json.exists()) && profile_dir.join("build").join(unit_dir).join("output").is_file()
+}
+
+fn derive_layout_root(deps_dir: &Path) -> PathBuf {
+    let Some(profile_dir) = deps_dir.parent() else {
+        return deps_dir.to_path_buf();
+    };
+    for ancestor in profile_dir.ancestors().skip(1) {
+        if ancestor.join(".rustc_info.json").is_file() {
+            return ancestor.to_path_buf();
+        }
+    }
+    profile_dir.parent().unwrap_or(profile_dir).to_path_buf()
+}
+
+#[cfg(unix)]
+pub(super) fn dependency_stale(metadata: &fs::Metadata, dep_modified: SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, UNIX_EPOCH};
+    let seconds = metadata.ctime();
+    let nanos = metadata.ctime_nsec().clamp(0, 999_999_999) as u32;
+    if seconds >= 0
+        && let Some(ctime) = UNIX_EPOCH.checked_add(Duration::new(seconds as u64, nanos))
+        && ctime > dep_modified
+    {
+        return true;
+    }
+    metadata.modified().is_ok_and(|modified| modified > dep_modified)
+}
+
+#[cfg(not(unix))]
+fn dependency_stale(metadata: &fs::Metadata, dep_modified: SystemTime) -> bool {
+    metadata.modified().is_ok_and(|modified| modified > dep_modified)
 }
 
 fn target_triple_from_deps_dir(deps_dir: &Path, layout_root: Option<&Path>) -> Option<String> {
@@ -526,44 +626,9 @@ fn target_triple_from_deps_dir(deps_dir: &Path, layout_root: Option<&Path>) -> O
     (between.len() == 1).then(|| between[0].clone())
 }
 
+#[cfg(test)]
 pub(super) fn is_test_unit(dep_file: &Path) -> bool {
-    let Some(stem) = dep_file.file_stem().and_then(|stem| stem.to_str()) else {
-        return false;
-    };
-    let Some((_, hash)) = stem.rsplit_once('-') else {
-        return false;
-    };
-    let Some(profile_dir) = dep_file.parent().and_then(|parent| {
-        let mut current = Some(parent);
-        while let Some(directory) = current {
-            if directory.join(".fingerprint").is_dir() {
-                return Some(directory);
-            }
-            current = directory.parent();
-        }
-        None
-    }) else {
-        return false;
-    };
-    let fingerprint = profile_dir.join(".fingerprint");
-    let Ok(entries) = fs::read_dir(&fingerprint) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().ends_with(&format!("-{hash}")) {
-            continue;
-        }
-        let Ok(files) = fs::read_dir(entry.path()) else {
-            continue;
-        };
-        if files
-            .flatten()
-            .any(|file| file.file_name().to_string_lossy().starts_with("test-"))
-        {
-            return true;
-        }
-    }
-    false
+    unit_target_kind(dep_file).is_test()
 }
 
 struct DependencyPath {

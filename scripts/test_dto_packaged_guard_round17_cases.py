@@ -11,7 +11,7 @@ cfg_attr inline bases, conditional std aliases, path-mounted module stems, and C
 dep-info edge cases.
 """
 
-from dto_guard_fixture_lib import build_env, build_xtask, manifest, run_xtask, with_repo
+from dto_guard_fixture_lib import assert_excluded_package, build_env, build_xtask, manifest, run_xtask, with_repo
 
 xtask = build_xtask()
 OUTSIDE = "outside crate directory crates/consumer"
@@ -40,6 +40,8 @@ def check(
         helper_deps=helper_deps,
     )
     try:
+        if 'exclude = ["crates/helper"]' in (repo / "Cargo.toml").read_text():
+            assert_excluded_package(repo, "fixture-helper")
         result = run_xtask(xtask, "check-dto-packaged-paths", repo)
         output = result.stdout + result.stderr
         if expected is None:
@@ -143,7 +145,7 @@ check(
     PROC_MSG,
     manifest_text=manifest(),
     extra={
-        "Cargo.toml": '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nexclude = ["crates/helper"]\nresolver = "2"\n',
+        "Cargo.toml": '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types"]\nexclude = ["crates/helper"]\nresolver = "2"\n',
         "crates/helper/Cargo.toml": '[package]\nname = "fixture-helper"\nversion = "0.1.0"\nedition = "2021"\n',
     },
     proc_lib=proc_fn('    fixture_helper::make().parse().expect("ok")'),

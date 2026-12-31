@@ -36,9 +36,9 @@ fn no_overrides(plan: &super::cfg::CrateProbePlan, test_cfg: bool) -> bool {
 }
 
 #[test]
-fn parses_dep_info_escapes_and_continuations() {
+fn parses_dep_info_escapes_and_tail_rules() {
     let deps = parse_dep_info(
-        "/tmp/out/probe.d: crates/types/src/lib.rs crates/types/src/nested\\ space/probe.rs \\\n  crates/types/src/next.rs\n",
+        "/tmp/out/probe.d: crates/types/src/lib.rs crates/types/src/nested\\ space/probe.rs crates/types/src/next.rs\n\n/tmp/out/probe.rmeta: crates/types/src/lib.rs crates/types/src/nested\\ space/probe.rs crates/types/src/next.rs\n\ncrates/types/src/lib.rs:\ncrates/types/src/nested\\ space/probe.rs:\ncrates/types/src/next.rs:\n",
     )
     .expect("dep-info parses");
     assert_eq!(
@@ -53,7 +53,10 @@ fn parses_dep_info_escapes_and_continuations() {
 
 #[test]
 fn parses_windows_path_separators_in_dep_info() {
-    let parsed = super::probe::parse_dep_info("probe.d: C:\\work\\src\\lib.rs C:\\work\\with\\ space.rs").unwrap();
+    let parsed = super::probe::parse_dep_info(
+        "probe.d: C:\\work\\src\\lib.rs C:\\work\\with\\ space.rs\n\nC:\\work\\src\\lib.rs:\nC:\\work\\with\\ space.rs:\n",
+    )
+    .unwrap();
     assert_eq!(parsed, vec!["C:\\work\\src\\lib.rs".to_string(), "C:\\work\\with space.rs".to_string()]);
 }
 
@@ -739,6 +742,9 @@ mod round15;
 mod round16;
 mod round17;
 mod round18;
+mod round19_oracle;
+mod round19_paths;
+mod round19_proc;
 mod round2;
 mod round3;
 mod round4;

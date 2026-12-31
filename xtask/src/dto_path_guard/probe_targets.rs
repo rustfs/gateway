@@ -223,8 +223,10 @@ pub(super) fn collect_probe_path_targets(
     let mounted_files = compute_mounted_files(&files, &include_bases, |relative| relative == source_rel);
     for (relative, source) in &files {
         let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
-        let root_or_included =
-            relative == source_rel || include_bases.included.contains(relative) || mounted_files.contains(relative);
+        let root_or_included = relative == source_rel
+            || include_bases.included.contains(relative)
+            || include_bases.ambiguous.contains(relative)
+            || mounted_files.contains(relative);
         let default_base = default_module_base(relative, root_or_included);
         for target in collect_path_attribute_targets_with_context(source, relative, &file_bases, &default_base)? {
             targets.insert(target);

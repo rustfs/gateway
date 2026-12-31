@@ -29,8 +29,8 @@ use super::cfg_polarity::{GateState, combine_gate_states};
 use super::include_aliases::{GateMode, attribute_gate_state};
 use super::package_scan::PackageInfo;
 use super::path_targets::item_end;
+use super::proc_macro_deps::{active_package_sources, package_lib_root};
 use super::proc_macro_risk::ProcMacroRisks;
-use super::proc_macro_scan::{active_package_sources, package_lib_root};
 use super::rust_source::tokenize;
 
 fn normalize_ident(name: &str) -> String {

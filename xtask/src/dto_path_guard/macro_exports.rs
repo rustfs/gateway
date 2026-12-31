@@ -193,7 +193,7 @@ pub(super) fn collect_macro_export_names_with_context(
     target: Option<&TargetCfg>,
 ) {
     let strict_test_build = match mode {
-        GateMode::ProbePolarity { test_build } => Some(test_build),
+        GateMode::ProbePolarity { test_build } | GateMode::ProbePolarityDebug { test_build, .. } => Some(test_build),
         _ => None,
     };
     let mut index = 0usize;

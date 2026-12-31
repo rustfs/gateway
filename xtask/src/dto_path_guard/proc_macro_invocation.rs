@@ -19,14 +19,98 @@
 //! responsible for: proc-macro body risk analysis, reexport propagation, or source traversal.
 //! Upstream: token streams and `ProcMacroRisks`. Downstream: `proc_macro_risk.rs`.
 
+use std::collections::HashSet;
+
 use proc_macro2::{Delimiter, Spacing, TokenTree};
 
 use super::cfg_polarity::{GateState, combine_gate_states};
-use super::include_aliases::{GateMode, attribute_gate_state};
+use super::include_aliases::{GateMode, attribute_emits_ident, attribute_gate_state};
 use super::path_targets::item_end;
 use super::proc_macro_risk::{InvocationState, ProcMacroRisks, risky_proc_macro_reference};
 
-fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
+const PROC_MACRO_ATTRIBUTES: [&str; 3] = ["proc_macro", "proc_macro_attribute", "proc_macro_derive"];
+
+pub(super) fn collect_export_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
+            && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
+            && attribute.delimiter() == Delimiter::Bracket
+        {
+            let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
+            let is_proc_macro = PROC_MACRO_ATTRIBUTES
+                .iter()
+                .any(|expected| attribute_emits_ident(&contents, expected, GateMode::ProbeWidened));
+            if is_proc_macro {
+                if attribute_emits_ident(&contents, "proc_macro_derive", GateMode::ProbeWidened)
+                    && let Some(derive_name) = derive_export_name(&contents)
+                {
+                    names.insert(derive_name);
+                }
+                let mut cursor = index + 2;
+                while cursor < tokens.len() {
+                    match &tokens[cursor] {
+                        TokenTree::Ident(ident) => {
+                            let name = super::cfg_scan::ident_name(ident);
+                            if matches!(name.as_str(), "pub" | "unsafe" | "const" | "async" | "extern" | "default") {
+                                cursor += 1;
+                                if matches!(tokens.get(cursor), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+                                {
+                                    cursor += 1;
+                                }
+                                continue;
+                            }
+                            if name == "fn"
+                                && let Some(TokenTree::Ident(fn_name)) = tokens.get(cursor + 1)
+                            {
+                                names.insert(super::cfg_scan::ident_name(fn_name));
+                            }
+                            break;
+                        }
+                        TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                            cursor += 1;
+                            if let Some(TokenTree::Group(group)) = tokens.get(cursor)
+                                && group.delimiter() == Delimiter::Bracket
+                            {
+                                cursor += 1;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_export_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
+        }
+        index += 1;
+    }
+}
+
+fn derive_export_name(tokens: &[TokenTree]) -> Option<String> {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && super::cfg_scan::ident_name(ident) == "proc_macro_derive"
+            && let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            if let Some(TokenTree::Ident(name)) = inner.first() {
+                return Some(super::cfg_scan::ident_name(name));
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && let Some(name) = derive_export_name(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return Some(name);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn attribute_path_segments(tokens: &[TokenTree]) -> (Vec<String>, bool) {
     let mut segments = Vec::new();
     let mut cursor = 0usize;
     while is_double_colon(tokens, cursor) {
@@ -40,10 +124,11 @@ fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
         }
         cursor += 2;
     }
+    let rooted = matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super"));
     while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
         segments.remove(0);
     }
-    segments
+    (segments, rooted)
 }
 
 fn proc_macro_invocation_error(name: &str) -> String {
@@ -59,7 +144,7 @@ fn find_risky_attribute(
     test_build: Option<bool>,
     module_prefix: &str,
 ) -> Option<String> {
-    let segments = attribute_path_segments(contents);
+    let (segments, rooted) = attribute_path_segments(contents);
     let first = segments.first()?;
     if first == "derive" {
         let group = contents.iter().find_map(|token| match token {
@@ -68,8 +153,8 @@ fn find_risky_attribute(
         })?;
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
         for part in split_commas(&inner) {
-            let path = attribute_path_segments(&part);
-            if let Some(name) = risky_proc_macro_reference(&path, risks, state, false, module_prefix) {
+            let (path, part_rooted) = attribute_path_segments(&part);
+            if let Some(name) = risky_proc_macro_reference(&path, risks, state, part_rooted, module_prefix) {
                 return Some(proc_macro_invocation_error(&name));
             }
         }
@@ -96,7 +181,7 @@ fn find_risky_attribute(
         }
         return None;
     }
-    risky_proc_macro_reference(&segments, risks, state, false, module_prefix).map(|name| proc_macro_invocation_error(&name))
+    risky_proc_macro_reference(&segments, risks, state, rooted, module_prefix).map(|name| proc_macro_invocation_error(&name))
 }
 
 fn has_preceding_path_ident(tokens: &[TokenTree], index: usize) -> bool {

@@ -14,236 +14,26 @@
 
 //! Cargo profile and build-script cfg facts for the DTO build dep-info audit.
 //!
-//! Responsible for: deriving effective `debug_assertions` from Cargo profile inheritance and
-//! reading `cargo:rustc-cfg` lines from Cargo build-script outputs. NOT responsible for:
+//! Responsible for: parsing Cargo manifest/config profiles with `toml_lite`, resolving effective
+//! `debug_assertions` through implicit and explicit profile inheritance plus package overrides, and
+//! reading `cargo:rustc-cfg` worlds from Cargo build-script outputs. NOT responsible for:
 //! fingerprint features, rustflags, token scanning, or dep-info parsing. Upstream: root
-//! `Cargo.toml`, Cargo build directories, and package metadata. Downstream: `build_depinfo.rs`.
+//! `Cargo.toml`, `.cargo/config.toml`, Cargo build directories, and package metadata. Downstream:
+//! `build_depinfo.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use super::package_scan::PackageInfo;
+
+pub(super) type CfgWorld = (HashSet<String>, HashSet<String>);
 
 fn parse_cfg_argument(argument: &str, flags: &mut HashSet<String>, values: &mut HashSet<String>) {
     if let Some((name, value)) = argument.split_once('=') {
         values.insert(format!("{}={}", name.trim(), value.trim().trim_matches('"')));
     } else if !argument.is_empty() {
         flags.insert(argument.trim().to_string());
-    }
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (index, ch) in line.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return &line[..index],
-                _ => {}
-            }
-        }
-    }
-    line
-}
-
-fn toml_string_value(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
-        let mut value = String::new();
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch != '\\' {
-                value.push(ch);
-                continue;
-            }
-            match chars.next() {
-                Some('"') => value.push('"'),
-                Some('\\') => value.push('\\'),
-                Some('n') => value.push('\n'),
-                Some('t') => value.push('\t'),
-                Some(other) => value.push(other),
-                None => break,
-            }
-        }
-        return value;
-    }
-    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
-        return inner.to_string();
-    }
-    trimmed.to_string()
-}
-
-fn split_dotted_key(key: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for ch in key.chars() {
-        if in_double {
-            current.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            current.push(ch);
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => {
-                    in_double = true;
-                    current.push(ch);
-                }
-                '\'' => {
-                    in_single = true;
-                    current.push(ch);
-                }
-                '.' => {
-                    parts.push(toml_string_value(current.trim()));
-                    current.clear();
-                }
-                _ => current.push(ch),
-            }
-        }
-    }
-    parts.push(toml_string_value(current.trim()));
-    parts
-}
-
-fn inline_table_fields(value: &str) -> Option<Vec<(String, String)>> {
-    let trimmed = value.trim();
-    let inner = trimmed.strip_prefix('{')?.strip_suffix('}')?;
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for ch in inner.chars() {
-        if in_double {
-            current.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            current.push(ch);
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => {
-                    in_double = true;
-                    current.push(ch);
-                }
-                '\'' => {
-                    in_single = true;
-                    current.push(ch);
-                }
-                ',' => {
-                    fields.push(std::mem::take(&mut current));
-                }
-                _ => current.push(ch),
-            }
-        }
-    }
-    fields.push(current);
-    let mut parsed = Vec::new();
-    for field in fields {
-        let field = field.trim();
-        if field.is_empty() {
-            continue;
-        }
-        let (name, field_value) = field.split_once('=')?;
-        parsed.push((toml_string_value(name.trim()), toml_string_value(field_value.trim())));
-    }
-    Some(parsed)
-}
-
-type ProfileTable = HashMap<String, (Option<String>, Option<bool>)>;
-
-fn apply_profile_text(text: &str, profiles: &mut ProfileTable) {
-    let mut table_profile: Option<String> = None;
-    let mut profile_table = false;
-    for raw_line in text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            let header = split_dotted_key(line[1..line.len() - 1].trim());
-            profile_table = header.len() == 1 && header[0] == "profile";
-            table_profile = if header.first().map(String::as_str) == Some("profile") && header.len() == 2 {
-                Some(header[1].clone())
-            } else {
-                None
-            };
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key_parts = split_dotted_key(key.trim());
-        let mut assignments: Vec<(String, String, String)> = Vec::new();
-        if let Some(fields) = inline_table_fields(value) {
-            let profile_name = if profile_table {
-                key_parts.first().cloned()
-            } else if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() == 2 {
-                Some(key_parts[1].clone())
-            } else {
-                None
-            };
-            let Some(profile_name) = profile_name else {
-                continue;
-            };
-            for (field, field_value) in fields {
-                assignments.push((profile_name.clone(), field, field_value));
-            }
-        } else if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() >= 3 {
-            assignments.push((key_parts[1].clone(), key_parts[2..].join("."), value.trim().to_string()));
-        } else if profile_table && key_parts.len() >= 2 {
-            assignments.push((key_parts[0].clone(), key_parts[1..].join("."), value.trim().to_string()));
-        } else if key_parts.len() == 1
-            && let Some(profile) = table_profile.clone()
-        {
-            assignments.push((profile, key_parts[0].clone(), value.trim().to_string()));
-        }
-        for (profile_name, field, value) in assignments {
-            let entry = profiles.entry(profile_name).or_default();
-            match field.as_str() {
-                "inherits" => entry.0 = Some(toml_string_value(&value)),
-                "debug-assertions" => {
-                    entry.1 = match toml_string_value(&value).as_str() {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => entry.1,
-                    };
-                }
-                _ => {}
-            }
-        }
     }
 }
 
@@ -255,154 +45,199 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-type PackageProfileTable = HashMap<(String, String), Option<bool>>;
-
-fn apply_package_profile_text(text: &str, overrides: &mut PackageProfileTable) {
-    let mut table: Option<(String, String)> = None;
-    for raw_line in text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            let header = split_dotted_key(line[1..line.len() - 1].trim());
-            table = if header.first().map(String::as_str) == Some("profile")
-                && header.len() >= 4
-                && header.get(2).map(String::as_str) == Some("package")
-            {
-                Some((header[1].clone(), header[3].clone()))
-            } else {
-                None
-            };
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key_parts = split_dotted_key(key.trim());
-        let mut assignments: Vec<(String, String, String)> = Vec::new();
-        if let Some((profile, package)) = &table {
-            if key_parts.len() == 1 {
-                assignments.push((profile.clone(), package.clone(), key_parts[0].clone()));
-            }
-        } else if key_parts.first().map(String::as_str) == Some("profile")
-            && key_parts.len() >= 5
-            && key_parts.get(2).map(String::as_str) == Some("package")
-        {
-            assignments.push((key_parts[1].clone(), key_parts[3].clone(), key_parts[4..].join(".")));
-        }
-        for (profile, package, field) in assignments {
-            if field != "debug-assertions" {
+fn strip_array_tables(text: &str) -> String {
+    let mut output = String::new();
+    let mut skip = false;
+    let mut multiline: Option<&str> = None;
+    for line in text.lines() {
+        if multiline.is_none() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("[[") {
+                skip = true;
                 continue;
             }
-            let parsed = match toml_string_value(value).as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => continue,
-            };
-            overrides.insert((profile, package), parsed);
+            if trimmed.starts_with('[') {
+                skip = false;
+            }
+        }
+        let double = line.matches("\"\"\"").count();
+        let literal = line.matches("'''").count();
+        if double % 2 == 1 {
+            multiline = if multiline == Some("\"\"\"") { None } else { Some("\"\"\"") };
+        }
+        if literal % 2 == 1 {
+            multiline = if multiline == Some("'''") { None } else { Some("'''") };
+        }
+        if !skip {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    output
+}
+
+fn parse_profile_toml(text: &str) -> Option<super::toml_lite::TomlTable> {
+    match super::toml_lite::parse(text) {
+        Ok(table) => Some(table),
+        Err(error) if error.contains("array-of-tables") => super::toml_lite::parse(&strip_array_tables(text)).ok(),
+        Err(_) => None,
+    }
+}
+
+#[derive(Default, Clone)]
+struct ProfileEntry {
+    inherits: Option<String>,
+    debug_assertions: Option<bool>,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct ProfileResolver {
+    profiles: BTreeMap<String, ProfileEntry>,
+    package_overrides: BTreeMap<(String, String), bool>,
+}
+
+fn apply_profile_table(
+    table: &super::toml_lite::TomlTable,
+    profiles: &mut BTreeMap<String, ProfileEntry>,
+    package_overrides: &mut BTreeMap<(String, String), bool>,
+) {
+    let Some(profile_table) = table.get_table("profile") else {
+        return;
+    };
+    for (name, value) in profile_table.entries() {
+        let Some(profile) = value.as_table() else {
+            continue;
+        };
+        let entry = profiles.entry(name.clone()).or_default();
+        if let Some(inherits) = profile.get_str("inherits") {
+            entry.inherits = Some(inherits.to_string());
+        }
+        if let Some(debug_assertions) = profile.get_bool("debug-assertions") {
+            entry.debug_assertions = Some(debug_assertions);
+        }
+        if let Some(package_table) = profile.get_table("package") {
+            for (package_spec, package_value) in package_table.entries() {
+                if let Some(debug_assertions) = package_value
+                    .as_table()
+                    .and_then(|package| package.get_bool("debug-assertions"))
+                {
+                    package_overrides.insert((name.clone(), package_spec.clone()), debug_assertions);
+                }
+            }
         }
     }
 }
 
-pub(super) fn profile_debug_assertions_for_package(root: &Path, requested: &str, package_name: &str) -> Option<bool> {
-    let mut profiles = ProfileTable::new();
-    let mut packages = PackageProfileTable::new();
-    if let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) {
-        apply_profile_text(&text, &mut profiles);
-        apply_package_profile_text(&text, &mut packages);
-    }
-    for config in [root.join(".cargo/config.toml"), root.join(".cargo/config")] {
-        if let Ok(text) = fs::read_to_string(config) {
-            let mut overrides = ProfileTable::new();
-            let mut package_overrides = PackageProfileTable::new();
-            apply_profile_text(&text, &mut overrides);
-            apply_package_profile_text(&text, &mut package_overrides);
-            for (name, (inherits, debug_assertions)) in overrides {
-                let entry = profiles.entry(name).or_default();
-                if inherits.is_some() {
-                    entry.0 = inherits;
-                }
-                if debug_assertions.is_some() {
-                    entry.1 = debug_assertions;
-                }
-            }
-            packages.extend(package_overrides);
+impl ProfileResolver {
+    pub(super) fn load(root: &Path) -> Self {
+        let mut resolver = Self::default();
+        if let Ok(text) = fs::read_to_string(root.join("Cargo.toml"))
+            && let Some(table) = parse_profile_toml(&text)
+        {
+            apply_profile_table(&table, &mut resolver.profiles, &mut resolver.package_overrides);
         }
+        for config in [root.join(".cargo/config.toml"), root.join(".cargo/config")] {
+            if let Ok(text) = fs::read_to_string(config)
+                && let Some(table) = parse_profile_toml(&text)
+            {
+                apply_profile_table(&table, &mut resolver.profiles, &mut resolver.package_overrides);
+            }
+        }
+        resolver
     }
-    let mut current = requested.to_string();
-    let mut seen = HashSet::new();
-    while seen.insert(current.clone()) {
-        if let Some(value) = packages
-            .get(&(current.clone(), package_name.to_string()))
-            .and_then(|value| *value)
+
+    fn parent_of(&self, current: &str) -> Option<String> {
+        let env_key = format!("CARGO_PROFILE_{}_INHERITS", current.to_ascii_uppercase().replace('-', "_"));
+        if let Ok(value) = std::env::var(env_key)
+            && !value.is_empty()
         {
             return Some(value);
         }
-        let env_inherits =
-            std::env::var(format!("CARGO_PROFILE_{}_INHERITS", current.to_ascii_uppercase().replace('-', "_"))).ok();
-        let Some(parent) = env_inherits.or_else(|| profiles.get(&current).and_then(|(inherits, _)| inherits.clone())) else {
-            break;
-        };
-        current = parent;
+        if let Some(inherits) = self.profiles.get(current).and_then(|entry| entry.inherits.clone()) {
+            return Some(inherits);
+        }
+        match current {
+            "test" => Some("dev".to_string()),
+            "bench" => Some("release".to_string()),
+            _ => None,
+        }
     }
-    None
-}
 
-pub(super) fn profile_debug_assertions_for(root: &Path, requested: &str) -> bool {
-    let mut profiles = ProfileTable::new();
-    if let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) {
-        apply_profile_text(&text, &mut profiles);
-    }
-    for config in [root.join(".cargo/config.toml"), root.join(".cargo/config")] {
-        if let Ok(text) = fs::read_to_string(config) {
-            let mut overrides = ProfileTable::new();
-            apply_profile_text(&text, &mut overrides);
-            for (name, (inherits, debug_assertions)) in overrides {
-                let entry = profiles.entry(name).or_default();
-                if inherits.is_some() {
-                    entry.0 = inherits;
-                }
-                if debug_assertions.is_some() {
-                    entry.1 = debug_assertions;
-                }
+    fn package_override(&self, profile: &str, package_name: &str, workspace_member: bool) -> Option<bool> {
+        if let Some(value) = self.package_overrides.get(&(profile.to_string(), package_name.to_string())) {
+            return Some(*value);
+        }
+        let normalized = package_name.replace('-', "_");
+        for ((candidate_profile, spec), value) in &self.package_overrides {
+            if candidate_profile == profile && spec != "*" && spec.replace('-', "_") == normalized {
+                return Some(*value);
             }
         }
-    }
-    let mut current = requested.to_string();
-    let mut seen = HashSet::new();
-    let mut explicit = None;
-    let mut root_profile = requested.to_string();
-    while seen.insert(current.clone()) {
-        let env_prefix = format!("CARGO_PROFILE_{}_", current.to_ascii_uppercase().replace('-', "_"));
-        if let Ok(value) = std::env::var(format!("{env_prefix}DEBUG_ASSERTIONS"))
-            && let Some(parsed) = parse_bool(&value)
-        {
-            explicit = Some(parsed);
+        if !workspace_member && let Some(value) = self.package_overrides.get(&(profile.to_string(), "*".to_string())) {
+            return Some(*value);
         }
-        let env_inherits = std::env::var(format!("{env_prefix}INHERITS")).ok();
-        let profile_entry = profiles.get(&current).cloned();
-        if explicit.is_none()
-            && let Some((_, debug_assertions)) = &profile_entry
-        {
-            explicit = *debug_assertions;
+        None
+    }
+
+    pub(super) fn debug_assertions(&self, requested: &str) -> bool {
+        let mut current = requested.to_string();
+        let mut seen = HashSet::new();
+        let mut explicit = None;
+        let mut root_profile = requested.to_string();
+        while seen.insert(current.clone()) {
+            let env_prefix = format!("CARGO_PROFILE_{}_", current.to_ascii_uppercase().replace('-', "_"));
+            if explicit.is_none()
+                && let Ok(value) = std::env::var(format!("{env_prefix}DEBUG_ASSERTIONS"))
+                && let Some(parsed) = parse_bool(&value)
+            {
+                explicit = Some(parsed);
+            }
+            if explicit.is_none()
+                && let Some(debug_assertions) = self.profiles.get(&current).and_then(|entry| entry.debug_assertions)
+            {
+                explicit = Some(debug_assertions);
+            }
+            let Some(parent) = self.parent_of(&current) else {
+                break;
+            };
+            current = parent;
+            root_profile = current.clone();
         }
-        let Some(parent) = env_inherits
-            .or_else(|| profile_entry.and_then(|(inherits, _)| inherits))
-            .or_else(|| match current.as_str() {
-                "test" => Some("dev".to_string()),
-                "bench" => Some("release".to_string()),
-                _ => None,
-            })
-        else {
-            break;
-        };
-        current = parent;
-        root_profile = current.clone();
+        explicit.unwrap_or(!matches!(root_profile.as_str(), "release" | "bench"))
     }
-    if let Some(explicit) = explicit {
-        return explicit;
+
+    pub(super) fn package_debug_assertions(&self, requested: &str, package_name: &str, workspace_member: bool) -> Option<bool> {
+        let mut current = requested.to_string();
+        let mut seen = HashSet::new();
+        while seen.insert(current.clone()) {
+            if let Some(value) = self.package_override(&current, package_name, workspace_member) {
+                return Some(value);
+            }
+            let Some(parent) = self.parent_of(&current) else {
+                break;
+            };
+            current = parent;
+        }
+        None
     }
-    !matches!(root_profile.as_str(), "release" | "bench")
+
+    pub(super) fn effective_debug_assertions(&self, requested: &str, package_name: &str, workspace_member: bool) -> bool {
+        self.package_debug_assertions(requested, package_name, workspace_member)
+            .unwrap_or_else(|| self.debug_assertions(requested))
+    }
 }
 
+#[cfg(test)]
+pub(super) fn profile_debug_assertions_for_package(root: &Path, requested: &str, package_name: &str) -> Option<bool> {
+    ProfileResolver::load(root).package_debug_assertions(requested, package_name, true)
+}
+
+#[cfg(test)]
+pub(super) fn profile_debug_assertions_for(root: &Path, requested: &str) -> bool {
+    ProfileResolver::load(root).debug_assertions(requested)
+}
+
+#[cfg(test)]
 pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     let dir_profile = deps_dir
         .parent()
@@ -413,15 +248,9 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     profile_debug_assertions_for(root, requested)
 }
 
-pub(super) fn build_script_cfgs(
-    deps_dir: &Path,
-    packages: &[PackageInfo],
-) -> HashMap<String, (HashSet<String>, HashSet<String>)> {
-    let package_crates: HashMap<&str, &str> = packages
-        .iter()
-        .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
-        .collect();
-    let mut cfgs: HashMap<String, (HashSet<String>, HashSet<String>)> = HashMap::new();
+pub(super) fn build_script_cfgs(root: &Path, deps_dir: &Path, packages: &[PackageInfo]) -> HashMap<String, Vec<CfgWorld>> {
+    let package_crates = super::depinfo_facts::package_crate_map(root, packages);
+    let mut cfgs: HashMap<String, Vec<CfgWorld>> = HashMap::new();
     let Some(build_dir) = deps_dir.parent().map(|profile| profile.join("build")) else {
         return cfgs;
     };
@@ -436,10 +265,9 @@ pub(super) fn build_script_cfgs(
         if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let crate_key = package_crates
-            .get(package_name)
-            .map(|crate_rel| (*crate_rel).to_string())
-            .unwrap_or_else(|| package_name.replace('-', "_"));
+        let Some(crate_rel) = package_crates.get(package_name) else {
+            continue;
+        };
         let Ok(output) = fs::read_to_string(entry.path().join("output")) else {
             continue;
         };
@@ -454,10 +282,12 @@ pub(super) fn build_script_cfgs(
             };
             parse_cfg_argument(argument.trim(), &mut flags, &mut values);
         }
-        if !flags.is_empty() || !values.is_empty() {
-            let entry = cfgs.entry(crate_key).or_insert_with(|| (HashSet::new(), HashSet::new()));
-            entry.0.extend(flags);
-            entry.1.extend(values);
+        let worlds = cfgs.entry(crate_rel.clone()).or_default();
+        if !worlds
+            .iter()
+            .any(|(existing_flags, existing_values)| *existing_flags == flags && *existing_values == values)
+        {
+            worlds.push((flags, values));
         }
     }
     cfgs

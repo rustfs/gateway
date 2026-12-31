@@ -9,12 +9,13 @@ feature-world enumeration, optional/cfg(test) shadow probes, std/core include al
 polarity, include-base precision, and Cargo oracle/built-in profile/dep-info/OUT_DIR hardening.
 """
 
-from dto_guard_fixture_lib import build_env, build_xtask, manifest, run_xtask, with_repo
+from dto_guard_fixture_lib import assert_excluded_package, build_env, build_xtask, manifest, run_xtask, with_repo
 
 xtask = build_xtask()
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
 WORKSPACE = '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n'
+EXCLUDED_WORKSPACE = '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types"]\nexclude = ["crates/helper"]\nresolver = "2"\n'
 
 
 def check(
@@ -39,6 +40,8 @@ def check(
         helper_deps=helper_deps,
     )
     try:
+        if 'exclude = ["crates/helper"]' in (repo / "Cargo.toml").read_text():
+            assert_excluded_package(repo, "fixture-helper")
         result = run_xtask(xtask, "check-dto-packaged-paths", repo)
         output = result.stdout + result.stderr
         if expected is None:
@@ -182,12 +185,12 @@ proc_cases = [
         False,
     ),
     (
-        "benign diagnostic format with quoted placeholder",
+        "diagnostic-looking quoted format at parse sink",
         proc_fn(
             '    let name = input.to_string();\n'
             '    format!("compile_error!(\\"unknown option #[{}]\\");", name).parse().expect("ok")'
         ),
-        False,
+        True,
     ),
 ]
 for label, source, failed in proc_cases:
@@ -233,7 +236,7 @@ check(
     "fixture_proc::inject!();\npub fn lib() {}\n",
     PROC_MSG,
     extra={
-        "Cargo.toml": WORKSPACE + 'exclude = ["crates/helper"]\n',
+        "Cargo.toml": EXCLUDED_WORKSPACE,
         "crates/helper/Cargo.toml": '[package]\nname = "fixture-helper"\nversion = "0.1.0"\nedition = "2021"\n',
         "crates/proc/Cargo.toml": (
             '[package]\nname = "fixture-proc"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n'
@@ -249,7 +252,7 @@ check(
     "fixture_proc::inject!();\npub fn lib() {}\n",
     PROC_MSG,
     extra={
-        "Cargo.toml": WORKSPACE + 'exclude = ["crates/helper"]\n',
+        "Cargo.toml": EXCLUDED_WORKSPACE,
         "crates/helper/Cargo.toml": (
             '[package]\nname = "fixture-helper"\nversion = "0.1.0"\nedition = "2021"\n'
             '[lib]\npath = "src/alt.rs"\n'

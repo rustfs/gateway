@@ -53,7 +53,7 @@ PROC_BENIGN_MSG = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {\n"
     '    r#"compile_error!("expected #[inject] on an item, not a mod block {}");"#.parse().expect("ok")\n}\n'
 )
-PROC_BENIGN_ATTR_PLACEHOLDER = (
+PROC_FORMAT_PARSE_SINK = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(input: TokenStream) -> TokenStream {\n"
     "    let name = input.to_string();\n"
     '    format!("compile_error!(\\"unknown option #[{}]\\");", name).parse().expect("ok")\n}\n'
@@ -296,10 +296,10 @@ rf_check(
     proc_lib=PROC_BENIGN_MSG,
 )
 rf_check(
-    "proc benign formatted bracketed placeholder",
+    "proc formatted bracketed placeholder at parse sink fails closed",
     "fixture_proc::inject!();\n",
-    None,
-    proc_lib=PROC_BENIGN_ATTR_PLACEHOLDER,
+    f"{PROC_MSG} `fixture_proc::inject`",
+    proc_lib=PROC_FORMAT_PARSE_SINK,
 )
 
 # P2-10: custom test root path shape.

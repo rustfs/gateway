@@ -105,42 +105,12 @@ fn target_cargo_args(package: &PackageInfo, target: &TargetInfo) -> Vec<String> 
     args
 }
 
-fn strip_toml_hash_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    for (index, ch) in line.char_indices() {
-        if ch == '"' || ch == '\'' {
-            in_quotes = !in_quotes;
-        } else if ch == '#' && !in_quotes {
-            return &line[..index];
-        }
-    }
-    line
-}
-
 pub(super) fn pinned_toolchain(root: &Path) -> Option<String> {
     let manifest = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
-    let mut in_toolchain = false;
-    for line in manifest.lines() {
-        let trimmed = strip_toml_hash_comment(line).trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_toolchain = trimmed[1..trimmed.len() - 1].trim() == "toolchain";
-            continue;
-        }
-        if !in_toolchain {
-            continue;
-        }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "channel" {
-            continue;
-        }
-        let channel = value.trim().trim_matches('"').trim_matches('\'').trim();
-        if !channel.is_empty() {
-            return Some(channel.to_string());
-        }
-    }
-    None
+    let table = super::toml_lite::parse(&manifest).ok()?;
+    let channel = super::toml_lite::lookup(&table, &["toolchain", "channel"])?.as_str()?;
+    let channel = channel.trim();
+    (!channel.is_empty()).then(|| channel.to_string())
 }
 
 fn artifact_dep_file(path: &Path) -> Option<PathBuf> {
@@ -180,7 +150,7 @@ fn artifact_dep_file(path: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<HashSet<PathBuf>, String> {
+fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command_args = args.to_vec();
     command_args.push("--message-format=json-render-diagnostics".to_string());
@@ -204,6 +174,7 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<HashSet<
         return Err(format!("cargo {} failed in {}:\n{}", args.join(" "), root.display(), tail.join("\n")));
     }
     let mut owned = HashSet::new();
+    let mut out_dirs = HashSet::new();
     let stdout = String::from_utf8_lossy(&output.stdout);
     for line in stdout.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -222,19 +193,24 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<HashSet<
                 }
             }
             Some("build-script-executed") => {
-                if let Some(out_dir) = message.get("out_dir").and_then(serde_json::Value::as_str)
-                    && let Some(unit_dir) = Path::new(out_dir).parent()
-                    && let Ok(entries) = fs::read_dir(unit_dir)
-                {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.starts_with("build_script_") && name.ends_with(".d"))
-                            && let Ok(canonical) = fs::canonicalize(path)
-                        {
-                            owned.insert(canonical);
+                if let Some(out_dir) = message.get("out_dir").and_then(serde_json::Value::as_str) {
+                    let out_path = Path::new(out_dir);
+                    if let Ok(canonical) = fs::canonicalize(out_path) {
+                        out_dirs.insert(canonical);
+                    }
+                    if let Some(unit_dir) = out_path.parent()
+                        && let Ok(entries) = fs::read_dir(unit_dir)
+                    {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| name.starts_with("build_script_") && name.ends_with(".d"))
+                                && let Ok(canonical) = fs::canonicalize(path)
+                            {
+                                owned.insert(canonical);
+                            }
                         }
                     }
                 }
@@ -249,7 +225,7 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<HashSet<
             root.display()
         ));
     }
-    Ok(owned)
+    Ok((owned, out_dirs))
 }
 
 fn profile_root_for_dep(dep_file: &Path) -> Option<PathBuf> {
@@ -314,8 +290,11 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
         }
     }
     let mut owned_dep_files: HashSet<PathBuf> = HashSet::new();
+    let mut executed_out_dirs: HashSet<PathBuf> = HashSet::new();
     for args in &commands {
-        owned_dep_files.extend(run_cargo(&root, &target_dir, args)?);
+        let (dep_files, out_dirs) = run_cargo(&root, &target_dir, args)?;
+        owned_dep_files.extend(dep_files);
+        executed_out_dirs.extend(out_dirs);
     }
     if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
@@ -364,14 +343,10 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             Some(&dep_files),
             Some("dev"),
             Some(&target_dir),
+            Some(&executed_out_dirs),
         )?);
     }
-    for issue in super::run(&root)? {
-        if issue.contains("requires build-script OUT_DIR; run check-dto-cargo-oracle") {
-            continue;
-        }
-        issues.push(issue);
-    }
+    issues.extend(super::run_for_oracle(&root)?);
     issues.sort();
     issues.dedup();
     Ok(issues)

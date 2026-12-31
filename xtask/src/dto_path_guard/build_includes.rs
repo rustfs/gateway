@@ -33,8 +33,8 @@ use super::cfg_scan::{attribute_start, ident_is, ident_name, is_preceded_by_doub
 use super::include_aliases::MACRO_ALIAS_PREFIX;
 use super::include_aliases::{
     GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_emits_ident, attribute_gate_state, child_module_aliases,
-    collect_include_aliases_with_gate, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
-    macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
+    collect_include_aliases_with_gate_at, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
+    macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path_at, shadow_all_include_macros,
     shadow_local_macro,
 };
 use super::include_syntax::{inline_module_path_dir, item_is_extern_crate, path_attribute_base, source_is_test_only};
@@ -184,7 +184,7 @@ pub(super) fn collect_include_tokens(
             }
         }
     }
-    collect_include_aliases_with_gate(tokens, &mut aliases, mode);
+    collect_include_aliases_with_gate_at(tokens, &mut aliases, mode, module_path);
     let mut module_aliases = match inherited_module_aliases {
         Some(parent) => parent.clone(),
         None => aliases.clone(),
@@ -298,9 +298,9 @@ pub(super) fn collect_include_tokens(
                 );
             }
             let shadow_active = match mode {
-                IncludeGateMode::ActualPolarity { .. } | IncludeGateMode::ProbePolarity { .. } => {
-                    !matches!(effective, GateState::Dead | GateState::Unknown)
-                }
+                IncludeGateMode::ActualPolarity { .. }
+                | IncludeGateMode::ProbePolarity { .. }
+                | IncludeGateMode::ProbePolarityDebug { .. } => !matches!(effective, GateState::Dead | GateState::Unknown),
                 _ => match effective {
                     GateState::Dead => false,
                     GateState::Normal | GateState::Unknown => true,
@@ -495,7 +495,7 @@ pub(super) fn collect_include_tokens(
                 index += name_offset + 3;
                 continue;
             }
-            if let Some(resolved) = resolve_include_macro_path(tokens, index, &aliases, &module_aliases)
+            if let Some(resolved) = resolve_include_macro_path_at(tokens, index, &aliases, &module_aliases, module_path)
                 && matches!(tokens.get(index + resolved.name_offset + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Group(group)) = tokens.get(index + resolved.name_offset + 2)
             {

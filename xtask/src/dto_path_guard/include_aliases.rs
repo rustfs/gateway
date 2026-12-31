@@ -24,17 +24,11 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::alias_paths::{
-    collect_inline_module_aliases, expand_root_alias_path, parse_use_tree, path_root_blocked, shadow_local_path,
-    trusted_std_include_path,
-};
+use super::alias_paths::{collect_inline_module_aliases, parse_use_tree, shadow_local_path};
 use super::cfg_polarity::{
     GateState, TargetCfg, combine_gate_states, expression_active_at, gate_state_at_polarity, probe_gate_state,
 };
-use super::cfg_scan::{
-    CfgExpr, cfg_always_false, ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path,
-    parse_cfg_expr, split_commas, tokens_contain_ident,
-};
+use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas, tokens_contain_ident};
 use super::include_syntax::{clause_binds_std_core, has_cfg_attributes_before};
 
 #[derive(Clone, Copy)]
@@ -46,6 +40,10 @@ pub(super) enum GateMode<'a> {
     },
     ProbePolarity {
         test_build: bool,
+    },
+    ProbePolarityDebug {
+        test_build: bool,
+        debug_assertions: bool,
     },
     ProbeWidened,
 }
@@ -67,7 +65,62 @@ impl GateMode<'_> {
                     GateState::Dead
                 }
             }
+            Self::ProbePolarityDebug {
+                test_build,
+                debug_assertions,
+            } => {
+                if cfg_always_false(expression)
+                    || (expression_mentions_debug_assertions(expression)
+                        && debug_expression_truth(expression, test_build, debug_assertions) == Some(false))
+                {
+                    GateState::Dead
+                } else if expression_active_at(expression, test_build) {
+                    GateState::Normal
+                } else {
+                    GateState::Dead
+                }
+            }
             Self::ProbeWidened => probe_gate_state(expression),
+        }
+    }
+}
+
+fn expression_mentions_debug_assertions(expression: &CfgExpr) -> bool {
+    match expression {
+        CfgExpr::Atom { name, value: None } => name == "debug_assertions",
+        CfgExpr::Not(child) => expression_mentions_debug_assertions(child),
+        CfgExpr::Any(children) | CfgExpr::All(children) => children.iter().any(expression_mentions_debug_assertions),
+        _ => false,
+    }
+}
+
+fn debug_expression_truth(expression: &CfgExpr, test_build: bool, debug_assertions: bool) -> Option<bool> {
+    match expression {
+        CfgExpr::Test => Some(test_build),
+        CfgExpr::Atom { name, value: None } if name == "debug_assertions" => Some(debug_assertions),
+        CfgExpr::Atom { .. } | CfgExpr::Feature(_) | CfgExpr::Other => None,
+        CfgExpr::Not(child) => debug_expression_truth(child, test_build, debug_assertions).map(|value| !value),
+        CfgExpr::Any(children) => {
+            let mut result = Some(false);
+            for child in children {
+                match (result, debug_expression_truth(child, test_build, debug_assertions)) {
+                    (Some(true), _) | (_, Some(true)) => return Some(true),
+                    (Some(_), None) | (None, _) => result = None,
+                    _ => {}
+                }
+            }
+            result
+        }
+        CfgExpr::All(children) => {
+            let mut result = Some(true);
+            for child in children {
+                match (result, debug_expression_truth(child, test_build, debug_assertions)) {
+                    (Some(false), _) | (_, Some(false)) => return Some(false),
+                    (Some(_), None) | (None, _) => result = None,
+                    _ => {}
+                }
+            }
+            result
         }
     }
 }
@@ -124,8 +177,10 @@ pub(super) fn attribute_gate_state(tokens: &[TokenTree], mode: GateMode<'_>) -> 
                 }
                 payload_state = combine_gate_states(payload_state, attribute_gate_state(attribute, mode));
             }
-            if let GateMode::ProbePolarity { test_build } = mode
-                && let Some(expression) = parse_cfg_expr(predicate)
+            if let Some(test_build) = match mode {
+                GateMode::ProbePolarity { test_build } | GateMode::ProbePolarityDebug { test_build, .. } => Some(test_build),
+                _ => None,
+            } && let Some(expression) = parse_cfg_expr(predicate)
             {
                 return match super::cfg_polarity::expression_definite_truth(&expression, test_build) {
                     Some(true) => payload_state,
@@ -316,11 +371,20 @@ fn compact_aliases(aliases: &mut HashMap<String, String>) {
 }
 
 pub(super) fn collect_include_aliases(tokens: &[TokenTree], aliases: &mut HashMap<String, String>) {
-    collect_include_aliases_inner(tokens, aliases, false, GateMode::ProbeWidened);
+    collect_include_aliases_inner(tokens, aliases, false, GateMode::ProbeWidened, "");
 }
 
 pub(super) fn collect_include_aliases_with_gate(tokens: &[TokenTree], aliases: &mut HashMap<String, String>, mode: GateMode<'_>) {
-    collect_include_aliases_inner(tokens, aliases, false, mode);
+    collect_include_aliases_inner(tokens, aliases, false, mode, "");
+}
+
+pub(super) fn collect_include_aliases_with_gate_at(
+    tokens: &[TokenTree],
+    aliases: &mut HashMap<String, String>,
+    mode: GateMode<'_>,
+    module_path: &str,
+) {
+    collect_include_aliases_inner(tokens, aliases, false, mode, module_path);
 }
 
 pub(super) use super::macro_exports::collect_macro_export_names;
@@ -352,6 +416,7 @@ fn collect_include_aliases_inner(
     aliases: &mut HashMap<String, String>,
     force_conditional: bool,
     mode: GateMode<'_>,
+    module_path: &str,
 ) {
     for index in 0..tokens.len().saturating_sub(1) {
         let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name))) = (tokens.get(index), tokens.get(index + 1)) else {
@@ -397,7 +462,16 @@ fn collect_include_aliases_inner(
         let mut dummy = HashMap::new();
         let mut dummy_globs = Vec::new();
         let mut clause_index = 0usize;
-        parse_use_tree(clause, &mut clause_index, &[], &mut dummy, &mut dummy_globs, true, &inherited_scan);
+        parse_use_tree(
+            clause,
+            &mut clause_index,
+            &[],
+            &mut dummy,
+            &mut dummy_globs,
+            true,
+            &inherited_scan,
+            module_path,
+        );
         for (name, value) in &dummy {
             if matches!(name.as_str(), "std" | "core") && !value.as_deref().is_some_and(is_include_macro_alias) {
                 bound_std_core.insert(name.clone());
@@ -408,7 +482,7 @@ fn collect_include_aliases_inner(
         shadow_local_path(aliases, &name);
     }
     let mut modules = HashMap::new();
-    collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
+    collect_inline_module_aliases(tokens, aliases, mode, module_path, &mut modules);
     super::alias_paths::collect_extern_crate_aliases(tokens, mode, &mut modules);
     let mut inherited_aliases = aliases.clone();
     for (name, value) in &modules {
@@ -426,7 +500,16 @@ fn collect_include_aliases_inner(
             }
             super::alias_paths::propagate_module_renames(&mut lookup);
             let mut clause_index = 0usize;
-            parse_use_tree(clause, &mut clause_index, &[], &mut next_explicit, &mut next_globs, *conditional, &lookup);
+            parse_use_tree(
+                clause,
+                &mut clause_index,
+                &[],
+                &mut next_explicit,
+                &mut next_globs,
+                *conditional,
+                &lookup,
+                module_path,
+            );
         }
         if next_explicit == explicit && next_globs == globs {
             break;
@@ -524,133 +607,7 @@ pub(super) fn child_module_aliases(
     child
 }
 
-pub(super) struct IncludeMacroPath {
-    pub(super) resolved: String,
-    pub(super) name_offset: usize,
-}
-
-pub(super) fn resolve_include_macro_path(
-    tokens: &[TokenTree],
-    index: usize,
-    aliases: &HashMap<String, String>,
-    module_aliases: &HashMap<String, String>,
-) -> Option<IncludeMacroPath> {
-    let TokenTree::Ident(first) = tokens.get(index)? else {
-        return None;
-    };
-    let mut segments = vec![ident_name(first)];
-    let mut name_index = index;
-    let mut cursor = index + 1;
-    while is_double_colon(tokens, cursor) {
-        let Some(TokenTree::Ident(segment)) = tokens.get(cursor + 2) else {
-            break;
-        };
-        segments.push(ident_name(segment));
-        name_index = cursor + 2;
-        cursor += 3;
-    }
-    let name_offset = name_index - index;
-    let last = segments.last()?.clone();
-    if segments.len() == 1 {
-        if is_preceded_by_double_colon(tokens, index) {
-            return None;
-        }
-        if let Some(original) = aliases.get(&last) {
-            return is_include_macro_alias(original).then(|| IncludeMacroPath {
-                resolved: original.clone(),
-                name_offset: 0,
-            });
-        }
-        return is_include_macro_alias(&last).then_some(IncludeMacroPath {
-            resolved: last,
-            name_offset: 0,
-        });
-    }
-    let joined = segments.join("::");
-    let joined_lookup = |map: &HashMap<String, String>| -> Option<Option<String>> {
-        map.get(&joined)
-            .map(|value| is_include_macro_alias(value).then(|| value.clone()))
-    };
-    if segments[0] == "self" && segments.len() == 2 {
-        let original = module_aliases.get(&last)?;
-        return is_include_macro_alias(original).then(|| IncludeMacroPath {
-            resolved: original.clone(),
-            name_offset,
-        });
-    }
-    if segments[0] == "super" {
-        if segments[1..segments.len() - 1].iter().all(|segment| segment == "super") {
-            let key = format!("{}{}", "super::".repeat(segments.len() - 1), last);
-            if let Some(original) = module_aliases.get(&key) {
-                return is_include_macro_alias(original).then(|| IncludeMacroPath {
-                    resolved: original.clone(),
-                    name_offset,
-                });
-            }
-        }
-        if let Some(found) = joined_lookup(module_aliases).or_else(|| joined_lookup(aliases)) {
-            return found.map(|resolved| IncludeMacroPath { resolved, name_offset });
-        }
-    }
-    if segments[0] == "crate" {
-        let root_key = segments[1..].join("::");
-        let crate_key = format!("crate::{root_key}");
-        if let Some(found) = aliases
-            .get(&crate_key)
-            .or_else(|| module_aliases.get(&crate_key))
-            .or_else(|| aliases.get(&root_key))
-            .or_else(|| module_aliases.get(&root_key))
-            && is_include_macro_alias(found)
-        {
-            return Some(IncludeMacroPath {
-                resolved: found.clone(),
-                name_offset,
-            });
-        }
-    }
-    if matches!(segments[0].as_str(), "super" | "crate" | "self") && segments.len() >= 3 {
-        for prefix_len in (1..segments.len()).rev() {
-            let prefix = segments[..prefix_len].join("::");
-            if let Some(value) = aliases.get(&prefix).or_else(|| module_aliases.get(&prefix))
-                && let Some(target) = value.strip_prefix(ROOT_ALIAS_PREFIX)
-            {
-                let mut expanded = vec![target.to_string()];
-                expanded.extend(segments[prefix_len..].iter().cloned());
-                if matches!(expanded.first().map(String::as_str), Some("std" | "core"))
-                    && !is_preceded_by_ident_path(tokens, index)
-                    && expanded.first().is_some_and(|root| !path_root_blocked(aliases, root))
-                {
-                    return trusted_std_include_path(&expanded).map(|resolved| IncludeMacroPath { resolved, name_offset });
-                }
-            }
-        }
-    }
-    if let Some(found) = joined_lookup(aliases).or_else(|| joined_lookup(module_aliases)) {
-        return found.map(|resolved| IncludeMacroPath { resolved, name_offset });
-    }
-    if let Some(expanded) = expand_root_alias_path(&segments, aliases)
-        && matches!(expanded.first().map(String::as_str), Some("std" | "core"))
-        && !is_preceded_by_ident_path(tokens, index)
-        && expanded.first().is_some_and(|root| !path_root_blocked(aliases, root))
-    {
-        return trusted_std_include_path(&expanded).map(|resolved| IncludeMacroPath { resolved, name_offset });
-    }
-    if matches!(segments[0].as_str(), "std" | "core")
-        && !is_preceded_by_ident_path(tokens, index)
-        && !path_root_blocked(aliases, &segments[0])
-    {
-        let root = &segments[0];
-        let root_trusted = match aliases.get(root) {
-            None => true,
-            Some(value) if value == LOCAL_SHADOW || is_include_macro_alias(value) => true,
-            Some(value) => value.strip_prefix(ROOT_ALIAS_PREFIX) == Some(root.as_str()) && !path_root_blocked(aliases, root),
-        };
-        if root_trusted {
-            return trusted_std_include_path(&segments).map(|resolved| IncludeMacroPath { resolved, name_offset });
-        }
-    }
-    None
-}
+pub(super) use super::alias_paths::{resolve_include_macro_path, resolve_include_macro_path_at};
 
 pub(super) fn macro_use_module_macro_names(tokens: &[TokenTree], group_index: usize, mode: GateMode<'_>) -> Vec<String> {
     if group_index < 2 {
