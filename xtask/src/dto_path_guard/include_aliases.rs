@@ -279,7 +279,11 @@ pub(super) fn is_evaluating_macro(name: &str) -> bool {
 
 fn compact_aliases(aliases: &mut HashMap<String, String>) {
     aliases.retain(|key, value| {
-        if is_include_macro_alias(value) || value.starts_with(ROOT_ALIAS_PREFIX) || value.starts_with(MACRO_ALIAS_PREFIX) {
+        if is_include_macro_alias(value)
+            || matches!(value.as_str(), "concat" | "env")
+            || value.starts_with(ROOT_ALIAS_PREFIX)
+            || value.starts_with(MACRO_ALIAS_PREFIX)
+        {
             return true;
         }
         let last = key.rsplit("::").next().unwrap_or(key);
@@ -381,6 +385,7 @@ fn collect_include_aliases_inner(
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
             && ident_is(ident, "use")
+            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
         {
             let mut cursor = index + 1;
             while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
@@ -411,7 +416,12 @@ fn collect_include_aliases_inner(
     for name in bound_std_core {
         shadow_local_path(aliases, &name);
     }
-    let inherited_aliases = aliases.clone();
+    let mut modules = HashMap::new();
+    collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
+    let mut inherited_aliases = aliases.clone();
+    for (name, value) in &modules {
+        inherited_aliases.entry(name.clone()).or_insert_with(|| value.clone());
+    }
     let mut explicit: HashMap<String, Option<String>> = HashMap::new();
     let mut globs: Vec<Vec<String>> = Vec::new();
     for _ in 0..=clauses.len() {
@@ -438,8 +448,6 @@ fn collect_include_aliases_inner(
         }
         aliases.insert(name, original.unwrap_or_default());
     }
-    let mut modules = HashMap::new();
-    collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
     for (name, value) in &modules {
         aliases.entry(name.clone()).or_insert_with(|| value.clone());
     }

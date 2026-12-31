@@ -38,6 +38,7 @@ pub(super) struct PackageInfo {
     pub(super) edition: String,
     pub(super) features: Vec<String>,
     pub(super) targets: Vec<TargetInfo>,
+    pub(super) dependency_roots: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -45,6 +46,7 @@ pub(super) struct TargetInfo {
     pub(super) src_rel: String,
     pub(super) crate_type: String,
     pub(super) test_target: bool,
+    pub(super) name: String,
 }
 
 pub(super) struct TrackedFiles {
@@ -164,7 +166,25 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     src_rel,
                     crate_type: crate_type.to_string(),
                     test_target,
+                    name: target_name.to_string(),
                 });
+            }
+        }
+        let mut dependency_roots = Vec::new();
+        if let Some(dependencies) = package.get("dependencies").and_then(Value::as_array) {
+            for dependency in dependencies {
+                let Some(dep_name) = dependency.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if dep_name == name {
+                    continue;
+                }
+                let root = dependency
+                    .get("rename")
+                    .and_then(Value::as_str)
+                    .unwrap_or(dep_name)
+                    .replace('-', "_");
+                dependency_roots.push((root, dep_name.to_string()));
             }
         }
         result.push(PackageInfo {
@@ -174,6 +194,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
             edition,
             features,
             targets,
+            dependency_roots,
         });
     }
     Ok(result)

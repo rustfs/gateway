@@ -31,8 +31,8 @@ use super::build_includes::{collect_include_targets_for_target, is_include_targe
 use super::cfg_polarity::TargetCfg;
 use super::package_scan::{PackageInfo, load_packages};
 use super::paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
-    path_to_slash, target_matches, test_support_allowed,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
+    normalize_components, path_to_slash, target_matches, test_support_allowed,
 };
 use super::probe::parse_dep_info;
 use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions};
@@ -90,6 +90,7 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         .chain(tracked.excluded.iter())
         .chain(tracked.generated_sources.iter())
         .chain(tracked.extra_sources.iter())
+        .chain(tracked.support_sources.iter())
         .cloned()
         .collect();
     let baseline_key: UnitIncludeKey = (None, None, None);
@@ -293,6 +294,33 @@ fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
             if data_target {
+                continue;
+            }
+            let relative_raw = if Path::new(&dependency.raw).is_absolute() {
+                Path::new(&dependency.raw)
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(path_to_slash)
+                    .or_else(|| dependency.lexical.clone())
+            } else {
+                Some(dependency.raw.clone())
+            };
+            if crate_rel.starts_with("crates/")
+                && relative_raw
+                    .as_deref()
+                    .is_some_and(|relative| lexical_climbs_above_crate(relative, &crate_rel))
+                && is_under(&lexical, &crate_rel)
+                && is_under(&actual_rel, &crate_rel)
+                && !(dependency.lexical.as_deref() == Some("fuzz/support") || lexical.starts_with("fuzz/support/"))
+                && !test_support_allowed(&lexical, &actual_rel)
+                && !is_under(&lexical, "generated")
+                && !is_under(&actual_rel, "generated")
+            {
+                push_issue(
+                    &mut issues,
+                    &mut seen,
+                    format!("{name}: {unit_root_lexical}: loads {lexical}, which climbs above crate directory {crate_rel}"),
+                );
                 continue;
             }
             if direct_generated_non_dto(&lexical, &actual_rel)

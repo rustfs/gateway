@@ -68,7 +68,7 @@ pub(super) fn collect_macro_guard_facts(
             }
         };
         if template_candidate {
-            let mut local_shadows = HashSet::new();
+            let mut local_shadows = external_template_shadows.clone();
             collect_template_shadowing(&tokens, &mut local_shadows);
             for key in local_shadows {
                 if !super::macro_template::is_scoped_marker(&key) {

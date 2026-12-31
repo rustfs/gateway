@@ -30,12 +30,19 @@ use syn::{AttrStyle, File};
 
 use super::paths::ALLOWED_MOUNTS;
 
-const INCLUDE_SHADOWS: &str = r#"
+const INCLUDE_STR_SHADOW_FILE: &str = "__dto_guard_include_str_shadow.rs";
+
+fn include_shadows(shadow_path: &str) -> String {
+    let literal = format!("{shadow_path:?}");
+    format!(
+        r#"
 #[allow(unused_macros)]
-macro_rules! include_str { ($($t:tt)*) => { "" }; }
+macro_rules! include_str {{ ($($t:tt)*) => {{ {literal} }}; }}
 #[allow(unused_macros)]
-macro_rules! include_bytes { ($($t:tt)*) => { b"" }; }
-"#;
+macro_rules! include_bytes {{ ($($t:tt)*) => {{ b"" }}; }}
+"#
+    )
+}
 
 const INCLUDE_MACRO_SHADOW: &str = r#"
 #[allow(unused_macros)]
@@ -201,7 +208,10 @@ fn prepare_mirror(root: &Path, mirror: &Path, source_rel: &str, source: &str, sh
         let is_last = index + 1 == components.len();
         if is_last {
             link_siblings(&real_dir, &mirror_dir, component)?;
-            let injected = inject_include_shadows(source, source_rel, shadow_include)?;
+            let shadow_file = mirror_dir.join(INCLUDE_STR_SHADOW_FILE);
+            fs::write(&shadow_file, "").map_err(|error| format!("cannot write include_str shadow for {source_rel}: {error}"))?;
+            let shadow_path = shadow_file.to_string_lossy().into_owned();
+            let injected = inject_include_shadows_with_path(source, source_rel, shadow_include, &shadow_path)?;
             fs::write(mirror_dir.join(component), injected)
                 .map_err(|error| format!("cannot write probe source for {source_rel}: {error}"))?;
             return Ok(());
@@ -363,16 +373,104 @@ fn symlink_entry(target: &Path, link: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn inject_include_shadows(source: &str, source_rel: &str, shadow_include: bool) -> Result<String, String> {
+    inject_include_shadows_with_path(source, source_rel, shadow_include, INCLUDE_STR_SHADOW_FILE)
+}
+
+fn inject_include_shadows_with_path(
+    source: &str,
+    source_rel: &str,
+    shadow_include: bool,
+    shadow_path: &str,
+) -> Result<String, String> {
+    let sanitized = strip_extern_crates(source);
+    let source = sanitized.as_deref().unwrap_or(source);
     let file = super::rust_source::parse_masked_file(source)
         .map_err(|error| format!("{source_rel}: cannot parse Rust source: {error}"))?;
     let offset = leading_inner_attribute_end(&file, source);
     let shadows = if shadow_include {
-        format!("{INCLUDE_SHADOWS}{INCLUDE_MACRO_SHADOW}")
+        format!("{}{}", include_shadows(shadow_path), INCLUDE_MACRO_SHADOW)
     } else {
-        INCLUDE_SHADOWS.to_string()
+        include_shadows(shadow_path)
     };
     Ok(format!("{}{}\n{}", &source[..offset], shadows, &source[offset..]))
+}
+
+fn strip_extern_crates(source: &str) -> Option<String> {
+    if !source.contains("extern") || !source.contains("crate") {
+        return None;
+    }
+    let tokens = super::rust_source::tokenize(source).ok()?;
+    let mut output = Vec::new();
+    strip_extern_tokens(&tokens, &mut output);
+    Some(proc_macro2::TokenStream::from_iter(output).to_string())
+}
+
+fn strip_extern_tokens(tokens: &[proc_macro2::TokenTree], output: &mut Vec<proc_macro2::TokenTree>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], proc_macro2::TokenTree::Ident(ident) if ident == "macro_rules")
+            && matches!(tokens.get(index + 1), Some(proc_macro2::TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(tokens.get(index + 2), Some(proc_macro2::TokenTree::Ident(_)))
+            && let Some(proc_macro2::TokenTree::Group(_)) = tokens.get(index + 3)
+        {
+            output.extend(tokens[index..index + 4].iter().cloned());
+            index += 4;
+            continue;
+        }
+        if matches!(&tokens[index], proc_macro2::TokenTree::Ident(ident) if ident == "extern")
+            && matches!(tokens.get(index + 1), Some(proc_macro2::TokenTree::Ident(ident)) if ident == "crate")
+            && !matches!(tokens.get(index + 2), Some(proc_macro2::TokenTree::Ident(ident))
+                if matches!(ident.to_string().as_str(), "self" | "std" | "core" | "alloc" | "proc_macro"))
+        {
+            while let Some(last) = output.last() {
+                match last {
+                    proc_macro2::TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Bracket => {
+                        if output.len() >= 2
+                            && matches!(&output[output.len() - 2], proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '#')
+                        {
+                            output.truncate(output.len() - 2);
+                            continue;
+                        }
+                        break;
+                    }
+                    proc_macro2::TokenTree::Ident(ident) if ident == "pub" => {
+                        output.pop();
+                        if matches!(output.last(), Some(proc_macro2::TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Parenthesis)
+                        {
+                            output.pop();
+                        }
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            index += 2;
+            while index < tokens.len()
+                && !matches!(&tokens[index], proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ';')
+            {
+                index += 1;
+            }
+            if index < tokens.len() {
+                index += 1;
+            }
+            continue;
+        }
+        match &tokens[index] {
+            proc_macro2::TokenTree::Group(group) => {
+                let mut inner = Vec::new();
+                let contents: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
+                strip_extern_tokens(&contents, &mut inner);
+                output.push(proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                    group.delimiter(),
+                    proc_macro2::TokenStream::from_iter(inner),
+                )));
+            }
+            token => output.push(token.clone()),
+        }
+        index += 1;
+    }
 }
 
 fn leading_inner_attribute_end(file: &File, source: &str) -> usize {

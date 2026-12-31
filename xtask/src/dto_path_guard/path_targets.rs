@@ -27,14 +27,14 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{attribute_start, ident_is, ident_name, is_double_colon};
+use super::cfg_scan::{attribute_start, ident_is, ident_name};
 use super::include_aliases::{
     GateMode as IncludeGateMode, child_module_aliases, collect_include_aliases, collect_macro_use_export_names,
     macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
     shadow_local_macro,
 };
 use super::module_scope::{file_module_dir, join_module_dir, macro_use_names_for_module, source_contains_word};
-use super::paths::{normalize_components, path_to_slash};
+use super::paths::{crate_dir_for, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash};
 use super::rust_source::tokenize;
 
 #[cfg(test)]
@@ -51,11 +51,12 @@ pub(super) fn collect_path_attribute_targets_with_bases(
 ) -> Result<Vec<String>, String> {
     let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
     let mut targets = HashSet::new();
+    let crate_rel = crate_dir_for(source_rel);
     if bases.is_empty() {
-        walk_path_targets(&tokens, parent_dir(source_rel), &mut targets);
+        walk_path_targets(&tokens, parent_dir(source_rel), crate_rel.as_deref(), &mut targets);
     } else {
         for base in bases {
-            walk_path_targets(&tokens, base, &mut targets);
+            walk_path_targets(&tokens, base, crate_rel.as_deref(), &mut targets);
         }
     }
     let mut result: Vec<String> = targets.into_iter().collect();
@@ -107,7 +108,7 @@ fn module_item(tokens: &[TokenTree], start: usize) -> Option<ModuleItem> {
     }
 }
 
-fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<String>) {
+fn walk_path_targets(tokens: &[TokenTree], base: &str, crate_rel: Option<&str>, targets: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
         let mut attribute_paths = Vec::new();
@@ -118,7 +119,7 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<Str
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    collect_paths_in_attribute_tokens(&inner, base, &mut attribute_paths);
+                    collect_paths_in_attribute_tokens(&inner, base, crate_rel, &mut attribute_paths);
                 }
                 current = group_index + 1;
             }
@@ -129,7 +130,7 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<Str
                 ModuleItem::Inline { brace_index, name } => {
                     if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
                         let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                        let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, base);
+                        let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, base, crate_rel);
                         let effective_paths = if attribute_paths.is_empty() {
                             &inner_paths
                         } else {
@@ -145,9 +146,9 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<Str
                         } else {
                             join_base(base, &name)
                         };
-                        walk_path_targets(remaining, &child_base, targets);
+                        walk_path_targets(remaining, &child_base, crate_rel, targets);
                         if child_base != base {
-                            walk_path_targets(remaining, base, targets);
+                            walk_path_targets(remaining, base, crate_rel, targets);
                         }
                         index = brace_index + 1;
                         continue;
@@ -182,13 +183,17 @@ fn walk_path_targets(tokens: &[TokenTree], base: &str, targets: &mut HashSet<Str
             }
         }
         if let TokenTree::Group(group) = &tokens[index] {
-            walk_path_targets(&group.stream().into_iter().collect::<Vec<_>>(), base, targets);
+            walk_path_targets(&group.stream().into_iter().collect::<Vec<_>>(), base, crate_rel, targets);
         }
         index += 1;
     }
 }
 
-fn leading_inner_path_targets<'a>(tokens: &'a [TokenTree], base: &str) -> (Vec<String>, &'a [TokenTree]) {
+fn leading_inner_path_targets<'a>(
+    tokens: &'a [TokenTree],
+    base: &str,
+    crate_rel: Option<&str>,
+) -> (Vec<String>, &'a [TokenTree]) {
     let mut paths = Vec::new();
     let mut index = 0usize;
     while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
@@ -197,7 +202,7 @@ fn leading_inner_path_targets<'a>(tokens: &'a [TokenTree], base: &str) -> (Vec<S
         }
         if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
             let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-            collect_paths_in_attribute_tokens(&inner_tokens, base, &mut paths);
+            collect_paths_in_attribute_tokens(&inner_tokens, base, crate_rel, &mut paths);
         }
         index = group_index + 1;
     }
@@ -208,7 +213,7 @@ pub(super) fn path_attribute_targets(attributes: &[(Vec<TokenTree>, bool)], base
     let mut targets = Vec::new();
     for (tokens, inner) in attributes {
         if !inner {
-            collect_paths_in_attribute_tokens(tokens, base, &mut targets);
+            collect_paths_in_attribute_tokens(tokens, base, None, &mut targets);
         }
     }
     targets
@@ -224,15 +229,23 @@ fn join_base(base: &str, name: &str) -> String {
     }
 }
 
-fn collect_paths_in_attribute_tokens(tokens: &[TokenTree], base: &str, out: &mut Vec<String>) {
+fn collect_paths_in_attribute_tokens(tokens: &[TokenTree], base: &str, crate_rel: Option<&str>, out: &mut Vec<String>) {
     if let Some(path) = path_literal_value(tokens) {
-        let joined = if Path::new(&path).is_absolute() {
-            path
-        } else {
-            join_base(base, &path)
-        };
+        let absolute = Path::new(&path).is_absolute();
+        let joined = if absolute { path } else { join_base(base, &path) };
         match normalize_components(Path::new(&joined)) {
-            Some(target) => out.push(target),
+            Some(target) => {
+                if crate_rel
+                    .is_some_and(|crate_rel| lexical_climbs_above_crate(&joined, crate_rel) && is_under(&target, crate_rel))
+                    && !is_under(&target, "fuzz/support")
+                    && !is_under(&target, "generated")
+                    && !absolute
+                {
+                    out.push(joined);
+                } else {
+                    out.push(target);
+                }
+            }
             None => out.push(joined),
         }
         return;
@@ -244,7 +257,7 @@ fn collect_paths_in_attribute_tokens(tokens: &[TokenTree], base: &str, out: &mut
     {
         let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
         for attribute in split_commas(&arguments).iter().skip(1) {
-            collect_paths_in_attribute_tokens(attribute, base, out);
+            collect_paths_in_attribute_tokens(attribute, base, crate_rel, out);
         }
     }
 }
@@ -330,100 +343,12 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
     tokens.len()
 }
 
-pub(super) fn evaluate_include_path(arguments: &[TokenTree], source_rel: &str) -> Option<String> {
-    evaluate_include_path_in_base(arguments, parent_dir(source_rel), source_rel)
-}
-
-pub(super) fn evaluate_include_path_in_base(arguments: &[TokenTree], base: &str, source_rel: &str) -> Option<String> {
-    let (value, anchored) = evaluate_string_tokens(arguments, source_rel)?;
-    if value.starts_with('/') {
-        return None;
-    }
-    if anchored {
-        return normalize_components(Path::new(&value));
-    }
-    let joined = if base.is_empty() { value } else { format!("{base}/{value}") };
-    normalize_components(Path::new(&joined))
-}
+#[cfg(test)]
+pub(super) use super::include_eval::evaluate_include_path;
+pub(super) use super::include_eval::{EvalContext, evaluate_include_path_in_base, evaluate_include_path_with};
 
 fn parent_dir(source_rel: &str) -> &str {
     source_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn macro_path_and_group(tokens: &[TokenTree]) -> Option<(&proc_macro2::Ident, &proc_macro2::Group)> {
-    let mut end = tokens.len();
-    let TokenTree::Group(group) = tokens.get(end.checked_sub(1)?)? else {
-        return None;
-    };
-    end -= 1;
-    if end > 0 && matches!(&tokens[end - 1], TokenTree::Punct(punct) if punct.as_char() == '!') {
-        end -= 1;
-    }
-    let mut cursor = 0usize;
-    if is_double_colon(tokens, cursor) {
-        cursor += 2;
-    }
-    let mut segments: Vec<&proc_macro2::Ident> = Vec::new();
-    loop {
-        let TokenTree::Ident(ident) = tokens.get(cursor)? else {
-            return None;
-        };
-        segments.push(ident);
-        cursor += 1;
-        if cursor == end {
-            break;
-        }
-        if cursor + 1 >= end || !is_double_colon(tokens, cursor) {
-            return None;
-        }
-        cursor += 2;
-    }
-    let last = *segments.last()?;
-    let root = *segments.first()?;
-    if segments.len() == 1 || (segments.len() == 2 && (ident_is(root, "std") || ident_is(root, "core"))) {
-        Some((last, group))
-    } else {
-        None
-    }
-}
-
-fn evaluate_string_tokens(tokens: &[TokenTree], source_rel: &str) -> Option<(String, bool)> {
-    if tokens.len() == 1
-        && let TokenTree::Literal(literal) = &tokens[0]
-        && let Ok(path) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
-    {
-        return Some((path.value(), false));
-    }
-    let (ident, group) = macro_path_and_group(tokens)?;
-    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-    if ident_is(ident, "env") {
-        let parts = split_commas(&arguments);
-        let first = parts.first()?;
-        if first.len() == 1
-            && let TokenTree::Literal(literal) = &first[0]
-            && let Ok(name) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
-            && name.value() == "CARGO_MANIFEST_DIR"
-            && source_rel.starts_with("crates/")
-        {
-            let crate_rel = source_rel.split('/').take(2).collect::<Vec<_>>().join("/");
-            return Some((crate_rel, true));
-        }
-        return None;
-    }
-    if ident_is(ident, "concat") {
-        let mut value = String::new();
-        let mut anchored = false;
-        for part in split_commas(&arguments) {
-            if part.is_empty() {
-                continue;
-            }
-            let (part_value, part_anchored) = evaluate_string_tokens(&part, source_rel)?;
-            value.push_str(&part_value);
-            anchored |= part_anchored;
-        }
-        return Some((value, anchored));
-    }
-    None
 }
 
 pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
@@ -509,36 +434,6 @@ fn raw_file_macro_names(files: &[(String, String)]) -> HashMap<String, Vec<Strin
         }
     }
     names
-}
-
-pub(super) fn raw_code_include_targets(
-    source: &str,
-    source_rel: &str,
-    file_macro_names: Option<&HashMap<String, Vec<String>>>,
-    inherited_aliases: Option<&HashMap<String, String>>,
-) -> Result<Vec<String>, String> {
-    let arguments = collect_raw_code_include_arguments(source, source_rel, file_macro_names, inherited_aliases)?;
-    let base = parent_dir(source_rel);
-    let mut targets = Vec::new();
-    for argument in arguments {
-        let Some((value, anchored)) = evaluate_string_tokens(&argument, source_rel) else {
-            continue;
-        };
-        if value.starts_with('/') {
-            targets.push(value);
-            continue;
-        }
-        let joined = if anchored || base.is_empty() {
-            value.clone()
-        } else {
-            format!("{base}/{value}")
-        };
-        match normalize_components(Path::new(&joined)) {
-            Some(target) => targets.push(target),
-            None => targets.push(value),
-        }
-    }
-    Ok(targets)
 }
 
 fn collect_raw_code_include_arguments(

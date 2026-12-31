@@ -38,6 +38,7 @@ fn collect_local_macro_aliases_in(tokens: &[TokenTree], aliases: &mut HashMap<St
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
             && ident_is(ident, "use")
+            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
         {
             let mut cursor = index + 1;
             while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {

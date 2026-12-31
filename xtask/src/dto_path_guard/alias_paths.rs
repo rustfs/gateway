@@ -181,10 +181,18 @@ fn path_root_locally_bound(inherited_aliases: &HashMap<String, String>, root: &s
 }
 
 fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
-    if path.first().is_some_and(|segment| segment == "crate") && path.len() >= 2 {
+    if path
+        .first()
+        .is_some_and(|segment| matches!(segment.as_str(), "crate" | "self"))
+        && path.len() >= 2
+    {
         let root_key = path[1..].join("::");
         let crate_key = format!("crate::{root_key}");
-        if let Some(original) = inherited_aliases.get(&crate_key).or_else(|| inherited_aliases.get(&root_key))
+        let self_key = format!("self::{root_key}");
+        if let Some(original) = inherited_aliases
+            .get(&crate_key)
+            .or_else(|| inherited_aliases.get(&self_key))
+            .or_else(|| inherited_aliases.get(&root_key))
             && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
         {
             return Some(original.clone());
@@ -195,7 +203,7 @@ fn resolve_use_binding(binding: &str, path: &[String], inherited_aliases: &HashM
         .is_some_and(|root| matches!(root.as_str(), "std" | "core") && path_root_blocked(inherited_aliases, root));
     if !path_root_blocked
         && let Some(alias) =
-            expand_root_alias_path(path, inherited_aliases).and_then(|expanded| trusted_std_include_path(&expanded))
+            expand_root_alias_path(path, inherited_aliases).and_then(|expanded| trusted_std_macro_path(&expanded))
     {
         return Some(alias);
     }
@@ -244,10 +252,18 @@ fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, S
     {
         return Some(original.clone());
     }
-    if path.first().is_some_and(|segment| segment == "crate") && path.len() >= 2 {
+    if path
+        .first()
+        .is_some_and(|segment| matches!(segment.as_str(), "crate" | "self"))
+        && path.len() >= 2
+    {
         let root_key = path[1..].join("::");
         let crate_key = format!("crate::{root_key}");
-        if let Some(original) = inherited_aliases.get(&crate_key).or_else(|| inherited_aliases.get(&root_key))
+        let self_key = format!("self::{root_key}");
+        if let Some(original) = inherited_aliases
+            .get(&crate_key)
+            .or_else(|| inherited_aliases.get(&self_key))
+            .or_else(|| inherited_aliases.get(&root_key))
             && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
         {
             return Some(original.clone());
@@ -265,14 +281,30 @@ pub(super) fn trusted_std_include_path(path: &[String]) -> Option<String> {
     if !matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
         return None;
     }
+    trusted_std_path_tail(path, name)
+}
+
+pub(super) fn trusted_std_macro_path(path: &[String]) -> Option<String> {
+    let root = path.first()?;
+    if !matches!(root.as_str(), "std" | "core") {
+        return None;
+    }
+    let name = path.last()?;
+    if !matches!(name.as_str(), "include" | "include_str" | "include_bytes" | "concat" | "env") {
+        return None;
+    }
+    trusted_std_path_tail(path, name)
+}
+
+fn trusted_std_path_tail(path: &[String], name: &str) -> Option<String> {
     if path.len() == 2 {
-        return Some(name.clone());
+        return Some(name.to_string());
     }
     if path.len() == 4
         && path[1] == "prelude"
         && matches!(path[2].as_str(), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
     {
-        return Some(name.clone());
+        return Some(name.to_string());
     }
     None
 }

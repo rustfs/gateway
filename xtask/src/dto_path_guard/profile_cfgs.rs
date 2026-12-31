@@ -132,6 +132,59 @@ fn split_dotted_key(key: &str) -> Vec<String> {
     parts
 }
 
+fn inline_table_fields(value: &str) -> Option<Vec<(String, String)>> {
+    let trimmed = value.trim();
+    let inner = trimmed.strip_prefix('{')?.strip_suffix('}')?;
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if in_double {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            current.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_double = true;
+                    current.push(ch);
+                }
+                '\'' => {
+                    in_single = true;
+                    current.push(ch);
+                }
+                ',' => {
+                    fields.push(std::mem::take(&mut current));
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+    fields.push(current);
+    let mut parsed = Vec::new();
+    for field in fields {
+        let field = field.trim();
+        if field.is_empty() {
+            continue;
+        }
+        let (name, field_value) = field.split_once('=')?;
+        parsed.push((toml_string_value(name.trim()), toml_string_value(field_value.trim())));
+    }
+    Some(parsed)
+}
+
 pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     let dir_profile = deps_dir
         .parent()
@@ -144,10 +197,12 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
     };
     let mut profiles: HashMap<String, (Option<String>, Option<bool>)> = HashMap::new();
     let mut table_profile: Option<String> = None;
+    let mut profile_table = false;
     for raw_line in text.lines() {
         let line = strip_toml_comment(raw_line).trim();
         if line.starts_with('[') && line.ends_with(']') {
             let header = split_dotted_key(line[1..line.len() - 1].trim());
+            profile_table = header.len() == 1 && header[0] == "profile";
             table_profile = if header.first().map(String::as_str) == Some("profile") && header.len() == 2 {
                 Some(header[1].clone())
             } else {
@@ -159,29 +214,44 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
             continue;
         };
         let key_parts = split_dotted_key(key.trim());
-        let (profile_name, field) = if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() >= 3 {
-            (Some(key_parts[1].clone()), key_parts[2..].join("."))
+        let mut assignments: Vec<(String, String, String)> = Vec::new();
+        let inline_fields = inline_table_fields(value);
+        if let Some(fields) = inline_fields {
+            let profile_name = if profile_table {
+                key_parts.first().cloned()
+            } else if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() == 2 {
+                Some(key_parts[1].clone())
+            } else {
+                None
+            };
+            let Some(profile_name) = profile_name else {
+                continue;
+            };
+            for (field, field_value) in fields {
+                assignments.push((profile_name.clone(), field, field_value));
+            }
+        } else if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() >= 3 {
+            assignments.push((key_parts[1].clone(), key_parts[2..].join("."), value.trim().to_string()));
+        } else if profile_table && key_parts.len() >= 2 {
+            assignments.push((key_parts[0].clone(), key_parts[1..].join("."), value.trim().to_string()));
         } else if key_parts.len() == 1
             && let Some(profile) = table_profile.clone()
         {
-            (Some(profile), key_parts[0].clone())
-        } else {
-            continue;
-        };
-        let Some(profile_name) = profile_name else {
-            continue;
-        };
-        let entry = profiles.entry(profile_name).or_default();
-        match field.as_str() {
-            "inherits" => entry.0 = Some(toml_string_value(value)),
-            "debug-assertions" => {
-                entry.1 = match toml_string_value(value).as_str() {
-                    "true" => Some(true),
-                    "false" => Some(false),
-                    _ => entry.1,
-                };
+            assignments.push((profile, key_parts[0].clone(), value.trim().to_string()));
+        }
+        for (profile_name, field, value) in assignments {
+            let entry = profiles.entry(profile_name).or_default();
+            match field.as_str() {
+                "inherits" => entry.0 = Some(toml_string_value(&value)),
+                "debug-assertions" => {
+                    entry.1 = match toml_string_value(&value).as_str() {
+                        "true" => Some(true),
+                        "false" => Some(false),
+                        _ => entry.1,
+                    };
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     let mut current = requested.to_string();

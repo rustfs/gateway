@@ -98,6 +98,8 @@ pub(super) fn crate_probe_plan(
     features: &[String],
     external_template_shadows: &HashSet<String>,
     global_sources: &[String],
+    proc_macro_risks: &super::proc_macro_risk::ProcMacroRisks,
+    dependency_roots: &[(String, String)],
 ) -> CrateProbePlan {
     let prefix = format!("{crate_rel}/");
     let mut sources = Vec::new();
@@ -131,17 +133,25 @@ pub(super) fn crate_probe_plan(
             global_pairs.push((relative.clone(), source));
         }
     }
-    plan_for_sources_with(features, &sources, false, external_template_shadows, &global_pairs)
+    plan_for_sources_with(
+        features,
+        &sources,
+        false,
+        external_template_shadows,
+        &global_pairs,
+        proc_macro_risks,
+        dependency_roots,
+    )
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, false, &HashSet::new(), &[])
+    plan_for_sources_with(features, sources, false, &HashSet::new(), &[], &Default::default(), &[])
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, true, &HashSet::new(), &[])
+    plan_for_sources_with(features, sources, true, &HashSet::new(), &[], &Default::default(), &[])
 }
 
 fn plan_for_sources_with(
@@ -150,6 +160,8 @@ fn plan_for_sources_with(
     forced: bool,
     external_template_shadows: &HashSet<String>,
     global_sources: &[(String, String)],
+    proc_macro_risks: &super::proc_macro_risk::ProcMacroRisks,
+    dependency_roots: &[(String, String)],
 ) -> CrateProbePlan {
     let mut needs_normal = false;
     let mut macro_cfg_risk = false;
@@ -174,22 +186,33 @@ fn plan_for_sources_with(
             BTreeSet::new()
         }
     };
-    let mut facts_sources = sources.to_vec();
-    facts_sources.extend(global_sources.iter().cloned());
-    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(&facts_sources, external_template_shadows);
+    let macro_guard_facts = super::macro_guard::collect_macro_guard_facts(sources, external_template_shadows);
     for error in &macro_guard_facts.errors {
         if !errors.contains(error) {
             errors.push(error.clone());
         }
     }
-    for (relative, source) in global_sources {
-        let hints = SourceHints::scan(source);
-        if let Ok(tokens) = super::rust_source::tokenize(source) {
-            if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints, &macro_guard_facts) {
-                errors.push(format!("{relative}: {detail}"));
+    if !global_sources.is_empty() {
+        let global_facts = super::macro_guard::collect_macro_guard_facts(global_sources, external_template_shadows);
+        for error in &global_facts.errors {
+            if !errors.contains(error) {
+                errors.push(error.clone());
             }
-        } else {
-            errors.push(format!("{relative}: cannot tokenize Rust source"));
+        }
+        for (relative, source) in global_sources {
+            let hints = SourceHints::scan(source);
+            if let Ok(tokens) = super::rust_source::tokenize(source) {
+                if let Some(detail) = super::macro_guard::macro_path_synthesis_error(&tokens, hints, &global_facts) {
+                    errors.push(format!("{relative}: {detail}"));
+                }
+                if let Some(detail) =
+                    super::proc_macro_risk::proc_macro_synthesis_error(&tokens, proc_macro_risks, dependency_roots)
+                {
+                    errors.push(format!("{relative}: {detail}"));
+                }
+            } else {
+                errors.push(format!("{relative}: cannot tokenize Rust source"));
+            }
         }
     }
     let mut invoked_macro_names = HashSet::new();
@@ -235,6 +258,9 @@ fn plan_for_sources_with(
                 continue;
             }
         };
+        if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error(&tokens, proc_macro_risks, dependency_roots) {
+            errors.push(format!("{relative}: {detail}"));
+        }
         let has_cfg_syntax = hints.has_cfg_syntax();
         let has_include = hints.include;
         let has_macro_rules = hints.macro_rules;

@@ -50,7 +50,6 @@ pub(super) fn collect_probe_include_targets(
             pending.push(relative);
         }
     }
-    let initial = pending.clone();
     let mut source_files: HashMap<String, String> = HashMap::new();
     for relative in &pending {
         let Ok(source) = fs::read_to_string(root.join(relative)) else {
@@ -77,33 +76,7 @@ pub(super) fn collect_probe_include_targets(
     }
     let empty_exports = HashSet::new();
     let empty_aliases = HashMap::new();
-    let mut reachable = HashSet::new();
-    let mut scan = pending;
-    while let Some(relative) = scan.pop() {
-        if !reachable.insert(relative.clone()) {
-            continue;
-        }
-        let Some(source) = source_files.get(&relative) else {
-            continue;
-        };
-        let exports = macro_exports_by_scope
-            .get(&macro_export_scope(&relative))
-            .unwrap_or(&empty_exports);
-        let aliases = alias_envs.get(&relative).unwrap_or(&empty_aliases);
-        for target in collect_code_include_targets_inner(
-            source,
-            &relative,
-            exports,
-            aliases,
-            IncludeGateMode::ProbePolarity { test_build: test_cfg },
-        )? {
-            if !reachable.contains(&target) {
-                scan.push(target);
-            }
-        }
-    }
     let mut scanned = HashSet::new();
-    let mut pending = initial;
     while let Some(relative) = pending.pop() {
         if !scanned.insert(relative.clone()) {
             continue;
@@ -139,15 +112,6 @@ pub(super) fn collect_code_include_targets(source: &str, source_rel: &str) -> Re
     collect_code_include_targets_inner(source, source_rel, &macro_exports, &HashMap::new(), IncludeGateMode::ProbeWidened)
 }
 
-pub(super) fn collect_code_include_targets_with_env(
-    source: &str,
-    source_rel: &str,
-    macro_exports: &HashSet<String>,
-    inherited_aliases: &HashMap<String, String>,
-) -> Result<Vec<String>, String> {
-    collect_code_include_targets_inner(source, source_rel, macro_exports, inherited_aliases, IncludeGateMode::ProbeWidened)
-}
-
 fn collect_code_include_targets_inner(
     source: &str,
     source_rel: &str,
@@ -155,7 +119,7 @@ fn collect_code_include_targets_inner(
     inherited_aliases: &HashMap<String, String>,
     mode: IncludeGateMode<'_>,
 ) -> Result<Vec<String>, String> {
-    let mut includes = collect_file_includes_with_env(source, source_rel, false, mode, macro_exports, inherited_aliases)?;
+    let mut includes = collect_file_includes_with_env(source, source_rel, false, mode, macro_exports, inherited_aliases, None)?;
     let mut targets: Vec<String> = includes.code.drain(..).map(|(target, _)| target).collect();
     targets.sort();
     targets.dedup();

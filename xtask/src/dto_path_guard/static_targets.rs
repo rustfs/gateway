@@ -35,7 +35,7 @@ use super::module_scope::{
     record_owner, source_contains_word,
 };
 use super::path_targets::{canonical_or_lexical, collect_path_attribute_targets_with_bases, compute_include_bases};
-use super::paths::{crate_dir_for, is_excluded_source};
+use super::paths::{crate_dir_for, is_excluded_source, is_under};
 use super::rust_source::{is_rust_source, tokenize};
 
 #[cfg(test)]
@@ -164,6 +164,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
                     Some(&file_macro_defs[pass]),
                     initial_aliases,
                     initial_defs,
+                    Some(root),
                     &mut file_edges,
                 )?;
                 for (target, _) in &includes.code {
@@ -266,10 +267,12 @@ pub(super) fn collect_include_targets_for_target<'a>(
         if relative.starts_with("generated/") {
             continue;
         }
-        let Some(owner) = crate_dir_for(relative) else {
-            continue;
+        let owner = match crate_dir_for(relative) {
+            Some(owner) => owner,
+            None if is_under(relative, "fuzz/support") => "*".to_string(),
+            None => continue,
         };
-        let excluded_source = is_excluded_source(relative);
+        let excluded_source = is_excluded_source(relative) || is_under(relative, "fuzz/support");
         let reachable_normal = normal_reachable.contains(relative);
         let reachable_test = test_reachable.contains(relative);
         let fallback = !excluded_source && !reachable_normal && !reachable_test;

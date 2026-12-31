@@ -32,12 +32,15 @@ mod cfg_conflicts;
 mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
+mod excluded_audit;
 mod include_aliases;
+mod include_eval;
 mod macro_expand;
 mod macro_guard;
 mod macro_invocations;
 mod macro_rewrite;
 mod macro_template;
+mod module_macros;
 mod module_scope;
 mod package_scan;
 mod packaging;
@@ -45,6 +48,7 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod proc_macro_risk;
 mod profile_cfgs;
 mod rust_source;
 mod source_scan;
@@ -62,8 +66,8 @@ use cfg::{CrateProbePlan, crate_probe_plan};
 use package_scan::{PackageInfo, TargetInfo, load_packages, tracked_files};
 use packaging::{audit_mount_symlink, audit_package_list, audit_tracked_symlink};
 use paths::{
-    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, normalize_components,
-    normalize_dependency_path, path_to_slash, sorted_target_matches, test_support_allowed,
+    crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
+    normalize_dependency_path, path_to_slash, sorted_target_matches,
 };
 use probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
 
@@ -181,9 +185,13 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
     let package_names: Vec<String> = packages.iter().map(|package| package.name.clone()).collect();
     let workspace_template_shadows =
         macro_template::workspace_template_shadows(&guard.root, &package_names, &template_scan_sources);
+    let mut proc_macro_scan_sources = all_sources.clone();
+    proc_macro_scan_sources.extend(tracked.support_sources.iter().cloned());
+    let proc_macro_risks = proc_macro_risk::collect_proc_macro_risks(&guard.root, &packages, &proc_macro_scan_sources)?;
     let mut plans: HashMap<String, CrateProbePlan> = packages
         .iter()
         .map(|package| {
+            let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
             (
                 package.crate_rel.clone(),
                 crate_probe_plan(
@@ -193,8 +201,10 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &extra_sources,
                     &package.crate_rel,
                     &package.features,
-                    &workspace_template_shadows,
+                    &template_shadows,
                     &tracked.support_sources,
+                    &proc_macro_risks,
+                    &package.dependency_roots,
                 ),
             )
         })
@@ -256,8 +266,10 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 edition: "2024".to_string(),
                 features: Vec::new(),
                 targets: Vec::new(),
+                dependency_roots: Vec::new(),
             });
         if !plans.contains_key(&package.crate_rel) {
+            let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
             let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
@@ -265,8 +277,10 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &extra_sources,
                 &package.crate_rel,
                 &package.features,
-                &workspace_template_shadows,
+                &template_shadows,
                 &tracked.support_sources,
+                &proc_macro_risks,
+                &package.dependency_roots,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());
@@ -279,6 +293,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
             test_target: false,
+            name: package.name.replace('-', "_"),
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -331,8 +346,10 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 edition: "2024".to_string(),
                 features: Vec::new(),
                 targets: Vec::new(),
+                dependency_roots: Vec::new(),
             });
         if !plans.contains_key(&package.crate_rel) {
+            let template_shadows = package_template_shadows(&package.dependency_roots, &workspace_template_shadows);
             let plan = crate_probe_plan(
                 &guard.root,
                 &all_sources,
@@ -340,8 +357,10 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &extra_sources,
                 &package.crate_rel,
                 &package.features,
-                &workspace_template_shadows,
+                &template_shadows,
                 &tracked.support_sources,
+                &proc_macro_risks,
+                &package.dependency_roots,
             );
             for error in &plan.errors {
                 guard.issue(error.clone());
@@ -354,6 +373,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
             test_target: false,
+            name: package.name.replace('-', "_"),
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -365,210 +385,29 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job);
     }
-    audit_excluded_sources(&mut guard, &tracked.excluded, &tracked.support_sources, &extra_sources, &packages)?;
+    excluded_audit::audit_excluded_sources(
+        &mut guard,
+        &tracked_sources,
+        &tracked.excluded,
+        &tracked.support_sources,
+        &extra_sources,
+        &packages,
+        &proc_macro_risks,
+    )?;
     audit_package_list(&mut guard, &packages);
     Ok(guard.issues)
 }
 
-fn audit_excluded_sources(
-    guard: &mut Audit,
-    excluded: &[String],
-    support_sources: &[String],
-    extra_sources: &[String],
-    packages: &[PackageInfo],
-) -> Result<(), String> {
-    let mut all_paths: Vec<String> = excluded
-        .iter()
-        .chain(support_sources.iter())
-        .chain(extra_sources.iter())
-        .cloned()
-        .collect();
-    all_paths.sort();
-    all_paths.dedup();
-    let mut file_contents: HashMap<String, String> = HashMap::new();
-    for relative in &all_paths {
-        if let Ok(source) = fs::read_to_string(guard.root.join(relative)) {
-            file_contents.insert(relative.clone(), source);
-        }
-    }
-    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
-    let mut macro_exports_by_scope: HashMap<String, HashSet<String>> = HashMap::new();
-    for (relative, source) in &file_contents {
-        let scope = if is_under(relative, "fuzz/support") {
-            "fuzz/support".to_string()
-        } else {
-            crate_dir_for(relative).unwrap_or_default()
-        };
-        if module_scope::source_contains_word(source, "macro_rules")
-            && let Ok(tokens) = rust_source::tokenize(source)
-        {
-            file_macro_names.insert(
-                relative.clone(),
-                include_aliases::collect_macro_use_export_names(&tokens, include_aliases::GateMode::ProbeWidened),
-            );
-        }
-        if module_scope::source_contains_word(source, "macro_export")
-            && let Ok(tokens) = rust_source::tokenize(source)
-        {
-            include_aliases::collect_macro_export_names(
-                &tokens,
-                macro_exports_by_scope.entry(scope).or_default(),
-                include_aliases::GateMode::ProbeWidened,
-            );
-        }
-    }
-    let env_files: Vec<(String, String)> = file_contents
-        .iter()
-        .map(|(relative, source)| (relative.clone(), source.clone()))
-        .collect();
-    let alias_envs = module_scope::module_alias_environments(&env_files);
-    let mut crate_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for package in packages {
-        let Some(lib_target) = package
-            .targets
-            .iter()
-            .find(|target| !target.test_target && target.crate_type == "lib")
-        else {
-            continue;
-        };
-        let Some(crate_rel) = crate_dir_for(&lib_target.src_rel) else {
-            continue;
-        };
-        let Ok(source) = fs::read_to_string(guard.root.join(&lib_target.src_rel)) else {
-            continue;
-        };
-        let Ok(tokens) = rust_source::tokenize(&source) else {
-            continue;
-        };
-        let mut aliases = HashMap::new();
-        include_aliases::collect_include_aliases_with_gate(&tokens, &mut aliases, include_aliases::GateMode::ProbeWidened);
-        let crate_ident = package.name.replace('-', "_");
-        let mut exported = HashMap::new();
-        for (name, value) in aliases {
-            if include_aliases::is_include_macro_alias(&value) {
-                exported.insert(format!("{crate_ident}::{name}"), value);
-            }
-        }
-        if !exported.is_empty() {
-            crate_exports.insert(crate_rel, exported);
-        }
-    }
-    let mut queue: Vec<(String, String)> = Vec::new();
-    for relative in excluded {
-        if let Some(scope) = crate_dir_for(relative) {
-            queue.push((relative.clone(), scope));
-        }
-    }
-    for relative in support_sources {
-        queue.push((relative.clone(), "fuzz/support".to_string()));
-    }
-    for relative in extra_sources {
-        if crate_dir_for(relative).is_some() {
-            queue.push((relative.clone(), crate_dir_for(relative).unwrap_or_default()));
-        } else if is_under(relative, "fuzz/support") {
-            queue.push((relative.clone(), "fuzz/support".to_string()));
-        }
-    }
-    let mut visited = HashSet::new();
-    let empty_exports = HashSet::new();
-    while let Some((relative, scope)) = queue.pop() {
-        if !visited.insert((relative.clone(), scope.clone())) {
-            continue;
-        }
-        let source = match file_contents.get(&relative) {
-            Some(source) => source.clone(),
-            None => match fs::read_to_string(guard.root.join(&relative)) {
-                Ok(source) => {
-                    file_contents.insert(relative.clone(), source.clone());
-                    source
-                }
-                Err(_) => continue,
-            },
-        };
-        if !relative.ends_with(".rs") && !rust_source::is_rust_source(&source) {
-            continue;
-        }
-        let mut inherited = alias_envs.get(&relative).cloned().unwrap_or_default();
-        if let Some(exports) = crate_exports.get(&scope) {
-            for (name, value) in exports {
-                inherited.entry(name.clone()).or_insert_with(|| value.clone());
-            }
-        }
-        let exports = macro_exports_by_scope.get(&scope).unwrap_or(&empty_exports);
-        let references = audit_excluded_file(guard, &relative, &scope, &source, &file_macro_names, &inherited, exports)?;
-        for target in references {
-            let Some(normalized) = normalize_components(Path::new(&target)) else {
-                continue;
-            };
-            if !guard.root.join(&normalized).is_file() {
-                continue;
-            }
-            let target_scope = if is_under(&normalized, "fuzz/support") {
-                "fuzz/support".to_string()
-            } else {
-                crate_dir_for(&normalized).unwrap_or_else(|| scope.clone())
-            };
-            let actual_rel = fs::canonicalize(guard.root.join(&normalized))
-                .ok()
-                .and_then(|actual| actual.strip_prefix(&guard.root).ok().and_then(path_to_slash))
-                .unwrap_or_else(|| normalized.clone());
-            if dependency_allowed(&target_scope, &normalized, &actual_rel, true) || test_support_allowed(&normalized, &actual_rel)
-            {
-                queue.push((normalized, target_scope));
-            }
-        }
-    }
-    Ok(())
+fn crate_dir_rel_support_allowed(lexical: &str, actual_rel: &str) -> bool {
+    crate_dir_for(actual_rel).is_none() && actual_rel.starts_with("fuzz/support/") && lexical.starts_with("fuzz/support/")
 }
 
-fn audit_excluded_file(
-    guard: &mut Audit,
-    relative: &str,
-    crate_rel: &str,
-    source: &str,
-    file_macro_names: &HashMap<String, Vec<String>>,
-    inherited_aliases: &HashMap<String, String>,
-    macro_exports: &HashSet<String>,
-) -> Result<Vec<String>, String> {
-    let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string();
-    let mut bases = BTreeSet::new();
-    bases.insert(parent);
-    let mut references = Vec::new();
-    for target in path_targets::collect_path_attribute_targets_with_bases(source, relative, &bases)? {
-        references.push(target.clone());
-        audit_excluded_target(guard, relative, crate_rel, &target);
+fn package_template_shadows(dependency_roots: &[(String, String)], workspace_shadows: &HashSet<String>) -> HashSet<String> {
+    let mut shadows = workspace_shadows.clone();
+    for marker in macro_template::dependency_template_markers(dependency_roots) {
+        shadows.insert(marker);
     }
-    for target in probe_targets::collect_code_include_targets_with_env(source, relative, macro_exports, inherited_aliases)? {
-        references.push(target.clone());
-        audit_excluded_target(guard, relative, crate_rel, &target);
-    }
-    for target in path_targets::raw_code_include_targets(source, relative, Some(file_macro_names), Some(inherited_aliases))? {
-        references.push(target.clone());
-        audit_excluded_target(guard, relative, crate_rel, &target);
-    }
-    Ok(references)
-}
-
-fn audit_excluded_target(guard: &mut Audit, relative: &str, crate_rel: &str, target: &str) {
-    let actual_rel = match fs::canonicalize(guard.root.join(target)) {
-        Ok(actual) => match actual.strip_prefix(&guard.root).ok().and_then(path_to_slash) {
-            Some(actual_rel) => actual_rel,
-            None => {
-                guard.issue(format!(
-                    "{relative}: loads {target}, which resolves outside the repository to {}",
-                    actual.display()
-                ));
-                return;
-            }
-        },
-        Err(_) => target.to_string(),
-    };
-    if dependency_allowed(crate_rel, target, &actual_rel, true) || test_support_allowed(target, &actual_rel) {
-        return;
-    }
-    guard.issue(format!(
-        "{relative}: loads {target}, which resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
-    ));
+    shadows
 }
 
 struct TargetJob<'a> {
@@ -790,6 +629,15 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
         }
     };
     guard.observed.insert(lexical.clone());
+    let relative_raw = if raw_path.is_absolute() {
+        raw_path
+            .strip_prefix(mirror)
+            .ok()
+            .or_else(|| raw_path.strip_prefix(&guard.root_canon).ok())
+            .and_then(path_to_slash)
+    } else {
+        Some(raw.to_string())
+    };
     let filesystem_path = if raw_path.is_absolute() {
         raw_path.to_path_buf()
     } else {
@@ -822,6 +670,22 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
         }
     };
     guard.observed.insert(actual_rel.clone());
+    if context.crate_rel.starts_with("crates/")
+        && relative_raw
+            .as_deref()
+            .is_some_and(|relative| lexical_climbs_above_crate(relative, context.crate_rel))
+        && is_under(&lexical, context.crate_rel)
+        && is_under(&actual_rel, context.crate_rel)
+        && !crate_dir_rel_support_allowed(&lexical, &actual_rel)
+        && !is_under(&lexical, "generated")
+        && !is_under(&actual_rel, "generated")
+    {
+        guard.issue(format!(
+            "{}: loads {lexical}, which climbs above crate directory {}",
+            context.source_rel, context.crate_rel
+        ));
+        return;
+    }
     if (lexical == context.source_rel && actual_rel == context.source_rel)
         || dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg)
     {

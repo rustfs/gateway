@@ -1,0 +1,451 @@
+// Copyright 2026 RustFS Team
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Static boundary audit for excluded test targets, support sources, and extra sources.
+//!
+//! Responsible for: resolving crate and cross-crate include aliases (including out-of-line
+//! modules, globs, self/crate reexports, `extern crate` aliases, and `include!` fragments),
+//! expanding local and support `macro_rules!` bodies, auditing raw include and Rust-source data
+//! targets, and rejecting dangerous workspace proc-macro invocations. NOT responsible for: rustc
+//! dep-info probes, cfg overlay planning, or packaging invariants. Upstream: tracked source files
+//! and package metadata. Downstream: `dto_path_guard.rs`.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+
+use super::Audit;
+use super::build_includes::collect_file_includes_scan;
+use super::include_aliases::{
+    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_export_names, collect_macro_use_export_names,
+    is_include_macro_alias, shadow_local_macro,
+};
+use super::macro_expand::MacroDef;
+use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis};
+use super::package_scan::PackageInfo;
+use super::path_targets::collect_path_attribute_targets_with_bases;
+use super::paths::{
+    crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
+    test_support_allowed,
+};
+use super::proc_macro_risk::{ProcMacroRisks, proc_macro_synthesis_error};
+use super::rust_source::{is_rust_source, tokenize};
+
+fn normalize_package(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+fn is_support_source(relative: &str) -> bool {
+    is_under(relative, "fuzz/support")
+}
+
+fn scope_exports_map(
+    packages: &[PackageInfo],
+    package_exports: &HashMap<String, HashMap<String, String>>,
+    package_idents: &HashMap<String, Vec<String>>,
+) -> HashMap<String, HashMap<String, String>> {
+    let mut scopes = HashMap::new();
+    for package in packages {
+        let mut exports = HashMap::new();
+        let own = normalize_package(&package.name);
+        if let Some(names) = package_idents.get(&own) {
+            for ident in names {
+                if let Some(entries) = package_exports.get(&own) {
+                    for (name, value) in entries {
+                        exports.insert(format!("{ident}::{name}"), value.clone());
+                    }
+                }
+            }
+        }
+        for (root, dependency) in &package.dependency_roots {
+            let dependency = normalize_package(dependency);
+            if let Some(entries) = package_exports.get(&dependency) {
+                for (name, value) in entries {
+                    exports.entry(format!("{root}::{name}")).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        scopes.insert(package.crate_rel.clone(), exports);
+    }
+    scopes
+}
+
+fn collect_extern_alias_exports(
+    tokens: &[proc_macro2::TokenTree],
+    crate_exports_by_ident: &HashMap<String, HashMap<String, String>>,
+    inherited: &mut HashMap<String, String>,
+) {
+    let mut index = 0usize;
+    while index + 2 < tokens.len() {
+        if matches!(&tokens[index], proc_macro2::TokenTree::Ident(ident) if ident == "extern")
+            && matches!(&tokens[index + 1], proc_macro2::TokenTree::Ident(ident) if ident == "crate")
+            && let proc_macro2::TokenTree::Ident(root) = &tokens[index + 2]
+        {
+            let root = super::cfg_scan::ident_name(root);
+            let alias = if matches!(tokens.get(index + 3), Some(proc_macro2::TokenTree::Ident(ident)) if ident == "as")
+                && let Some(proc_macro2::TokenTree::Ident(alias)) = tokens.get(index + 4)
+            {
+                super::cfg_scan::ident_name(alias)
+            } else {
+                root.clone()
+            };
+            if let Some(exports) = crate_exports_by_ident.get(&normalize_package(&root)) {
+                for (name, value) in exports {
+                    inherited.insert(format!("{alias}::{name}"), value.clone());
+                }
+            }
+        }
+        if let proc_macro2::TokenTree::Group(group) = &tokens[index] {
+            collect_extern_alias_exports(&group.stream().into_iter().collect::<Vec<_>>(), crate_exports_by_ident, inherited);
+        }
+        index += 1;
+    }
+}
+
+pub(super) fn audit_excluded_sources(
+    guard: &mut Audit,
+    tracked_sources: &[String],
+    excluded: &[String],
+    support_sources: &[String],
+    extra_sources: &[String],
+    packages: &[PackageInfo],
+    proc_macro_risks: &ProcMacroRisks,
+) -> Result<(), String> {
+    let mut queue_paths: Vec<String> = excluded
+        .iter()
+        .chain(support_sources.iter())
+        .chain(extra_sources.iter())
+        .cloned()
+        .collect();
+    queue_paths.sort();
+    queue_paths.dedup();
+    let mut file_contents: HashMap<String, String> = HashMap::new();
+    for relative in &queue_paths {
+        if let Ok(source) = fs::read_to_string(guard.root.join(relative)) {
+            file_contents.insert(relative.clone(), source);
+        }
+    }
+    let mut crate_file_contents: HashMap<String, String> = HashMap::new();
+    for relative in tracked_sources {
+        if !relative.ends_with(".rs") {
+            continue;
+        }
+        if let Ok(source) = fs::read_to_string(guard.root.join(relative)) {
+            crate_file_contents.insert(relative.clone(), source);
+        }
+    }
+    let mut all_sources: HashMap<String, String> = crate_file_contents.clone();
+    for (relative, source) in &file_contents {
+        if relative.ends_with(".rs") || is_rust_source(source) {
+            all_sources.insert(relative.clone(), source.clone());
+        }
+    }
+    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
+    let mut macro_exports_by_scope: HashMap<String, HashSet<String>> = HashMap::new();
+    for (relative, source) in &all_sources {
+        let scope = scope_for(relative, "");
+        if source.contains("macro_rules")
+            && let Ok(tokens) = tokenize(source)
+        {
+            file_macro_names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
+            let mut defs = HashMap::new();
+            collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut defs);
+            if !defs.is_empty() {
+                file_macro_defs.insert(relative.clone(), defs);
+            }
+        }
+        if source.contains("macro_export")
+            && let Ok(tokens) = tokenize(source)
+        {
+            collect_macro_export_names(&tokens, macro_exports_by_scope.entry(scope).or_default(), IncludeGateMode::ProbeWidened);
+        }
+    }
+    let mut package_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut package_idents: HashMap<String, Vec<String>> = HashMap::new();
+    let mut crate_exports_by_ident: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for package in packages {
+        let Some(lib_target) = package
+            .targets
+            .iter()
+            .find(|target| !target.test_target && target.crate_type == "lib")
+        else {
+            continue;
+        };
+        let Some(crate_rel) = crate_dir_for(&lib_target.src_rel) else {
+            continue;
+        };
+        let prefix = format!("{crate_rel}/");
+        let crate_files: Vec<(String, String)> = crate_file_contents
+            .iter()
+            .filter(|(relative, _)| relative.starts_with(&prefix))
+            .map(|(relative, source)| (relative.clone(), source.clone()))
+            .collect();
+        let analysis = module_alias_analysis(&crate_files, Some(&file_macro_names), Some(&file_macro_defs), None);
+        let mut exported = HashMap::new();
+        if let Some(top_aliases) = analysis.top_aliases.get(&lib_target.src_rel) {
+            for (name, value) in top_aliases {
+                if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+                    continue;
+                }
+                if is_include_macro_alias(value) || value.starts_with(ROOT_ALIAS_PREFIX) {
+                    exported.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        let package_key = normalize_package(&package.name);
+        let mut idents = vec![package_key.clone(), normalize_package(&lib_target.name)];
+        idents.sort();
+        idents.dedup();
+        package_idents.insert(package_key.clone(), idents.clone());
+        for ident in idents {
+            if !exported.is_empty() {
+                crate_exports_by_ident
+                    .entry(ident)
+                    .or_default()
+                    .extend(exported.iter().map(|(name, value)| (name.clone(), value.clone())));
+            }
+        }
+        if !exported.is_empty() {
+            package_exports.insert(package_key, exported);
+        }
+    }
+    let scope_exports = scope_exports_map(packages, &package_exports, &package_idents);
+    let mut all_scope_exports = HashMap::new();
+    for exports in scope_exports.values() {
+        for (name, value) in exports {
+            all_scope_exports.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    let env_files: Vec<(String, String)> = all_sources
+        .iter()
+        .filter(|(relative, _)| !relative.starts_with("crates/") || queue_paths.contains(relative))
+        .map(|(relative, source)| (relative.clone(), source.clone()))
+        .collect();
+    let alias_analysis = module_alias_analysis(&env_files, Some(&file_macro_names), Some(&file_macro_defs), None);
+    let alias_envs = alias_analysis.inherited;
+
+    let mut queue: Vec<(String, String)> = Vec::new();
+    for relative in excluded {
+        if let Some(scope) = crate_dir_for(relative) {
+            queue.push((relative.clone(), scope));
+        }
+    }
+    for relative in support_sources {
+        queue.push((relative.clone(), "fuzz/support".to_string()));
+    }
+    for relative in extra_sources {
+        if let Some(scope) = crate_dir_for(relative) {
+            queue.push((relative.clone(), scope));
+        } else if is_support_source(relative) {
+            queue.push((relative.clone(), "fuzz/support".to_string()));
+        }
+    }
+    let all_dependency_roots: Vec<(String, String)> = packages
+        .iter()
+        .flat_map(|package| package.dependency_roots.iter().cloned())
+        .collect();
+    let empty_names: HashSet<String> = HashSet::new();
+    let mut visited: HashSet<(String, String)> = HashSet::new();
+    while let Some((relative, scope)) = queue.pop() {
+        if !visited.insert((relative.clone(), scope.clone())) {
+            continue;
+        }
+        let source = match file_contents.get(&relative) {
+            Some(source) => source.clone(),
+            None => match fs::read_to_string(guard.root.join(&relative)) {
+                Ok(source) => {
+                    file_contents.insert(relative.clone(), source.clone());
+                    source
+                }
+                Err(_) => continue,
+            },
+        };
+        if !relative.ends_with(".rs") && !is_rust_source(&source) {
+            continue;
+        }
+        let mut inherited = alias_envs.get(&relative).cloned().unwrap_or_default();
+        if let Some(exports) = scope_exports.get(&scope).or_else(|| {
+            if scope == "fuzz/support" || !scope.starts_with("crates/") {
+                Some(&all_scope_exports)
+            } else {
+                None
+            }
+        }) {
+            for (name, value) in exports {
+                inherited.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        let package_scope = crate_dir_for(&relative);
+        if let Ok(tokens) = tokenize(&source) {
+            collect_extern_alias_exports(&tokens, &crate_exports_by_ident, &mut inherited);
+            let dependency_roots = package_scope
+                .as_deref()
+                .and_then(|scope| packages.iter().find(|package| package.crate_rel == scope))
+                .map(|package| package.dependency_roots.as_slice())
+                .unwrap_or(&all_dependency_roots);
+            if let Some(detail) = proc_macro_synthesis_error(&tokens, proc_macro_risks, dependency_roots) {
+                guard.issue(format!("{relative}: {detail}"));
+            }
+        }
+        let exports = macro_exports_by_scope.get(&scope).unwrap_or(&empty_names);
+        for name in exports {
+            shadow_local_macro(&mut inherited, name);
+        }
+        let mut references = Vec::new();
+        let mut bases = BTreeSet::new();
+        bases.insert(parent_dir(&relative));
+        for target in collect_path_attribute_targets_with_bases(&source, &relative, &bases)? {
+            references.push(target.clone());
+            audit_excluded_target(guard, &relative, &scope, &target);
+        }
+        let mut edges = Vec::new();
+        let baseline_test_only = super::paths::is_excluded_source(&relative) || is_support_source(&relative);
+        let includes = collect_file_includes_scan(
+            &source,
+            &relative,
+            baseline_test_only,
+            IncludeGateMode::ProbeWidened,
+            Some(&all_sources),
+            Some(&file_macro_names),
+            Some(&file_macro_defs),
+            inherited,
+            HashMap::new(),
+            Some(&guard.root),
+            &mut edges,
+        )?;
+        for kind in &includes.unresolved {
+            guard.issue(format!("{relative}: cannot evaluate {kind}! path expression to a repository path"));
+        }
+        for (target, _) in &includes.code {
+            references.push(target.clone());
+            audit_excluded_target(guard, &relative, &scope, target);
+        }
+        for (target, _) in &includes.data {
+            audit_excluded_data_target(guard, &relative, &scope, target);
+        }
+        for edge in &edges {
+            if edge.include {
+                for candidate in &edge.candidates {
+                    references.push(candidate.clone());
+                }
+            }
+        }
+        for target in references {
+            let Some(normalized) = normalize_components(std::path::Path::new(&target)) else {
+                continue;
+            };
+            if !guard.root.join(&normalized).is_file() {
+                continue;
+            }
+            let target_scope = scope_for(&normalized, &scope);
+            let actual_rel = fs::canonicalize(guard.root.join(&normalized))
+                .ok()
+                .and_then(|actual| actual.strip_prefix(&guard.root).ok().and_then(path_to_slash))
+                .unwrap_or_else(|| normalized.clone());
+            if dependency_allowed(&target_scope, &normalized, &actual_rel, true) || test_support_allowed(&normalized, &actual_rel)
+            {
+                queue.push((normalized, target_scope));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parent_dir(source_rel: &str) -> String {
+    source_rel.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
+}
+
+fn scope_for(relative: &str, fallback: &str) -> String {
+    if is_support_source(relative) {
+        "fuzz/support".to_string()
+    } else {
+        crate_dir_for(relative).unwrap_or_else(|| fallback.to_string())
+    }
+}
+
+fn audit_excluded_target(guard: &mut Audit, relative: &str, crate_rel: &str, target: &str) {
+    let climbs_crate = crate_rel.starts_with("crates/") && lexical_climbs_above_crate(target, crate_rel);
+    let lexical = match normalize_components(std::path::Path::new(target)) {
+        Some(lexical) => lexical,
+        None => {
+            guard.issue(format!("{relative}: loads {target}, which resolves outside the repository root"));
+            return;
+        }
+    };
+    let actual_rel = match fs::canonicalize(guard.root.join(target)) {
+        Ok(actual) => match actual.strip_prefix(&guard.root).ok().and_then(path_to_slash) {
+            Some(actual_rel) => actual_rel,
+            None => {
+                guard.issue(format!(
+                    "{relative}: loads {target}, which resolves outside the repository to {}",
+                    actual.display()
+                ));
+                return;
+            }
+        },
+        Err(_) => lexical.clone(),
+    };
+    if test_support_allowed(&lexical, &actual_rel) {
+        return;
+    }
+    if climbs_crate
+        && is_under(&lexical, crate_rel)
+        && is_under(&actual_rel, crate_rel)
+        && !is_under(&lexical, "generated")
+        && !is_under(&actual_rel, "generated")
+    {
+        guard.issue(format!("{relative}: loads {target}, which climbs above crate directory {crate_rel}"));
+        return;
+    }
+    if dependency_allowed(crate_rel, &lexical, &actual_rel, true) {
+        return;
+    }
+    guard.issue(format!(
+        "{relative}: loads {target}, which resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
+    ));
+}
+
+fn audit_excluded_data_target(guard: &mut Audit, relative: &str, crate_rel: &str, target: &str) {
+    let lexical = match normalize_components(std::path::Path::new(target)) {
+        Some(lexical) => lexical,
+        None => {
+            guard.issue(format!("{relative}: loads {target}, which resolves outside the repository root"));
+            return;
+        }
+    };
+    let actual_rel = match fs::canonicalize(guard.root.join(target)) {
+        Ok(actual) => match actual.strip_prefix(&guard.root).ok().and_then(path_to_slash) {
+            Some(actual_rel) => actual_rel,
+            None => {
+                guard.issue(format!(
+                    "{relative}: loads {target}, which resolves outside the repository to {}",
+                    actual.display()
+                ));
+                return;
+            }
+        },
+        Err(_) => lexical.clone(),
+    };
+    if dependency_allowed(crate_rel, &lexical, &actual_rel, true) || test_support_allowed(&lexical, &actual_rel) {
+        return;
+    }
+    let rust_source = target.ends_with(".rs")
+        || actual_rel.ends_with(".rs")
+        || fs::read_to_string(guard.root.join(target)).is_ok_and(|content| is_rust_source(&content));
+    if rust_source {
+        guard.issue(format!(
+            "{relative}: loads {target}, which resolves to {actual_rel}, outside crate directory {crate_rel} and the allowed generated mounts"
+        ));
+    }
+}

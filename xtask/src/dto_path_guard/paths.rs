@@ -156,3 +156,25 @@ pub(super) fn symlink_target_inside_crate(link_relative: &str, link_target: &str
     };
     normalize_components(Path::new(&combined)).is_some_and(|target| is_under(&target, crate_rel))
 }
+
+pub(super) fn lexical_climbs_above_crate(raw: &str, crate_rel: &str) -> bool {
+    let crate_depth = crate_rel.split('/').filter(|segment| !segment.is_empty()).count();
+    let mut depth = 0usize;
+    for component in Path::new(raw).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+                if depth < crate_depth {
+                    return true;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    false
+}

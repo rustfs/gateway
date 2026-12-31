@@ -26,7 +26,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_scan::{ident_name, is_double_colon, split_commas};
+use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
 
 const TEMPLATE_MACROS: [&str; 5] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
 const TEMPLATE_ROOTS: [&str; 4] = ["quote", "syn", "std", "core"];
@@ -57,15 +57,38 @@ fn trusted_marker(prefix: &str, untrusted_prefix: &str, alias: &str, shadowed: &
     if shadowed.contains(TRUSTED_DISABLED) || shadowed.contains(&format!("{untrusted_prefix}{alias}")) {
         return None;
     }
+    let mut matched: Option<&str> = None;
     for key in shadowed {
         if let Some(rest) = key.strip_prefix(prefix)
             && let Some((marker_name, canonical)) = rest.split_once('=')
             && marker_name == alias
         {
-            return Some(canonical.to_string());
+            if matched.is_some_and(|existing| existing != canonical) {
+                return None;
+            }
+            matched = Some(canonical);
         }
     }
-    None
+    matched.map(str::to_string)
+}
+
+pub(super) fn dependency_template_markers(dependencies: &[(String, String)]) -> Vec<String> {
+    let mut markers = Vec::new();
+    for (root, package_name) in dependencies {
+        let package_ident = package_name.replace('-', "_");
+        if *root == package_ident {
+            if matches!(package_ident.as_str(), "quote" | "syn") {
+                markers.push(format!("{TRUSTED_ROOT_PREFIX}{root}={package_ident}"));
+            }
+            continue;
+        }
+        if matches!(package_ident.as_str(), "quote" | "syn") {
+            markers.push(format!("{TRUSTED_ROOT_PREFIX}{root}={package_ident}"));
+        } else if matches!(root.as_str(), "quote" | "syn" | "std" | "core") {
+            markers.push(root_shadow_key(root));
+        }
+    }
+    markers
 }
 
 pub(super) fn workspace_template_shadows(root: &Path, package_names: &[String], sources: &[String]) -> HashSet<String> {
@@ -187,7 +210,7 @@ fn qualified_macro_root(tokens: &[TokenTree], index: usize) -> Option<String> {
 
 fn trusted_template_invocation(tokens: &[TokenTree], index: usize, name: &str, shadowed: &HashSet<String>) -> bool {
     let canonical = if TEMPLATE_MACROS.contains(&name) {
-        if shadowed.contains(name) {
+        if shadowed.contains(name) || shadowed.contains(&format!("{UNTRUSTED_ALIAS_PREFIX}{name}")) {
             return false;
         }
         name.to_string()
@@ -196,7 +219,7 @@ fn trusted_template_invocation(tokens: &[TokenTree], index: usize, name: &str, s
     } else {
         return false;
     };
-    if !TEMPLATE_MACROS.contains(&canonical.as_str()) || shadowed.contains(&canonical) {
+    if !TEMPLATE_MACROS.contains(&canonical.as_str()) {
         return false;
     }
     let Some(root) = qualified_macro_root(tokens, index) else {
@@ -210,7 +233,7 @@ fn trusted_template_invocation(tokens: &[TokenTree], index: usize, name: &str, s
     } else if let Some(canonical_root) = trusted_marker(TRUSTED_ROOT_PREFIX, UNTRUSTED_ROOT_PREFIX, &root, shadowed) {
         canonical_root
     } else {
-        root
+        return false;
     };
     if shadowed.contains(&root_shadow_key(&resolved_root)) || shadowed.contains(&untrusted_root_key(&resolved_root)) {
         return false;
@@ -225,7 +248,7 @@ fn trusted_template_invocation(tokens: &[TokenTree], index: usize, name: &str, s
 
 pub(super) fn contains_token_split_attribute_marker(tokens: &[TokenTree], global_shadowed: &HashSet<String>) -> bool {
     let mut shadowed = global_shadowed.clone();
-    shadowed.extend(shadowed_template_macros(tokens));
+    collect_template_shadowing(tokens, &mut shadowed);
     contains_token_split_marker_in(tokens, &shadowed)
 }
 
@@ -298,17 +321,48 @@ fn tokens_have_bare_hash(tokens: &[TokenTree], shadowed: &HashSet<String>) -> bo
     false
 }
 
-fn shadowed_template_macros(tokens: &[TokenTree]) -> HashSet<String> {
-    let mut shadowed = HashSet::new();
-    collect_template_shadowing(tokens, &mut shadowed);
-    shadowed
-}
-
 pub(super) fn collect_template_shadowing(tokens: &[TokenTree], shadowed: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
             let name = ident_name(ident);
+            if name == "use" && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
+                index += 1;
+                continue;
+            }
+            if name == "extern" && matches!(tokens.get(index + 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "crate")) {
+                let root = tokens.get(index + 2).and_then(|token| match token {
+                    TokenTree::Ident(ident) => Some(ident_name(ident)),
+                    _ => None,
+                });
+                let mut alias = None;
+                if matches!(tokens.get(index + 3), Some(TokenTree::Ident(ident)) if ident_is(ident, "as"))
+                    && let Some(TokenTree::Ident(alias_ident)) = tokens.get(index + 4)
+                {
+                    alias = Some(ident_name(alias_ident));
+                }
+                if let Some(root) = root {
+                    let trusted = TEMPLATE_ROOTS.contains(&root.as_str());
+                    if let Some(alias) = alias {
+                        if trusted {
+                            shadowed.insert(format!("{TRUSTED_ROOT_PREFIX}{alias}={root}"));
+                        } else {
+                            shadowed.insert(untrusted_root_key(&alias));
+                            if TEMPLATE_MACROS.contains(&alias.as_str()) || TEMPLATE_ROOTS.contains(&alias.as_str()) {
+                                shadowed.insert(root_shadow_key(&alias));
+                                shadowed.insert(alias);
+                            }
+                        }
+                    } else if !trusted {
+                        shadowed.insert(untrusted_root_key(&root));
+                    }
+                }
+                while index < tokens.len() && !matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                    index += 1;
+                }
+                index += 1;
+                continue;
+            }
             match name.as_str() {
                 "macro_rules" => {
                     if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
@@ -444,8 +498,15 @@ fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: 
     for (path, binding) in &entries {
         let root_name = path.first().map(String::as_str).unwrap_or("");
         let last_name = path.last().map(String::as_str).unwrap_or("");
-        let trusted_macro = if path.len() >= 2 {
-            match (root_name, last_name) {
+        let root_blocked = shadowed.contains(&root_shadow_key(root_name)) || shadowed.contains(&untrusted_root_key(root_name));
+        let resolved_root = if TEMPLATE_ROOTS.contains(&root_name) {
+            root_name.to_string()
+        } else {
+            trusted_marker(TRUSTED_ROOT_PREFIX, UNTRUSTED_ROOT_PREFIX, root_name, shadowed)
+                .unwrap_or_else(|| root_name.to_string())
+        };
+        let trusted_macro = if path.len() >= 2 && !root_blocked {
+            match (resolved_root.as_str(), last_name) {
                 ("quote", "quote" | "quote_spanned") => Some(last_name),
                 ("syn", "parse_quote" | "parse_quote_spanned") => Some(last_name),
                 ("std" | "core", "stringify") => Some(last_name),
@@ -458,38 +519,17 @@ fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: 
             shadowed.insert(format!("{TRUSTED_MACRO_PREFIX}{binding}={canonical}"));
         } else if path.len() == 1 && TEMPLATE_ROOTS.contains(&root_name) {
             shadowed.insert(format!("{TRUSTED_ROOT_PREFIX}{binding}={root_name}"));
+        } else if path.len() == 1
+            && !root_blocked
+            && trusted_marker(TRUSTED_ROOT_PREFIX, UNTRUSTED_ROOT_PREFIX, root_name, shadowed).is_some()
+        {
+            let target = trusted_marker(TRUSTED_ROOT_PREFIX, UNTRUSTED_ROOT_PREFIX, root_name, shadowed)
+                .unwrap_or_else(|| root_name.to_string());
+            shadowed.insert(format!("{TRUSTED_ROOT_PREFIX}{binding}={target}"));
         } else {
             shadowed.insert(format!("{UNTRUSTED_ALIAS_PREFIX}{binding}"));
             shadowed.insert(format!("{UNTRUSTED_ROOT_PREFIX}{binding}"));
         }
     }
-    let mut names = Vec::new();
-    collect_ident_names(&collected, &mut names);
-    for name in names {
-        if name == "stringify" {
-            shadowed.insert(name);
-            continue;
-        }
-        let trusted = match name.as_str() {
-            "quote" | "quote_spanned" => root == "quote",
-            "parse_quote" | "parse_quote_spanned" => root == "syn",
-            _ => continue,
-        };
-        if !trusted {
-            shadowed.insert(name);
-        }
-    }
     end
-}
-
-fn collect_ident_names(tokens: &[TokenTree], names: &mut Vec<String>) {
-    for token in tokens {
-        match token {
-            TokenTree::Ident(ident) => names.push(ident_name(ident)),
-            TokenTree::Group(group) => {
-                collect_ident_names(&group.stream().into_iter().collect::<Vec<_>>(), names);
-            }
-            _ => {}
-        }
-    }
 }

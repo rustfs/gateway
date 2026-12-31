@@ -25,11 +25,12 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::build_includes::{FileIncludes, IncludeOwners, collect_file_includes_scan};
+use super::build_includes::{IncludeOwners, collect_file_includes_scan};
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{
-    GateMode as IncludeGateMode, collect_macro_use_export_names, merge_alias_maps, preceding_attribute_gate, shadow_local_macro,
+    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_use_export_names, is_include_macro_alias, merge_alias_maps,
+    preceding_attribute_gate, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition};
 use super::path_targets::canonical_or_lexical;
@@ -54,6 +55,7 @@ pub(super) struct ModuleEdge {
     pub(super) candidates: Vec<String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) macro_defs: HashMap<String, MacroDef>,
+    pub(super) include: bool,
 }
 
 pub(super) fn file_module_dir(source_rel: &str) -> String {
@@ -111,6 +113,7 @@ pub(super) struct ScanEnv<'a> {
     pub(super) _sources: Option<&'a HashMap<String, String>>,
     pub(super) file_macro_names: Option<&'a HashMap<String, Vec<String>>>,
     pub(super) file_macro_defs: Option<&'a HashMap<String, HashMap<String, MacroDef>>>,
+    pub(super) root: Option<&'a Path>,
 }
 
 pub(super) fn join_module_dir(base: &str, name: &str) -> String {
@@ -189,30 +192,81 @@ pub(super) fn source_contains_word(source: &str, word: &str) -> bool {
     false
 }
 
+#[derive(Default)]
+pub(super) struct AliasEnvironments {
+    pub(super) inherited: HashMap<String, HashMap<String, String>>,
+    pub(super) top_aliases: HashMap<String, HashMap<String, String>>,
+}
+
 pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<String, HashMap<String, String>> {
+    module_alias_analysis(files, None, None, None).inherited
+}
+
+pub(super) fn module_alias_analysis(
+    files: &[(String, String)],
+    provided_names: Option<&HashMap<String, Vec<String>>>,
+    provided_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
+    initial_envs: Option<&HashMap<String, HashMap<String, String>>>,
+) -> AliasEnvironments {
     let sources_map: HashMap<String, String> = files.iter().cloned().collect();
-    let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
-    for (relative, source) in files {
-        if !source_contains_word(source, "macro_rules") {
-            file_macro_names.insert(relative.clone(), Vec::new());
-            continue;
+    let computed_names;
+    let file_macro_names = match provided_names {
+        Some(names) => names,
+        None => {
+            let mut names = HashMap::new();
+            for (relative, source) in files {
+                if !source_contains_word(source, "macro_rules") {
+                    names.insert(relative.clone(), Vec::new());
+                    continue;
+                }
+                if let Ok(tokens) = tokenize(source) {
+                    names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
+                }
+            }
+            computed_names = names;
+            &computed_names
         }
-        if let Ok(tokens) = tokenize(source) {
-            file_macro_names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
+    };
+    let computed_defs;
+    let file_macro_defs = match provided_defs {
+        Some(defs) => defs,
+        None => {
+            let mut defs = HashMap::new();
+            for (relative, source) in files {
+                if !source_contains_word(source, "macro_rules") {
+                    continue;
+                }
+                if let Ok(tokens) = tokenize(source) {
+                    let mut file_defs = HashMap::new();
+                    collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut file_defs);
+                    if !file_defs.is_empty() {
+                        defs.insert(relative.clone(), file_defs);
+                    }
+                }
+            }
+            computed_defs = defs;
+            &computed_defs
         }
-    }
+    };
     let mut envs: HashMap<String, HashMap<String, String>> =
         files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
-    let mut needed: HashSet<String> = files
-        .iter()
-        .filter(|(_, source)| source_contains_word(source, "mod"))
-        .map(|(relative, _)| relative.clone())
-        .collect();
-    for _ in 0..=files.len() {
-        let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
+    if let Some(initial) = initial_envs {
+        for (relative, env) in initial {
+            if let Some(target) = envs.get_mut(relative) {
+                merge_alias_maps(target, env);
+            }
+        }
+    }
+    let mut top_aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    let max_iterations = files.len().saturating_mul(4).max(4);
+    for _ in 0..max_iterations {
+        if dirty.is_empty() {
+            break;
+        }
         let mut edges: Vec<ModuleEdge> = Vec::new();
         for (relative, source) in files {
-            if !needed.contains(relative) {
+            if !dirty.contains(relative) {
                 continue;
             }
             let initial_aliases = envs.get(relative).cloned().unwrap_or_default();
@@ -223,48 +277,80 @@ pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<S
                 false,
                 IncludeGateMode::ProbeWidened,
                 Some(&sources_map),
-                Some(&file_macro_names),
-                None,
+                Some(file_macro_names),
+                Some(file_macro_defs),
                 initial_aliases,
                 HashMap::new(),
+                None,
                 &mut file_edges,
             ) {
-                per_file.insert(relative.clone(), includes);
-                edges.extend(file_edges);
+                top_aliases.insert(relative.clone(), includes.top_aliases);
             }
+            edges.extend(file_edges);
         }
-        let mut changed = false;
+        let mut next_dirty = HashSet::new();
         for edge in edges {
+            if edge.include {
+                for candidate in &edge.candidates {
+                    if let Some(inherited) = envs.get_mut(candidate)
+                        && merge_alias_maps(inherited, &edge.aliases)
+                    {
+                        next_dirty.insert(candidate.clone());
+                    }
+                    if let Some(child_top) = top_aliases.get(candidate).cloned() {
+                        let mut exports = HashMap::new();
+                        for (name, value) in child_top {
+                            if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
+                                continue;
+                            }
+                            if is_include_macro_alias(&value) || value.starts_with(ROOT_ALIAS_PREFIX) {
+                                exports.insert(name, value);
+                            }
+                        }
+                        if !exports.is_empty()
+                            && let Some(inherited) = envs.get_mut(&edge.parent)
+                            && merge_alias_maps(inherited, &exports)
+                        {
+                            next_dirty.insert(edge.parent.clone());
+                        }
+                    }
+                }
+                continue;
+            }
             for candidate in &edge.candidates {
-                if envs.contains_key(candidate) && needed.insert(candidate.clone()) {
-                    changed = true;
+                if !envs.contains_key(candidate) {
+                    continue;
                 }
-                if let Some(inherited) = envs.get_mut(candidate) {
-                    changed |= merge_alias_maps(inherited, &edge.aliases);
+                if let Some(inherited) = envs.get_mut(candidate)
+                    && merge_alias_maps(inherited, &edge.aliases)
+                {
+                    next_dirty.insert(candidate.clone());
                 }
-                if let Some(child) = per_file.get(candidate) {
-                    let child_inherited = envs.get(candidate);
+                if let Some(child_top) = top_aliases.get(candidate).cloned() {
                     let mut exports = HashMap::new();
-                    for (name, value) in &child.top_aliases {
+                    for (name, value) in child_top {
                         if name.starts_with("super::") || name.starts_with("self::") || name.starts_with("crate::") {
                             continue;
                         }
-                        if child_inherited.is_some_and(|env| env.get(name) == Some(value)) {
-                            continue;
+                        if is_include_macro_alias(&value) || value.starts_with(ROOT_ALIAS_PREFIX) {
+                            exports.insert(format!("{}::{name}", edge.module_name), value);
                         }
-                        exports.insert(format!("{}::{name}", edge.module_name), value.clone());
                     }
-                    if let Some(inherited) = envs.get_mut(&edge.parent) {
-                        changed |= merge_alias_maps(inherited, &exports);
+                    if !exports.is_empty()
+                        && let Some(inherited) = envs.get_mut(&edge.parent)
+                        && merge_alias_maps(inherited, &exports)
+                    {
+                        next_dirty.insert(edge.parent.clone());
                     }
                 }
             }
         }
-        if !changed {
-            break;
-        }
+        dirty = next_dirty;
     }
-    envs
+    AliasEnvironments {
+        inherited: envs,
+        top_aliases,
+    }
 }
 
 pub(super) fn collect_inline_module_macro_defs(
