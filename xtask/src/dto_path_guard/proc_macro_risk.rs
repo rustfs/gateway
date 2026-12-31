@@ -23,12 +23,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use proc_macro2::{Delimiter, Spacing, TokenTree};
+use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_polarity::{GateState, combine_gate_states};
-use super::include_aliases::{GateMode, attribute_emits_ident, attribute_gate_state};
+use super::include_aliases::{GateMode, attribute_emits_ident};
 use super::package_scan::PackageInfo;
-use super::path_targets::item_end;
 use super::rust_source::tokenize;
 
 pub(super) const RISKY_STRING_MARKERS: [&str; 5] = ["#[path", "#[cfg_attr", "include!", "include_str!", "include_bytes!"];
@@ -39,7 +37,7 @@ pub(super) struct ProcMacroRisks {
 }
 
 impl ProcMacroRisks {
-    fn dangerous_names(&self, package: &str) -> Option<&HashSet<String>> {
+    pub(super) fn dangerous_names(&self, package: &str) -> Option<&HashSet<String>> {
         self.dangerous.get(package)
     }
 
@@ -77,6 +75,7 @@ pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, St
     roots
 }
 
+use super::proc_macro_invocation::find_risky_invocation;
 use super::proc_macro_reexport::{parse_use_entries, propagate_reexports};
 
 pub(super) fn collect_proc_macro_risks(
@@ -97,6 +96,9 @@ pub(super) fn collect_proc_macro_risks(
             continue;
         };
         let active = active_package_sources(root, package, &lib_root, sources)?;
+        if super::proc_macro_allowlist::trusted_workspace_proc_macro(package, &active).is_some() {
+            continue;
+        }
         let mut exports = HashSet::new();
         for (_, source) in &active {
             let tokens = tokenize(source)?;
@@ -177,11 +179,11 @@ pub(super) fn collect_proc_macro_risks(
 }
 
 #[derive(Default)]
-struct InvocationState {
-    root_packages: HashMap<String, String>,
-    bindings: HashMap<String, String>,
-    module_bindings: HashMap<String, (String, String)>,
-    own_package: Option<String>,
+pub(super) struct InvocationState {
+    pub(super) root_packages: HashMap<String, String>,
+    pub(super) bindings: HashMap<String, String>,
+    pub(super) module_bindings: HashMap<String, (String, String)>,
+    pub(super) own_package: Option<String>,
 }
 
 #[cfg(test)]
@@ -224,7 +226,7 @@ pub(super) fn proc_macro_synthesis_error_with_context(
     }
     collect_extern_crate_aliases(tokens, risks, &mut state);
     collect_use_bindings(tokens, risks, &mut state);
-    find_risky_invocation(tokens, risks, &state, test_build)
+    find_risky_invocation(tokens, risks, &state, test_build, "")
 }
 
 fn preceded_by_macro_use(tokens: &[TokenTree], index: usize) -> bool {
@@ -422,6 +424,28 @@ fn apply_use_entries(
             }
             continue;
         }
+        if let Some((package, module_prefix)) = state.module_bindings.get(first).cloned() {
+            let canonical = if normalized.len() == 1 {
+                module_prefix.clone()
+            } else {
+                format!("{module_prefix}::{}", normalized[1..].join("::"))
+            };
+            if let Some(dangerous) = risks.dangerous_names(&package) {
+                if dangerous.contains(&canonical) {
+                    if state.bindings.insert(bind_key(prefix, binding), package.clone()).is_none() {
+                        changed = true;
+                    }
+                } else {
+                    let module_prefix = format!("{canonical}::");
+                    if dangerous.iter().any(|name| name.starts_with(&module_prefix))
+                        && state.module_bindings.insert(binding.clone(), (package, canonical)).is_none()
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            continue;
+        }
         let Some(package) = state.root_packages.get(first).cloned() else {
             continue;
         };
@@ -446,6 +470,41 @@ fn apply_use_entries(
         let Some(first) = normalized.first() else {
             continue;
         };
+        if let Some((package, module_prefix)) = state.module_bindings.get(first).cloned() {
+            let Some(dangerous) = risks.dangerous_names(&package) else {
+                continue;
+            };
+            if normalized.len() == 1 {
+                let target_prefix = format!("{module_prefix}::");
+                for name in dangerous {
+                    if let Some(suffix) = name.strip_prefix(&target_prefix) {
+                        if let Some((module, _)) = suffix.split_once("::") {
+                            let full_prefix = format!("{module_prefix}::{module}");
+                            if state
+                                .module_bindings
+                                .insert(module.to_string(), (package.clone(), full_prefix))
+                                .is_none()
+                            {
+                                changed = true;
+                            }
+                        } else if state.bindings.insert(bind_key(prefix, suffix), package.clone()).is_none() {
+                            changed = true;
+                        }
+                    }
+                }
+            } else {
+                let target_prefix = format!("{module_prefix}::{}", normalized[1..].join("::"));
+                for name in dangerous {
+                    if name == &target_prefix {
+                        let binding = target_prefix.rsplit("::").next().unwrap_or(&target_prefix);
+                        if state.bindings.insert(bind_key(prefix, binding), package.clone()).is_none() {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let Some(package) = state.root_packages.get(first).cloned() else {
             continue;
         };
@@ -489,17 +548,18 @@ fn apply_use_entries(
     changed
 }
 
-fn risky_proc_macro_reference(
+pub(super) fn risky_proc_macro_reference(
     segments: &[String],
     risks: &ProcMacroRisks,
     state: &InvocationState,
     root_relative: bool,
+    module_prefix: &str,
 ) -> Option<String> {
     if segments.is_empty() {
         return None;
     }
     let joined = segments.join("::");
-    if state.bindings.contains_key(&joined) {
+    if state.bindings.contains_key(&bind_key(module_prefix, &joined)) || state.bindings.contains_key(&joined) {
         return Some(joined);
     }
     if let Some((package, prefix)) = state.module_bindings.get(&segments[0]) {
@@ -536,204 +596,4 @@ fn risky_proc_macro_reference(
         }
     }
     None
-}
-
-fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
-    let mut segments = Vec::new();
-    let mut cursor = 0usize;
-    while is_double_colon(tokens, cursor) {
-        cursor += 2;
-    }
-    while let Some(TokenTree::Ident(ident)) = tokens.get(cursor) {
-        segments.push(super::cfg_scan::ident_name(ident));
-        cursor += 1;
-        if !is_double_colon(tokens, cursor) {
-            break;
-        }
-        cursor += 2;
-    }
-    while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
-        segments.remove(0);
-    }
-    segments
-}
-
-fn proc_macro_invocation_error(name: &str) -> String {
-    format!(
-        "invokes workspace proc macro `{name}` whose expansion can synthesize path attributes or include macros; such proc macros are not supported in audited sources"
-    )
-}
-
-fn find_risky_attribute(
-    contents: &[TokenTree],
-    risks: &ProcMacroRisks,
-    state: &InvocationState,
-    test_build: Option<bool>,
-) -> Option<String> {
-    let segments = attribute_path_segments(contents);
-    let first = segments.first()?;
-    if first == "derive" {
-        let group = contents.iter().find_map(|token| match token {
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group),
-            _ => None,
-        })?;
-        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        for part in split_commas(&inner) {
-            let path = attribute_path_segments(&part);
-            if let Some(name) = risky_proc_macro_reference(&path, risks, state, false) {
-                return Some(proc_macro_invocation_error(&name));
-            }
-        }
-        return None;
-    }
-    if first == "cfg_attr" {
-        let group = contents.iter().find_map(|token| match token {
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group),
-            _ => None,
-        })?;
-        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        let parts = split_commas(&inner);
-        let mode = test_build.map_or(GateMode::ProbeWidened, |test_build| GateMode::ProbePolarity { test_build });
-        if parts
-            .first()
-            .is_some_and(|predicate| super::include_aliases::cfg_tokens_state(predicate, mode) == GateState::Dead)
-        {
-            return None;
-        }
-        for part in parts.into_iter().skip(1) {
-            if let Some(error) = find_risky_attribute(&part, risks, state, test_build) {
-                return Some(error);
-            }
-        }
-        return None;
-    }
-    risky_proc_macro_reference(&segments, risks, state, false).map(|name| proc_macro_invocation_error(&name))
-}
-
-fn has_preceding_path_ident(tokens: &[TokenTree], index: usize) -> bool {
-    if !is_preceded_by_double_colon(tokens, index) {
-        return false;
-    }
-    let mut cursor = index;
-    while cursor >= 3 && is_double_colon(tokens, cursor - 2) && matches!(tokens.get(cursor - 3), Some(TokenTree::Ident(_))) {
-        cursor -= 3;
-    }
-    cursor != index
-}
-
-fn find_risky_invocation(
-    tokens: &[TokenTree],
-    risks: &ProcMacroRisks,
-    state: &InvocationState,
-    test_build: Option<bool>,
-) -> Option<String> {
-    let mode = test_build.map_or(GateMode::ProbeWidened, |test_build| GateMode::ProbePolarity { test_build });
-    let mut index = 0usize;
-    let mut inner_gate = GateState::Normal;
-    while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, index) {
-        if !inner {
-            break;
-        }
-        if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-            let contents: Vec<TokenTree> = group.stream().into_iter().collect();
-            let attr_state = attribute_gate_state(&contents, mode);
-            inner_gate = combine_gate_states(inner_gate, attr_state);
-            if attr_state != GateState::Dead
-                && let Some(error) = find_risky_attribute(&contents, risks, state, test_build)
-            {
-                return Some(error);
-            }
-        }
-        index = group_index + 1;
-    }
-    if inner_gate == GateState::Dead {
-        return None;
-    }
-    while index < tokens.len() {
-        if super::cfg_scan::attribute_start(tokens, index).is_some() {
-            let mut current = index;
-            let mut gate = GateState::Normal;
-            let mut inner_ok = true;
-            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
-                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let contents: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let attribute_state = attribute_gate_state(&contents, mode);
-                    if inner {
-                        inner_ok &= attribute_state != GateState::Dead;
-                    } else {
-                        gate = combine_gate_states(gate, attribute_state);
-                    }
-                }
-                current = group_index + 1;
-            }
-            if !inner_ok || gate == GateState::Dead {
-                index = item_end(tokens, current).max(current);
-                continue;
-            }
-        }
-        if matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '#')
-            && let Some(TokenTree::Group(attribute)) = tokens.get(index + 1)
-            && attribute.delimiter() == Delimiter::Bracket
-        {
-            let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
-            if let Some(error) = find_risky_attribute(&contents, risks, state, test_build) {
-                return Some(error);
-            }
-        }
-        if let TokenTree::Ident(first) = &tokens[index]
-            && !has_preceding_path_ident(tokens, index)
-        {
-            let mut segments = vec![super::cfg_scan::ident_name(first)];
-            let mut cursor = index;
-            while is_double_colon(tokens, cursor + 1) {
-                let Some(TokenTree::Ident(next)) = tokens.get(cursor + 3) else {
-                    break;
-                };
-                segments.push(super::cfg_scan::ident_name(next));
-                cursor += 3;
-            }
-            let root_relative = matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super"));
-            while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
-                segments.remove(0);
-            }
-            if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(cursor + 2), Some(TokenTree::Group(_)))
-                && let Some(name) = risky_proc_macro_reference(&segments, risks, state, root_relative)
-            {
-                return Some(proc_macro_invocation_error(&name));
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && let Some(error) = find_risky_invocation(&group.stream().into_iter().collect::<Vec<_>>(), risks, state, test_build)
-        {
-            return Some(error);
-        }
-        index += 1;
-    }
-    None
-}
-
-fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
-}
-
-fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    index >= 2
-        && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-        && matches!(tokens.get(index - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-}
-
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == Spacing::Joint)
-        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }

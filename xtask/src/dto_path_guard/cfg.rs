@@ -481,6 +481,9 @@ fn plan_for_sources_with(
     } else {
         (Vec::new(), Vec::new())
     };
+    if narrow_probe {
+        needs_normal = true;
+    }
     let (feature_sets, extra_cfg_sets, debug_variants) = if macro_cfg_risk {
         needs_normal = true;
         let extra_cfg_sets = if cfg_atoms.is_empty() {

@@ -84,6 +84,11 @@ fn resolve_cargo_features(feature_map: &serde_json::Map<String, Value>, initial:
         }
     }
     let mut resolved: Vec<String> = enabled.into_iter().filter(|name| feature_map.contains_key(name)).collect();
+    for name in initial {
+        if (name.contains('/') || name.contains(':')) && !resolved.contains(name) {
+            resolved.push(name.clone());
+        }
+    }
     resolved.sort();
     resolved
 }

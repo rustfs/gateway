@@ -41,6 +41,88 @@ use super::path_targets::{
 use super::paths::{crate_dir_for, is_excluded_source, is_under};
 use super::rust_source::{is_rust_source, tokenize};
 
+pub(super) fn compute_mounted_files(
+    files: &[(String, String)],
+    include_bases: &super::path_targets::IncludeBases,
+    root_file: impl Fn(&str) -> bool,
+) -> HashSet<String> {
+    let mut mounted = HashSet::new();
+    for _ in 0..files.len().max(1) * 2 + 1 {
+        let before = mounted.len();
+        for (relative, source) in files {
+            let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
+            let root_or_included = root_file(relative) || include_bases.included.contains(relative) || mounted.contains(relative);
+            let default_base = default_module_base(relative, root_or_included);
+            if let Ok(targets) = collect_explicit_path_targets_with_context(source, relative, &file_bases, &default_base) {
+                mounted.extend(targets);
+            }
+        }
+        if mounted.len() == before {
+            break;
+        }
+    }
+    mounted
+}
+
+fn collect_declared_modules(
+    tokens: &[proc_macro2::TokenTree],
+    module_dir: &str,
+    file_set: &HashSet<&str>,
+    declared: &mut HashSet<String>,
+) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let proc_macro2::TokenTree::Ident(keyword) = &tokens[index]
+            && super::cfg_scan::ident_name(keyword) == "mod"
+            && let Some(proc_macro2::TokenTree::Ident(name)) = tokens.get(index + 1)
+        {
+            let name = super::cfg_scan::ident_name(name);
+            match tokens.get(index + 2) {
+                Some(proc_macro2::TokenTree::Punct(punct)) if punct.as_char() == ';' => {
+                    for candidate in [format!("{module_dir}/{name}.rs"), format!("{module_dir}/{name}/mod.rs")] {
+                        if let Some(normalized) = super::paths::normalize_components(Path::new(&candidate))
+                            && file_set.contains(normalized.as_str())
+                        {
+                            declared.insert(normalized);
+                        }
+                    }
+                    index += 3;
+                    continue;
+                }
+                Some(proc_macro2::TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Brace => {
+                    let child_dir = format!("{module_dir}/{name}");
+                    let inner: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
+                    collect_declared_modules(&inner, &child_dir, file_set, declared);
+                    index += 3;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let proc_macro2::TokenTree::Group(group) = &tokens[index] {
+            let inner: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
+            collect_declared_modules(&inner, module_dir, file_set, declared);
+        }
+        index += 1;
+    }
+}
+
+fn declared_module_files(files: &[(String, String)]) -> HashSet<String> {
+    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
+    let mut declared = HashSet::new();
+    for (relative, source) in files {
+        if !source.contains("mod") {
+            continue;
+        }
+        let Ok(tokens) = tokenize(source) else {
+            continue;
+        };
+        let module_dir = super::module_scope::file_module_dir(relative);
+        collect_declared_modules(&tokens, &module_dir, &file_set, &mut declared);
+    }
+    declared
+}
+
 #[cfg(test)]
 pub(super) fn collect_include_targets<'a>(
     root: &Path,
@@ -66,20 +148,14 @@ pub(super) fn collect_include_targets_for_target<'a>(
         files.push((relative.clone(), source));
     }
     let include_bases = compute_include_bases(root, &root_canon, &files)?;
-    let mut mounted_files = HashSet::new();
-    for (relative, source) in &files {
-        let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
-        let root_or_included = is_crate_root_file(relative) || include_bases.included.contains(relative);
-        let default_base = default_module_base(relative, root_or_included);
-        if let Ok(mounted) = collect_explicit_path_targets_with_context(source, relative, &file_bases, &default_base) {
-            mounted_files.extend(mounted);
-        }
-    }
+    let declared_modules = declared_module_files(&files);
+    let root_file = |relative: &str| is_crate_root_file(relative) && !declared_modules.contains(relative);
+    let mounted_files = compute_mounted_files(&files, &include_bases, |relative| root_file(relative));
     let mut blocked_code_targets = HashSet::new();
     for (relative, source) in &files {
         let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
         let root_or_included =
-            is_crate_root_file(relative) || include_bases.included.contains(relative) || mounted_files.contains(relative);
+            root_file(relative) || include_bases.included.contains(relative) || mounted_files.contains(relative);
         let default_base = default_module_base(relative, root_or_included);
         for target in collect_path_attribute_targets_with_context(source, relative, &file_bases, &default_base)? {
             blocked_code_targets.insert(target);
@@ -280,7 +356,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
             test_roots.push(relative.clone());
             continue;
         }
-        if is_crate_root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
+        if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
             normal_roots.push(relative.clone());
             test_roots.push(relative.clone());
         }

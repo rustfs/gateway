@@ -74,20 +74,6 @@ pub(super) fn evaluate_include_path_with(arguments: &[TokenTree], source_rel: &s
     evaluate_include_path_in_base_with(arguments, parent_dir(source_rel), source_rel, context)
 }
 
-pub(super) fn evaluate_include_path_in_base(arguments: &[TokenTree], base: &str, source_rel: &str) -> Option<String> {
-    let aliases = HashMap::new();
-    let defs = HashMap::new();
-    let context = EvalContext {
-        aliases: &aliases,
-        macro_defs: &defs,
-        root: None,
-        module_path: "",
-        crate_rel: None,
-        code_include: false,
-    };
-    evaluate_include_path_in_base_with(arguments, base, source_rel, &context)
-}
-
 pub(super) fn evaluate_include_path_in_base_with(
     arguments: &[TokenTree],
     base: &str,

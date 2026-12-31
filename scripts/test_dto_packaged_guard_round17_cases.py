@@ -348,34 +348,47 @@ oracle_repo(
     witness="outside.txt",
 )
 oracle_repo(
-    "test profile debug assertions oracle",
-    PROFILE_INCLUDE_LIB,
-    manifest(),
-    {"Cargo.toml": '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n[profile.test]\ndebug-assertions = false\n'},
+    "test profile debug assertions oracle uses dev profile for cargo check",
+    "pub fn lib() {}\n",
+    manifest(extra_targets='[[test]]\nname = "t"\npath = "tests/t.rs"\n'),
+    {
+        "Cargo.toml": '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n[profile.test]\ndebug-assertions = false\n',
+        "crates/consumer/tests/t.rs": (
+            '#[cfg(debug_assertions)]\n'
+            'pub const D: &str = include_str!("../../../outside.txt");\n'
+            '#[cfg(not(debug_assertions))]\n'
+            'compile_error!("cargo check must use dev debug assertions");\n'
+            "pub fn t() {}\n"
+        ),
+    },
     0,
+    witness="outside.txt",
 )
 
 # Stale dep-info from a prior build or feature set must not poison the current oracle run.
-def _stale_build_runner(repo):
+def _stale_build_runner(repo, target_dir):
+    deps_dir = target_dir / "debug" / "deps"
+    assert any(deps_dir.glob("fixture_consumer-*.d")), "stale fixture did not seed its own target dir"
     lib = repo / "crates/consumer/src/lib.rs"
     lib.write_text("pub fn lib() { /* rebuilt */ }\n")
-    second = run_xtask(xtask, "check-dto-cargo-oracle", repo, timeout=180)
+    second = run_xtask(xtask, "check-dto-cargo-oracle", repo, target_dir, timeout=180)
     out = second.stdout + second.stderr
     assert second.returncode == 0, f"stale build artifact failed oracle\n{out}"
 
 
 directory, repo = with_repo("pub fn lib() {}\n", manifest_text=manifest(), prefix="gateway-dto-r17-stale-")
 try:
+    fixture_target = repo / "target"
     first = subprocess.run(
         ["cargo", "build", "--offline", "--quiet"],
         cwd=repo,
-        env=build_env,
+        env=dict(build_env, CARGO_TARGET_DIR=str(fixture_target)),
         capture_output=True,
         text=True,
         timeout=180,
     )
     assert first.returncode == 0, f"stale fixture build failed\n{first.stdout}{first.stderr}"
-    _stale_build_runner(repo)
+    _stale_build_runner(repo, fixture_target)
 finally:
     directory.cleanup()
 

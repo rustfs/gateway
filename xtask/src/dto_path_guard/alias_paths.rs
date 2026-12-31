@@ -240,7 +240,10 @@ pub(super) fn parse_use_tree(
         binding.clone(),
         if conditional {
             if matches!(binding.as_str(), "std" | "core") {
-                Some(format!("{ROOT_ALIAS_PREFIX}{binding}"))
+                match resolve_use_binding(&binding, &path, inherited_aliases) {
+                    Some(resolved) if is_include_macro_alias(&resolved) => Some(resolved),
+                    _ => Some(format!("{ROOT_ALIAS_PREFIX}{binding}")),
+                }
             } else {
                 None
             }

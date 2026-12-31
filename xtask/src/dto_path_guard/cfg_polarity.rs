@@ -190,6 +190,7 @@ pub(super) struct TargetCfg {
     crate_flags: HashMap<String, HashSet<String>>,
     crate_values: HashMap<String, HashSet<String>>,
     features: HashMap<String, Option<HashSet<String>>>,
+    concrete_default_false: bool,
 }
 
 const KNOWN_BOOLEAN_FLAGS: [&str; 4] = ["unix", "windows", "debug_assertions", "proc_macro"];
@@ -274,6 +275,10 @@ impl TargetCfg {
             .extend(values.iter().cloned());
     }
 
+    pub(super) fn set_concrete_default_false(&mut self) {
+        self.concrete_default_false = true;
+    }
+
     pub(super) fn set_debug_assertions(&mut self, enabled: bool) {
         if enabled {
             self.flag_keys.insert("debug_assertions".to_string());
@@ -312,7 +317,7 @@ impl TargetCfg {
             None => {
                 if self.flags.contains(name) || crate_flags.is_some_and(|flags| flags.contains(name)) {
                     CfgTruth::True
-                } else if self.flag_keys.contains(name) || KNOWN_BOOLEAN_FLAGS.contains(&name) {
+                } else if self.flag_keys.contains(name) || KNOWN_BOOLEAN_FLAGS.contains(&name) || self.concrete_default_false {
                     CfgTruth::False
                 } else {
                     CfgTruth::Unknown
@@ -322,7 +327,8 @@ impl TargetCfg {
                 let entry = format!("{name}={value}");
                 if self.values.contains(&entry) || crate_values.is_some_and(|values| values.contains(&entry)) {
                     CfgTruth::True
-                } else if self.value_keys.contains(name) || KNOWN_TARGET_VALUE_KEYS.contains(&name) {
+                } else if self.value_keys.contains(name) || KNOWN_TARGET_VALUE_KEYS.contains(&name) || self.concrete_default_false
+                {
                     CfgTruth::False
                 } else {
                     CfgTruth::Unknown

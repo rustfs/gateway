@@ -37,11 +37,12 @@ def run_xtask(xtask, command, repo, *extra, timeout=180):
     )
 
 
-def manifest(edition="2021", deps="", extra_targets="", features="never_enabled = []\n", lib_name=None):
+def manifest(edition="2021", deps="", extra_targets="", features="never_enabled = []\n", lib_name=None, autotests=None):
     text = (
         f'[package]\nname = "fixture-consumer"\nversion = "0.1.0"\nedition = "{edition}"\n'
-        f"[features]\n{features}"
-        f"[dependencies]\nfixture-proc = {{ path = \"../proc\" }}\n{deps}"
+        + (f"autotests = {autotests}\n" if autotests is not None else "")
+        + f"[features]\n{features}"
+        + f"[dependencies]\nfixture-proc = {{ path = \"../proc\" }}\n{deps}"
     )
     if lib_name:
         text += f'[lib]\nname = "{lib_name}"\n'

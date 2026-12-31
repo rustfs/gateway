@@ -398,8 +398,8 @@ fn collect_include_aliases_inner(
         let mut dummy_globs = Vec::new();
         let mut clause_index = 0usize;
         parse_use_tree(clause, &mut clause_index, &[], &mut dummy, &mut dummy_globs, true, &inherited_scan);
-        for name in dummy.keys() {
-            if matches!(name.as_str(), "std" | "core") {
+        for (name, value) in &dummy {
+            if matches!(name.as_str(), "std" | "core") && !value.as_deref().is_some_and(is_include_macro_alias) {
                 bound_std_core.insert(name.clone());
             }
         }
@@ -436,7 +436,9 @@ fn collect_include_aliases_inner(
     }
     let explicit_names: HashSet<String> = explicit.keys().cloned().collect();
     for (name, original) in explicit {
-        if aliases.get(&name).is_some_and(|value| value.as_str() == LOCAL_SHADOW) {
+        if aliases.get(&name).is_some_and(|value| value.as_str() == LOCAL_SHADOW)
+            && !original.as_deref().is_some_and(is_include_macro_alias)
+        {
             continue;
         }
         aliases.insert(name, original.unwrap_or_default());

@@ -23,20 +23,85 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
+fn split_top_level(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    let mut angle_depth = 0usize;
+    for token in tokens {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == '<' => {
+                angle_depth += 1;
+                current.push(token.clone());
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '>' => {
+                angle_depth = angle_depth.saturating_sub(1);
+                current.push(token.clone());
+            }
+            TokenTree::Punct(punct) if punct.as_char() == ',' && angle_depth == 0 => {
+                parts.push(std::mem::take(&mut current));
+            }
+            _ => current.push(token.clone()),
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
+    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+        && (matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+            || (index > 0 && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')))
+}
+
+fn split_pattern_and_type(part: &[TokenTree]) -> &[TokenTree] {
+    let mut angle_depth = 0usize;
+    for (index, token) in part.iter().enumerate() {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == '<' => angle_depth += 1,
+            TokenTree::Punct(punct) if punct.as_char() == '>' => angle_depth = angle_depth.saturating_sub(1),
+            TokenTree::Punct(punct) if punct.as_char() == ':' && angle_depth == 0 && !is_double_colon(part, index) => {
+                return &part[..index];
+            }
+            _ => {}
+        }
+    }
+    part
+}
+
+pub(super) fn parameter_pattern_names(part: &[TokenTree]) -> HashSet<String> {
+    let mut names = Vec::new();
+    collect_pattern_bindings(split_pattern_and_type(part), &mut names);
+    names.into_iter().collect()
+}
+
 fn function_parameter_names(parameters: &proc_macro2::Group) -> HashSet<String> {
     let inner: Vec<TokenTree> = parameters.stream().into_iter().collect();
     let mut names = HashSet::new();
-    for pair in inner.windows(2) {
-        if let [TokenTree::Ident(name), TokenTree::Punct(punct)] = pair
-            && punct.as_char() == ':'
-        {
-            let name = super::cfg_scan::ident_name(name);
-            if !matches!(name.as_str(), "self" | "mut" | "ref") {
-                names.insert(name);
-            }
+    for part in split_top_level(&inner) {
+        if part.is_empty() {
+            continue;
         }
+        names.extend(parameter_pattern_names(&part));
     }
     names
+}
+
+pub(super) fn closure_parameter_names(tokens: &[TokenTree]) -> Option<HashSet<String>> {
+    let mut names = HashSet::new();
+    for part in split_top_level(tokens) {
+        if part.is_empty() {
+            continue;
+        }
+        for token in &part {
+            if let TokenTree::Punct(punct) = token
+                && !matches!(punct.as_char(), '&' | '*' | ':' | '\'' | '<' | '>' | '+' | '?')
+            {
+                return None;
+            }
+        }
+        names.extend(parameter_pattern_names(&part));
+    }
+    Some(names)
 }
 
 pub(super) fn function_signature_parameters(tokens: &[TokenTree], start: usize) -> Option<HashSet<String>> {
@@ -155,18 +220,27 @@ pub(super) fn collect_pattern_bindings(tokens: &[TokenTree], names: &mut Vec<Str
         match &tokens[index] {
             TokenTree::Ident(ident) => {
                 let name = super::cfg_scan::ident_name(ident);
-                if matches!(name.as_str(), "mut" | "ref" | "_") {
+                if matches!(name.as_str(), "mut" | "ref" | "_" | "self") {
                     index += 1;
+                    continue;
+                }
+                if index > 0
+                    && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                    && matches!(tokens.get(index - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                {
+                    index += 1;
+                    continue;
+                }
+                if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                    && !is_double_colon(tokens, index + 1)
+                {
+                    index += 2;
                     continue;
                 }
                 if let Some(TokenTree::Group(group)) = tokens.get(index + 1) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
                     collect_pattern_bindings(&inner, names);
                     index += 2;
-                    continue;
-                }
-                if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=') {
-                    index += 1;
                     continue;
                 }
                 names.push(name);
@@ -177,7 +251,6 @@ pub(super) fn collect_pattern_bindings(tokens: &[TokenTree], names: &mut Vec<Str
                 collect_pattern_bindings(&inner, names);
                 index += 1;
             }
-            TokenTree::Punct(punct) if punct.as_char() == ':' => break,
             _ => index += 1,
         }
     }
@@ -204,13 +277,16 @@ pub(super) fn rhs_alias_target(tokens: &[TokenTree], scoped: &HashMap<String, St
 
 pub(super) fn tokens_mention_any(tokens: &[TokenTree], names: &HashSet<String>) -> bool {
     let mut previous: Option<&TokenTree> = None;
+    let mut before_previous: Option<&TokenTree> = None;
     for token in tokens {
         match token {
-            TokenTree::Ident(ident)
-                if !matches!(previous, Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '.' | ':'))
-                    && names.contains(&super::cfg_scan::ident_name(ident)) =>
-            {
-                return true;
+            TokenTree::Ident(ident) if names.contains(&super::cfg_scan::ident_name(ident)) => {
+                let after_dot = matches!(previous, Some(TokenTree::Punct(punct)) if punct.as_char() == '.');
+                let after_path = matches!(previous, Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                    && matches!(before_previous, Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
+                if !after_dot && !after_path {
+                    return true;
+                }
             }
             TokenTree::Group(group) => {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
@@ -220,6 +296,40 @@ pub(super) fn tokens_mention_any(tokens: &[TokenTree], names: &HashSet<String>) 
             }
             _ => {}
         }
+        before_previous = previous;
+        previous = Some(token);
+    }
+    false
+}
+
+pub(super) fn rhs_mentions_unknown(tokens: &[TokenTree], scoped: &HashMap<String, String>) -> bool {
+    let mut previous: Option<&TokenTree> = None;
+    let mut before_previous: Option<&TokenTree> = None;
+    for token in tokens {
+        match token {
+            TokenTree::Ident(ident) => {
+                let after_dot = matches!(previous, Some(TokenTree::Punct(punct)) if punct.as_char() == '.');
+                let after_path = matches!(previous, Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                    && matches!(before_previous, Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
+                if !after_dot
+                    && !after_path
+                    && scoped.get(&super::cfg_scan::ident_name(ident)).is_some_and(|value| {
+                        value.contains(super::proc_macro_strings::UNKNOWN_BUILDER)
+                            || value.contains(super::proc_macro_text::UNKNOWN_FORMAT)
+                    })
+                {
+                    return true;
+                }
+            }
+            TokenTree::Group(group) => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if rhs_mentions_unknown(&inner, scoped) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        before_previous = previous;
         previous = Some(token);
     }
     false

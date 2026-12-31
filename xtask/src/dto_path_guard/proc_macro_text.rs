@@ -246,6 +246,8 @@ pub(super) struct SynthesisSummary {
     pub(super) ident_danger: bool,
     pub(super) token_aliases: HashMap<String, String>,
     pub(super) tainted: HashSet<String>,
+    pub(super) safe_attr_vars: HashSet<String>,
+    pub(super) dangerous_idents: HashSet<String>,
 }
 
 pub(super) fn is_risky_text(value: &str) -> bool {

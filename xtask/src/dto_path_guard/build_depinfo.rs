@@ -22,21 +22,35 @@
 //! observes what proc macros and the actual build configuration really expanded into. Upstream:
 //! `target/**/deps/*.d` from a Cargo build or test. Downstream: `check-dto-build-depinfo`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use super::build_includes::{collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
+use super::depinfo_facts::{SortedExtraCfgs, dep_file_hash, package_feature_facts};
 use super::depinfo_scan::{collect_build_script_dep_files, collect_profile_dep_files, crate_out_dir_dependency};
-use super::package_scan::{PackageInfo, load_packages};
+use super::package_scan::load_packages;
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
     normalize_components, path_to_slash, target_matches, test_support_allowed,
 };
 use super::probe::parse_dep_info;
-use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions, profile_debug_assertions_for};
+use super::proc_macro_deps::manifest_package_name;
+use super::profile_cfgs::{
+    build_script_cfgs, profile_debug_assertions, profile_debug_assertions_for, profile_debug_assertions_for_package,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(super) struct UnitIncludeKey {
+    crate_rel: Option<String>,
+    features: Option<Vec<String>>,
+    extra: Option<SortedExtraCfgs>,
+    debug_assertions: Option<bool>,
+    test_unit: bool,
+    proc_macro: bool,
+}
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let [root, deps_dir] = args else {
@@ -67,6 +81,16 @@ pub(super) fn run_filtered(
     deps_dir: &Path,
     allowed_dep_files: Option<&HashSet<PathBuf>>,
 ) -> Result<Vec<String>, String> {
+    run_filtered_with(root, deps_dir, allowed_dep_files, None, None)
+}
+
+pub(super) fn run_filtered_with(
+    root: &Path,
+    deps_dir: &Path,
+    allowed_dep_files: Option<&HashSet<PathBuf>>,
+    profile_override: Option<&str>,
+    layout_root: Option<&Path>,
+) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
     if !deps_dir.is_dir() {
@@ -76,9 +100,11 @@ pub(super) fn run_filtered(
     let tracked = super::tracked_files(&root)?;
     let facts = package_feature_facts(&deps_dir, &packages);
     let build_script_cfgs = build_script_cfgs(&deps_dir, &packages);
-    let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir).as_deref())?;
+    let base_target_cfg = TargetCfg::from_rustc_target(target_triple_from_deps_dir(&deps_dir, layout_root).as_deref())?;
     let mut baseline_cfg = base_target_cfg;
-    baseline_cfg.set_debug_assertions(profile_debug_assertions(&root, &deps_dir));
+    baseline_cfg.set_concrete_default_false();
+    let mut baseline_debug = profile_debug_assertions(&root, &deps_dir);
+    baseline_cfg.set_debug_assertions(baseline_debug);
     for (crate_rel, features) in &facts.by_crate {
         baseline_cfg.set_crate_features(crate_rel, features.clone());
     }
@@ -86,6 +112,7 @@ pub(super) fn run_filtered(
         if let Some((flags, values, debug_assertions)) = cfgs {
             baseline_cfg.set_crate_extra_cfgs(crate_rel, flags.clone(), values.clone());
             if let Some(enabled) = debug_assertions {
+                baseline_debug = *enabled;
                 baseline_cfg.set_debug_assertions(*enabled);
             }
         }
@@ -102,7 +129,7 @@ pub(super) fn run_filtered(
         .chain(tracked.support_sources.iter())
         .cloned()
         .collect();
-    let baseline_key: UnitIncludeKey = (None, None, None);
+    let baseline_key = UnitIncludeKey::default();
     let mut include_cache: HashMap<UnitIncludeKey, super::build_includes::IncludeTargets> = HashMap::new();
     include_cache.insert(
         baseline_key.clone(),
@@ -127,6 +154,12 @@ pub(super) fn run_filtered(
     }
     dep_files.sort();
     dep_files.dedup();
+    let test_crates: HashSet<String> = dep_files
+        .iter()
+        .filter(|dep_file| is_test_unit(dep_file))
+        .filter_map(|dep_file| dep_file_hash(dep_file).and_then(|hash| facts.by_hash.get(hash)))
+        .map(|unit| unit.crate_rel.clone())
+        .collect();
     if let Some(allowed) = allowed_dep_files {
         dep_files.retain(|dep_file| allowed.contains(dep_file));
     }
@@ -172,40 +205,112 @@ pub(super) fn run_filtered(
         let Some(crate_rel) = crate_dir_for(unit_root_lexical) else {
             continue;
         };
-        let unit_key = unit_include_key(&dep_file, &crate_rel, &facts);
+        let test_unit = is_test_unit(&dep_file);
+        let package_name = packages
+            .iter()
+            .find(|package| package.crate_rel == crate_rel)
+            .map(|package| package.name.clone())
+            .or_else(|| manifest_package_name(&root, &crate_rel))
+            .unwrap_or_default();
+        let normalized_package = package_name.replace('-', "_");
+        let proc_macro_crate = packages.iter().any(|package| {
+            package.crate_rel == crate_rel
+                && package
+                    .targets
+                    .iter()
+                    .any(|target| !target.test_target && target.crate_type == "proc-macro")
+        });
+        let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
+        let requested_profile = if let Some(profile) = profile_override {
+            profile.to_string()
+        } else if test_unit || test_crates.contains(&crate_rel) {
+            "test".to_string()
+        } else {
+            let dir_profile = deps_dir
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or("debug");
+            if dir_profile == "debug" {
+                "dev".to_string()
+            } else {
+                dir_profile.to_string()
+            }
+        };
+        let mut effective_debug = profile_debug_assertions_for_package(&root, &requested_profile, &package_name)
+            .unwrap_or_else(|| profile_debug_assertions_for(&root, &requested_profile));
+        if let Some(enabled) = unit_facts
+            .and_then(|unit| unit.extra.as_ref())
+            .and_then(|extra| extra.debug_assertions)
+        {
+            effective_debug = enabled;
+        }
+        let unit_features = unit_facts
+            .and_then(|unit| unit.features.as_ref())
+            .map(|features| features.iter().cloned().collect::<HashSet<String>>());
+        let unit_extra = unit_facts.and_then(|unit| unit.extra.as_ref()).map(|extra| {
+            (
+                extra.flags.iter().cloned().collect::<Vec<String>>(),
+                extra.values.iter().cloned().collect::<Vec<String>>(),
+                extra.debug_assertions,
+            )
+        });
+        let ambiguous = facts.by_crate.get(&crate_rel) == Some(&None) || facts.by_crate_cfgs.get(&crate_rel) == Some(&None);
+        let proc_macro_unit = proc_macro_crate && !test_unit;
+        let extra_debug_differs = unit_facts
+            .and_then(|unit| unit.extra.as_ref())
+            .and_then(|extra| extra.debug_assertions)
+            .is_some_and(|enabled| enabled != baseline_debug);
+        let needs_unit_key = ambiguous || proc_macro_unit || effective_debug != baseline_debug || extra_debug_differs;
+        let unit_key = needs_unit_key.then(|| UnitIncludeKey {
+            crate_rel: Some(crate_rel.clone()),
+            features: unit_features.as_ref().map(|features| {
+                let mut sorted: Vec<String> = features.iter().cloned().collect();
+                sorted.sort();
+                sorted
+            }),
+            extra: unit_extra,
+            debug_assertions: Some(effective_debug),
+            test_unit,
+            proc_macro: proc_macro_unit,
+        });
         if let Some(key) = &unit_key
             && !include_cache.contains_key(key)
         {
-            let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
             let mut unit_cfg = baseline_cfg.clone();
-            if is_test_unit(&dep_file) {
-                unit_cfg.set_debug_assertions(profile_debug_assertions_for(&root, "test"));
-            }
-            let unit_features = unit_facts
-                .and_then(|unit| unit.features.as_ref())
-                .map(|features| features.iter().cloned().collect::<HashSet<String>>());
+            unit_cfg.set_debug_assertions(effective_debug);
             unit_cfg.set_crate_features(&crate_rel, unit_features);
-            if let Some(extra) = unit_facts.and_then(|unit| unit.extra.as_ref()) {
+            if let Some(unit) = unit_facts
+                && let Some(extra) = unit.extra.as_ref()
+            {
                 unit_cfg.set_crate_extra_cfgs(
                     &crate_rel,
                     extra.flags.iter().cloned().collect(),
                     extra.values.iter().cloned().collect(),
                 );
-                if let Some(enabled) = extra.debug_assertions {
-                    unit_cfg.set_debug_assertions(enabled);
-                }
             }
-            if let Some((flags, values)) = build_script_cfgs.get(&crate_rel) {
+            if let Some((flags, values)) = build_script_cfgs
+                .get(&crate_rel)
+                .or_else(|| build_script_cfgs.get(&normalized_package))
+            {
                 unit_cfg.extend_crate_extra_cfgs(&crate_rel, flags, values);
             }
-            include_cache.insert(key.clone(), collect_include_targets_for_target(&root, sources.iter(), &unit_cfg)?);
+            if proc_macro_unit {
+                unit_cfg.extend_crate_extra_cfgs(&crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
+            }
+            let crate_prefix = format!("{crate_rel}/");
+            let crate_sources: Vec<String> = sources
+                .iter()
+                .filter(|source| source.starts_with(&crate_prefix))
+                .cloned()
+                .collect();
+            include_cache.insert(key.clone(), collect_include_targets_for_target(&root, crate_sources.iter(), &unit_cfg)?);
         }
-        let selected_key = unit_key.unwrap_or_else(|| baseline_key.clone());
+        let selected_key = unit_key.as_ref().unwrap_or(&baseline_key);
         let includes = include_cache
-            .get(&selected_key)
+            .get(selected_key)
             .ok_or_else(|| format!("missing include target cache for {name}"))?;
         let excluded_root = is_excluded_crate_subpath(unit_root_lexical, &crate_rel);
-        let test_unit = is_test_unit(&dep_file);
         let allow_excluded = test_unit || excluded_root;
         let test_context = test_unit || excluded_root;
         if !unit_root.filesystem.exists() {
@@ -271,6 +376,9 @@ pub(super) fn run_filtered(
             let Some(actual) = dependency.actual else {
                 continue;
             };
+            if build_script_out_dir_allowed(&actual, &package_name, layout_root) {
+                continue;
+            }
             let actual_rel = match actual.strip_prefix(&root).ok().and_then(path_to_slash) {
                 Some(actual_rel) => actual_rel,
                 None => {
@@ -294,16 +402,12 @@ pub(super) fn run_filtered(
                 && !is_under(&actual_rel, "generated/dto")
                 && !target_matches(&includes.blocked_code_targets, &lexical)
                 && !target_matches(&includes.blocked_code_targets, &actual_rel)
+                && !is_include_target(&includes.code, &lexical, &actual_rel, &crate_rel, test_context)
                 && is_include_target(&includes.data, &lexical, &actual_rel, &crate_rel, test_context);
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
             let data_target = data_candidate && !rust_module_source;
-            let package_name = packages
-                .iter()
-                .find(|package| package.crate_rel == crate_rel)
-                .map(|package| package.name.as_str())
-                .unwrap_or("");
-            if crate_out_dir_dependency(&actual_rel, package_name) {
+            if crate_out_dir_dependency(&actual_rel, &package_name) {
                 continue;
             }
             if Path::new(&dependency.raw).is_absolute() {
@@ -387,258 +491,32 @@ pub(super) fn run_filtered(
     Ok(issues)
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
-struct ExtraCfgs {
-    flags: BTreeSet<String>,
-    values: BTreeSet<String>,
-    debug_assertions: Option<bool>,
-}
-
-type CrateExtraCfgs = (HashSet<String>, HashSet<String>, Option<bool>);
-type SortedExtraCfgs = (Vec<String>, Vec<String>, Option<bool>);
-type UnitIncludeKey = (Option<String>, Option<Vec<String>>, Option<SortedExtraCfgs>);
-
-struct FeatureFacts {
-    by_crate: HashMap<String, Option<HashSet<String>>>,
-    by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>>,
-    by_hash: HashMap<String, UnitFacts>,
-}
-
-#[derive(Clone)]
-struct UnitFacts {
-    crate_rel: String,
-    features: Option<BTreeSet<String>>,
-    extra: Option<ExtraCfgs>,
-}
-
-#[derive(Default)]
-struct ObservedUnit {
-    feature_sets: BTreeSet<BTreeSet<String>>,
-    extra_sets: BTreeSet<ExtraCfgs>,
-}
-
-fn parse_cfg_argument(argument: &str, extra: &mut ExtraCfgs) {
-    if let Some((name, value)) = argument.split_once('=') {
-        let value = value.trim().trim_matches('"');
-        extra.values.insert(format!("{}={value}", name.trim()));
-    } else if !argument.is_empty() {
-        extra.flags.insert(argument.trim().to_string());
+fn build_script_out_dir_allowed(actual: &Path, package_name: &str, layout_root: Option<&Path>) -> bool {
+    if package_name.is_empty() {
+        return false;
     }
-}
-
-fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<ExtraCfgs> {
-    let raw_flags: Vec<String> = match value {
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_string)
-            .collect(),
-        Some(serde_json::Value::String(text)) => vec![text.clone()],
-        _ => Vec::new(),
+    let Some(layout_root) = layout_root else {
+        return false;
     };
-    let joined = raw_flags.join(" ");
-    let args: Vec<&str> = joined.split_whitespace().collect();
-    let mut extra = ExtraCfgs::default();
-    let mut index = 0usize;
-    while index < args.len() {
-        let argument = args[index];
-        if argument == "--cfg" {
-            if let Some(next) = args.get(index + 1) {
-                parse_cfg_argument(next, &mut extra);
-                index += 2;
-                continue;
-            }
-        } else if let Some(rest) = argument.strip_prefix("--cfg=") {
-            parse_cfg_argument(rest, &mut extra);
-        } else if let Some(rest) = argument.strip_prefix("-Cdebug-assertions=") {
-            extra.debug_assertions = match rest {
-                "on" | "true" | "yes" | "y" | "1" => Some(true),
-                "off" | "false" | "no" | "n" | "0" => Some(false),
-                _ => None,
-            };
-        } else if argument == "-C"
-            && let Some(next) = args.get(index + 1)
-            && let Some(rest) = next.strip_prefix("debug-assertions=")
-        {
-            extra.debug_assertions = match rest {
-                "on" | "true" | "yes" | "y" | "1" => Some(true),
-                "off" | "false" | "no" | "n" | "0" => Some(false),
-                _ => None,
-            };
-            index += 1;
-        }
-        index += 1;
-    }
-    Some(extra)
-}
-
-fn feature_sets_by_crate_hash(deps_dir: &Path, packages: &[PackageInfo]) -> HashMap<String, HashMap<String, ObservedUnit>> {
-    let package_crates: HashMap<&str, &str> = packages
-        .iter()
-        .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
-        .collect();
-    let mut observed: HashMap<String, HashMap<String, ObservedUnit>> = HashMap::new();
-    let Some(fingerprint_dir) = deps_dir.parent().map(|profile| profile.join(".fingerprint")) else {
-        return observed;
+    let Ok(relative) = actual.strip_prefix(layout_root) else {
+        return false;
     };
-    let Ok(entries) = fs::read_dir(&fingerprint_dir) else {
-        return observed;
-    };
-    for entry in entries.flatten() {
-        let dir_name = entry.file_name().to_string_lossy().into_owned();
-        let Some((package_name, hash)) = dir_name.rsplit_once('-') else {
-            continue;
-        };
-        if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            continue;
-        }
-        let Some(crate_rel) = package_crates.get(package_name) else {
-            continue;
-        };
-        let Ok(json_entries) = fs::read_dir(entry.path()) else {
-            continue;
-        };
-        for json_entry in json_entries.flatten() {
-            let path = json_entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-                continue;
-            };
-            let features = match value.get("features") {
-                Some(serde_json::Value::Array(items)) => items
-                    .iter()
-                    .map(serde_json::Value::as_str)
-                    .map(|feature| feature.map(str::to_string))
-                    .collect::<Option<BTreeSet<String>>>(),
-                Some(serde_json::Value::String(text)) => serde_json::from_str::<Vec<String>>(text)
-                    .ok()
-                    .map(|features| features.into_iter().collect::<BTreeSet<String>>()),
-                _ => None,
-            };
-            let extra = parse_rustflags_extra_cfgs(value.get("rustflags"));
-            if features.is_none() && extra.is_none() {
-                continue;
-            }
-            let unit = observed
-                .entry(crate_rel.to_string())
-                .or_default()
-                .entry(hash.to_string())
-                .or_default();
-            if let Some(features) = features {
-                unit.feature_sets.insert(features);
-            }
-            if let Some(extra) = extra {
-                unit.extra_sets.insert(extra);
-            }
-        }
-    }
-    observed
+    path_to_slash(relative).is_some_and(|relative| crate_out_dir_dependency(&relative, package_name))
 }
 
-fn package_feature_facts(deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
-    let observed = feature_sets_by_crate_hash(deps_dir, packages);
-    let mut by_crate: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-    let mut by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>> = HashMap::new();
-    let mut by_hash: HashMap<String, UnitFacts> = HashMap::new();
-    for (crate_rel, hashes) in observed {
-        let mut all_feature_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
-        let mut all_extra_sets: BTreeSet<ExtraCfgs> = BTreeSet::new();
-        for (hash, unit) in &hashes {
-            all_feature_sets.extend(unit.feature_sets.iter().cloned());
-            all_extra_sets.extend(unit.extra_sets.iter().cloned());
-            let features = if unit.feature_sets.len() == 1 {
-                unit.feature_sets.iter().next().cloned()
-            } else {
-                None
-            };
-            let extra = if unit.extra_sets.len() == 1 {
-                unit.extra_sets.iter().next().cloned()
-            } else {
-                None
-            };
-            let entry = UnitFacts {
-                crate_rel: crate_rel.clone(),
-                features,
-                extra,
-            };
-            if by_hash.insert(hash.clone(), entry).is_some() {
-                by_hash.insert(
-                    hash.clone(),
-                    UnitFacts {
-                        crate_rel: crate_rel.clone(),
-                        features: None,
-                        extra: None,
-                    },
-                );
-            }
-        }
-        let features = if all_feature_sets.len() == 1 {
-            all_feature_sets
-                .into_iter()
-                .next()
-                .map(|set| set.into_iter().collect::<HashSet<String>>())
-        } else {
-            None
+fn target_triple_from_deps_dir(deps_dir: &Path, layout_root: Option<&Path>) -> Option<String> {
+    if let Some(layout_root) = layout_root {
+        let profile_dir = deps_dir.parent()?;
+        let relative = profile_dir.strip_prefix(layout_root).ok()?;
+        let parts: Vec<String> = relative
+            .components()
+            .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
+            .collect();
+        return match parts.as_slice() {
+            [triple, profile] if profile == "debug" || profile == "release" => Some(triple.clone()),
+            _ => None,
         };
-        let cfgs = if all_extra_sets.len() == 1 {
-            all_extra_sets.into_iter().next().map(|extra| {
-                (
-                    extra.flags.into_iter().collect::<HashSet<String>>(),
-                    extra.values.into_iter().collect::<HashSet<String>>(),
-                    extra.debug_assertions,
-                )
-            })
-        } else {
-            None
-        };
-        by_crate.insert(crate_rel.clone(), features);
-        by_crate_cfgs.insert(crate_rel, cfgs);
     }
-    FeatureFacts {
-        by_crate,
-        by_crate_cfgs,
-        by_hash,
-    }
-}
-
-fn dep_file_hash(dep_file: &Path) -> Option<&str> {
-    let stem = dep_file.file_stem()?.to_str()?;
-    let (_, hash) = stem.rsplit_once('-')?;
-    (hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
-}
-
-fn unit_include_key(dep_file: &Path, crate_rel: &str, facts: &FeatureFacts) -> Option<UnitIncludeKey> {
-    let ambiguous_features = facts.by_crate.get(crate_rel) == Some(&None);
-    let ambiguous_cfgs = facts.by_crate_cfgs.get(crate_rel) == Some(&None);
-    if !ambiguous_features && !ambiguous_cfgs {
-        return None;
-    }
-    let hash = dep_file_hash(dep_file)?;
-    let unit = facts.by_hash.get(hash)?;
-    if unit.crate_rel != crate_rel {
-        return None;
-    }
-    let features = unit.features.as_ref().map(|features| {
-        let mut sorted: Vec<String> = features.iter().cloned().collect();
-        sorted.sort();
-        sorted
-    });
-    let extra = unit.extra.as_ref().map(|extra| {
-        (
-            extra.flags.iter().cloned().collect::<Vec<String>>(),
-            extra.values.iter().cloned().collect::<Vec<String>>(),
-            extra.debug_assertions,
-        )
-    });
-    Some((Some(crate_rel.to_string()), features, extra))
-}
-
-fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {
     let parts: Vec<String> = deps_dir
         .components()
         .filter_map(|component| component.as_os_str().to_str().map(str::to_string))

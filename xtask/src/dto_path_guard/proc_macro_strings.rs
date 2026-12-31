@@ -67,6 +67,7 @@ impl ScanContext<'_> {
 }
 
 pub(super) const UNKNOWN_BUILDER: &str = "\u{0}unknown-builder";
+pub(super) const PARAM_TOKEN: &str = "\u{0}param-token\u{0}";
 
 pub(super) enum BuilderUpdate {
     Updated(String, String),
@@ -183,22 +184,24 @@ pub(super) fn parse_path_call_at(tokens: &[TokenTree], index: usize) -> Option<(
     }
 }
 
-fn receiver_ident(tokens: &[TokenTree]) -> Option<String> {
-    let mut found = None;
-    for token in tokens {
-        match token {
-            TokenTree::Punct(punct) if matches!(punct.as_char(), '&' | '*') => continue,
-            TokenTree::Ident(ident) if matches!(super::cfg_scan::ident_name(ident).as_str(), "mut" | "ref") => continue,
-            TokenTree::Ident(ident) => {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(super::cfg_scan::ident_name(ident));
+pub(super) fn receiver_ident(tokens: &[TokenTree]) -> Option<String> {
+    let mut stripped = tokens;
+    loop {
+        match stripped.first() {
+            Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '&' | '*') => stripped = &stripped[1..],
+            Some(TokenTree::Ident(ident)) if matches!(super::cfg_scan::ident_name(ident).as_str(), "mut" | "ref") => {
+                stripped = &stripped[1..];
             }
-            _ => return None,
+            _ => break,
         }
     }
-    found
+    if let Some(key) = field_path_key(stripped) {
+        return Some(key);
+    }
+    if let [TokenTree::Ident(ident)] = stripped {
+        return Some(super::cfg_scan::ident_name(ident));
+    }
+    None
 }
 
 fn evaluate_usize(tokens: &[TokenTree], context: &ScanContext<'_>, locals: &HashMap<String, String>) -> Option<usize> {
@@ -293,9 +296,14 @@ pub(super) fn evaluate_method_call(
     }
     let value = evaluate_string_expr(receiver, context, locals, depth + 1)?;
     match method {
-        "to_string" | "to_owned" | "as_str" | "clone" | "trim" | "trim_matches" | "trim_start" | "trim_end" | "into" => {
-            Some(value)
+        "to_string" | "to_owned" | "as_str" | "trim" | "trim_matches" | "trim_start" | "trim_end" => {
+            if value == PARAM_TOKEN {
+                Some(UNKNOWN_BUILDER.to_string())
+            } else {
+                Some(value)
+            }
         }
+        "clone" | "into" => Some(value),
         "replace" => {
             let parts = split_commas(arguments);
             if parts.len() == 2 {
@@ -310,6 +318,56 @@ pub(super) fn evaluate_method_call(
     }
 }
 
+fn is_numeric_operand(tokens: &[TokenTree]) -> bool {
+    let [TokenTree::Literal(literal)] = tokens else {
+        return false;
+    };
+    let text = literal.to_string();
+    let first = text.chars().next().unwrap_or(' ');
+    first.is_ascii_digit() && syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))).is_err()
+}
+
+fn field_path_key(tokens: &[TokenTree]) -> Option<String> {
+    if tokens.len() < 3 || tokens.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut key = String::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if index % 2 == 0 {
+            let TokenTree::Ident(ident) = token else {
+                return None;
+            };
+            if index > 0 {
+                key.push('.');
+            }
+            key.push_str(&super::cfg_scan::ident_name(ident));
+        } else if !matches!(token, TokenTree::Punct(punct) if punct.as_char() == '.') {
+            return None;
+        }
+    }
+    Some(key)
+}
+
+pub(super) fn receiver_chain_name(tokens: &[TokenTree], index: usize) -> String {
+    let mut start = index;
+    while start >= 2
+        && matches!(tokens.get(start - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '.')
+        && matches!(tokens.get(start - 2), Some(TokenTree::Ident(_)))
+    {
+        start -= 2;
+    }
+    let mut key = String::new();
+    for token in &tokens[start..=index] {
+        if let TokenTree::Ident(ident) = token {
+            if !key.is_empty() {
+                key.push('.');
+            }
+            key.push_str(&super::cfg_scan::ident_name(ident));
+        }
+    }
+    key
+}
+
 pub(super) fn evaluate_string_expr(
     tokens: &[TokenTree],
     context: &ScanContext<'_>,
@@ -318,6 +376,9 @@ pub(super) fn evaluate_string_expr(
 ) -> Option<String> {
     if depth > 16 {
         return None;
+    }
+    if let Some(key) = field_path_key(tokens) {
+        return locals.get(&key).cloned();
     }
     if matches!(tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '&') {
         return evaluate_string_expr(&tokens[1..], context, locals, depth + 1);
@@ -351,10 +412,11 @@ pub(super) fn evaluate_string_expr(
         .iter()
         .position(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '+'))
     {
-        let left =
-            evaluate_string_expr(&tokens[..plus], context, locals, depth + 1).filter(|value| !value.contains(UNKNOWN_BUILDER));
-        let right = evaluate_string_expr(&tokens[plus + 1..], context, locals, depth + 1)
-            .filter(|value| !value.contains(UNKNOWN_BUILDER));
+        if is_numeric_operand(&tokens[..plus]) || is_numeric_operand(&tokens[plus + 1..]) {
+            return None;
+        }
+        let left = evaluate_string_expr(&tokens[..plus], context, locals, depth + 1);
+        let right = evaluate_string_expr(&tokens[plus + 1..], context, locals, depth + 1);
         return match (left, right) {
             (Some(left), Some(right)) => Some(format!("{left}{right}")),
             (Some(left), None) => Some(format!("{left}{UNKNOWN_BUILDER}")),
@@ -620,10 +682,10 @@ pub(super) fn string_method_update(
     context: &ScanContext<'_>,
     locals: &HashMap<String, String>,
 ) -> Option<BuilderUpdate> {
-    let TokenTree::Ident(receiver) = tokens.get(index)? else {
+    if !matches!(tokens.get(index), Some(TokenTree::Ident(_))) {
         return None;
-    };
-    let receiver_name = super::cfg_scan::ident_name(receiver);
+    }
+    let receiver_name = receiver_chain_name(tokens, index);
     let TokenTree::Punct(dot) = tokens.get(index + 1)? else {
         return None;
     };
@@ -697,79 +759,4 @@ pub(super) fn ufcs_string_update(
         Some(value) => Some(BuilderUpdate::Updated(receiver.clone(), value)),
         None => Some(BuilderUpdate::Failed(receiver)),
     }
-}
-
-pub(super) fn write_macro_update(
-    name: &str,
-    arguments: &[TokenTree],
-    context: &ScanContext<'_>,
-    locals: &HashMap<String, String>,
-) -> Option<BuilderUpdate> {
-    if !matches!(name, "write" | "writeln") {
-        return None;
-    }
-    let parts = split_commas(arguments);
-    let receiver = receiver_ident(parts.first()?)?;
-    let Some(current) = locals.get(&receiver) else {
-        return Some(BuilderUpdate::Failed(receiver));
-    };
-    let appended = evaluate_format_parts(&parts[1..], context, locals, 0);
-    match appended {
-        Some(value) => {
-            let newline = if name == "writeln" { "\n" } else { "" };
-            Some(BuilderUpdate::Updated(receiver, format!("{current}{value}{newline}")))
-        }
-        None => Some(BuilderUpdate::Failed(receiver)),
-    }
-}
-
-pub(super) fn assignment_update(
-    tokens: &[TokenTree],
-    index: usize,
-    context: &ScanContext<'_>,
-    locals: &HashMap<String, String>,
-) -> Option<BuilderUpdate> {
-    let TokenTree::Ident(receiver) = tokens.get(index)? else {
-        return None;
-    };
-    if index > 0
-        && matches!(&tokens[index - 1], TokenTree::Ident(ident) if matches!(super::cfg_scan::ident_name(ident).as_str(), "let" | "mut"))
-    {
-        return None;
-    }
-    let receiver_name = super::cfg_scan::ident_name(receiver);
-    let current = locals.get(&receiver_name)?;
-    let TokenTree::Punct(first) = tokens.get(index + 1)? else {
-        return None;
-    };
-    let cursor = if first.as_char() == '+' {
-        if !matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '=') {
-            return None;
-        }
-        index + 3
-    } else if first.as_char() == '=' {
-        if matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '=') {
-            return None;
-        }
-        index + 2
-    } else {
-        return None;
-    };
-    let append = first.as_char() == '+';
-    let start = cursor;
-    let mut end = start;
-    while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
-        end += 1;
-    }
-    if end == start {
-        return None;
-    }
-    let value = evaluate_string_expr(&tokens[start..end], context, locals, 0);
-    let updated = match (append, value) {
-        (true, Some(value)) => format!("{current}{value}"),
-        (true, None) => return Some(BuilderUpdate::Failed(receiver_name.clone())),
-        (false, Some(value)) => value,
-        (false, None) => return Some(BuilderUpdate::Failed(receiver_name.clone())),
-    };
-    Some(BuilderUpdate::Updated(receiver_name, updated))
 }

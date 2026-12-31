@@ -102,13 +102,17 @@ pub(super) fn note_token_api_call(
         return;
     }
     match (owner, last) {
-        ("Ident", "new" | "new_raw") => {
-            if let Some(value) = evaluate_string_expr(first, context, locals, 0)
-                && matches!(value.as_str(), "path" | "mod" | "cfg_attr" | "include" | "include_str" | "include_bytes")
+        ("Ident", "new" | "new_raw") => match evaluate_string_expr(first, context, locals, 0) {
+            Some(value)
+                if matches!(value.as_str(), "path" | "mod" | "cfg_attr" | "include" | "include_str" | "include_bytes")
+                    || value.contains(super::proc_macro_strings::UNKNOWN_BUILDER)
+                    || value.contains(super::proc_macro_text::UNKNOWN_FORMAT) =>
             {
                 summary.record_dangerous_ident();
             }
-        }
+            Some(_) => {}
+            None => summary.record_dangerous_ident(),
+        },
         ("Punct", "new") => match evaluate_string_expr(first, context, locals, 0) {
             Some(value) if value == "#" => summary.record_punct_hash(),
             Some(value) if value == "!" => summary.record_punct_bang(),
@@ -135,31 +139,43 @@ pub(super) fn note_token_api_call(
     }
 }
 
-pub(super) fn collect_token_aliases(tokens: &[TokenTree]) -> HashMap<String, String> {
-    let mut entries: Vec<(Vec<String>, String)> = Vec::new();
-    let mut globs: Vec<Vec<String>> = Vec::new();
-    collect_use_entries_recursive(tokens, &mut entries, &mut globs);
-    collect_type_aliases(tokens, &mut entries);
-    let mut crate_aliases: HashMap<String, String> = HashMap::new();
-    for (path, binding) in &entries {
-        if path.len() == 1 && matches!(path[0].as_str(), "proc_macro" | "proc_macro2") {
-            crate_aliases.insert(binding.clone(), path[0].clone());
-        }
-    }
-    let mut aliases = HashMap::new();
-    for (path, binding) in entries {
-        if path.len() == 2 && matches!(path[1].as_str(), "Ident" | "Punct" | "Group") {
-            let root = path[0].as_str();
-            if matches!(root, "proc_macro" | "proc_macro2")
-                || crate_aliases
-                    .get(root)
-                    .is_some_and(|canonical| matches!(canonical.as_str(), "proc_macro" | "proc_macro2"))
-            {
-                aliases.insert(binding, path[1].clone());
+pub(super) fn rhs_dangerous_ident_assignment(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    locals: &HashMap<String, String>,
+    summary: &SynthesisSummary,
+) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(tokens.get(index), Some(TokenTree::Ident(_)))
+            && let Some((_, segments, arguments)) = call_at(tokens, index)
+            && segments.len() >= 2
+        {
+            let last = segments.last().map(String::as_str).unwrap_or("");
+            let raw_owner = segments.get(segments.len() - 2).map(String::as_str).unwrap_or("");
+            if summary.resolve_token_owner(raw_owner) == "Ident" && matches!(last, "new" | "new_raw") {
+                let first = split_commas(&arguments).into_iter().next().unwrap_or_default();
+                match evaluate_string_expr(&first, context, locals, 0) {
+                    Some(value)
+                        if !matches!(value.as_str(), "path" | "mod" | "cfg_attr")
+                            && (value.contains(super::proc_macro_strings::UNKNOWN_BUILDER)
+                                || value.contains(super::proc_macro_text::UNKNOWN_FORMAT)) =>
+                    {
+                        return true;
+                    }
+                    Some(_) => {}
+                    None => return true,
+                }
             }
         }
+        if let TokenTree::Group(group) = &tokens[index]
+            && rhs_dangerous_ident_assignment(&group.stream().into_iter().collect::<Vec<_>>(), context, locals, summary)
+        {
+            return true;
+        }
+        index += 1;
     }
-    aliases
+    false
 }
 
 fn collect_type_aliases(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>) {
@@ -186,7 +202,7 @@ fn collect_type_aliases(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, St
                     }
                     cursor += 1;
                 }
-                if path.len() >= 2 && matches!(path.last().map(String::as_str), Some("Ident" | "Punct" | "Group")) {
+                if !path.is_empty() {
                     entries.push((path, ident_name(alias)));
                 }
             }
@@ -222,11 +238,83 @@ fn collect_use_entries_recursive(tokens: &[TokenTree], entries: &mut Vec<(Vec<St
     }
 }
 
-pub(super) fn interpolated_attr_bracket_is_risky(contents: &[TokenTree], in_repetition: bool, tainted: bool) -> bool {
+pub(super) fn module_token_exports(tokens: &[TokenTree]) -> HashMap<String, String> {
+    let mut entries = Vec::new();
+    let mut globs = Vec::new();
+    collect_use_entries_recursive(tokens, &mut entries, &mut globs);
+    let mut exports = HashMap::new();
+    for (path, binding) in entries {
+        if path.len() == 2
+            && matches!(path[0].as_str(), "proc_macro" | "proc_macro2")
+            && matches!(path[1].as_str(), "Ident" | "Punct" | "Group")
+        {
+            exports.insert(binding, path[1].clone());
+        }
+    }
+    exports
+}
+
+fn resolve_token_alias_path(
+    mut path: Vec<String>,
+    aliases: &HashMap<String, Vec<String>>,
+    module_exports: &HashMap<String, HashMap<String, String>>,
+) -> Option<String> {
+    for _ in 0..32 {
+        if path.len() == 2
+            && matches!(path[0].as_str(), "proc_macro" | "proc_macro2")
+            && matches!(path[1].as_str(), "Ident" | "Punct" | "Group")
+        {
+            return Some(path[1].clone());
+        }
+        if path.len() == 2
+            && let Some(exported) = module_exports.get(&path[0]).and_then(|entries| entries.get(&path[1]))
+        {
+            path = vec!["proc_macro".to_string(), exported.clone()];
+            continue;
+        }
+        let first = path.first()?;
+        let target = aliases.get(first)?;
+        if target.len() == 1 && target.first() == Some(first) {
+            return None;
+        }
+        let mut expanded = target.clone();
+        expanded.extend(path.iter().skip(1).cloned());
+        if expanded == path {
+            return None;
+        }
+        path = expanded;
+    }
+    None
+}
+
+pub(super) fn collect_token_aliases(
+    tokens: &[TokenTree],
+    module_exports: &HashMap<String, HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut entries: Vec<(Vec<String>, String)> = Vec::new();
+    let mut globs: Vec<Vec<String>> = Vec::new();
+    collect_use_entries_recursive(tokens, &mut entries, &mut globs);
+    collect_type_aliases(tokens, &mut entries);
+    let mut raw_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    for (path, binding) in &entries {
+        raw_aliases.entry(binding.clone()).or_insert_with(|| path.clone());
+    }
+    let mut aliases = HashMap::new();
+    for binding in raw_aliases.keys() {
+        if let Some(target) = raw_aliases.get(binding)
+            && let Some(canonical) = resolve_token_alias_path(target.clone(), &raw_aliases, module_exports)
+        {
+            aliases.insert(binding.clone(), canonical);
+        }
+    }
+    aliases
+}
+
+pub(super) fn interpolated_attr_bracket_is_risky(contents: &[TokenTree], in_repetition: bool, known_safe: bool) -> bool {
     if !matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
         return false;
     }
-    if in_repetition && !tainted && contents.len() == 2 && matches!(contents.get(1), Some(TokenTree::Ident(_))) {
+    if in_repetition && known_safe && contents.len() == 2 && matches!(contents.get(1), Some(TokenTree::Ident(_))) {
         return false;
     }
     true

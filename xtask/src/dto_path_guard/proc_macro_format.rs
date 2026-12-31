@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::proc_macro_strings::{ScanContext, evaluate_string_expr};
+use super::proc_macro_strings::{PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, evaluate_string_expr};
 use super::proc_macro_text::UNKNOWN_FORMAT;
 
 pub(super) fn evaluate_format_parts(
@@ -131,7 +131,11 @@ pub(super) fn simulate_format(
                         .or_else(|| context.resolve(position, locals))
                 };
                 if let Some(value) = value {
-                    output.push_str(&value);
+                    if value.contains(UNKNOWN_BUILDER) || value.contains(PARAM_TOKEN) || value.contains(UNKNOWN_FORMAT) {
+                        output.push_str(UNKNOWN_FORMAT);
+                    } else {
+                        output.push_str(&value);
+                    }
                 } else {
                     output.push_str(UNKNOWN_FORMAT);
                 }

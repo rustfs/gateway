@@ -33,6 +33,7 @@ mod cfg_conflicts;
 mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
+mod depinfo_facts;
 mod depinfo_scan;
 mod excluded_audit;
 mod include_aliases;
@@ -52,10 +53,14 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod proc_macro_allowlist;
+mod proc_macro_builders;
 mod proc_macro_deps;
 mod proc_macro_format;
+mod proc_macro_invocation;
 mod proc_macro_reexport;
 mod proc_macro_risk;
+mod proc_macro_safety;
 mod proc_macro_scan;
 mod proc_macro_sink;
 mod proc_macro_strings;
@@ -511,8 +516,39 @@ fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: 
         let required: BTreeSet<String> = job.target.required_features.iter().cloned().collect();
         let mut with_default = required.clone();
         with_default.extend(job.package.default_features.iter().cloned());
+        let optional: Vec<String> = job
+            .package
+            .features
+            .iter()
+            .filter(|feature| feature.as_str() != "default" && !job.package.default_features.contains(*feature))
+            .cloned()
+            .collect();
+        let mut candidate_sets = vec![with_default.clone(), required.clone()];
+        if optional.len() <= 6 {
+            for mask in 1usize..(1usize << optional.len()) {
+                let mut base = with_default.clone();
+                let mut bare = required.clone();
+                for (index, feature) in optional.iter().enumerate() {
+                    if mask & (1usize << index) != 0 {
+                        base.insert(feature.clone());
+                        bare.insert(feature.clone());
+                    }
+                }
+                candidate_sets.push(base);
+                candidate_sets.push(bare);
+            }
+        } else {
+            for feature in &optional {
+                let mut base = with_default.clone();
+                base.insert(feature.clone());
+                candidate_sets.push(base);
+            }
+            let mut all = with_default.clone();
+            all.extend(optional.iter().cloned());
+            candidate_sets.push(all);
+        }
         let mut narrow_feature_sets: Vec<Vec<String>> = Vec::new();
-        for set in [with_default, required] {
+        for set in candidate_sets {
             let features: Vec<String> = set.into_iter().collect();
             if !narrow_feature_sets.contains(&features) {
                 narrow_feature_sets.push(features);

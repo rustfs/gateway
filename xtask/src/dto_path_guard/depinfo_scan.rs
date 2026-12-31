@@ -34,9 +34,13 @@ pub(super) fn crate_out_dir_dependency(actual_rel: &str, package_name: &str) -> 
         return false;
     };
     let normalized = package_name.replace('-', "_");
-    let matches_package = *unit_dir == package_name
-        || unit_dir.starts_with(&format!("{package_name}-"))
-        || unit_dir.starts_with(&format!("{normalized}-"));
+    let matches_unit = |prefix: &str| {
+        *unit_dir == prefix
+            || unit_dir
+                .strip_prefix(&format!("{prefix}-"))
+                .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    let matches_package = matches_unit(package_name) || matches_unit(&normalized);
     matches_package && parts.iter().skip(build_index + 2).any(|part| *part == "out")
 }
 

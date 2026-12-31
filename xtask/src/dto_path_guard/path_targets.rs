@@ -33,7 +33,12 @@ use super::include_aliases::{
     macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
     shadow_local_macro,
 };
-use super::module_scope::{file_module_dir, join_module_dir, macro_use_names_for_module, source_contains_word};
+use super::include_eval::evaluate_include_path_in_base_with;
+use super::macro_expand::MacroDef;
+use super::module_scope::{
+    collect_inline_module_macro_defs, collect_top_level_macro_defs, file_module_dir, join_module_dir, macro_use_names_for_module,
+    source_contains_word,
+};
 use super::paths::{crate_dir_for, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash};
 use super::rust_source::tokenize;
 
@@ -74,9 +79,16 @@ pub(super) fn collect_explicit_path_targets_with_context(
 
 pub(super) fn default_module_base(source_rel: &str, root_or_included: bool) -> String {
     if root_or_included {
-        parent_dir(source_rel).to_string()
+        return parent_dir(source_rel).to_string();
+    }
+    let Some((parent, file)) = source_rel.rsplit_once('/') else {
+        return String::new();
+    };
+    let stem = file.strip_suffix(".rs").unwrap_or(file);
+    if matches!(stem, "lib" | "main" | "mod") || file == "build.rs" || parent.ends_with("/src/bin") {
+        parent.to_string()
     } else {
-        file_module_dir(source_rel)
+        format!("{parent}/{stem}")
     }
 }
 
@@ -169,6 +181,7 @@ fn walk_path_targets(
     let mut index = 0usize;
     while index < tokens.len() {
         let mut attribute_paths = Vec::new();
+        let mut conditional_attribute_paths = Vec::new();
         let has_attributes = attribute_start(tokens, index).is_some();
         let mut item_start = index;
         if has_attributes {
@@ -176,7 +189,12 @@ fn walk_path_targets(
             while let Some((group_index, _, _)) = attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    collect_paths_in_attribute_tokens(&inner, attribute_base, crate_rel, &mut attribute_paths);
+                    let conditional = matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg_attr"));
+                    if conditional {
+                        collect_paths_in_attribute_tokens(&inner, attribute_base, crate_rel, &mut conditional_attribute_paths);
+                    } else {
+                        collect_paths_in_attribute_tokens(&inner, attribute_base, crate_rel, &mut attribute_paths);
+                    }
                 }
                 current = group_index + 1;
             }
@@ -188,10 +206,16 @@ fn walk_path_targets(
                     if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
                         let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
                         let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, attribute_base, crate_rel);
-                        let effective_paths: Vec<String> = if attribute_paths.is_empty() {
-                            inner_paths.clone()
-                        } else {
+                        let effective_paths: Vec<String> = if !attribute_paths.is_empty() {
                             attribute_paths.clone()
+                        } else {
+                            let mut paths = conditional_attribute_paths.clone();
+                            for path in &inner_paths {
+                                if !paths.contains(path) {
+                                    paths.push(path.clone());
+                                }
+                            }
+                            paths
                         };
                         for target in &effective_paths {
                             targets.insert(format!("{}/", target.trim_end_matches('/')));
@@ -209,7 +233,9 @@ fn walk_path_targets(
                     }
                 }
                 ModuleItem::OutOfLine { semicolon_index, name } => {
-                    if attribute_paths.is_empty() {
+                    let mut explicit_paths = attribute_paths.clone();
+                    explicit_paths.extend(conditional_attribute_paths.iter().cloned());
+                    if explicit_paths.is_empty() {
                         if include_default_modules {
                             for candidate in [
                                 format!("{}.rs", join_base(default_base, &name)),
@@ -221,7 +247,7 @@ fn walk_path_targets(
                             }
                         }
                     } else {
-                        for target in attribute_paths {
+                        for target in explicit_paths {
                             targets.insert(target);
                         }
                     }
@@ -230,7 +256,7 @@ fn walk_path_targets(
                 }
             }
         } else {
-            for target in attribute_paths {
+            for target in attribute_paths.into_iter().chain(conditional_attribute_paths) {
                 targets.insert(target);
             }
             if has_attributes {
@@ -408,7 +434,7 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
 
 #[cfg(test)]
 pub(super) use super::include_eval::evaluate_include_path;
-pub(super) use super::include_eval::{EvalContext, evaluate_include_path_in_base, evaluate_include_path_with};
+pub(super) use super::include_eval::{EvalContext, evaluate_include_path_with};
 
 pub(super) fn parent_dir(source_rel: &str) -> &str {
     source_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
@@ -435,7 +461,7 @@ pub(super) struct IncludeBases {
 
 pub(super) fn compute_include_bases(root: &Path, root_canon: &Path, files: &[(String, String)]) -> Result<IncludeBases, String> {
     let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
-    let mut bases: HashMap<String, BTreeSet<String>> = files
+    let bases: HashMap<String, BTreeSet<String>> = files
         .iter()
         .map(|(relative, _)| {
             let mut set = BTreeSet::new();
@@ -452,32 +478,48 @@ pub(super) fn compute_include_bases(root: &Path, root_canon: &Path, files: &[(St
                 .map(|arguments| (relative.clone(), arguments))
         })
         .collect::<Result<_, _>>()?;
-    for _ in 0..files.len().max(1) * 2 {
-        let mut changed = false;
-        for (relative, _) in files {
-            let current_bases: Vec<String> = bases.get(relative).cloned().unwrap_or_default().into_iter().collect();
-            let Some(arguments_list) = raw_arguments.get(relative) else {
-                continue;
-            };
-            for arguments in arguments_list {
-                for base in &current_bases {
-                    let Some(target) = evaluate_include_path_in_base(arguments, base, relative) else {
-                        continue;
-                    };
-                    let canonical = canonical_or_lexical(root, root_canon, &target);
-                    for key in [target, canonical] {
-                        if file_set.contains(key.as_str()) {
-                            included.insert(key.clone());
-                            if bases.entry(key).or_default().insert(base.clone()) {
-                                changed = true;
-                            }
-                        }
+    let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
+    for (relative, source) in files {
+        if !source_contains_word(source, "macro_rules") {
+            continue;
+        }
+        if let Ok(tokens) = tokenize(source) {
+            let mut defs = HashMap::new();
+            collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut defs);
+            collect_inline_module_macro_defs(&tokens, IncludeGateMode::ProbeWidened, "", &mut defs);
+            if !defs.is_empty() {
+                file_macro_defs.insert(relative.clone(), defs);
+            }
+        }
+    }
+    let empty_defs = HashMap::new();
+    let empty_aliases = HashMap::new();
+    for (relative, _) in files {
+        let Some(arguments_list) = raw_arguments.get(relative) else {
+            continue;
+        };
+        let current_bases: Vec<String> = bases.get(relative).cloned().unwrap_or_default().into_iter().collect();
+        let defs = file_macro_defs.get(relative).unwrap_or(&empty_defs);
+        let context = EvalContext {
+            aliases: &empty_aliases,
+            macro_defs: defs,
+            root: Some(root),
+            module_path: "",
+            crate_rel: None,
+            code_include: false,
+        };
+        for arguments in arguments_list {
+            for base in &current_bases {
+                let Some(target) = evaluate_include_path_in_base_with(arguments, base, relative, &context) else {
+                    continue;
+                };
+                let canonical = canonical_or_lexical(root, root_canon, &target);
+                for key in [target, canonical] {
+                    if file_set.contains(key.as_str()) {
+                        included.insert(key);
                     }
                 }
             }
-        }
-        if !changed {
-            break;
         }
     }
     Ok(IncludeBases { bases, included })

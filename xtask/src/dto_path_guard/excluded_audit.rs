@@ -34,16 +34,14 @@ use super::include_aliases::{
 use super::macro_expand::MacroDef;
 use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis, reachable_module_files, root_shadow_exports};
 use super::package_scan::PackageInfo;
-use super::path_targets::{
-    collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context, compute_include_bases,
-    parent_dir as path_parent_dir,
-};
+use super::path_targets::{collect_path_attribute_targets_with_context, compute_include_bases, parent_dir as path_parent_dir};
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
     test_support_allowed,
 };
 use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error_with_context};
 use super::rust_source::{is_rust_source, tokenize};
+use super::static_targets::compute_mounted_files;
 
 fn normalize_package(name: &str) -> String {
     name.replace('-', "_")
@@ -213,19 +211,7 @@ pub(super) fn audit_excluded_sources(
             }
         }
     }
-    let mut mounted_files: HashSet<String> = HashSet::new();
-    for (relative, source) in &all_source_pairs {
-        let mut bases = BTreeSet::new();
-        bases.insert(path_parent_dir(relative).to_string());
-        let default_base = if target_root_files.contains(relative) || include_bases.included.contains(relative) {
-            parent_dir(relative).to_string()
-        } else {
-            module_role_dir(relative)
-        };
-        if let Ok(targets) = collect_explicit_path_targets_with_context(source, relative, &bases, &default_base) {
-            mounted_files.extend(targets);
-        }
-    }
+    let mounted_files = compute_mounted_files(&all_source_pairs, &include_bases, |relative| target_root_files.contains(relative));
     let mut child_files: HashSet<String> = HashSet::new();
     for root in &roots {
         for &test_build in &root.polarities {
@@ -326,26 +312,50 @@ pub(super) fn audit_excluded_sources(
     let alias_analysis = module_alias_analysis(&env_files, Some(&file_macro_names), Some(&file_macro_defs), None);
     let alias_envs = alias_analysis.inherited;
 
+    let mut target_polarities: HashMap<String, Vec<bool>> = HashMap::new();
+    for package in packages {
+        for target in &package.targets {
+            let polarities = if target.example_target {
+                vec![false, true]
+            } else if target.test_target {
+                vec![true]
+            } else {
+                vec![false]
+            };
+            let entry = target_polarities.entry(target.src_rel.clone()).or_default();
+            for polarity in polarities {
+                if !entry.contains(&polarity) {
+                    entry.push(polarity);
+                }
+            }
+        }
+    }
+    let polarities_for = |relative: &str| -> Vec<bool> {
+        target_polarities
+            .get(relative)
+            .cloned()
+            .unwrap_or_else(|| file_build_polarities(relative))
+    };
     let mut queue: Vec<(String, String, bool)> = Vec::new();
     for relative in excluded {
         if let Some(scope) = crate_dir_for(relative) {
-            for test_build in file_build_polarities(relative) {
+            for test_build in polarities_for(relative) {
                 queue.push((relative.clone(), scope.clone(), test_build));
             }
         }
     }
     for relative in support_sources {
-        for test_build in file_build_polarities(relative) {
+        for test_build in polarities_for(relative) {
             queue.push((relative.clone(), "fuzz/support".to_string(), test_build));
         }
     }
     for relative in extra_sources {
         if let Some(scope) = crate_dir_for(relative) {
-            for test_build in file_build_polarities(relative) {
+            for test_build in polarities_for(relative) {
                 queue.push((relative.clone(), scope.clone(), test_build));
             }
         } else if is_support_source(relative) {
-            for test_build in file_build_polarities(relative) {
+            for test_build in polarities_for(relative) {
                 queue.push((relative.clone(), "fuzz/support".to_string(), test_build));
             }
         }
@@ -475,19 +485,38 @@ fn parent_dir(source_rel: &str) -> String {
     source_rel.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
 }
 
+fn collect_feature_mentions(tokens: &[proc_macro2::TokenTree], mentioned: &mut HashSet<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let proc_macro2::TokenTree::Ident(ident) = &tokens[index]
+            && super::cfg_scan::ident_name(ident) == "feature"
+            && matches!(tokens.get(index + 1), Some(proc_macro2::TokenTree::Punct(punct)) if punct.as_char() == '=')
+            && let Some(proc_macro2::TokenTree::Literal(literal)) = tokens.get(index + 2)
+            && let Ok(value) =
+                syn::parse2::<syn::LitStr>(proc_macro2::TokenStream::from(proc_macro2::TokenTree::Literal(literal.clone())))
+        {
+            mentioned.insert(value.value());
+        }
+        if let proc_macro2::TokenTree::Group(group) = &tokens[index] {
+            collect_feature_mentions(&group.stream().into_iter().collect::<Vec<_>>(), mentioned);
+        }
+        index += 1;
+    }
+}
+
 fn mentioned_features_for_package(sources: &[(String, String)], crate_rel: &str, package_features: &[String]) -> HashSet<String> {
     let prefix = format!("{crate_rel}/");
     let mut mentioned = HashSet::new();
-    for feature in package_features {
-        let plain = format!("feature = \"{feature}\"");
-        let compact = format!("feature=\"{feature}\"");
-        if sources
-            .iter()
-            .any(|(relative, source)| relative.starts_with(&prefix) && (source.contains(&plain) || source.contains(&compact)))
-        {
-            mentioned.insert(feature.clone());
+    for (relative, source) in sources {
+        if !relative.starts_with(&prefix) {
+            continue;
+        }
+        match super::rust_source::tokenize(source) {
+            Ok(tokens) => collect_feature_mentions(&tokens, &mut mentioned),
+            Err(_) => return package_features.iter().cloned().collect(),
         }
     }
+    mentioned.retain(|feature| package_features.contains(feature));
     mentioned
 }
 
@@ -501,7 +530,7 @@ fn feature_worlds(package: &PackageInfo, mentioned: &HashSet<String>) -> Vec<Vec
     relevant.sort();
     relevant.dedup();
     let mut subsets: Vec<Vec<String>> = Vec::new();
-    if relevant.len() <= 4 {
+    if relevant.len() <= 8 {
         for mask in 0usize..(1usize << relevant.len()) {
             subsets.push(
                 relevant
@@ -513,15 +542,26 @@ fn feature_worlds(package: &PackageInfo, mentioned: &HashSet<String>) -> Vec<Vec
             );
         }
     } else {
-        subsets.push(Vec::new());
-        for feature in &relevant {
-            subsets.push(vec![feature.clone()]);
-        }
-        for (left, first) in relevant.iter().enumerate() {
-            for second in relevant.iter().skip(left + 1) {
-                subsets.push(vec![first.clone(), second.clone()]);
+        fn enumerate_limited(
+            relevant: &[String],
+            start: usize,
+            limit: usize,
+            current: &mut Vec<String>,
+            subsets: &mut Vec<Vec<String>>,
+        ) {
+            if current.len() == limit {
+                subsets.push(current.clone());
+                return;
+            }
+            for index in start..relevant.len() {
+                current.push(relevant[index].clone());
+                enumerate_limited(relevant, index + 1, limit, current, subsets);
+                current.pop();
             }
         }
+        subsets.push(Vec::new());
+        let mut current = Vec::new();
+        enumerate_limited(&relevant, 0, 4.min(relevant.len()), &mut current, &mut subsets);
         subsets.push(relevant.clone());
     }
     let default_set: BTreeSet<String> = package.default_features.iter().cloned().collect();

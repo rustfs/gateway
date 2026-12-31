@@ -29,12 +29,10 @@ use super::include_aliases::GateMode as IncludeGateMode;
 use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names, merge_alias_maps, shadow_local_macro};
 use super::macro_expand::MacroDef;
 use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_environments};
-use super::path_targets::{
-    collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context, compute_include_bases,
-    default_module_base,
-};
+use super::path_targets::{collect_path_attribute_targets_with_context, compute_include_bases, default_module_base};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
+use super::static_targets::compute_mounted_files;
 
 #[allow(clippy::too_many_arguments)] // Probe include scans thread shared file macro maps explicitly.
 pub(super) fn collect_file_includes_with_env(
@@ -222,15 +220,7 @@ pub(super) fn collect_probe_path_targets(
         }
     }
     let include_bases = compute_include_bases(root, root_canon, &files)?;
-    let mut mounted_files = HashSet::new();
-    for (relative, source) in &files {
-        let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
-        let root_or_included = relative == source_rel || include_bases.included.contains(relative);
-        let default_base = default_module_base(relative, root_or_included);
-        if let Ok(mounted) = collect_explicit_path_targets_with_context(source, relative, &file_bases, &default_base) {
-            mounted_files.extend(mounted);
-        }
-    }
+    let mounted_files = compute_mounted_files(&files, &include_bases, |relative| relative == source_rel);
     for (relative, source) in &files {
         let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
         let root_or_included =

@@ -105,13 +105,42 @@ fn target_cargo_args(package: &PackageInfo, target: &TargetInfo) -> Vec<String> 
     args
 }
 
+fn strip_toml_hash_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (index, ch) in line.char_indices() {
+        if ch == '"' || ch == '\'' {
+            in_quotes = !in_quotes;
+        } else if ch == '#' && !in_quotes {
+            return &line[..index];
+        }
+    }
+    line
+}
+
 pub(super) fn pinned_toolchain(root: &Path) -> Option<String> {
     let manifest = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
-    manifest.lines().find_map(|line| {
-        let trimmed = line.split('#').next().unwrap_or("").trim();
-        let value = trimmed.strip_prefix("channel")?.trim().strip_prefix('=')?.trim();
-        Some(value.trim_matches('"').trim_matches('\'').to_string()).filter(|value| !value.is_empty())
-    })
+    let mut in_toolchain = false;
+    for line in manifest.lines() {
+        let trimmed = strip_toml_hash_comment(line).trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_toolchain = trimmed[1..trimmed.len() - 1].trim() == "toolchain";
+            continue;
+        }
+        if !in_toolchain {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "channel" {
+            continue;
+        }
+        let channel = value.trim().trim_matches('"').trim_matches('\'').trim();
+        if !channel.is_empty() {
+            return Some(channel.to_string());
+        }
+    }
+    None
 }
 
 fn artifact_dep_file(path: &Path) -> Option<PathBuf> {
@@ -329,7 +358,19 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
         if !deps_dir.is_dir() {
             return Err(format!("Cargo profile has no deps directory: {}", deps_dir.display()));
         }
-        issues.extend(build_depinfo::run_filtered(&root, &deps_dir, Some(&dep_files))?);
+        issues.extend(build_depinfo::run_filtered_with(
+            &root,
+            &deps_dir,
+            Some(&dep_files),
+            Some("dev"),
+            Some(&target_dir),
+        )?);
+    }
+    for issue in super::run(&root)? {
+        if issue.contains("requires build-script OUT_DIR; run check-dto-cargo-oracle") {
+            continue;
+        }
+        issues.push(issue);
     }
     issues.sort();
     issues.dedup();

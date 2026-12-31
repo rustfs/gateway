@@ -155,13 +155,39 @@ pub(super) fn probe(
 }
 
 pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
-    let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
+    let normalized = text.replace("\\\r\n", " ").replace("\\\n", " ").replace("\r\n", "\n");
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut rule: Option<String> = None;
-    let parse_rule = |dependencies: &str, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+    let mut rules = 0usize;
+    for raw_block in normalized.split("\n\n") {
+        let mut block = raw_block.trim_start_matches('\n');
+        if block.is_empty() {
+            continue;
+        }
+        if block.ends_with('\n') {
+            block = &block[..block.len() - 1];
+        }
+        loop {
+            let first_line = block.split('\n').next().unwrap_or(block);
+            if first_line.starts_with("# env-dep:") || first_line.starts_with("# ") || first_line == "#" {
+                block = block.split_once('\n').map_or("", |(_, rest)| rest);
+                continue;
+            }
+            break;
+        }
+        if block.trim().is_empty() {
+            continue;
+        }
+        let Some(separator) = block.find(": ") else {
+            if rules > 0 || block.lines().all(|line| line.trim_end().ends_with(':')) {
+                continue;
+            }
+            return Err(format!("cannot parse rustc dep-info block: {block}"));
+        };
+        rules += 1;
+        let payload = &block[separator + 2..];
         let mut current = String::new();
-        let mut chars = dependencies.chars().peekable();
+        let mut chars = payload.chars().peekable();
         let flush = |current: &mut String, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
             if !current.is_empty() {
                 let value = std::mem::take(current);
@@ -176,51 +202,27 @@ pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
                     Some('\\') => {
                         current.push('\\');
                         chars.next();
+                        if chars.peek() == Some(&' ') {
+                            current.push(' ');
+                            chars.next();
+                        }
                     }
-                    Some(next) if next == ' ' || next == '\t' || next == '#' => {
+                    Some(' ') | Some('#') => {
+                        let next = chars.next().unwrap_or(' ');
                         current.push(next);
-                        chars.next();
                     }
                     Some(_) | None => current.push('\\'),
                 }
-            } else if ch == ' ' || ch == '\t' {
-                flush(&mut current, out, seen);
+            } else if ch == ' ' {
+                flush(&mut current, &mut out, &mut seen);
             } else {
                 current.push(ch);
             }
         }
-        flush(&mut current, out, seen);
-    };
-    for raw_line in joined.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.starts_with('#') {
-            continue;
-        }
-        if line.trim().is_empty() {
-            if let Some(dependencies) = rule.take() {
-                parse_rule(&dependencies, &mut out, &mut seen);
-            }
-            continue;
-        }
-        if let Some((_target, dependencies)) = line.split_once(": ") {
-            if let Some(previous) = rule.take() {
-                parse_rule(&previous, &mut out, &mut seen);
-            }
-            rule = Some(dependencies.to_string());
-        } else if line.trim_end().ends_with(':') && rule.is_none() {
-            continue;
-        } else if let Some(current) = rule.as_mut() {
-            current.push('\n');
-            current.push_str(line);
-        } else {
-            return Err(format!("cannot parse rustc dep-info line: {line}"));
-        }
+        flush(&mut current, &mut out, &mut seen);
     }
-    if let Some(dependencies) = rule.take() {
-        parse_rule(&dependencies, &mut out, &mut seen);
-    }
-    if out.is_empty() && joined.trim().is_empty() {
-        return Err("rustc emitted an empty dep-info file".to_string());
+    if rules == 0 {
+        return Err("rustc emitted no dependency rules".to_string());
     }
     Ok(out)
 }
