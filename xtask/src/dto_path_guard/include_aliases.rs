@@ -35,6 +35,7 @@ use super::cfg_scan::{
     CfgExpr, cfg_always_false, ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path,
     parse_cfg_expr, split_commas, tokens_contain_ident,
 };
+use super::include_syntax::{clause_binds_std_core, has_cfg_attributes_before};
 
 #[derive(Clone, Copy)]
 pub(super) enum GateMode<'a> {
@@ -377,8 +378,11 @@ fn collect_include_aliases_inner(
             }
             let gate = preceding_attribute_gate(tokens, index, mode);
             if gate != GateState::Dead {
-                let conditional = force_conditional || !matches!(gate, GateState::Normal);
-                clauses.push((tokens[index + 1..cursor].to_vec(), conditional));
+                let clause = tokens[index + 1..cursor].to_vec();
+                let conditional = force_conditional
+                    || !matches!(gate, GateState::Normal)
+                    || (has_cfg_attributes_before(tokens, index) && clause_binds_std_core(&clause));
+                clauses.push((clause, conditional));
             }
             index = cursor.saturating_add(1);
             continue;
@@ -386,7 +390,10 @@ fn collect_include_aliases_inner(
         index += 1;
     }
     let mut bound_std_core = HashSet::new();
-    for (clause, _) in &clauses {
+    for (clause, conditional) in &clauses {
+        if *conditional {
+            continue;
+        }
         let mut dummy = HashMap::new();
         let mut dummy_globs = Vec::new();
         let mut clause_index = 0usize;

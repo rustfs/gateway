@@ -49,6 +49,7 @@ pub(super) struct TargetInfo {
     pub(super) test_target: bool,
     pub(super) example_target: bool,
     pub(super) name: String,
+    pub(super) kinds: Vec<String>,
     pub(super) required_features: Vec<String>,
 }
 
@@ -205,6 +206,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     test_target,
                     example_target,
                     name: target_name.to_string(),
+                    kinds: kinds.iter().map(|kind| (*kind).to_string()).collect(),
                     required_features: resolve_cargo_features(&feature_map, &required),
                 });
             }

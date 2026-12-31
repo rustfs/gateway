@@ -63,6 +63,7 @@ fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, depende
             test_target: false,
             example_target: false,
             name: name.replace('-', "_"),
+            kinds: Vec::new(),
             required_features: Vec::new(),
         }],
         dependency_roots,

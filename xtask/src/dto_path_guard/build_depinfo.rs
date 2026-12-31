@@ -29,13 +29,14 @@ use std::process::ExitCode;
 
 use super::build_includes::{collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
+use super::depinfo_scan::{collect_build_script_dep_files, collect_profile_dep_files, crate_out_dir_dependency};
 use super::package_scan::{PackageInfo, load_packages};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
     normalize_components, path_to_slash, target_matches, test_support_allowed,
 };
 use super::probe::parse_dep_info;
-use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions};
+use super::profile_cfgs::{build_script_cfgs, profile_debug_assertions, profile_debug_assertions_for};
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let [root, deps_dir] = args else {
@@ -58,6 +59,14 @@ pub(super) fn command(args: &[String]) -> ExitCode {
 }
 
 pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
+    run_filtered(root, deps_dir, None)
+}
+
+pub(super) fn run_filtered(
+    root: &Path,
+    deps_dir: &Path,
+    allowed_dep_files: Option<&HashSet<PathBuf>>,
+) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
     if !deps_dir.is_dir() {
@@ -113,11 +122,14 @@ pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         && let Some(profile_dir) = deps_dir.parent()
         && profile_dir.join(".fingerprint").is_dir()
     {
-        collect_profile_dep_files(&profile_dir.join("build"), 0, &mut dep_files);
+        collect_build_script_dep_files(&profile_dir.join("build"), 0, &mut dep_files);
         collect_profile_dep_files(&profile_dir.join("examples"), 0, &mut dep_files);
     }
     dep_files.sort();
     dep_files.dedup();
+    if let Some(allowed) = allowed_dep_files {
+        dep_files.retain(|dep_file| allowed.contains(dep_file));
+    }
     if dep_files.is_empty() {
         return Err(format!(
             "no Cargo dep-info files found in {}; build the workspace before running this audit",
@@ -166,6 +178,9 @@ pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         {
             let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
             let mut unit_cfg = baseline_cfg.clone();
+            if is_test_unit(&dep_file) {
+                unit_cfg.set_debug_assertions(profile_debug_assertions_for(&root, "test"));
+            }
             let unit_features = unit_facts
                 .and_then(|unit| unit.features.as_ref())
                 .map(|features| features.iter().cloned().collect::<HashSet<String>>());
@@ -199,11 +214,18 @@ pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
         }
         let resolved_dependencies: Vec<Option<DependencyPath>> =
             dependencies.iter().map(|raw| dependency_paths(&root, raw)).collect();
-        if resolved_dependencies
+        if let Some((index, dependency)) = resolved_dependencies
             .iter()
-            .any(|dependency| dependency.as_ref().is_none_or(|dependency| dependency.actual.is_none()))
+            .enumerate()
+            .find(|(_, dependency)| dependency.as_ref().is_none_or(|dependency| dependency.actual.is_none()))
         {
-            // A cached dep-info file with any missing dependency belongs to an older revision.
+            let raw = dependencies.get(index).map(String::as_str).unwrap_or("<unknown>");
+            let _ = dependency;
+            push_issue(
+                &mut issues,
+                &mut seen,
+                format!("{name}: {unit_root_lexical}: dependency {raw} is missing; rebuild before auditing"),
+            );
             continue;
         }
         if let Ok(dep_modified) = fs::metadata(&dep_file).and_then(|metadata| metadata.modified())
@@ -276,6 +298,14 @@ pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
             let data_target = data_candidate && !rust_module_source;
+            let package_name = packages
+                .iter()
+                .find(|package| package.crate_rel == crate_rel)
+                .map(|package| package.name.as_str())
+                .unwrap_or("");
+            if crate_out_dir_dependency(&actual_rel, package_name) {
+                continue;
+            }
             if Path::new(&dependency.raw).is_absolute() {
                 let raw_has_parent = Path::new(&dependency.raw)
                     .components()
@@ -616,26 +646,6 @@ fn target_triple_from_deps_dir(deps_dir: &Path) -> Option<String> {
     let target_index = parts.iter().rposition(|part| part == "target")?;
     let between: Vec<&String> = parts.get(target_index + 1..parts.len().saturating_sub(2))?.iter().collect();
     (between.len() == 1).then(|| between[0].clone())
-}
-
-pub(super) fn collect_profile_dep_files(dir: &Path, depth: usize, dep_files: &mut Vec<PathBuf>) {
-    if depth > 8 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().and_then(|name| name.to_str()) == Some("incremental") {
-                continue;
-            }
-            collect_profile_dep_files(&path, depth + 1, dep_files);
-        } else if path.extension().and_then(|extension| extension.to_str()) == Some("d") {
-            dep_files.push(path);
-        }
-    }
 }
 
 pub(super) fn is_test_unit(dep_file: &Path) -> bool {

@@ -5,7 +5,8 @@
 
 Verifies that every guard source module is owned by a review class, every class has both a
 positive escape fixture and a benign control marker in the test corpus, guard files stay under
-800 lines, and the round-16 and compiler-oracle differential fixtures are wired into the suite.
+800 lines, and the round-16/17 and compiler-oracle differential fixtures are wired into the suite.
+The compiler oracle is also documented as a dedicated non-gating full-matrix gate.
 """
 
 from pathlib import Path
@@ -31,7 +32,7 @@ classes = {
         "negative": "benign formatted placeholder message",
     },
     "proc-macro-synthesis": {
-        "modules": ["proc_macro_risk", "proc_macro_reexport", "proc_macro_scan", "proc_macro_strings", "proc_macro_text", "proc_macro_tokens", "proc_macro_format"],
+        "modules": ["proc_macro_risk", "proc_macro_deps", "proc_macro_reexport", "proc_macro_scan", "proc_macro_strings", "proc_macro_sink", "proc_macro_taint", "proc_macro_text", "proc_macro_tokens", "proc_macro_format"],
         "positive": "split quote attribute interpolation",
         "negative": "benign diagnostic builder",
     },
@@ -41,7 +42,7 @@ classes = {
         "negative": "required feature shadow excluded test passes",
     },
     "compiler-oracle": {
-        "modules": ["probe", "build_depinfo", "cargo_oracle"],
+        "modules": ["probe", "build_depinfo", "depinfo_scan", "cargo_oracle"],
         "positive": "check-dto-cargo-oracle",
         "negative": "benign diagnostic proc macro control",
     },
@@ -70,33 +71,28 @@ def main():
 
     corpus_files = list((guard_dir / "tests").glob("*.rs"))
     corpus_files += sorted((root / "scripts").glob("test_dto_packaged_guard*.py"))
-    corpus_files += [
-        root / "scripts/test_dto_packaged_scan_cost.py",
-        root / "scripts/check_dto_guard_class_coverage.py",
-        root / "xtask/src/main.rs",
-    ]
+    corpus_files += [root / "scripts/test_dto_packaged_scan_cost.py"]
     corpus = "\n".join(path.read_text() for path in corpus_files if path.is_file())
     for name, entry in classes.items():
         if entry["positive"] not in corpus:
             raise SystemExit(f"class {name} missing positive fixture marker {entry['positive']!r}")
         if entry["negative"] not in corpus:
             raise SystemExit(f"class {name} missing benign control marker {entry['negative']!r}")
-        for module in entry["modules"]:
-            if module in {"cargo_oracle"}:
-                if "check-dto-cargo-oracle" not in corpus:
-                    raise SystemExit(f"class {name} module {module} not referenced")
-                continue
-            if module not in corpus and not any(
-                module in path.read_text() for path in (guard_dir / "tests").glob("*.rs")
-            ):
-                raise SystemExit(f"class {name} module {module} not referenced by tests")
 
     suite = (root / "scripts/test_guard_scripts.sh").read_text()
-    for script in ("test_dto_packaged_guard_round16_cases.py", "test_dto_packaged_guard_differential.py"):
-        if script not in suite:
-            raise SystemExit(f"{script} is not wired into scripts/test_guard_scripts.sh")
+    for script in (
+        "test_dto_packaged_guard_round16_cases.py",
+        "test_dto_packaged_guard_round17_cases.py",
+        "test_dto_packaged_guard_differential.py",
+        "check_dto_guard_class_coverage.py",
+    ):
+        if f'python3 "${{SCRIPT_DIR}}/{script}"' not in suite:
+            raise SystemExit(f"{script} is not invoked by scripts/test_guard_scripts.sh")
     if "check-dto-cargo-oracle" not in (root / "xtask/src/main.rs").read_text():
         raise SystemExit("check-dto-cargo-oracle is not wired into xtask")
+    readme = (root / "scripts/README.md").read_text()
+    if "dedicated full-matrix compiler oracle gate" not in readme or "not part of the default CI" not in readme:
+        raise SystemExit("check-dto-cargo-oracle is not documented as a dedicated non-gating full-matrix gate")
     print("OK: DTO guard class ledger, size limits, and compiler-oracle wiring verified")
 
 

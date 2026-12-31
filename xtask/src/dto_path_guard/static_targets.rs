@@ -35,7 +35,8 @@ use super::module_scope::{
     merge_generated_owner, record_owner, source_contains_word,
 };
 use super::path_targets::{
-    canonical_or_lexical, collect_path_attribute_targets_with_context, compute_include_bases, default_module_base,
+    canonical_or_lexical, collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context,
+    compute_include_bases, default_module_base,
 };
 use super::paths::{crate_dir_for, is_excluded_source, is_under};
 use super::rust_source::{is_rust_source, tokenize};
@@ -65,10 +66,20 @@ pub(super) fn collect_include_targets_for_target<'a>(
         files.push((relative.clone(), source));
     }
     let include_bases = compute_include_bases(root, &root_canon, &files)?;
-    let mut blocked_code_targets = HashSet::new();
+    let mut mounted_files = HashSet::new();
     for (relative, source) in &files {
         let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
         let root_or_included = is_crate_root_file(relative) || include_bases.included.contains(relative);
+        let default_base = default_module_base(relative, root_or_included);
+        if let Ok(mounted) = collect_explicit_path_targets_with_context(source, relative, &file_bases, &default_base) {
+            mounted_files.extend(mounted);
+        }
+    }
+    let mut blocked_code_targets = HashSet::new();
+    for (relative, source) in &files {
+        let file_bases = include_bases.bases.get(relative).cloned().unwrap_or_default();
+        let root_or_included =
+            is_crate_root_file(relative) || include_bases.included.contains(relative) || mounted_files.contains(relative);
         let default_base = default_module_base(relative, root_or_included);
         for target in collect_path_attribute_targets_with_context(source, relative, &file_bases, &default_base)? {
             blocked_code_targets.insert(target);

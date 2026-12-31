@@ -302,6 +302,27 @@ fn path_values_from_tokens(attribute: &[TokenTree]) -> Vec<String> {
     values
 }
 
+fn leading_inner_path_values(
+    tokens: &[TokenTree],
+    test_build: bool,
+    features: Option<&HashSet<String>>,
+    target: Option<&TargetCfg>,
+) -> Vec<String> {
+    let mut attributes = Vec::new();
+    let mut index = 0usize;
+    while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
+        if !inner {
+            break;
+        }
+        let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
+            break;
+        };
+        attributes.push(group.stream().into_iter().collect());
+        index = group_index + 1;
+    }
+    path_attribute_values(&attributes, test_build, features, target)
+}
+
 fn path_attribute_values(
     attributes: &[Vec<TokenTree>],
     test_build: bool,
@@ -393,7 +414,10 @@ fn collect_module_candidates(
                 match module.body_group {
                     Some(group_index) => {
                         if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                            let child_dir = if let Some(path) = paths.first() {
+                            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                            let inner_paths = leading_inner_path_values(&body, test_build, features, target);
+                            let effective_path = paths.first().or(inner_paths.first());
+                            let child_dir = if let Some(path) = effective_path {
                                 let base = if module_dir == file_module_dir(source_rel) {
                                     parent_dir(source_rel)
                                 } else {
@@ -409,7 +433,6 @@ fn collect_module_candidates(
                             } else {
                                 join_module_dir(module_dir, &module.name)
                             };
-                            let body: Vec<TokenTree> = group.stream().into_iter().collect();
                             collect_module_candidates(
                                 &body,
                                 source_rel,
@@ -473,8 +496,23 @@ fn collect_module_candidates(
         {
             match tokens.get(index + 2) {
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
-                    let child_dir = join_module_dir(module_dir, &ident_name(name));
                     let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let inner_paths = leading_inner_path_values(&body, test_build, features, target);
+                    let child_dir = if let Some(path) = inner_paths.first() {
+                        let base = if module_dir == file_module_dir(source_rel) {
+                            parent_dir(source_rel)
+                        } else {
+                            module_dir
+                        };
+                        let joined = if base.is_empty() {
+                            path.clone()
+                        } else {
+                            format!("{base}/{path}")
+                        };
+                        normalize_components(Path::new(&joined)).unwrap_or_else(|| join_module_dir(module_dir, &ident_name(name)))
+                    } else {
+                        join_module_dir(module_dir, &ident_name(name))
+                    };
                     collect_module_candidates(&body, source_rel, &child_dir, test_build, features, target, out, depth + 1);
                     index += 3;
                     continue;

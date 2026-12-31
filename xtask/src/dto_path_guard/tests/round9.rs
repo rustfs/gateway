@@ -136,6 +136,7 @@ fn workspace_proc_macro_path_synthesis_is_detected_through_renames_and_aliases()
             test_target: false,
             name: "fixture_proc".to_string(),
             example_target: false,
+            kinds: Vec::new(),
             required_features: Vec::new(),
         }],
         dependency_roots: Vec::new(),

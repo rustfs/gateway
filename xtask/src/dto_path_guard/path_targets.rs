@@ -188,22 +188,22 @@ fn walk_path_targets(
                     if let Some(TokenTree::Group(group)) = tokens.get(brace_index) {
                         let child_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
                         let (inner_paths, remaining) = leading_inner_path_targets(&child_tokens, attribute_base, crate_rel);
-                        let effective_paths = if attribute_paths.is_empty() {
-                            &inner_paths
+                        let effective_paths: Vec<String> = if attribute_paths.is_empty() {
+                            inner_paths.clone()
                         } else {
-                            &attribute_paths
+                            attribute_paths.clone()
                         };
-                        for target in effective_paths {
+                        for target in &effective_paths {
                             targets.insert(format!("{}/", target.trim_end_matches('/')));
                         }
-                        let child_base = if let Some(target) = attribute_paths.last() {
-                            target.clone()
-                        } else if let Some(target) = inner_paths.first() {
-                            target.clone()
+                        let child_bases: Vec<String> = if effective_paths.is_empty() {
+                            vec![join_base(default_base, &name)]
                         } else {
-                            join_base(default_base, &name)
+                            effective_paths
                         };
-                        walk_path_targets(remaining, &child_base, &child_base, crate_rel, include_default_modules, targets);
+                        for child_base in child_bases {
+                            walk_path_targets(remaining, &child_base, &child_base, crate_rel, include_default_modules, targets);
+                        }
                         index = brace_index + 1;
                         continue;
                     }

@@ -239,7 +239,11 @@ pub(super) fn parse_use_tree(
     explicit.insert(
         binding.clone(),
         if conditional {
-            None
+            if matches!(binding.as_str(), "std" | "core") {
+                Some(format!("{ROOT_ALIAS_PREFIX}{binding}"))
+            } else {
+                None
+            }
         } else {
             resolve_use_binding(&binding, &path, inherited_aliases)
         },

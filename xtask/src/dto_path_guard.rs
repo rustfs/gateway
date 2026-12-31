@@ -33,6 +33,7 @@ mod cfg_conflicts;
 mod cfg_polarity;
 mod cfg_risk;
 mod cfg_scan;
+mod depinfo_scan;
 mod excluded_audit;
 mod include_aliases;
 mod include_eval;
@@ -51,11 +52,14 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod proc_macro_deps;
 mod proc_macro_format;
 mod proc_macro_reexport;
 mod proc_macro_risk;
 mod proc_macro_scan;
+mod proc_macro_sink;
 mod proc_macro_strings;
+mod proc_macro_taint;
 mod proc_macro_text;
 mod proc_macro_tokens;
 mod profile_cfgs;
@@ -200,6 +204,8 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
         macro_template::workspace_template_shadows(&guard.root, &package_names, &template_scan_sources);
     let mut proc_macro_scan_sources = all_sources.clone();
     proc_macro_scan_sources.extend(tracked.support_sources.iter().cloned());
+    proc_macro_scan_sources.extend(tracked.generated_sources.iter().cloned());
+    proc_macro_scan_sources.extend(extra_sources.iter().cloned());
     let proc_macro_risks = proc_macro_risk::collect_proc_macro_risks(&guard.root, &packages, &proc_macro_scan_sources)?;
     let mut plans: HashMap<String, CrateProbePlan> = packages
         .iter()
@@ -313,6 +319,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             test_target: false,
             example_target: false,
             name: package.name.replace('-', "_"),
+            kinds: Vec::new(),
             required_features: Vec::new(),
         };
         guard.loaded.insert(relative);
@@ -398,6 +405,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             test_target: false,
             example_target: false,
             name: package.name.replace('-', "_"),
+            kinds: Vec::new(),
             required_features: Vec::new(),
         };
         guard.loaded.insert(relative);

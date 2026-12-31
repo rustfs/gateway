@@ -35,7 +35,8 @@ use super::macro_expand::MacroDef;
 use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis, reachable_module_files, root_shadow_exports};
 use super::package_scan::PackageInfo;
 use super::path_targets::{
-    collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context, parent_dir as path_parent_dir,
+    collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context, compute_include_bases,
+    parent_dir as path_parent_dir,
 };
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
@@ -158,6 +159,7 @@ pub(super) fn audit_excluded_sources(
         .iter()
         .map(|(relative, source)| (relative.clone(), source.clone()))
         .collect();
+    let include_bases = compute_include_bases(&guard.root, &guard.root_canon, &all_source_pairs)?;
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     for (relative, source) in &all_sources {
@@ -181,15 +183,15 @@ pub(super) fn audit_excluded_sources(
     let mut roots: Vec<RootInfo> = Vec::new();
     let mut target_root_files: HashSet<String> = HashSet::new();
     for package in packages {
+        let mentioned = mentioned_features_for_package(&all_source_pairs, &package.crate_rel, &package.features);
+        let worlds = feature_worlds(package, &mentioned);
         for target in &package.targets {
             target_root_files.insert(target.src_rel.clone());
             let required: BTreeSet<String> = target.required_features.iter().cloned().collect();
-            let mut with_default: BTreeSet<String> = package.default_features.iter().cloned().collect();
-            with_default.extend(required.iter().cloned());
-            let mut all_features = with_default.clone();
-            all_features.extend(package.features.iter().cloned());
             let mut feature_sets: Vec<Vec<String>> = Vec::new();
-            for set in [with_default, required, all_features] {
+            for world in &worlds {
+                let mut set: BTreeSet<String> = required.clone();
+                set.extend(world.iter().cloned());
                 let features: Vec<String> = set.into_iter().collect();
                 if !feature_sets.contains(&features) {
                     feature_sets.push(features);
@@ -215,7 +217,7 @@ pub(super) fn audit_excluded_sources(
     for (relative, source) in &all_source_pairs {
         let mut bases = BTreeSet::new();
         bases.insert(path_parent_dir(relative).to_string());
-        let default_base = if target_root_files.contains(relative) {
+        let default_base = if target_root_files.contains(relative) || include_bases.included.contains(relative) {
             parent_dir(relative).to_string()
         } else {
             module_role_dir(relative)
@@ -406,8 +408,10 @@ pub(super) fn audit_excluded_sources(
         }
         let mut references = Vec::new();
         let mut bases = BTreeSet::new();
-        let module_dir_override =
-            (target_root_files.contains(&relative) || mounted_files.contains(&relative)).then(|| parent_dir(&relative));
+        let module_dir_override = (target_root_files.contains(&relative)
+            || mounted_files.contains(&relative)
+            || include_bases.included.contains(&relative))
+        .then(|| parent_dir(&relative));
         let module_base = module_dir_override.clone().unwrap_or_else(|| module_role_dir(&relative));
         bases.insert(path_parent_dir(&relative).to_string());
         for target in collect_path_attribute_targets_with_context(&source, &relative, &bases, &module_base)? {
@@ -469,6 +473,73 @@ pub(super) fn audit_excluded_sources(
 
 fn parent_dir(source_rel: &str) -> String {
     source_rel.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
+}
+
+fn mentioned_features_for_package(sources: &[(String, String)], crate_rel: &str, package_features: &[String]) -> HashSet<String> {
+    let prefix = format!("{crate_rel}/");
+    let mut mentioned = HashSet::new();
+    for feature in package_features {
+        let plain = format!("feature = \"{feature}\"");
+        let compact = format!("feature=\"{feature}\"");
+        if sources
+            .iter()
+            .any(|(relative, source)| relative.starts_with(&prefix) && (source.contains(&plain) || source.contains(&compact)))
+        {
+            mentioned.insert(feature.clone());
+        }
+    }
+    mentioned
+}
+
+fn feature_worlds(package: &PackageInfo, mentioned: &HashSet<String>) -> Vec<Vec<String>> {
+    let mut relevant: Vec<String> = package
+        .features
+        .iter()
+        .filter(|feature| feature.as_str() != "default" && mentioned.contains(*feature))
+        .cloned()
+        .collect();
+    relevant.sort();
+    relevant.dedup();
+    let mut subsets: Vec<Vec<String>> = Vec::new();
+    if relevant.len() <= 4 {
+        for mask in 0usize..(1usize << relevant.len()) {
+            subsets.push(
+                relevant
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| mask & (1usize << index) != 0)
+                    .map(|(_, feature)| feature.clone())
+                    .collect(),
+            );
+        }
+    } else {
+        subsets.push(Vec::new());
+        for feature in &relevant {
+            subsets.push(vec![feature.clone()]);
+        }
+        for (left, first) in relevant.iter().enumerate() {
+            for second in relevant.iter().skip(left + 1) {
+                subsets.push(vec![first.clone(), second.clone()]);
+            }
+        }
+        subsets.push(relevant.clone());
+    }
+    let default_set: BTreeSet<String> = package.default_features.iter().cloned().collect();
+    let mut worlds: Vec<Vec<String>> = Vec::new();
+    for subset in subsets {
+        let with_default: BTreeSet<String> = default_set.iter().cloned().chain(subset.iter().cloned()).collect();
+        let features: Vec<String> = with_default.into_iter().collect();
+        if !worlds.contains(&features) {
+            worlds.push(features);
+        }
+        let mut without_default: Vec<String> = subset;
+        without_default.sort();
+        without_default.dedup();
+        if !worlds.contains(&without_default) {
+            worlds.push(without_default);
+        }
+    }
+    worlds
 }
 
 fn module_role_dir(relative: &str) -> String {

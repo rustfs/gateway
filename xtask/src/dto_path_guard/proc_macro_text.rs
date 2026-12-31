@@ -19,7 +19,7 @@
 //! folding string expressions, token-API detection, or source traversal. Upstream: literal text and
 //! token groups. Downstream: `proc_macro_strings.rs`, `proc_macro_tokens.rs`, `proc_macro_scan.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::proc_macro_risk::RISKY_STRING_MARKERS;
 
@@ -235,12 +235,17 @@ pub(super) fn strip_rust_literals_and_comments(value: &str) -> String {
     output
 }
 
+pub(super) const UNKNOWN_FORMAT: &str = "\u{0}unknown-format\u{0}";
+
 #[derive(Default)]
 pub(super) struct SynthesisSummary {
     pub(super) risky: bool,
     pub(super) punct_hash: bool,
+    pub(super) punct_bang: bool,
     pub(super) bracket_group: bool,
+    pub(super) ident_danger: bool,
     pub(super) token_aliases: HashMap<String, String>,
+    pub(super) tainted: HashSet<String>,
 }
 
 pub(super) fn is_risky_text(value: &str) -> bool {
@@ -268,14 +273,13 @@ pub(super) fn is_risky_text(value: &str) -> bool {
 }
 
 impl SynthesisSummary {
-    pub(super) fn record_text(&mut self, value: &str) {
-        if is_risky_text(value) {
-            self.risky = true;
-        }
-    }
-
     pub(super) fn record_punct_hash(&mut self) {
         self.punct_hash = true;
+        self.check_token_api();
+    }
+
+    pub(super) fn record_punct_bang(&mut self) {
+        self.punct_bang = true;
         self.check_token_api();
     }
 
@@ -284,8 +288,13 @@ impl SynthesisSummary {
         self.check_token_api();
     }
 
+    pub(super) fn record_dangerous_ident(&mut self) {
+        self.ident_danger = true;
+        self.check_token_api();
+    }
+
     fn check_token_api(&mut self) {
-        if self.punct_hash && self.bracket_group {
+        if (self.punct_hash && self.bracket_group) || (self.ident_danger && (self.punct_hash || self.punct_bang)) {
             self.risky = true;
         }
     }

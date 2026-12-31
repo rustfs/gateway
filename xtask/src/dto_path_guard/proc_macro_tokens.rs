@@ -32,25 +32,51 @@ fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
         && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
 
+fn skip_angle_generics(tokens: &[TokenTree], cursor: &mut usize) {
+    if !matches!(tokens.get(*cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
+        return;
+    }
+    let mut depth = 0usize;
+    while *cursor < tokens.len() {
+        if let TokenTree::Punct(punct) = &tokens[*cursor] {
+            if punct.as_char() == '<' {
+                depth += 1;
+            } else if punct.as_char() == '>' {
+                depth = depth.saturating_sub(1);
+                *cursor += 1;
+                if depth == 0 {
+                    return;
+                }
+                continue;
+            }
+        }
+        *cursor += 1;
+    }
+}
+
 fn call_at(tokens: &[TokenTree], index: usize) -> Option<(usize, Vec<String>, Vec<TokenTree>)> {
     let mut cursor = index;
     let mut segments = Vec::new();
+    if is_double_colon(tokens, cursor) {
+        cursor += 2;
+    }
     loop {
+        if let Some(TokenTree::Group(group)) = tokens.get(cursor) {
+            if group.delimiter() != proc_macro2::Delimiter::Parenthesis || segments.is_empty() {
+                return None;
+            }
+            return Some((cursor, segments, group.stream().into_iter().collect()));
+        }
         let TokenTree::Ident(ident) = tokens.get(cursor)? else {
             return None;
         };
         segments.push(ident_name(ident));
         cursor += 1;
-        if let Some(TokenTree::Group(group)) = tokens.get(cursor) {
-            if group.delimiter() != proc_macro2::Delimiter::Parenthesis {
-                return None;
-            }
-            return Some((cursor, segments, group.stream().into_iter().collect()));
+        if is_double_colon(tokens, cursor) {
+            cursor += 2;
+            skip_angle_generics(tokens, &mut cursor);
+            continue;
         }
-        if !is_double_colon(tokens, cursor) {
-            return None;
-        }
-        cursor += 2;
     }
 }
 
@@ -80,11 +106,12 @@ pub(super) fn note_token_api_call(
             if let Some(value) = evaluate_string_expr(first, context, locals, 0)
                 && matches!(value.as_str(), "path" | "mod" | "cfg_attr" | "include" | "include_str" | "include_bytes")
             {
-                summary.risky = true;
+                summary.record_dangerous_ident();
             }
         }
         ("Punct", "new") => match evaluate_string_expr(first, context, locals, 0) {
             Some(value) if value == "#" => summary.record_punct_hash(),
+            Some(value) if value == "!" => summary.record_punct_bang(),
             Some(_) => {}
             None => summary.record_punct_hash(),
         },
@@ -112,6 +139,7 @@ pub(super) fn collect_token_aliases(tokens: &[TokenTree]) -> HashMap<String, Str
     let mut entries: Vec<(Vec<String>, String)> = Vec::new();
     let mut globs: Vec<Vec<String>> = Vec::new();
     collect_use_entries_recursive(tokens, &mut entries, &mut globs);
+    collect_type_aliases(tokens, &mut entries);
     let mut crate_aliases: HashMap<String, String> = HashMap::new();
     for (path, binding) in &entries {
         if path.len() == 1 && matches!(path[0].as_str(), "proc_macro" | "proc_macro2") {
@@ -132,6 +160,42 @@ pub(super) fn collect_token_aliases(tokens: &[TokenTree]) -> HashMap<String, Str
         }
     }
     aliases
+}
+
+fn collect_type_aliases(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_name(ident) == "type"
+            && let Some(TokenTree::Ident(alias)) = tokens.get(index + 1)
+        {
+            let mut cursor = index + 2;
+            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == '=') {
+                cursor += 1;
+            }
+            if cursor + 1 < tokens.len() {
+                cursor += 1;
+                let mut path = Vec::new();
+                while cursor < tokens.len() {
+                    match &tokens[cursor] {
+                        TokenTree::Ident(segment) => path.push(ident_name(segment)),
+                        TokenTree::Punct(punct) if punct.as_char() == ':' => {}
+                        TokenTree::Punct(punct) if punct.as_char() == ';' => break,
+                        TokenTree::Punct(punct) if punct.as_char() == '<' => break,
+                        _ => break,
+                    }
+                    cursor += 1;
+                }
+                if path.len() >= 2 && matches!(path.last().map(String::as_str), Some("Ident" | "Punct" | "Group")) {
+                    entries.push((path, ident_name(alias)));
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_type_aliases(&group.stream().into_iter().collect::<Vec<_>>(), entries);
+        }
+        index += 1;
+    }
 }
 
 fn collect_use_entries_recursive(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>, globs: &mut Vec<Vec<String>>) {
@@ -158,11 +222,11 @@ fn collect_use_entries_recursive(tokens: &[TokenTree], entries: &mut Vec<(Vec<St
     }
 }
 
-pub(super) fn interpolated_attr_bracket_is_risky(contents: &[TokenTree], in_repetition: bool) -> bool {
+pub(super) fn interpolated_attr_bracket_is_risky(contents: &[TokenTree], in_repetition: bool, tainted: bool) -> bool {
     if !matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
         return false;
     }
-    if in_repetition && contents.len() == 2 && matches!(contents.get(1), Some(TokenTree::Ident(_))) {
+    if in_repetition && !tainted && contents.len() == 2 && matches!(contents.get(1), Some(TokenTree::Ident(_))) {
         return false;
     }
     true

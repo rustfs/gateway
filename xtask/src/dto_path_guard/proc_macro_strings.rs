@@ -136,25 +136,50 @@ pub(super) fn parse_path_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<
     Some((segments, group.stream().into_iter().collect()))
 }
 
+fn skip_angle_generics(tokens: &[TokenTree], cursor: &mut usize) {
+    if !matches!(tokens.get(*cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
+        return;
+    }
+    let mut depth = 0usize;
+    while *cursor < tokens.len() {
+        if let TokenTree::Punct(punct) = &tokens[*cursor] {
+            if punct.as_char() == '<' {
+                depth += 1;
+            } else if punct.as_char() == '>' {
+                depth = depth.saturating_sub(1);
+                *cursor += 1;
+                if depth == 0 {
+                    return;
+                }
+                continue;
+            }
+        }
+        *cursor += 1;
+    }
+}
+
 pub(super) fn parse_path_call_at(tokens: &[TokenTree], index: usize) -> Option<(usize, Vec<String>, Vec<TokenTree>)> {
     let mut cursor = index;
     let mut segments = Vec::new();
+    if is_double_colon(tokens, cursor) {
+        cursor += 2;
+    }
     loop {
+        if let Some(TokenTree::Group(group)) = tokens.get(cursor) {
+            if group.delimiter() != Delimiter::Parenthesis || segments.is_empty() {
+                return None;
+            }
+            return Some((cursor, segments, group.stream().into_iter().collect()));
+        }
         let TokenTree::Ident(ident) = tokens.get(cursor)? else {
             return None;
         };
         segments.push(super::cfg_scan::ident_name(ident));
         cursor += 1;
-        if let Some(TokenTree::Group(group)) = tokens.get(cursor) {
-            if group.delimiter() != Delimiter::Parenthesis {
-                return None;
-            }
-            return Some((cursor, segments, group.stream().into_iter().collect()));
+        if is_double_colon(tokens, cursor) {
+            cursor += 2;
+            skip_angle_generics(tokens, &mut cursor);
         }
-        if !is_double_colon(tokens, cursor) {
-            return None;
-        }
-        cursor += 2;
     }
 }
 
@@ -162,7 +187,7 @@ fn receiver_ident(tokens: &[TokenTree]) -> Option<String> {
     let mut found = None;
     for token in tokens {
         match token {
-            TokenTree::Punct(punct) if punct.as_char() == '&' => continue,
+            TokenTree::Punct(punct) if matches!(punct.as_char(), '&' | '*') => continue,
             TokenTree::Ident(ident) if matches!(super::cfg_scan::ident_name(ident).as_str(), "mut" | "ref") => continue,
             TokenTree::Ident(ident) => {
                 if found.is_some() {
@@ -315,14 +340,27 @@ pub(super) fn evaluate_string_expr(
             let parts = split_commas(&arguments);
             return evaluate_string_expr(parts.first()?, context, locals, depth + 1);
         }
+        if owner == "Ident" && matches!(last, "new" | "new_raw") {
+            return evaluate_string_expr(split_commas(&arguments).first()?, context, locals, depth + 1);
+        }
+        if owner == "Literal" && matches!(last, "string" | "byte_string") {
+            return evaluate_string_expr(split_commas(&arguments).first()?, context, locals, depth + 1);
+        }
     }
     if let Some(plus) = tokens
         .iter()
         .position(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '+'))
     {
-        let left = evaluate_string_expr(&tokens[..plus], context, locals, depth + 1)?;
-        let right = evaluate_string_expr(&tokens[plus + 1..], context, locals, depth + 1)?;
-        return Some(format!("{left}{right}"));
+        let left =
+            evaluate_string_expr(&tokens[..plus], context, locals, depth + 1).filter(|value| !value.contains(UNKNOWN_BUILDER));
+        let right = evaluate_string_expr(&tokens[plus + 1..], context, locals, depth + 1)
+            .filter(|value| !value.contains(UNKNOWN_BUILDER));
+        return match (left, right) {
+            (Some(left), Some(right)) => Some(format!("{left}{right}")),
+            (Some(left), None) => Some(format!("{left}{UNKNOWN_BUILDER}")),
+            (None, Some(right)) => Some(format!("{UNKNOWN_BUILDER}{right}")),
+            (None, None) => None,
+        };
     }
     if tokens.len() > 1
         && tokens.chunks(2).all(|pair| {
@@ -562,10 +600,12 @@ fn apply_method_at(
     context: &ScanContext<'_>,
     locals: &HashMap<String, String>,
 ) -> Option<BuilderUpdate> {
-    let current = locals.get(receiver_name)?;
     if !is_string_mutator(method) {
         return None;
     }
+    let Some(current) = locals.get(receiver_name) else {
+        return Some(BuilderUpdate::Failed(receiver_name.to_string()));
+    };
     let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
     let parts = split_commas(&arguments);
     match apply_string_method(current, method, &parts, context, locals) {
@@ -649,7 +689,9 @@ pub(super) fn ufcs_string_update(
     }
     let parts = split_commas(&arguments);
     let receiver = receiver_ident(parts.first()?)?;
-    let current = locals.get(&receiver)?;
+    let Some(current) = locals.get(&receiver) else {
+        return Some(BuilderUpdate::Failed(receiver));
+    };
     let rest = &parts[1..];
     match apply_string_method(current, method, rest, context, locals) {
         Some(value) => Some(BuilderUpdate::Updated(receiver.clone(), value)),
@@ -668,7 +710,9 @@ pub(super) fn write_macro_update(
     }
     let parts = split_commas(arguments);
     let receiver = receiver_ident(parts.first()?)?;
-    let current = locals.get(&receiver)?;
+    let Some(current) = locals.get(&receiver) else {
+        return Some(BuilderUpdate::Failed(receiver));
+    };
     let appended = evaluate_format_parts(&parts[1..], context, locals, 0);
     match appended {
         Some(value) => {
@@ -728,70 +772,4 @@ pub(super) fn assignment_update(
         (false, None) => return Some(BuilderUpdate::Failed(receiver_name.clone())),
     };
     Some(BuilderUpdate::Updated(receiver_name, updated))
-}
-
-pub(super) fn is_parse_sink_name(name: &str) -> bool {
-    matches!(name, "parse_str" | "parse2" | "from_str")
-}
-
-pub(super) fn is_diagnostic_macro(name: &str) -> bool {
-    matches!(
-        name,
-        "panic"
-            | "compile_error"
-            | "unreachable"
-            | "todo"
-            | "unimplemented"
-            | "eprintln"
-            | "println"
-            | "eprint"
-            | "print"
-            | "dbg"
-            | "assert"
-            | "assert_eq"
-            | "assert_ne"
-            | "debug_assert"
-            | "debug_assert_eq"
-            | "debug_assert_ne"
-            | "error"
-            | "warn"
-            | "info"
-            | "trace"
-    )
-}
-
-fn contains_risky_literal(tokens: &[TokenTree], context: &ScanContext<'_>, locals: &HashMap<String, String>) -> bool {
-    for token in tokens {
-        match token {
-            TokenTree::Literal(literal) => {
-                if literal_text(literal).is_some_and(|value| super::proc_macro_text::is_risky_text(&value)) {
-                    return true;
-                }
-            }
-            TokenTree::Ident(ident) => {
-                let name = super::cfg_scan::ident_name(ident);
-                if context
-                    .resolve(&name, locals)
-                    .is_some_and(|value| value == UNKNOWN_BUILDER || super::proc_macro_text::is_risky_text(&value))
-                {
-                    return true;
-                }
-            }
-            TokenTree::Group(group) => {
-                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                if contains_risky_literal(&inner, context, locals) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-pub(super) fn expression_risky_text(tokens: &[TokenTree], context: &ScanContext<'_>, locals: &HashMap<String, String>) -> bool {
-    if let Some(value) = evaluate_string_expr(tokens, context, locals, 0) {
-        return value == UNKNOWN_BUILDER || super::proc_macro_text::is_risky_text(&value);
-    }
-    contains_risky_literal(tokens, context, locals)
 }

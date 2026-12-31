@@ -62,6 +62,7 @@ fn normalize_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
+use super::proc_macro_deps::{dependency_package_source, manifest_dev_only_dependencies, manifest_path_dependencies};
 use super::proc_macro_scan::{active_package_sources, collect_export_names, package_lib_root, risky_synthesis_in_sources};
 
 pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, String)> {
@@ -104,30 +105,67 @@ pub(super) fn collect_proc_macro_risks(
         if !exports.is_empty() {
             let mut scan_files = active.clone();
             let mut visited: HashSet<String> = HashSet::new();
+            let dev_only = manifest_dev_only_dependencies(root, &package.crate_rel);
             let mut queue: Vec<String> = package
                 .dependency_roots
                 .iter()
                 .map(|(_, dependency)| dependency.clone())
+                .filter(|dependency| !dev_only.contains(&normalize_ident(dependency)))
                 .collect();
+            let mut extra_dependencies: HashMap<String, (String, String)> = HashMap::new();
+            for (alias, dependency_rel, dependency_name) in manifest_path_dependencies(root, &package.crate_rel) {
+                extra_dependencies.insert(normalize_ident(&alias), (dependency_rel.clone(), dependency_name.clone()));
+                extra_dependencies.insert(normalize_ident(&dependency_name), (dependency_rel, dependency_name));
+            }
             while let Some(name) = queue.pop() {
                 let normalized = normalize_ident(&name);
                 if !visited.insert(normalized.clone()) {
                     continue;
                 }
-                let Some(dependency) = packages
+                if let Some(dependency) = packages
                     .iter()
                     .find(|candidate| normalize_ident(&candidate.name) == normalized)
-                else {
-                    continue;
-                };
-                if let Some(dependency_root) = package_lib_root(dependency) {
-                    for file in active_package_sources(root, dependency, &dependency_root, sources)? {
-                        if !scan_files.iter().any(|(relative, _)| relative == &file.0) {
-                            scan_files.push(file);
+                {
+                    if let Some(dependency_root) = package_lib_root(dependency) {
+                        for file in active_package_sources(root, dependency, &dependency_root, sources)? {
+                            if !scan_files.iter().any(|(relative, _)| relative == &file.0) {
+                                scan_files.push(file);
+                            }
                         }
                     }
+                    for (alias, dependency_rel, dependency_name) in manifest_path_dependencies(root, &dependency.crate_rel) {
+                        extra_dependencies.insert(normalize_ident(&alias), (dependency_rel.clone(), dependency_name.clone()));
+                        extra_dependencies.insert(normalize_ident(&dependency_name), (dependency_rel, dependency_name));
+                    }
+                    let dependency_dev_only = manifest_dev_only_dependencies(root, &dependency.crate_rel);
+                    queue.extend(
+                        dependency
+                            .dependency_roots
+                            .iter()
+                            .map(|(_, name)| name.clone())
+                            .filter(|name| !dependency_dev_only.contains(&normalize_ident(name))),
+                    );
+                    continue;
                 }
-                queue.extend(dependency.dependency_roots.iter().map(|(_, name)| name.clone()));
+                if let Some((dependency_rel, dependency_name)) = extra_dependencies.get(&normalized).cloned() {
+                    if let Some((dependency, dependency_root)) =
+                        dependency_package_source(root, &dependency_rel, &dependency_name)
+                    {
+                        for file in active_package_sources(root, &dependency, &dependency_root, sources)? {
+                            if !scan_files.iter().any(|(relative, _)| relative == &file.0) {
+                                scan_files.push(file);
+                            }
+                        }
+                    }
+                    for (alias, nested_rel, nested_name) in manifest_path_dependencies(root, &dependency_rel) {
+                        let alias_norm = normalize_ident(&alias);
+                        let nested_norm = normalize_ident(&nested_name);
+                        extra_dependencies.insert(alias_norm.clone(), (nested_rel.clone(), nested_name.clone()));
+                        extra_dependencies.insert(nested_norm.clone(), (nested_rel, nested_name));
+                        queue.push(alias_norm);
+                        queue.push(nested_norm);
+                    }
+                }
             }
             if risky_synthesis_in_sources(root, &scan_files)? {
                 risks.dangerous.insert(normalize_ident(&package.name), exports);
@@ -142,6 +180,7 @@ pub(super) fn collect_proc_macro_risks(
 struct InvocationState {
     root_packages: HashMap<String, String>,
     bindings: HashMap<String, String>,
+    module_bindings: HashMap<String, (String, String)>,
     own_package: Option<String>,
 }
 
@@ -388,8 +427,17 @@ fn apply_use_entries(
         };
         if let Some(dangerous) = risks.dangerous_names(&package) {
             let relative = normalized[1..].join("::");
-            if dangerous.contains(&relative) && state.bindings.insert(bind_key(prefix, binding), package).is_none() {
-                changed = true;
+            if dangerous.contains(&relative) {
+                if state.bindings.insert(bind_key(prefix, binding), package).is_none() {
+                    changed = true;
+                }
+            } else {
+                let module_prefix = format!("{relative}::");
+                if dangerous.iter().any(|name| name.starts_with(&module_prefix))
+                    && state.module_bindings.insert(binding.clone(), (package, relative)).is_none()
+                {
+                    changed = true;
+                }
             }
         }
     }
@@ -406,18 +454,34 @@ fn apply_use_entries(
         };
         if normalized.len() == 1 {
             for name in dangerous {
-                if !name.contains("::") && state.bindings.insert(bind_key(prefix, name), package.clone()).is_none() {
+                if let Some((module, _)) = name.split_once("::") {
+                    if state
+                        .module_bindings
+                        .insert(module.to_string(), (package.clone(), module.to_string()))
+                        .is_none()
+                    {
+                        changed = true;
+                    }
+                } else if state.bindings.insert(bind_key(prefix, name), package.clone()).is_none() {
                     changed = true;
                 }
             }
         } else {
             let target_prefix = format!("{}::", normalized[1..].join("::"));
             for name in dangerous {
-                if let Some(suffix) = name.strip_prefix(&target_prefix)
-                    && !suffix.contains("::")
-                    && state.bindings.insert(bind_key(prefix, suffix), package.clone()).is_none()
-                {
-                    changed = true;
+                if let Some(suffix) = name.strip_prefix(&target_prefix) {
+                    if let Some((module, _)) = suffix.split_once("::") {
+                        let full_prefix = format!("{}{module}", normalized[1..].join("::") + "::");
+                        if state
+                            .module_bindings
+                            .insert(module.to_string(), (package.clone(), full_prefix))
+                            .is_none()
+                        {
+                            changed = true;
+                        }
+                    } else if state.bindings.insert(bind_key(prefix, suffix), package.clone()).is_none() {
+                        changed = true;
+                    }
                 }
             }
         }
@@ -437,6 +501,19 @@ fn risky_proc_macro_reference(
     let joined = segments.join("::");
     if state.bindings.contains_key(&joined) {
         return Some(joined);
+    }
+    if let Some((package, prefix)) = state.module_bindings.get(&segments[0]) {
+        let canonical = if segments.len() == 1 {
+            prefix.clone()
+        } else {
+            format!("{prefix}::{}", segments[1..].join("::"))
+        };
+        if risks
+            .dangerous_names(package)
+            .is_some_and(|dangerous| dangerous.contains(&canonical))
+        {
+            return Some(joined);
+        }
     }
     if segments.len() == 1 {
         if root_relative && dangerous_root_owner(&segments[0], risks, state).is_some() {

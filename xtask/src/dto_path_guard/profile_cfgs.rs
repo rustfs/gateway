@@ -185,17 +185,9 @@ fn inline_table_fields(value: &str) -> Option<Vec<(String, String)>> {
     Some(parsed)
 }
 
-pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
-    let dir_profile = deps_dir
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("debug");
-    let requested = if dir_profile == "debug" { "dev" } else { dir_profile };
-    let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) else {
-        return !matches!(dir_profile, "release");
-    };
-    let mut profiles: HashMap<String, (Option<String>, Option<bool>)> = HashMap::new();
+type ProfileTable = HashMap<String, (Option<String>, Option<bool>)>;
+
+fn apply_profile_text(text: &str, profiles: &mut ProfileTable) {
     let mut table_profile: Option<String> = None;
     let mut profile_table = false;
     for raw_line in text.lines() {
@@ -215,8 +207,7 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
         };
         let key_parts = split_dotted_key(key.trim());
         let mut assignments: Vec<(String, String, String)> = Vec::new();
-        let inline_fields = inline_table_fields(value);
-        if let Some(fields) = inline_fields {
+        if let Some(fields) = inline_table_fields(value) {
             let profile_name = if profile_table {
                 key_parts.first().cloned()
             } else if key_parts.first().map(String::as_str) == Some("profile") && key_parts.len() == 2 {
@@ -254,27 +245,74 @@ pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
             }
         }
     }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn profile_debug_assertions_for(root: &Path, requested: &str) -> bool {
+    let mut profiles = ProfileTable::new();
+    if let Ok(text) = fs::read_to_string(root.join("Cargo.toml")) {
+        apply_profile_text(&text, &mut profiles);
+    }
+    for config in [root.join(".cargo/config.toml"), root.join(".cargo/config")] {
+        if let Ok(text) = fs::read_to_string(config) {
+            let mut overrides = ProfileTable::new();
+            apply_profile_text(&text, &mut overrides);
+            for (name, (inherits, debug_assertions)) in overrides {
+                let entry = profiles.entry(name).or_default();
+                if inherits.is_some() {
+                    entry.0 = inherits;
+                }
+                if debug_assertions.is_some() {
+                    entry.1 = debug_assertions;
+                }
+            }
+        }
+    }
     let mut current = requested.to_string();
     let mut seen = HashSet::new();
     let mut explicit = None;
     let mut root_profile = requested.to_string();
     while seen.insert(current.clone()) {
-        let Some((inherits, debug_assertions)) = profiles.get(&current) else {
-            break;
-        };
-        if explicit.is_none() {
+        let env_prefix = format!("CARGO_PROFILE_{}_", current.to_ascii_uppercase().replace('-', "_"));
+        if let Ok(value) = std::env::var(format!("{env_prefix}DEBUG_ASSERTIONS"))
+            && let Some(parsed) = parse_bool(&value)
+        {
+            explicit = Some(parsed);
+        }
+        let env_inherits = std::env::var(format!("{env_prefix}INHERITS")).ok();
+        let profile_entry = profiles.get(&current).cloned();
+        if explicit.is_none()
+            && let Some((_, debug_assertions)) = &profile_entry
+        {
             explicit = *debug_assertions;
         }
-        let Some(parent) = inherits else {
+        let Some(parent) = env_inherits.or_else(|| profile_entry.and_then(|(inherits, _)| inherits)) else {
             break;
         };
-        current = parent.clone();
+        current = parent;
         root_profile = current.clone();
     }
     if let Some(explicit) = explicit {
         return explicit;
     }
     !matches!(root_profile.as_str(), "release" | "bench")
+}
+
+pub(super) fn profile_debug_assertions(root: &Path, deps_dir: &Path) -> bool {
+    let dir_profile = deps_dir
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or("debug");
+    let requested = if dir_profile == "debug" { "dev" } else { dir_profile };
+    profile_debug_assertions_for(root, requested)
 }
 
 pub(super) fn build_script_cfgs(

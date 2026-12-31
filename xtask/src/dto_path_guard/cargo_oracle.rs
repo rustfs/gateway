@@ -21,7 +21,7 @@
 //! invariants, or feature discovery beyond metadata/default/all-features modes. Upstream: Cargo and
 //! workspace metadata. Downstream: `cargo_oracle_command`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -79,41 +79,85 @@ fn target_cargo_args(package: &PackageInfo, target: &TargetInfo) -> Vec<String> 
         args.push("--features".to_string());
         args.push(target.required_features.join(","));
     }
-    if target.example_target {
+    let has_kind = |kind: &str| target.kinds.iter().any(|candidate| candidate == kind);
+    if target.example_target || has_kind("example") {
         args.push("--example".to_string());
         args.push(target.name.clone());
-    } else if target.src_rel.ends_with("/build.rs")
-        || target.crate_type == "proc-macro"
-        || (target.crate_type == "lib" && !target.test_target)
-    {
-        args.push("--lib".to_string());
-    } else if target.test_target && target.src_rel.contains("/benches/") {
+    } else if has_kind("bench") || (target.kinds.is_empty() && target.test_target && target.src_rel.contains("/benches/")) {
         args.push("--bench".to_string());
         args.push(target.name.clone());
-    } else if target.test_target {
+    } else if has_kind("test") || (target.kinds.is_empty() && target.test_target) {
         args.push("--test".to_string());
         args.push(target.name.clone());
-    } else if target.crate_type == "bin" {
+    } else if has_kind("bin") || (!has_kind("lib") && target.required_features.is_empty() && target.crate_type == "bin") {
         args.push("--bin".to_string());
         args.push(target.name.clone());
+    } else if has_kind("lib")
+        || has_kind("proc-macro")
+        || has_kind("rlib")
+        || has_kind("dylib")
+        || target.crate_type == "proc-macro"
+        || target.crate_type == "lib"
+        || target.src_rel.ends_with("/build.rs")
+    {
+        args.push("--lib".to_string());
     }
     args
 }
 
-fn pinned_toolchain(root: &Path) -> Option<String> {
+pub(super) fn pinned_toolchain(root: &Path) -> Option<String> {
     let manifest = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
     manifest.lines().find_map(|line| {
-        let trimmed = line.trim();
+        let trimmed = line.split('#').next().unwrap_or("").trim();
         let value = trimmed.strip_prefix("channel")?.trim().strip_prefix('=')?.trim();
         Some(value.trim_matches('"').trim_matches('\'').to_string()).filter(|value| !value.is_empty())
     })
 }
 
-fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<(), String> {
+fn artifact_dep_file(path: &Path) -> Option<PathBuf> {
+    if path.extension().and_then(|extension| extension.to_str()) == Some("d") {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    let parent = path.parent()?;
+    let file_name = path.file_name()?.to_str()?;
+    if file_name.contains("build-script-build")
+        && let Ok(entries) = fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let candidate = entry.path();
+            if candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("build_script_") && name.ends_with(".d"))
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    let mut stem = file_name.to_string();
+    for extension in ["rmeta", "rlib", "dylib", "so", "a", "dll", "lib", "pdb", "exe"] {
+        if let Some(rest) = stem.strip_suffix(&format!(".{extension}")) {
+            stem = rest.to_string();
+            break;
+        }
+    }
+    if let Some(rest) = stem.strip_prefix("lib") {
+        let candidate = parent.join(format!("{rest}.d"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let candidate = parent.join(format!("{stem}.d"));
+    candidate.is_file().then_some(candidate)
+}
+
+fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<HashSet<PathBuf>, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command_args = args.to_vec();
+    command_args.push("--message-format=json-render-diagnostics".to_string());
     let mut command = Command::new(cargo);
     command
-        .args(args)
+        .args(&command_args)
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target_dir)
         .env("CARGO_NET_OFFLINE", "true");
@@ -125,12 +169,69 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<(), Stri
     let output = command
         .output()
         .map_err(|error| format!("cannot invoke cargo {}: {error}", args.join(" ")))?;
-    if output.status.success() {
-        return Ok(());
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(25).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("cargo {} failed in {}:\n{}", args.join(" "), root.display(), tail.join("\n")));
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let tail: Vec<&str> = stderr.lines().rev().take(25).collect::<Vec<_>>().into_iter().rev().collect();
-    Err(format!("cargo {} failed in {}:\n{}", args.join(" "), root.display(), tail.join("\n")))
+    let mut owned = HashSet::new();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match message.get("reason").and_then(serde_json::Value::as_str) {
+            Some("compiler-artifact") => {
+                if let Some(filenames) = message.get("filenames").and_then(serde_json::Value::as_array) {
+                    for filename in filenames.iter().filter_map(serde_json::Value::as_str) {
+                        if let Some(dep_file) = artifact_dep_file(Path::new(filename))
+                            && let Ok(canonical) = fs::canonicalize(dep_file)
+                        {
+                            owned.insert(canonical);
+                        }
+                    }
+                }
+            }
+            Some("build-script-executed") => {
+                if let Some(out_dir) = message.get("out_dir").and_then(serde_json::Value::as_str)
+                    && let Some(unit_dir) = Path::new(out_dir).parent()
+                    && let Ok(entries) = fs::read_dir(unit_dir)
+                {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with("build_script_") && name.ends_with(".d"))
+                            && let Ok(canonical) = fs::canonicalize(path)
+                        {
+                            owned.insert(canonical);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if owned.is_empty() {
+        return Err(format!(
+            "Cargo reported no dep-info artifacts for `cargo {}` in {}",
+            args.join(" "),
+            root.display()
+        ));
+    }
+    Ok(owned)
+}
+
+fn profile_root_for_dep(dep_file: &Path) -> Option<PathBuf> {
+    for ancestor in dep_file.ancestors() {
+        if ancestor.file_name().and_then(|name| name.to_str()) == Some("debug")
+            && (ancestor.join(".fingerprint").is_dir() || ancestor.join("deps").is_dir())
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
 }
 
 fn dependency_matches(dep: &str, root: &Path, root_canon: &Path, src_rel: &str) -> bool {
@@ -183,21 +284,15 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             }
         }
     }
+    let mut owned_dep_files: HashSet<PathBuf> = HashSet::new();
     for args in &commands {
-        run_cargo(&root, &target_dir, args)?;
+        owned_dep_files.extend(run_cargo(&root, &target_dir, args)?);
     }
-
-    let deps_dir = target_dir.join("debug/deps");
-    if !deps_dir.is_dir() {
-        return Err(format!("Cargo did not produce {}; cannot audit build dep-info", deps_dir.display()));
-    }
-    let mut dep_files = Vec::new();
-    build_depinfo::collect_profile_dep_files(&target_dir.join("debug"), 0, &mut dep_files);
-    if dep_files.is_empty() {
+    if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
     }
     let mut observed = BTreeSet::new();
-    for dep_file in &dep_files {
+    for dep_file in &owned_dep_files {
         let text =
             fs::read_to_string(dep_file).map_err(|error| format!("cannot read dep-info {}: {error}", dep_file.display()))?;
         for dependency in parse_dep_info(&text)? {
@@ -221,7 +316,21 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             missing.join(", ")
         ));
     }
-    let mut issues = build_depinfo::run(&root, &deps_dir)?;
+    let mut groups: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+    for dep_file in &owned_dep_files {
+        let Some(profile_root) = profile_root_for_dep(dep_file) else {
+            return Err(format!("cannot determine Cargo profile directory for dep-info {}", dep_file.display()));
+        };
+        groups.entry(profile_root).or_default().insert(dep_file.clone());
+    }
+    let mut issues = Vec::new();
+    for (profile_root, dep_files) in groups {
+        let deps_dir = profile_root.join("deps");
+        if !deps_dir.is_dir() {
+            return Err(format!("Cargo profile has no deps directory: {}", deps_dir.display()));
+        }
+        issues.extend(build_depinfo::run_filtered(&root, &deps_dir, Some(&dep_files))?);
+    }
     issues.sort();
     issues.dedup();
     Ok(issues)

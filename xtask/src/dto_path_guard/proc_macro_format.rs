@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use proc_macro2::{Delimiter, TokenTree};
 
 use super::proc_macro_strings::{ScanContext, evaluate_string_expr};
+use super::proc_macro_text::UNKNOWN_FORMAT;
 
 pub(super) fn evaluate_format_parts(
     parts: &[Vec<TokenTree>],
@@ -132,9 +133,7 @@ pub(super) fn simulate_format(
                 if let Some(value) = value {
                     output.push_str(&value);
                 } else {
-                    output.push('{');
-                    output.push_str(&placeholder);
-                    output.push('}');
+                    output.push_str(UNKNOWN_FORMAT);
                 }
                 index = end + 1;
             }

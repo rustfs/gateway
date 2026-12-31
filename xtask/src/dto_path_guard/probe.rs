@@ -100,7 +100,13 @@ pub(super) fn probe(
         .join(format!("out-{}-{}", invocation.index, invocation.tag));
     fs::create_dir_all(&out_dir).map_err(|error| format!("cannot create probe output directory: {error}"))?;
 
-    let mut command = Command::new("rustc");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let mut command = Command::new(rustc);
+    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
+        && let Some(toolchain) = super::cargo_oracle::pinned_toolchain(root)
+    {
+        command.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
     command
         .current_dir(&mirror)
         .arg("--edition")
@@ -130,6 +136,12 @@ pub(super) fn probe(
     }
     let output = command.output().map_err(|error| format!("cannot run rustc: {error}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("OUT_DIR") {
+        return Err(format!(
+            "rustc probe for {} requires build-script OUT_DIR; run check-dto-cargo-oracle for Cargo-generated paths",
+            context.source_rel
+        ));
+    }
     let dep_file = out_dir.join("dto_path_guard_probe.d");
     let dep_info = match fs::read_to_string(&dep_file) {
         Ok(dep_info) => dep_info,
@@ -144,39 +156,71 @@ pub(super) fn probe(
 
 pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
     let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
-    let first = joined
-        .lines()
-        .next()
-        .ok_or_else(|| "rustc emitted an empty dep-info file".to_string())?;
-    let (_, deps) = first
-        .split_once(": ")
-        .ok_or_else(|| format!("cannot parse rustc dep-info line: {first}"))?;
     let mut out = Vec::new();
-    let mut current = String::new();
-    let mut chars = deps.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.peek().copied() {
-                Some('\\') => {
-                    current.push('\\');
-                    chars.next();
-                }
-                Some(next) if next.is_whitespace() || next == '#' => {
-                    current.push(next);
-                    chars.next();
-                }
-                Some(_) | None => current.push('\\'),
-            }
-        } else if ch.is_whitespace() {
+    let mut seen = std::collections::HashSet::new();
+    let mut rule: Option<String> = None;
+    let parse_rule = |dependencies: &str, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+        let mut current = String::new();
+        let mut chars = dependencies.chars().peekable();
+        let flush = |current: &mut String, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
             if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
+                let value = std::mem::take(current);
+                if seen.insert(value.clone()) {
+                    out.push(value);
+                }
             }
+        };
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.peek().copied() {
+                    Some('\\') => {
+                        current.push('\\');
+                        chars.next();
+                    }
+                    Some(next) if next == ' ' || next == '\t' || next == '#' => {
+                        current.push(next);
+                        chars.next();
+                    }
+                    Some(_) | None => current.push('\\'),
+                }
+            } else if ch == ' ' || ch == '\t' {
+                flush(&mut current, out, seen);
+            } else {
+                current.push(ch);
+            }
+        }
+        flush(&mut current, out, seen);
+    };
+    for raw_line in joined.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.trim().is_empty() {
+            if let Some(dependencies) = rule.take() {
+                parse_rule(&dependencies, &mut out, &mut seen);
+            }
+            continue;
+        }
+        if let Some((_target, dependencies)) = line.split_once(": ") {
+            if let Some(previous) = rule.take() {
+                parse_rule(&previous, &mut out, &mut seen);
+            }
+            rule = Some(dependencies.to_string());
+        } else if line.trim_end().ends_with(':') && rule.is_none() {
+            continue;
+        } else if let Some(current) = rule.as_mut() {
+            current.push('\n');
+            current.push_str(line);
         } else {
-            current.push(ch);
+            return Err(format!("cannot parse rustc dep-info line: {line}"));
         }
     }
-    if !current.is_empty() {
-        out.push(current);
+    if let Some(dependencies) = rule.take() {
+        parse_rule(&dependencies, &mut out, &mut seen);
+    }
+    if out.is_empty() && joined.trim().is_empty() {
+        return Err("rustc emitted an empty dep-info file".to_string());
     }
     Ok(out)
 }
