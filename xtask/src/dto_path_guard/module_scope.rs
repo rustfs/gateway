@@ -78,6 +78,7 @@ pub(super) fn macro_export_scope(relative: &str) -> Option<String> {
 pub(super) struct ModuleEdge {
     pub(super) parent: String,
     pub(super) module_name: String,
+    pub(super) module_path: String,
     pub(super) candidates: Vec<String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) macro_defs: HashMap<String, MacroDef>,
@@ -131,143 +132,7 @@ pub(super) fn export_aliases_for(exports: Option<&HashSet<String>>) -> HashMap<S
     aliases
 }
 
-fn excluded_group(relative: &str) -> Option<(String, String)> {
-    let crate_rel = crate_dir_for(relative)?;
-    let rest = relative.strip_prefix(&crate_rel)?.strip_prefix('/')?;
-    for folder in ["tests", "benches", "examples"] {
-        if rest.starts_with(&format!("{folder}/")) {
-            return Some((crate_rel, folder.to_string()));
-        }
-    }
-    None
-}
-
-fn excluded_root_file(relative: &str) -> bool {
-    let Some(crate_rel) = crate_dir_for(relative) else {
-        return false;
-    };
-    let Some(rest) = relative.strip_prefix(&crate_rel).and_then(|rest| rest.strip_prefix('/')) else {
-        return false;
-    };
-    for folder in ["tests", "benches", "examples"] {
-        if let Some(after) = rest.strip_prefix(&format!("{folder}/")) {
-            let parts: Vec<&str> = after.split('/').collect();
-            return (parts.len() == 1 && parts[0].ends_with(".rs")) || (parts.len() == 2 && parts[1] == "main.rs");
-        }
-    }
-    false
-}
-
-fn collect_module_candidates(tokens: &[TokenTree], module_dir: &str, out: &mut Vec<String>, depth: usize) {
-    if depth > 32 {
-        return;
-    }
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "mod")
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 1)
-        {
-            let module_name = ident_name(name);
-            match tokens.get(index + 2) {
-                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
-                    let child_dir = join_module_dir(module_dir, &module_name);
-                    let body: Vec<TokenTree> = group.stream().into_iter().collect();
-                    collect_module_candidates(&body, &child_dir, out, depth + 1);
-                    index += 3;
-                    continue;
-                }
-                Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => {
-                    out.extend(module_file_candidates(module_dir, &module_name));
-                    index += 3;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            let body: Vec<TokenTree> = group.stream().into_iter().collect();
-            collect_module_candidates(&body, module_dir, out, depth + 1);
-        }
-        index += 1;
-    }
-}
-
-pub(super) fn aggregate_macro_exports(
-    files: &[(String, String)],
-    raw_exports: &HashMap<String, HashSet<String>>,
-) -> HashMap<String, HashSet<String>> {
-    let mut scope_exports: HashMap<String, HashSet<String>> = HashMap::new();
-    for (relative, _) in files {
-        if let Some(scope) = macro_export_scope(relative)
-            && let Some(exports) = raw_exports.get(relative)
-        {
-            scope_exports.entry(scope).or_default().extend(exports.iter().cloned());
-        }
-    }
-    let mut per_file: HashMap<String, HashSet<String>> = HashMap::new();
-    for (relative, _) in files {
-        let mut exports = macro_export_scope(relative)
-            .and_then(|scope| scope_exports.get(&scope).cloned())
-            .unwrap_or_default();
-        if !exports.is_empty() {
-            per_file.insert(relative.clone(), std::mem::take(&mut exports));
-        }
-    }
-    let mut groups: HashMap<(String, String), Vec<String>> = HashMap::new();
-    for (relative, _) in files {
-        if let Some(key) = excluded_group(relative) {
-            groups.entry(key).or_default().push(relative.clone());
-        }
-    }
-    for (_, group_files) in groups {
-        if !group_files
-            .iter()
-            .any(|file| raw_exports.get(file).is_some_and(|exports| !exports.is_empty()))
-        {
-            continue;
-        }
-        let file_set: HashSet<&str> = group_files.iter().map(String::as_str).collect();
-        let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
-        for (relative, source) in files {
-            if !file_set.contains(relative.as_str()) || !source.contains("mod") {
-                continue;
-            }
-            let Ok(tokens) = tokenize(source) else {
-                continue;
-            };
-            let mut candidates = Vec::new();
-            collect_module_candidates(&tokens, &file_module_dir(relative), &mut candidates, 0);
-            for candidate in candidates {
-                if file_set.contains(candidate.as_str()) {
-                    adjacency.entry(relative.clone()).or_default().push(candidate);
-                }
-            }
-        }
-        for root in group_files.iter().filter(|file| excluded_root_file(file)) {
-            let mut reachable = HashSet::new();
-            let mut stack = vec![root.clone()];
-            while let Some(current) = stack.pop() {
-                if !reachable.insert(current.clone()) {
-                    continue;
-                }
-                if let Some(next) = adjacency.get(&current) {
-                    stack.extend(next.iter().cloned());
-                }
-            }
-            let mut union = HashSet::new();
-            for file in &reachable {
-                if let Some(exports) = raw_exports.get(file) {
-                    union.extend(exports.iter().cloned());
-                }
-            }
-            for file in reachable {
-                per_file.entry(file).or_default().extend(union.iter().cloned());
-            }
-        }
-    }
-    per_file
-}
+pub(super) use super::macro_exports::{aggregate_macro_exports, aggregate_macro_exports_with_features};
 
 pub(super) struct ScanEnv<'a> {
     pub(super) mode: IncludeGateMode<'a>,
@@ -363,6 +228,16 @@ pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<S
     module_alias_analysis(files, None, None, None).inherited
 }
 
+fn module_role_dir(relative: &str) -> String {
+    if let Some(prefix) = relative.strip_suffix("/mod.rs") {
+        return prefix.to_string();
+    }
+    if let Some(stem) = relative.strip_suffix(".rs") {
+        return stem.to_string();
+    }
+    relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
+}
+
 pub(super) fn module_alias_analysis(
     files: &[(String, String)],
     provided_names: Option<&HashMap<String, Vec<String>>>,
@@ -419,9 +294,13 @@ pub(super) fn module_alias_analysis(
         }
     }
     let mut top_aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut contexts: HashMap<String, HashSet<String>> = files
+        .iter()
+        .map(|(relative, _)| (relative.clone(), HashSet::from([file_module_dir(relative)])))
+        .collect();
     let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
     let mut all_edges: Vec<ModuleEdge> = Vec::new();
-    let max_iterations = files.len().saturating_mul(4).max(4);
+    let max_iterations = files.len().saturating_mul(8).clamp(8, 512);
     for _ in 0..max_iterations {
         if dirty.is_empty() {
             break;
@@ -434,20 +313,28 @@ pub(super) fn module_alias_analysis(
             }
             let initial_aliases = envs.get(relative).cloned().unwrap_or_default();
             let mut file_edges = Vec::new();
-            if let Ok(includes) = collect_file_includes_scan(
-                source,
-                relative,
-                false,
-                IncludeGateMode::ProbeWidened,
-                Some(&sources_map),
-                Some(file_macro_names),
-                Some(file_macro_defs),
-                initial_aliases,
-                HashMap::new(),
-                None,
-                &mut file_edges,
-            ) {
-                top_aliases.insert(relative.clone(), includes.top_aliases);
+            let mut module_dirs: Vec<String> = contexts.get(relative).cloned().unwrap_or_default().into_iter().collect();
+            module_dirs.sort();
+            for module_dir in module_dirs {
+                let mut edges_for_dir = Vec::new();
+                if let Ok(includes) = collect_file_includes_scan(
+                    source,
+                    relative,
+                    Some(&module_dir),
+                    false,
+                    IncludeGateMode::ProbeWidened,
+                    Some(&sources_map),
+                    Some(file_macro_names),
+                    Some(file_macro_defs),
+                    initial_aliases.clone(),
+                    HashMap::new(),
+                    None,
+                    &mut edges_for_dir,
+                ) {
+                    let target = top_aliases.entry(relative.clone()).or_default();
+                    merge_alias_maps(target, &includes.top_aliases);
+                }
+                file_edges.extend(edges_for_dir);
             }
             fresh_edges.extend(file_edges);
         }
@@ -484,6 +371,12 @@ pub(super) fn module_alias_analysis(
                 continue;
             }
             for candidate in &edge.candidates {
+                if let Some(dirs) = contexts.get_mut(candidate) {
+                    let role_dir = module_role_dir(candidate);
+                    if dirs.insert(role_dir) {
+                        next_dirty.insert(candidate.clone());
+                    }
+                }
                 if !envs.contains_key(candidate) {
                     continue;
                 }
@@ -499,7 +392,7 @@ pub(super) fn module_alias_analysis(
                             continue;
                         }
                         if is_include_macro_alias(&value) || value.starts_with(ROOT_ALIAS_PREFIX) {
-                            exports.insert(format!("{}::{name}", edge.module_name), value);
+                            exports.insert(format!("{}::{name}", edge.module_path), value);
                         }
                     }
                     if !exports.is_empty()

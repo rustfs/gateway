@@ -32,8 +32,8 @@ use super::cfg_polarity::{
     GateState, TargetCfg, combine_gate_states, expression_active_at, gate_state_at_polarity, probe_gate_state,
 };
 use super::cfg_scan::{
-    CfgExpr, attribute_start, cfg_always_false, ident_is, ident_name, is_double_colon, is_preceded_by_double_colon,
-    is_preceded_by_ident_path, parse_cfg_expr, split_commas, tokens_contain_ident,
+    CfgExpr, cfg_always_false, ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path,
+    parse_cfg_expr, split_commas, tokens_contain_ident,
 };
 
 #[derive(Clone, Copy)]
@@ -123,13 +123,21 @@ pub(super) fn attribute_gate_state(tokens: &[TokenTree], mode: GateMode<'_>) -> 
                 }
                 payload_state = combine_gate_states(payload_state, attribute_gate_state(attribute, mode));
             }
+            if let GateMode::ProbePolarity { test_build } = mode
+                && let Some(expression) = parse_cfg_expr(predicate)
+            {
+                return match super::cfg_polarity::expression_definite_truth(&expression, test_build) {
+                    Some(true) => payload_state,
+                    _ => GateState::Normal,
+                };
+            }
             conditional_cfg_attr_state(predicate_state, payload_state)
         }
         _ => GateState::Normal,
     }
 }
 
-fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>) -> GateState {
+pub(super) fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>) -> GateState {
     let mut state = attribute_gate_state(inner, mode);
     if matches!(mode, GateMode::ProbeWidened)
         && matches!(inner.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg"))
@@ -144,7 +152,7 @@ fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>) -> GateSta
     state
 }
 
-fn cfg_tokens_state(tokens: &[TokenTree], mode: GateMode<'_>) -> GateState {
+pub(super) fn cfg_tokens_state(tokens: &[TokenTree], mode: GateMode<'_>) -> GateState {
     if parse_cfg_expr(tokens).is_some_and(|expression| cfg_always_false(&expression)) {
         return GateState::Dead;
     }
@@ -309,42 +317,7 @@ pub(super) fn collect_include_aliases_with_gate(tokens: &[TokenTree], aliases: &
     collect_include_aliases_inner(tokens, aliases, false, mode);
 }
 
-pub(super) fn collect_macro_export_names(tokens: &[TokenTree], names: &mut HashSet<String>, mode: GateMode<'_>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if attribute_start(tokens, index).is_some() {
-            let mut current = index;
-            let mut has_macro_export = false;
-            let mut gate = GateState::Normal;
-            while let Some((group_index, _, _)) = attribute_start(tokens, current) {
-                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if attribute_emits_ident(&inner, "macro_export", mode) {
-                        has_macro_export = true;
-                    }
-                    gate = combine_gate_states(gate, attribute_effective_state(&inner, mode));
-                }
-                current = group_index + 1;
-            }
-            if has_macro_export
-                && gate != GateState::Dead
-                && matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
-                && matches!(tokens.get(current + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Ident(name)) = tokens.get(current + 2)
-                && matches!(tokens.get(current + 3), Some(TokenTree::Group(_)))
-            {
-                names.insert(ident_name(name));
-            }
-            index = current;
-            continue;
-        }
-        if let Some(TokenTree::Group(group)) = tokens.get(index) {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            collect_macro_export_names(&inner, names, mode);
-        }
-        index += 1;
-    }
-}
+pub(super) use super::macro_exports::{collect_macro_export_names, collect_macro_export_names_with_features};
 
 pub(super) fn defined_macro_name(item: &[TokenTree]) -> Option<String> {
     let mut index = 0usize;
@@ -420,6 +393,7 @@ fn collect_include_aliases_inner(
     }
     let mut modules = HashMap::new();
     collect_inline_module_aliases(tokens, aliases, mode, &mut modules);
+    super::alias_paths::collect_extern_crate_aliases(tokens, mode, &mut modules);
     let mut inherited_aliases = aliases.clone();
     for (name, value) in &modules {
         inherited_aliases.entry(name.clone()).or_insert_with(|| value.clone());

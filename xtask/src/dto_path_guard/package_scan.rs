@@ -37,6 +37,7 @@ pub(super) struct PackageInfo {
     pub(super) version: String,
     pub(super) edition: String,
     pub(super) features: Vec<String>,
+    pub(super) default_features: Vec<String>,
     pub(super) targets: Vec<TargetInfo>,
     pub(super) dependency_roots: Vec<(String, String)>,
 }
@@ -47,6 +48,7 @@ pub(super) struct TargetInfo {
     pub(super) crate_type: String,
     pub(super) test_target: bool,
     pub(super) name: String,
+    pub(super) required_features: Vec<String>,
 }
 
 pub(super) struct TrackedFiles {
@@ -56,6 +58,32 @@ pub(super) struct TrackedFiles {
     pub(super) extra_sources: Vec<String>,
     pub(super) support_sources: Vec<String>,
     pub(super) symlinks: Vec<String>,
+}
+
+fn resolve_cargo_features(feature_map: &serde_json::Map<String, Value>, initial: &[String]) -> Vec<String> {
+    let mut enabled: HashSet<String> = initial.iter().cloned().collect();
+    loop {
+        let mut changed = false;
+        for name in enabled.clone() {
+            if let Some(entries) = feature_map.get(&name).and_then(Value::as_array) {
+                for entry in entries.iter().filter_map(Value::as_str) {
+                    if !entry.contains(':')
+                        && !entry.contains('/')
+                        && feature_map.contains_key(entry)
+                        && enabled.insert(entry.to_string())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut resolved: Vec<String> = enabled.into_iter().filter(|name| feature_map.contains_key(name)).collect();
+    resolved.sort();
+    resolved
 }
 
 pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
@@ -106,12 +134,14 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
         let name = package.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let version = package.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_string();
         let edition = package.get("edition").and_then(Value::as_str).unwrap_or("2024").to_string();
-        let mut features: Vec<String> = package
+        let feature_map = package
             .get("features")
             .and_then(Value::as_object)
-            .map(|features| features.keys().cloned().collect())
+            .cloned()
             .unwrap_or_default();
+        let mut features: Vec<String> = feature_map.keys().cloned().collect();
         features.sort();
+        let default_features = resolve_cargo_features(&feature_map, &["default".to_string()]);
         let mut targets = Vec::new();
         if let Some(target_values) = package.get("targets").and_then(Value::as_array) {
             for target in target_values {
@@ -162,11 +192,17 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                 } else {
                     "lib"
                 };
+                let required: Vec<String> = target
+                    .get("required-features")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
                 targets.push(TargetInfo {
                     src_rel,
                     crate_type: crate_type.to_string(),
                     test_target,
                     name: target_name.to_string(),
+                    required_features: resolve_cargo_features(&feature_map, &required),
                 });
             }
         }
@@ -193,6 +229,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
             version,
             edition,
             features,
+            default_features,
             targets,
             dependency_roots,
         });

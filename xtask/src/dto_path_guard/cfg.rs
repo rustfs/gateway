@@ -53,6 +53,8 @@ pub(super) struct CrateProbePlan {
     test_overrides: Vec<HashMap<String, String>>,
     normal_conservative: Vec<HashMap<String, String>>,
     test_conservative: Vec<HashMap<String, String>>,
+    pub(super) narrow_overrides: HashMap<String, String>,
+    pub(super) narrow_probe: bool,
     pub(super) errors: Vec<String>,
 }
 
@@ -67,6 +69,8 @@ impl CrateProbePlan {
             test_overrides: vec![HashMap::new()],
             normal_conservative: Vec::new(),
             test_conservative: Vec::new(),
+            narrow_overrides: HashMap::new(),
+            narrow_probe: false,
             errors: Vec::new(),
         }
     }
@@ -154,6 +158,38 @@ pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, S
     plan_for_sources_with(features, sources, true, &HashSet::new(), &[], &Default::default(), &[])
 }
 
+fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident_name(ident) == "macro_rules"
+            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            && matches!(ident_name(name).as_str(), "include" | "include_str" | "include_bytes")
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+            if tokens_have_include_macro_rules(&body) {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn has_shadow_macro_source(source: &str) -> bool {
+    if source.contains("macro_export") || source.contains("macro_use") {
+        return true;
+    }
+    if !source.contains("macro_rules") {
+        return false;
+    }
+    super::rust_source::tokenize(source).is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens))
+}
+
 fn plan_for_sources_with(
     features: &[String],
     sources: &[(String, String)],
@@ -171,6 +207,7 @@ fn plan_for_sources_with(
     let mut any_opaque = false;
     let mut mentions_debug_assertions = false;
     let mut errors = Vec::new();
+    let narrow_probe = sources.iter().any(|(_, source)| has_shadow_macro_source(source));
     let mut normal_default = HashMap::new();
     let mut test_default = HashMap::new();
     let mut normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
@@ -179,6 +216,7 @@ fn plan_for_sources_with(
     let mut conservative_test_default = HashMap::new();
     let mut conservative_normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    let mut narrow_overrides = HashMap::new();
     let attributed_macro_names = match collect_attributed_macro_names(sources) {
         Ok(names) => names,
         Err(error) => {
@@ -296,6 +334,9 @@ fn plan_for_sources_with(
                     continue;
                 }
             }
+        }
+        if source_text != *source {
+            narrow_overrides.insert(relative.clone(), source_text.clone());
         }
         if (hints.dollar || hints.cfg) && contains_metavariable_attribute(&tokens) {
             macro_cfg_risk = true;
@@ -464,6 +505,8 @@ fn plan_for_sources_with(
         test_overrides,
         normal_conservative,
         test_conservative,
+        narrow_overrides,
+        narrow_probe,
         errors,
     }
 }

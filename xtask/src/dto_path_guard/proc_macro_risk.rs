@@ -35,7 +35,7 @@ pub(super) const RISKY_STRING_MARKERS: [&str; 5] = ["#[path", "#[cfg_attr", "inc
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ProcMacroRisks {
-    dangerous: HashMap<String, HashSet<String>>,
+    pub(super) dangerous: HashMap<String, HashSet<String>>,
 }
 
 impl ProcMacroRisks {
@@ -76,202 +76,7 @@ pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, St
     roots
 }
 
-#[derive(Clone)]
-enum ReexportBinding {
-    Name(String),
-    Glob,
-}
-
-struct ReexportEntry {
-    module_prefix: String,
-    path: Vec<String>,
-    binding: ReexportBinding,
-}
-
-fn qualify_module_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{prefix}::{name}")
-    }
-}
-
-fn collect_reexport_entries_slice(tokens: &[TokenTree], module_prefix: &str, entries: &mut Vec<ReexportEntry>) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if super::cfg_scan::attribute_start(tokens, index).is_some() {
-            let mut current = index;
-            let mut gate = GateState::Normal;
-            let mut inner_gate = GateState::Normal;
-            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
-                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
-                    if inner {
-                        inner_gate = combine_gate_states(inner_gate, state);
-                    } else {
-                        gate = combine_gate_states(gate, state);
-                    }
-                }
-                current = group_index + 1;
-            }
-            if inner_gate == GateState::Dead {
-                return true;
-            }
-            if gate == GateState::Dead {
-                index = item_end(tokens, current).max(current);
-                continue;
-            }
-            index = current;
-            continue;
-        }
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = super::cfg_scan::ident_name(ident);
-            if name == "mod"
-                && let Some(TokenTree::Ident(module_name)) = tokens.get(index + 1)
-                && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
-                && group.delimiter() == Delimiter::Brace
-            {
-                let child_prefix = qualify_module_path(module_prefix, &super::cfg_scan::ident_name(module_name));
-                let body: Vec<TokenTree> = group.stream().into_iter().collect();
-                if collect_reexport_entries_slice(&body, &child_prefix, entries) {
-                    return true;
-                }
-                index += 3;
-                continue;
-            }
-            if name == "use" && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
-                let mut cursor = index + 1;
-                while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                    cursor += 1;
-                }
-                let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
-                let mut parsed_entries = Vec::new();
-                let mut globs = Vec::new();
-                let mut clause_index = 0usize;
-                parse_use_entries(&clause, &mut clause_index, &[], &mut parsed_entries, &mut globs);
-                for (path, binding) in parsed_entries {
-                    entries.push(ReexportEntry {
-                        module_prefix: module_prefix.to_string(),
-                        path,
-                        binding: ReexportBinding::Name(binding),
-                    });
-                }
-                for path in globs {
-                    entries.push(ReexportEntry {
-                        module_prefix: module_prefix.to_string(),
-                        path,
-                        binding: ReexportBinding::Glob,
-                    });
-                }
-                index = cursor.saturating_add(1);
-                continue;
-            }
-        }
-        index += 1;
-    }
-    false
-}
-
-fn collect_reexport_entries(tokens: &[TokenTree]) -> Vec<ReexportEntry> {
-    let mut entries = Vec::new();
-    let _ = collect_reexport_entries_slice(tokens, "", &mut entries);
-    entries
-}
-
-fn propagate_reexports(
-    root: &Path,
-    packages: &[PackageInfo],
-    sources: &[String],
-    risks: &mut ProcMacroRisks,
-) -> Result<(), String> {
-    if risks.dangerous.is_empty() {
-        return Ok(());
-    }
-    let mut active_by_package: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for package in packages {
-        let Some(lib_root) = package_lib_root(package) else {
-            continue;
-        };
-        let active = active_package_sources(root, package, &lib_root, sources)?;
-        active_by_package.insert(package.crate_rel.clone(), active);
-    }
-    let max_rounds = packages.len().saturating_add(2).max(2);
-    for _ in 0..max_rounds {
-        let mut changed = false;
-        for package in packages {
-            let package_key = normalize_ident(&package.name);
-            let dependency_roots: HashMap<String, String> = package
-                .dependency_roots
-                .iter()
-                .map(|(root, dependency)| (root.clone(), normalize_ident(dependency)))
-                .collect();
-            let mut exported: HashSet<String> = risks.dangerous.get(&package_key).cloned().unwrap_or_default();
-            let before = exported.len();
-            if let Some(files) = active_by_package.get(&package.crate_rel) {
-                for (relative, source) in files {
-                    let tokens =
-                        tokenize(source).map_err(|error| format!("{relative}: cannot tokenize workspace source: {error}"))?;
-                    for entry in collect_reexport_entries(&tokens) {
-                        let Some(root_name) = entry.path.first() else {
-                            continue;
-                        };
-                        if matches!(root_name.as_str(), "crate" | "self" | "super") {
-                            continue;
-                        }
-                        let Some(dependency) = dependency_roots.get(root_name) else {
-                            continue;
-                        };
-                        let Some(dangerous) = risks.dangerous.get(dependency) else {
-                            continue;
-                        };
-                        match &entry.binding {
-                            ReexportBinding::Name(binding) => {
-                                if entry.path.len() == 1 {
-                                    for dangerous_name in dangerous {
-                                        exported.insert(qualify_module_path(
-                                            &entry.module_prefix,
-                                            &format!("{binding}::{dangerous_name}"),
-                                        ));
-                                    }
-                                } else {
-                                    let relative_target = entry.path[1..].join("::");
-                                    if dangerous.contains(&relative_target) {
-                                        exported.insert(qualify_module_path(&entry.module_prefix, binding));
-                                    }
-                                }
-                            }
-                            ReexportBinding::Glob => {
-                                if entry.path.len() == 1 {
-                                    for dangerous_name in dangerous {
-                                        if !dangerous_name.contains("::") {
-                                            exported.insert(qualify_module_path(&entry.module_prefix, dangerous_name));
-                                        }
-                                    }
-                                } else {
-                                    let target_prefix = format!("{}::", entry.path[1..].join("::"));
-                                    for dangerous_name in dangerous {
-                                        if let Some(suffix) = dangerous_name.strip_prefix(&target_prefix) {
-                                            exported.insert(qualify_module_path(&entry.module_prefix, suffix));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if exported.len() != before {
-                risks.dangerous.insert(package_key, exported);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    Ok(())
-}
+use super::proc_macro_reexport::{parse_use_entries, propagate_reexports};
 
 pub(super) fn collect_proc_macro_risks(
     root: &Path,
@@ -445,65 +250,9 @@ fn collect_use_bindings(tokens: &[TokenTree], risks: &ProcMacroRisks, state: &mu
     }
 }
 
-fn parse_use_entries(
-    tokens: &[TokenTree],
-    index: &mut usize,
-    prefix: &[String],
-    entries: &mut Vec<(Vec<String>, String)>,
-    globs: &mut Vec<Vec<String>>,
-) {
-    while is_double_colon(tokens, *index) {
-        *index += 2;
-    }
-    if let Some(TokenTree::Group(group)) = tokens.get(*index) {
-        if group.delimiter() == Delimiter::Brace {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            for part in split_commas(&inner) {
-                if part.is_empty() {
-                    continue;
-                }
-                let mut part_index = 0usize;
-                parse_use_entries(&part, &mut part_index, prefix, entries, globs);
-            }
-        }
-        *index += 1;
-        return;
-    }
-    if matches!(tokens.get(*index), Some(TokenTree::Punct(punct)) if punct.as_char() == '*') {
-        globs.push(prefix.to_vec());
-        *index += 1;
-        return;
-    }
-    let Some(TokenTree::Ident(ident)) = tokens.get(*index) else {
-        return;
-    };
-    let name = super::cfg_scan::ident_name(ident);
-    *index += 1;
-    let mut path = prefix.to_vec();
-    if name != "self" {
-        path.push(name.clone());
-    }
-    if is_double_colon(tokens, *index) {
-        *index += 2;
-        parse_use_entries(tokens, index, &path, entries, globs);
-        return;
-    }
-    let binding = if matches!(tokens.get(*index), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "as")
-        && let Some(TokenTree::Ident(alias)) = tokens.get(*index + 1)
-    {
-        *index += 2;
-        super::cfg_scan::ident_name(alias)
-    } else if name == "self" {
-        prefix.last().cloned().unwrap_or_default()
-    } else {
-        name
-    };
-    entries.push((path, binding));
-}
-
 fn normalize_use_path(path: &[String]) -> Vec<String> {
     let mut normalized = path.to_vec();
-    while matches!(normalized.first().map(String::as_str), Some("crate" | "self")) {
+    while matches!(normalized.first().map(String::as_str), Some("crate" | "self" | "super")) {
         normalized.remove(0);
     }
     normalized
@@ -605,7 +354,7 @@ fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
         }
         cursor += 2;
     }
-    while matches!(segments.first().map(String::as_str), Some("crate" | "self")) {
+    while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
         segments.remove(0);
     }
     segments
@@ -617,7 +366,12 @@ fn proc_macro_invocation_error(name: &str) -> String {
     )
 }
 
-fn find_risky_attribute(contents: &[TokenTree], risks: &ProcMacroRisks, state: &InvocationState) -> Option<String> {
+fn find_risky_attribute(
+    contents: &[TokenTree],
+    risks: &ProcMacroRisks,
+    state: &InvocationState,
+    test_build: Option<bool>,
+) -> Option<String> {
     let segments = attribute_path_segments(contents);
     let first = segments.first()?;
     if first == "derive" {
@@ -640,8 +394,16 @@ fn find_risky_attribute(contents: &[TokenTree], risks: &ProcMacroRisks, state: &
             _ => None,
         })?;
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        for part in split_commas(&inner).into_iter().skip(1) {
-            if let Some(error) = find_risky_attribute(&part, risks, state) {
+        let parts = split_commas(&inner);
+        let mode = test_build.map_or(GateMode::ProbeWidened, |test_build| GateMode::ProbePolarity { test_build });
+        if parts
+            .first()
+            .is_some_and(|predicate| super::include_aliases::cfg_tokens_state(predicate, mode) == GateState::Dead)
+        {
+            return None;
+        }
+        for part in parts.into_iter().skip(1) {
+            if let Some(error) = find_risky_attribute(&part, risks, state, test_build) {
                 return Some(error);
             }
         }
@@ -667,21 +429,46 @@ fn find_risky_invocation(
     state: &InvocationState,
     test_build: Option<bool>,
 ) -> Option<String> {
+    let mode = test_build.map_or(GateMode::ProbeWidened, |test_build| GateMode::ProbePolarity { test_build });
     let mut index = 0usize;
+    let mut inner_gate = GateState::Normal;
+    while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, index) {
+        if !inner {
+            break;
+        }
+        if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
+            let contents: Vec<TokenTree> = group.stream().into_iter().collect();
+            let attr_state = attribute_gate_state(&contents, mode);
+            inner_gate = combine_gate_states(inner_gate, attr_state);
+            if attr_state != GateState::Dead
+                && let Some(error) = find_risky_attribute(&contents, risks, state, test_build)
+            {
+                return Some(error);
+            }
+        }
+        index = group_index + 1;
+    }
+    if inner_gate == GateState::Dead {
+        return None;
+    }
     while index < tokens.len() {
-        if let Some(test_build) = test_build
-            && super::cfg_scan::attribute_start(tokens, index).is_some()
-        {
+        if super::cfg_scan::attribute_start(tokens, index).is_some() {
             let mut current = index;
             let mut gate = GateState::Normal;
-            while let Some((group_index, _, _)) = super::cfg_scan::attribute_start(tokens, current) {
+            let mut inner_ok = true;
+            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
                 if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    gate = combine_gate_states(gate, attribute_gate_state(&inner, GateMode::ProbePolarity { test_build }));
+                    let contents: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let attribute_state = attribute_gate_state(&contents, mode);
+                    if inner {
+                        inner_ok &= attribute_state != GateState::Dead;
+                    } else {
+                        gate = combine_gate_states(gate, attribute_state);
+                    }
                 }
                 current = group_index + 1;
             }
-            if gate == GateState::Dead {
+            if !inner_ok || gate == GateState::Dead {
                 index = item_end(tokens, current).max(current);
                 continue;
             }
@@ -691,7 +478,7 @@ fn find_risky_invocation(
             && attribute.delimiter() == Delimiter::Bracket
         {
             let contents: Vec<TokenTree> = attribute.stream().into_iter().collect();
-            if let Some(error) = find_risky_attribute(&contents, risks, state) {
+            if let Some(error) = find_risky_attribute(&contents, risks, state, test_build) {
                 return Some(error);
             }
         }
@@ -707,7 +494,7 @@ fn find_risky_invocation(
                 segments.push(super::cfg_scan::ident_name(next));
                 cursor += 3;
             }
-            while matches!(segments.first().map(String::as_str), Some("crate" | "self")) {
+            while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
                 segments.remove(0);
             }
             if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')

@@ -24,14 +24,48 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use super::build_includes::collect_file_includes_with_env;
+use super::build_includes::{FileIncludes, collect_file_includes_scan};
 use super::include_aliases::GateMode as IncludeGateMode;
-use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names};
+use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names, merge_alias_maps, shadow_local_macro};
 use super::macro_expand::MacroDef;
 use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_environments};
 use super::path_targets::{collect_path_attribute_targets_with_bases, compute_include_bases};
 use super::paths::normalize_dependency_path;
 use super::rust_source::{is_rust_source, tokenize};
+
+#[allow(clippy::too_many_arguments)] // Probe include scans thread shared file macro maps explicitly.
+pub(super) fn collect_file_includes_with_env(
+    source: &str,
+    source_rel: &str,
+    baseline_test_only: bool,
+    mode: IncludeGateMode<'_>,
+    macro_exports: &HashSet<String>,
+    inherited_aliases: &HashMap<String, String>,
+    file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
+    root: Option<&std::path::Path>,
+) -> Result<FileIncludes, String> {
+    let mut initial_aliases = HashMap::new();
+    for name in macro_exports {
+        shadow_local_macro(&mut initial_aliases, name);
+    }
+    merge_alias_maps(&mut initial_aliases, inherited_aliases);
+    let mut edges = Vec::new();
+    collect_file_includes_scan(
+        source,
+        source_rel,
+        None,
+        baseline_test_only,
+        mode,
+        None,
+        file_macro_names,
+        file_macro_defs,
+        initial_aliases,
+        HashMap::new(),
+        root,
+        &mut edges,
+    )
+}
 
 pub(super) fn collect_probe_include_targets(
     root: &Path,

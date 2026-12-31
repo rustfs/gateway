@@ -71,11 +71,13 @@ fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, depende
         version: "0.1.0".to_string(),
         edition: "2021".to_string(),
         features: Vec::new(),
+        default_features: Vec::new(),
         targets: vec![TargetInfo {
             src_rel: src_rel.to_string(),
             crate_type: crate_type.to_string(),
             test_target: false,
             name: name.replace('-', "_"),
+            required_features: Vec::new(),
         }],
         dependency_roots,
     }

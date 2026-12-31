@@ -163,6 +163,7 @@ pub(super) fn collect_include_targets_for_target<'a>(
                 let includes = collect_file_includes_scan(
                     source,
                     relative,
+                    None,
                     test_build,
                     mode,
                     Some(&sources_map),
@@ -215,7 +216,12 @@ pub(super) fn collect_include_targets_for_target<'a>(
                         if child_inherited.is_some_and(|env| env.get(name) == Some(value)) {
                             continue;
                         }
-                        exports.insert(format!("{}::{name}", edge.module_name), value.clone());
+                        let qualifier = if edge.include {
+                            edge.module_name.as_str()
+                        } else {
+                            edge.module_path.as_str()
+                        };
+                        exports.insert(format!("{qualifier}::{name}"), value.clone());
                     }
                     if !exports.is_empty()
                         && let Some(inherited) = inherited_envs[pass].get_mut(&edge.parent)

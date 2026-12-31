@@ -35,6 +35,31 @@ pub(super) fn shadow_local_path(aliases: &mut HashMap<String, String>, name: &st
     aliases.insert(name.to_string(), LOCAL_PATH_SHADOW.to_string());
 }
 
+pub(super) fn collect_extern_crate_aliases(tokens: &[TokenTree], mode: GateMode<'_>, out: &mut HashMap<String, String>) {
+    let mut index = 0usize;
+    while index + 4 < tokens.len() {
+        if let TokenTree::Ident(keyword) = &tokens[index]
+            && ident_is(keyword, "extern")
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(krate)) if ident_is(krate, "crate"))
+            && let Some(TokenTree::Ident(root)) = tokens.get(index + 2)
+        {
+            let root_name = ident_name(root);
+            if matches!(root_name.as_str(), "std" | "core")
+                && matches!(tokens.get(index + 3), Some(TokenTree::Ident(as_keyword)) if ident_is(as_keyword, "as"))
+                && let Some(TokenTree::Ident(alias)) = tokens.get(index + 4)
+                && preceding_attribute_gate(tokens, index, mode) != GateState::Dead
+            {
+                out.insert(ident_name(alias), format!("{ROOT_ALIAS_PREFIX}{root_name}"));
+            }
+        }
+        if let Some(TokenTree::Group(group)) = tokens.get(index) {
+            let body: Vec<TokenTree> = group.stream().into_iter().collect();
+            collect_extern_crate_aliases(&body, mode, out);
+        }
+        index += 1;
+    }
+}
+
 pub(super) fn path_root_blocked(aliases: &HashMap<String, String>, root: &str) -> bool {
     aliases.get(root).is_some_and(|value| {
         if value.starts_with(ROOT_ALIAS_PREFIX) || is_include_macro_alias(value) || value == LOCAL_SHADOW {

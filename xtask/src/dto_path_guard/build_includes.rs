@@ -34,8 +34,8 @@ use super::include_aliases::MACRO_ALIAS_PREFIX;
 use super::include_aliases::{
     GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_emits_ident, attribute_gate_state, child_module_aliases,
     collect_include_aliases_with_gate, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
-    macro_use_module_macro_names, merge_alias_maps, out_of_line_macro_use_module, resolve_include_macro_path,
-    shadow_all_include_macros, shadow_local_macro,
+    macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path, shadow_all_include_macros,
+    shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
 use super::module_macros;
@@ -110,43 +110,11 @@ fn path_attribute_base(source_rel: &str, module_dir: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Probe include scans thread shared file macro maps explicitly.
-pub(super) fn collect_file_includes_with_env(
-    source: &str,
-    source_rel: &str,
-    baseline_test_only: bool,
-    mode: IncludeGateMode<'_>,
-    macro_exports: &HashSet<String>,
-    inherited_aliases: &HashMap<String, String>,
-    file_macro_names: Option<&HashMap<String, Vec<String>>>,
-    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
-    root: Option<&std::path::Path>,
-) -> Result<FileIncludes, String> {
-    let mut initial_aliases = HashMap::new();
-    for name in macro_exports {
-        shadow_local_macro(&mut initial_aliases, name);
-    }
-    merge_alias_maps(&mut initial_aliases, inherited_aliases);
-    let mut edges = Vec::new();
-    collect_file_includes_scan(
-        source,
-        source_rel,
-        baseline_test_only,
-        mode,
-        None,
-        file_macro_names,
-        file_macro_defs,
-        initial_aliases,
-        HashMap::new(),
-        root,
-        &mut edges,
-    )
-}
-
 #[allow(clippy::too_many_arguments)] // Per-file scan threads module context explicitly.
 pub(super) fn collect_file_includes_scan(
     source: &str,
     source_rel: &str,
+    module_dir_override: Option<&str>,
     baseline_test_only: bool,
     mode: IncludeGateMode<'_>,
     sources: Option<&HashMap<String, String>>,
@@ -164,7 +132,8 @@ pub(super) fn collect_file_includes_scan(
     } else {
         GateState::Normal
     };
-    let module_dir = file_module_dir(source_rel);
+    let module_dir = module_dir_override.map_or_else(|| file_module_dir(source_rel), str::to_string);
+    let module_path = String::new();
     let env = ScanEnv {
         mode,
         _sources: sources,
@@ -174,13 +143,14 @@ pub(super) fn collect_file_includes_scan(
     };
     let mut initial_macro_defs = initial_macro_defs;
     collect_inline_module_macro_defs(&tokens, mode, "", &mut initial_macro_defs);
-    module_macros::load_out_of_line_defs(&tokens, source_rel, &module_dir, file_macro_defs, &mut initial_macro_defs);
+    module_macros::load_out_of_line_defs(&tokens, &module_dir, &module_path, file_macro_defs, &mut initial_macro_defs);
     module_macros::collect_macro_reexports(&tokens, &mut initial_macro_defs);
     let mut top_aliases = HashMap::new();
     collect_include_tokens(
         &tokens,
         source_rel,
         &module_dir,
+        &module_path,
         context,
         &initial_aliases,
         None,
@@ -200,6 +170,7 @@ pub(super) fn collect_include_tokens(
     tokens: &[TokenTree],
     source_rel: &str,
     module_dir: &str,
+    module_path: &str,
     context: GateState,
     inherited_aliases: &HashMap<String, String>,
     inherited_module_aliases: Option<&HashMap<String, String>>,
@@ -218,10 +189,9 @@ pub(super) fn collect_include_tokens(
     let has_use = tokens
         .iter()
         .any(|token| matches!(token, TokenTree::Ident(ident) if ident_is(ident, "use")));
-    let module_path = module_macros::current_module_path(source_rel, module_dir);
     {
         let mut inline_defs = HashMap::new();
-        collect_inline_module_macro_defs(tokens, mode, &module_path, &mut inline_defs);
+        collect_inline_module_macro_defs(tokens, mode, module_path, &mut inline_defs);
         if !inline_defs.is_empty() {
             let defs = Rc::make_mut(&mut macro_defs);
             for (name, def) in inline_defs {
@@ -282,6 +252,7 @@ pub(super) fn collect_include_tokens(
                         &aliases,
                         &module_aliases,
                         module_dir,
+                        module_path,
                         &macro_defs,
                         expansion_depth,
                         env,
@@ -303,13 +274,19 @@ pub(super) fn collect_include_tokens(
                     {
                         let defs = Rc::make_mut(&mut macro_defs);
                         for (name, def) in file_defs {
-                            let key = module_macros::qualify_macro_key(&module_path, &module_name, name);
+                            let key = module_macros::qualify_macro_key(module_path, &module_name, name);
                             defs.entry(key).or_insert_with(|| def.clone());
                         }
                     }
+                    let child_module_path = if module_path.is_empty() {
+                        module_name.clone()
+                    } else {
+                        format!("{module_path}::{module_name}")
+                    };
                     edges.push(ModuleEdge {
                         parent: source_rel.to_string(),
                         module_name,
+                        module_path: child_module_path,
                         candidates,
                         aliases: child_module_aliases(&module_aliases, &aliases),
                         macro_defs: (*macro_defs).clone(),
@@ -322,6 +299,7 @@ pub(super) fn collect_include_tokens(
                     &tokens[current..end],
                     source_rel,
                     module_dir,
+                    module_path,
                     effective,
                     &aliases,
                     Some(&module_aliases),
@@ -415,14 +393,20 @@ pub(super) fn collect_include_tokens(
                 {
                     let defs = Rc::make_mut(&mut macro_defs);
                     for (name, def) in file_defs {
-                        let key = module_macros::qualify_macro_key(&module_path, &module_name, name);
+                        let key = module_macros::qualify_macro_key(module_path, &module_name, name);
                         defs.entry(key).or_insert_with(|| def.clone());
                     }
                 }
                 let snapshot = child_module_aliases(&module_aliases, &aliases);
+                let child_module_path = if module_path.is_empty() {
+                    module_name.clone()
+                } else {
+                    format!("{module_path}::{module_name}")
+                };
                 edges.push(ModuleEdge {
                     parent: source_rel.to_string(),
                     module_name: module_name.clone(),
+                    module_path: child_module_path,
                     candidates: module_file_candidates(module_dir, &module_name),
                     aliases: snapshot,
                     macro_defs: (*macro_defs).clone(),
@@ -492,6 +476,7 @@ pub(super) fn collect_include_tokens(
                         &expanded,
                         source_rel,
                         module_dir,
+                        module_path,
                         context,
                         &aliases,
                         Some(&module_aliases),
@@ -508,6 +493,7 @@ pub(super) fn collect_include_tokens(
                         &arguments,
                         source_rel,
                         module_dir,
+                        module_path,
                         context,
                         &aliases,
                         Some(&module_aliases),
@@ -532,7 +518,7 @@ pub(super) fn collect_include_tokens(
                     aliases: &aliases,
                     macro_defs: &macro_defs,
                     root: env.root,
-                    module_path: &module_path,
+                    module_path,
                     crate_rel: crate_rel.as_deref(),
                     code_include: resolved.resolved == "include",
                 };
@@ -541,6 +527,7 @@ pub(super) fn collect_include_tokens(
                         &arguments,
                         source_rel,
                         module_dir,
+                        module_path,
                         context,
                         &aliases,
                         Some(&module_aliases),
@@ -565,6 +552,7 @@ pub(super) fn collect_include_tokens(
                             edges.push(ModuleEdge {
                                 parent: source_rel.to_string(),
                                 module_name: String::new(),
+                                module_path: module_path.to_string(),
                                 candidates: vec![normalized.clone()],
                                 aliases: edge_aliases,
                                 macro_defs: (*macro_defs).clone(),
@@ -587,7 +575,7 @@ pub(super) fn collect_include_tokens(
             {
                 let name = ident_name(ident);
                 let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-                if let Some(qualified) = module_macros::resolve_qualified_macro_key(tokens, index, &module_path, &macro_defs)
+                if let Some(qualified) = module_macros::resolve_qualified_macro_key(tokens, index, module_path, &macro_defs)
                     && let Some(def) = macro_defs.get(&qualified)
                 {
                     let mut expanded_ok = false;
@@ -599,6 +587,7 @@ pub(super) fn collect_include_tokens(
                             &expanded,
                             source_rel,
                             module_dir,
+                            module_path,
                             context,
                             &aliases,
                             Some(&module_aliases),
@@ -615,6 +604,7 @@ pub(super) fn collect_include_tokens(
                             &arguments,
                             source_rel,
                             module_dir,
+                            module_path,
                             context,
                             &aliases,
                             Some(&module_aliases),
@@ -681,6 +671,7 @@ pub(super) fn collect_include_tokens(
                             &expanded,
                             source_rel,
                             module_dir,
+                            module_path,
                             context,
                             &aliases,
                             Some(&module_aliases),
@@ -697,6 +688,7 @@ pub(super) fn collect_include_tokens(
                             &arguments,
                             source_rel,
                             module_dir,
+                            module_path,
                             context,
                             &aliases,
                             Some(&module_aliases),
@@ -716,6 +708,7 @@ pub(super) fn collect_include_tokens(
                         &arguments,
                         source_rel,
                         module_dir,
+                        module_path,
                         context,
                         &aliases,
                         Some(&module_aliases),
@@ -736,9 +729,16 @@ pub(super) fn collect_include_tokens(
                 && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident_is(ident, "mod"))
                 && matches!(&tokens[index - 1], TokenTree::Ident(_));
             let mut next_module_dir = module_dir.to_string();
+            let mut next_module_path = module_path.to_string();
             if module_body {
                 if let Some(TokenTree::Ident(module_name)) = tokens.get(index - 1) {
-                    next_module_dir = join_module_dir(module_dir, &ident_name(module_name));
+                    let name = ident_name(module_name);
+                    next_module_dir = join_module_dir(module_dir, &name);
+                    next_module_path = if module_path.is_empty() {
+                        name
+                    } else {
+                        format!("{module_path}::{name}")
+                    };
                 }
                 for name in macro_use_module_macro_names(tokens, index, mode) {
                     shadow_local_macro(&mut aliases, &name);
@@ -754,6 +754,7 @@ pub(super) fn collect_include_tokens(
                 &group.stream().into_iter().collect::<Vec<_>>(),
                 source_rel,
                 &next_module_dir,
+                &next_module_path,
                 context,
                 &child_aliases,
                 child_module_aliases_arg,

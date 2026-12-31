@@ -129,11 +129,13 @@ fn workspace_proc_macro_path_synthesis_is_detected_through_renames_and_aliases()
         version: "0.1.0".to_string(),
         edition: "2021".to_string(),
         features: Vec::new(),
+        default_features: Vec::new(),
         targets: vec![TargetInfo {
             src_rel: "crates/proc/src/lib.rs".to_string(),
             crate_type: "proc-macro".to_string(),
             test_target: false,
             name: "fixture_proc".to_string(),
+            required_features: Vec::new(),
         }],
         dependency_roots: Vec::new(),
     };
@@ -262,6 +264,7 @@ fn alias_and_shadowed_concat_env_evaluate_in_include_paths() {
     let includes = collect_file_includes_scan(
         "include!(include_str!(\"path.txt\"));\n",
         "crates/consumer/tests/t.rs",
+        None,
         true,
         GateMode::ProbeWidened,
         None,
@@ -286,6 +289,7 @@ fn alias_and_shadowed_concat_env_evaluate_in_include_paths() {
     let unresolved = collect_file_includes_scan(
         "include!(concat!(env!(\"HOME\"), \"/outside.rs\"));\n",
         "crates/consumer/tests/t.rs",
+        None,
         true,
         GateMode::ProbeWidened,
         None,

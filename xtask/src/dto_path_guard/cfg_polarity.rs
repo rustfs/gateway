@@ -31,7 +31,7 @@ enum CfgTruth {
     True,
 }
 
-fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
+fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool, features: Option<&HashSet<String>>) -> CfgTruth {
     match expression {
         CfgExpr::Test => {
             if test_cfg {
@@ -40,8 +40,13 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
                 CfgTruth::False
             }
         }
-        CfgExpr::Other | CfgExpr::Atom { .. } | CfgExpr::Feature(_) => CfgTruth::Unknown,
-        CfgExpr::Not(child) => match evaluate_cfg(child, test_cfg) {
+        CfgExpr::Feature(name) => match features {
+            Some(features) if features.contains(name) => CfgTruth::True,
+            Some(_) => CfgTruth::False,
+            None => CfgTruth::Unknown,
+        },
+        CfgExpr::Other | CfgExpr::Atom { .. } => CfgTruth::Unknown,
+        CfgExpr::Not(child) => match evaluate_cfg(child, test_cfg, features) {
             CfgTruth::False => CfgTruth::True,
             CfgTruth::True => CfgTruth::False,
             CfgTruth::Unknown => CfgTruth::Unknown,
@@ -49,7 +54,7 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
         CfgExpr::Any(children) => {
             let mut result = CfgTruth::False;
             for child in children {
-                result = match (result, evaluate_cfg(child, test_cfg)) {
+                result = match (result, evaluate_cfg(child, test_cfg, features)) {
                     (CfgTruth::True, _) | (_, CfgTruth::True) => CfgTruth::True,
                     (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
                     _ => CfgTruth::False,
@@ -60,7 +65,7 @@ fn evaluate_cfg(expression: &CfgExpr, test_cfg: bool) -> CfgTruth {
         CfgExpr::All(children) => {
             let mut result = CfgTruth::True;
             for child in children {
-                result = match (result, evaluate_cfg(child, test_cfg)) {
+                result = match (result, evaluate_cfg(child, test_cfg, features)) {
                     (CfgTruth::False, _) | (_, CfgTruth::False) => CfgTruth::False,
                     (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
                     _ => CfgTruth::True,
@@ -99,7 +104,7 @@ fn expression_test_polarity(expression: &CfgExpr) -> (bool, bool) {
 }
 
 pub(super) fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool {
-    if evaluate_cfg(expression, test_cfg) != CfgTruth::False {
+    if evaluate_cfg(expression, test_cfg, None) != CfgTruth::False {
         return true;
     }
     // Stated-false branches are still widened (for example `cfg(any())`), except when the solver
@@ -110,6 +115,22 @@ pub(super) fn expression_active_at(expression: &CfgExpr, test_cfg: bool) -> bool
         positive_test || !negative_test
     } else {
         negative_test || !positive_test
+    }
+}
+
+pub(super) fn expression_definite_truth(expression: &CfgExpr, test_cfg: bool) -> Option<bool> {
+    expression_definite_truth_with_features(expression, test_cfg, None)
+}
+
+pub(super) fn expression_definite_truth_with_features(
+    expression: &CfgExpr,
+    test_cfg: bool,
+    features: Option<&HashSet<String>>,
+) -> Option<bool> {
+    match evaluate_cfg(expression, test_cfg, features) {
+        CfgTruth::True => Some(true),
+        CfgTruth::False => Some(false),
+        CfgTruth::Unknown => None,
     }
 }
 

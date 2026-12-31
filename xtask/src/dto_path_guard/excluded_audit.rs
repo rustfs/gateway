@@ -27,11 +27,11 @@ use std::fs;
 use super::Audit;
 use super::build_includes::collect_file_includes_scan;
 use super::include_aliases::{
-    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_export_names, collect_macro_use_export_names,
+    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_export_names_with_features, collect_macro_use_export_names,
     is_include_macro_alias, shadow_local_macro,
 };
 use super::macro_expand::MacroDef;
-use super::module_scope::{aggregate_macro_exports, collect_top_level_macro_defs, module_alias_analysis};
+use super::module_scope::{aggregate_macro_exports_with_features, collect_top_level_macro_defs, module_alias_analysis};
 use super::package_scan::PackageInfo;
 use super::path_targets::collect_path_attribute_targets_with_bases;
 use super::paths::{
@@ -153,6 +153,14 @@ pub(super) fn audit_excluded_sources(
     let mut file_macro_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut file_macro_defs: HashMap<String, HashMap<String, MacroDef>> = HashMap::new();
     let mut raw_macro_exports: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut file_features: HashMap<String, Option<HashSet<String>>> = HashMap::new();
+    for package in packages {
+        for target in &package.targets {
+            let mut enabled: BTreeSet<String> = package.default_features.iter().cloned().collect();
+            enabled.extend(target.required_features.iter().cloned());
+            file_features.insert(target.src_rel.clone(), Some(enabled.into_iter().collect()));
+        }
+    }
     for (relative, source) in &all_sources {
         file_macro_names.insert(relative.clone(), Vec::new());
         if source.contains("macro_rules")
@@ -172,7 +180,8 @@ pub(super) fn audit_excluded_sources(
                 test_build: file_build_polarity(relative),
             };
             let mut exports = HashSet::new();
-            collect_macro_export_names(&tokens, &mut exports, mode);
+            let features = file_features.get(relative).and_then(|features| features.as_ref());
+            collect_macro_export_names_with_features(&tokens, &mut exports, mode, features);
             raw_macro_exports.insert(relative.clone(), exports);
         }
     }
@@ -180,7 +189,8 @@ pub(super) fn audit_excluded_sources(
         .iter()
         .map(|(relative, source)| (relative.clone(), source.clone()))
         .collect();
-    let effective_macro_exports = aggregate_macro_exports(&all_source_pairs, &raw_macro_exports);
+    let effective_macro_exports =
+        aggregate_macro_exports_with_features(&all_source_pairs, &raw_macro_exports, Some(&file_features));
     let mut package_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut package_idents: HashMap<String, Vec<String>> = HashMap::new();
     let mut crate_exports_by_ident: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -326,6 +336,7 @@ pub(super) fn audit_excluded_sources(
         let includes = collect_file_includes_scan(
             &source,
             &relative,
+            None,
             test_build,
             IncludeGateMode::ProbePolarity { test_build },
             Some(&all_sources),

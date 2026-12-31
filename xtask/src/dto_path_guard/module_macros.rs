@@ -28,15 +28,6 @@ use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
 use super::include_aliases::{GateMode, preceding_attribute_gate};
 use super::macro_expand::MacroDef;
 
-pub(super) fn current_module_path(source_rel: &str, module_dir: &str) -> String {
-    let base = super::module_scope::file_module_dir(source_rel);
-    if module_dir == base {
-        return String::new();
-    }
-    let prefix = format!("{base}/");
-    module_dir.strip_prefix(&prefix).unwrap_or("").to_string()
-}
-
 pub(super) fn qualify_macro_key(module_path: &str, module_name: &str, name: &str) -> String {
     if module_path.is_empty() {
         format!("{module_name}::{name}")
@@ -322,15 +313,14 @@ fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
 
 pub(super) fn load_out_of_line_defs(
     tokens: &[TokenTree],
-    source_rel: &str,
     module_dir: &str,
+    module_path: &str,
     file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
     defs: &mut HashMap<String, MacroDef>,
 ) {
     let Some(file_macro_defs) = file_macro_defs else {
         return;
     };
-    let module_path = current_module_path(source_rel, module_dir);
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
@@ -344,7 +334,7 @@ pub(super) fn load_out_of_line_defs(
                 .find_map(|candidate| file_macro_defs.get(&candidate))
             {
                 for (name, def) in file_defs {
-                    let key = qualify_macro_key(&module_path, &module_name, name);
+                    let key = qualify_macro_key(module_path, &module_name, name);
                     defs.entry(key).or_insert_with(|| def.clone());
                 }
             }

@@ -36,6 +36,7 @@ mod excluded_audit;
 mod include_aliases;
 mod include_eval;
 mod macro_expand;
+mod macro_exports;
 mod macro_guard;
 mod macro_invocations;
 mod macro_rewrite;
@@ -48,6 +49,7 @@ mod path_targets;
 mod paths;
 mod probe;
 mod probe_targets;
+mod proc_macro_reexport;
 mod proc_macro_risk;
 mod proc_macro_scan;
 mod profile_cfgs;
@@ -267,6 +269,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 version: "0.0.0".to_string(),
                 edition: "2024".to_string(),
                 features: Vec::new(),
+                default_features: Vec::new(),
                 targets: Vec::new(),
                 dependency_roots: Vec::new(),
             });
@@ -297,6 +300,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             crate_type: "lib".to_string(),
             test_target: false,
             name: package.name.replace('-', "_"),
+            required_features: Vec::new(),
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -348,6 +352,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 version: "0.0.0".to_string(),
                 edition: "2024".to_string(),
                 features: Vec::new(),
+                default_features: Vec::new(),
                 targets: Vec::new(),
                 dependency_roots: Vec::new(),
             });
@@ -378,6 +383,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             crate_type: "lib".to_string(),
             test_target: false,
             name: package.name.replace('-', "_"),
+            required_features: Vec::new(),
         };
         guard.loaded.insert(relative);
         let job = TargetJob {
@@ -474,6 +480,44 @@ fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: 
                         };
                         run_probe_pass(guard, scratch, index, job.package, &normal_request);
                     }
+                }
+            }
+        }
+    }
+    if job.plan.narrow_probe {
+        let mut narrow_set: BTreeSet<String> = job.package.default_features.iter().cloned().collect();
+        for feature in &job.target.required_features {
+            narrow_set.insert(feature.clone());
+        }
+        let narrow_features: Vec<String> = narrow_set.into_iter().collect();
+        let narrow_overrides = &job.plan.narrow_overrides;
+        for test_build in [true, false] {
+            if !test_build && !(job.plan.needs_normal || omitted_excluded) {
+                continue;
+            }
+            let covered = job
+                .plan
+                .overrides_for(test_build)
+                .iter()
+                .chain(job.plan.conservative_for(test_build).iter())
+                .any(|overrides| overrides == narrow_overrides)
+                && job.plan.feature_sets.contains(&narrow_features);
+            if covered {
+                continue;
+            }
+            for extra_cfgs in &job.plan.extra_cfg_sets {
+                for debug_assertions in &job.plan.debug_variants {
+                    let request = ProbeRequest {
+                        target: job.target,
+                        source: job.source,
+                        features: &narrow_features,
+                        extra_cfgs,
+                        test_cfg: test_build,
+                        debug_assertions: *debug_assertions,
+                        overrides: narrow_overrides,
+                        tag: job.tag,
+                    };
+                    run_probe_pass(guard, scratch, index, job.package, &request);
                 }
             }
         }
