@@ -474,17 +474,29 @@ fn resolve_entry(
         return;
     }
     let joined = path.join("::");
+    let local_joined = qualify_module_path(&entry.module_prefix, &joined);
     match &entry.binding {
         ReexportBinding::Name(binding) => {
             if path.len() == 1 {
-                if own.contains(root) {
+                let local_root = qualify_module_path(&entry.module_prefix, root);
+                if own.contains(root) || own.contains(&local_root) {
                     add_export(exported, &entry.module_prefix, binding);
                 }
-                let prefix = format!("{root}::");
-                let suffixed: Vec<String> = own
+                let mut prefix = format!("{local_root}::");
+                if local_root == *root {
+                    prefix = format!("{root}::");
+                }
+                let mut suffixed: Vec<String> = own
                     .iter()
                     .filter_map(|name| name.strip_prefix(&prefix).map(|suffix| format!("{binding}::{suffix}")))
                     .collect();
+                if local_root != *root {
+                    let root_prefix = format!("{root}::");
+                    suffixed.extend(
+                        own.iter()
+                            .filter_map(|name| name.strip_prefix(&root_prefix).map(|suffix| format!("{binding}::{suffix}"))),
+                    );
+                }
                 for name in suffixed {
                     add_export(exported, &entry.module_prefix, &name);
                 }
@@ -497,28 +509,28 @@ fn resolve_entry(
                         add_export(exported, &entry.module_prefix, binding);
                     }
                 }
+            } else if own.contains(&local_joined) || own.contains(&joined) {
+                add_export(exported, &entry.module_prefix, binding);
             } else {
-                if own.contains(&joined) {
-                    add_export(exported, &entry.module_prefix, binding);
-                } else {
-                    for dependency_root in glob_dependencies {
-                        if let Some(dangerous) = dependency_roots
-                            .get(dependency_root)
-                            .and_then(|package| dependency_packages.get(package))
-                            && dangerous.contains(&joined)
-                        {
-                            add_export(exported, &entry.module_prefix, binding);
-                        }
+                for dependency_root in glob_dependencies {
+                    if let Some(dangerous) = dependency_roots
+                        .get(dependency_root)
+                        .and_then(|package| dependency_packages.get(package))
+                        && (dangerous.contains(&joined) || dangerous.contains(&local_joined))
+                    {
+                        add_export(exported, &entry.module_prefix, binding);
                     }
                 }
             }
         }
         ReexportBinding::Glob => {
-            let prefix = format!("{joined}::");
+            let prefixes = [format!("{local_joined}::"), format!("{joined}::")];
             let mut matched = Vec::new();
             for name in own {
-                if let Some(suffix) = name.strip_prefix(&prefix) {
-                    matched.push(suffix.to_string());
+                for prefix in &prefixes {
+                    if let Some(suffix) = name.strip_prefix(prefix) {
+                        matched.push(suffix.to_string());
+                    }
                 }
             }
             for dependency_root in glob_dependencies {
@@ -527,8 +539,10 @@ fn resolve_entry(
                     .and_then(|package| dependency_packages.get(package))
                 {
                     for name in dangerous {
-                        if let Some(suffix) = name.strip_prefix(&prefix) {
-                            matched.push(suffix.to_string());
+                        for prefix in &prefixes {
+                            if let Some(suffix) = name.strip_prefix(prefix) {
+                                matched.push(suffix.to_string());
+                            }
                         }
                     }
                 }
@@ -569,6 +583,8 @@ pub(super) fn propagate_reexports(
         }
         let mut prefixes: HashMap<String, String> = HashMap::new();
         prefixes.insert(lib_root.clone(), String::new());
+        let mut module_dirs: HashMap<String, String> = HashMap::new();
+        module_dirs.insert(lib_root.clone(), parent_dir(&lib_root).to_string());
         let mut queue = vec![lib_root.clone()];
         let mut parsed_map: HashMap<&str, &Vec<TokenTree>> = HashMap::new();
         for (relative, tokens) in &parsed {
@@ -579,32 +595,43 @@ pub(super) fn propagate_reexports(
                 continue;
             };
             let current_prefix = prefixes.get(&relative).cloned().unwrap_or_default();
-            let module_dir = active_module_dir(&relative, &lib_root);
+            let module_dir = module_dirs
+                .get(&relative)
+                .cloned()
+                .unwrap_or_else(|| active_module_dir(&relative, &lib_root));
             let mut declarations = Vec::new();
             collect_out_of_line_modules(tokens, "", &mut declarations);
             for declaration in declarations {
                 let full_prefix =
                     qualify_module_path(&current_prefix, &qualify_module_path(&declaration.prefix, &declaration.name));
-                let mut candidates = Vec::new();
-                if declaration.paths.is_empty() {
-                    candidates.extend(super::module_scope::module_file_candidates(&module_dir, &declaration.name));
-                } else {
-                    for path in declaration.paths {
-                        for base in [parent_dir(&relative).to_string(), module_dir.clone()] {
-                            let joined = if base.is_empty() {
-                                path.clone()
-                            } else {
-                                format!("{base}/{path}")
-                            };
-                            if let Some(normalized) = super::paths::normalize_components(Path::new(&joined)) {
-                                candidates.push(normalized);
-                            }
+                let mut candidates: Vec<(String, bool)> =
+                    super::module_scope::module_file_candidates(&module_dir, &declaration.name)
+                        .into_iter()
+                        .map(|candidate| (candidate, false))
+                        .collect();
+                for path in declaration.paths {
+                    for base in [parent_dir(&relative).to_string(), module_dir.clone()] {
+                        let joined = if base.is_empty() {
+                            path.clone()
+                        } else {
+                            format!("{base}/{path}")
+                        };
+                        if let Some(normalized) = super::paths::normalize_components(Path::new(&joined)) {
+                            candidates.push((normalized, true));
                         }
                     }
                 }
-                if let Some(candidate) = candidates.into_iter().find(|candidate| active_map.contains_key(candidate))
+                if let Some((candidate, path_mounted)) = candidates
+                    .into_iter()
+                    .find(|(candidate, _)| active_map.contains_key(candidate))
                     && !prefixes.contains_key(&candidate)
                 {
+                    let child_dir = if path_mounted {
+                        parent_dir(&candidate).to_string()
+                    } else {
+                        active_module_dir(&candidate, &lib_root)
+                    };
+                    module_dirs.insert(candidate.clone(), child_dir);
                     prefixes.insert(candidate.clone(), full_prefix);
                     queue.push(candidate);
                 }

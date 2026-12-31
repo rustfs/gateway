@@ -113,6 +113,7 @@ pub(super) fn collect_proc_macro_risks(
 struct InvocationState {
     root_packages: HashMap<String, String>,
     bindings: HashMap<String, String>,
+    own_package: Option<String>,
 }
 
 #[cfg(test)]
@@ -130,10 +131,23 @@ pub(super) fn proc_macro_synthesis_error_with_polarity(
     dependency_roots: &[(String, String)],
     test_build: Option<bool>,
 ) -> Option<String> {
+    proc_macro_synthesis_error_with_context(tokens, risks, dependency_roots, test_build, None)
+}
+
+pub(super) fn proc_macro_synthesis_error_with_context(
+    tokens: &[TokenTree],
+    risks: &ProcMacroRisks,
+    dependency_roots: &[(String, String)],
+    test_build: Option<bool>,
+    own_package: Option<&str>,
+) -> Option<String> {
     if risks.dangerous.is_empty() {
         return None;
     }
-    let mut state = InvocationState::default();
+    let mut state = InvocationState {
+        own_package: own_package.map(normalize_ident),
+        ..InvocationState::default()
+    };
     for (root, package_name) in dependency_roots {
         let package = normalize_ident(package_name);
         if risks.dangerous_names(&package).is_some() {
@@ -261,6 +275,12 @@ fn normalize_use_path(path: &[String]) -> Vec<String> {
 fn dangerous_root_owner(relative: &str, risks: &ProcMacroRisks, state: &InvocationState) -> Option<String> {
     if relative.is_empty() {
         return None;
+    }
+    if let Some(own) = &state.own_package {
+        return risks
+            .dangerous_names(own)
+            .is_some_and(|dangerous| dangerous.contains(relative))
+            .then(|| own.clone());
     }
     for package in state.root_packages.values() {
         if risks

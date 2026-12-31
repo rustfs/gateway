@@ -79,6 +79,7 @@ pub(super) struct ModuleEdge {
     pub(super) parent: String,
     pub(super) module_name: String,
     pub(super) module_path: String,
+    pub(super) path_mounted: bool,
     pub(super) candidates: Vec<String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) macro_defs: HashMap<String, MacroDef>,
@@ -133,8 +134,10 @@ pub(super) fn export_aliases_for(exports: Option<&HashSet<String>>) -> HashMap<S
 }
 
 #[cfg(test)]
+pub(super) use super::macro_exports::aggregate_macro_exports_for_polarity;
+#[cfg(test)]
 pub(super) use super::macro_exports::aggregate_macro_exports_with_features;
-pub(super) use super::macro_exports::{aggregate_macro_exports, aggregate_macro_exports_for_polarity, reachable_module_files};
+pub(super) use super::macro_exports::{aggregate_macro_exports, reachable_module_files, root_shadow_exports};
 
 pub(super) struct ScanEnv<'a> {
     pub(super) mode: IncludeGateMode<'a>,
@@ -374,7 +377,11 @@ pub(super) fn module_alias_analysis(
             }
             for candidate in &edge.candidates {
                 if let Some(dirs) = contexts.get_mut(candidate) {
-                    let role_dir = module_role_dir(candidate);
+                    let role_dir = if edge.path_mounted {
+                        candidate.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
+                    } else {
+                        module_role_dir(candidate)
+                    };
                     if dirs.insert(role_dir) {
                         next_dirty.insert(candidate.clone());
                     }

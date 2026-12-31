@@ -317,9 +317,11 @@ pub(super) fn collect_include_aliases_with_gate(tokens: &[TokenTree], aliases: &
     collect_include_aliases_inner(tokens, aliases, false, mode);
 }
 
+pub(super) use super::macro_exports::collect_macro_export_names;
+#[cfg(test)]
+pub(super) use super::macro_exports::collect_macro_export_names_with_context;
 #[cfg(test)]
 pub(super) use super::macro_exports::collect_macro_export_names_with_features;
-pub(super) use super::macro_exports::{collect_macro_export_names, collect_macro_export_names_with_context};
 
 pub(super) fn defined_macro_name(item: &[TokenTree]) -> Option<String> {
     let mut index = 0usize;

@@ -52,6 +52,7 @@ mod probe_targets;
 mod proc_macro_reexport;
 mod proc_macro_risk;
 mod proc_macro_scan;
+mod proc_macro_strings;
 mod profile_cfgs;
 mod rust_source;
 mod source_scan;
@@ -204,6 +205,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                     &tracked.generated_sources,
                     &extra_sources,
                     &package.crate_rel,
+                    Some(&package.name),
                     &package.features,
                     &template_shadows,
                     &tracked.support_sources,
@@ -282,6 +284,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &tracked.generated_sources,
                 &extra_sources,
                 &package.crate_rel,
+                Some(&package.name),
                 &package.features,
                 &template_shadows,
                 &tracked.support_sources,
@@ -299,6 +302,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
             test_target: false,
+            example_target: false,
             name: package.name.replace('-', "_"),
             required_features: Vec::new(),
         };
@@ -365,6 +369,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
                 &tracked.generated_sources,
                 &extra_sources,
                 &package.crate_rel,
+                Some(&package.name),
                 &package.features,
                 &template_shadows,
                 &tracked.support_sources,
@@ -382,6 +387,7 @@ fn run(root: &Path) -> Result<Vec<String>, String> {
             src_rel: relative.clone(),
             crate_type: "lib".to_string(),
             test_target: false,
+            example_target: false,
             name: package.name.replace('-', "_"),
             required_features: Vec::new(),
         };

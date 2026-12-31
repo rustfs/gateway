@@ -341,7 +341,7 @@ fn collect_module_candidates(
     test_build: bool,
     features: Option<&HashSet<String>>,
     target: Option<&TargetCfg>,
-    out: &mut Vec<String>,
+    out: &mut Vec<(String, bool)>,
     depth: usize,
 ) {
     if depth > 32 {
@@ -409,7 +409,11 @@ fn collect_module_candidates(
                     None => {
                         let paths = path_attribute_values(&attributes, test_build, features, target);
                         if paths.is_empty() {
-                            out.extend(module_file_candidates(module_dir, &module.name));
+                            out.extend(
+                                module_file_candidates(module_dir, &module.name)
+                                    .into_iter()
+                                    .map(|candidate| (candidate, false)),
+                            );
                         } else {
                             let base = if module_dir == file_module_dir(source_rel) {
                                 parent_dir(source_rel)
@@ -419,7 +423,7 @@ fn collect_module_candidates(
                             for path in paths {
                                 let joined = if base.is_empty() { path } else { format!("{base}/{path}") };
                                 if let Some(normalized) = normalize_components(Path::new(&joined)) {
-                                    out.push(normalized);
+                                    out.push((normalized, true));
                                 }
                             }
                         }
@@ -461,7 +465,11 @@ fn collect_module_candidates(
                     continue;
                 }
                 Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => {
-                    out.extend(module_file_candidates(module_dir, &ident_name(name)));
+                    out.extend(
+                        module_file_candidates(module_dir, &ident_name(name))
+                            .into_iter()
+                            .map(|candidate| (candidate, false)),
+                    );
                     index += 3;
                     continue;
                 }
@@ -499,7 +507,7 @@ pub(super) fn reachable_module_files(
         .collect();
     let mut reachable = HashSet::new();
     let mut visited_contexts: HashSet<(String, String)> = HashSet::new();
-    let mut stack = vec![(root.to_string(), file_module_dir(root))];
+    let mut stack = vec![(root.to_string(), parent_dir(root).to_string())];
     while let Some((current, module_dir)) = stack.pop() {
         if !visited_contexts.insert((current.clone(), module_dir.clone())) {
             continue;
@@ -511,9 +519,13 @@ pub(super) fn reachable_module_files(
         {
             let mut candidates = Vec::new();
             collect_module_candidates(&tokens, &current, &module_dir, test_build, features, target, &mut candidates, 0);
-            for candidate in candidates {
+            for (candidate, path_mounted) in candidates {
                 if source_map.contains_key(candidate.as_str()) {
-                    let role = module_role_dir(&candidate);
+                    let role = if path_mounted {
+                        parent_dir(&candidate).to_string()
+                    } else {
+                        module_role_dir(&candidate)
+                    };
                     stack.push((candidate, role));
                 }
             }
@@ -547,6 +559,38 @@ pub(super) fn aggregate_macro_exports_with_features(
     aggregate_macro_exports_for_polarity(files, raw_exports, features_by_file, None, false)
 }
 
+pub(super) fn root_shadow_exports(
+    files: &[(String, String)],
+    root: &str,
+    test_build: bool,
+    features: Option<&HashSet<String>>,
+    target_cfg: Option<&TargetCfg>,
+) -> HashSet<String> {
+    let source_map: HashMap<&str, &str> = files
+        .iter()
+        .map(|(relative, source)| (relative.as_str(), source.as_str()))
+        .collect();
+    let mut exports = HashSet::new();
+    for file in reachable_module_files(files, root, test_build, features, target_cfg) {
+        let Some(source) = source_map.get(file.as_str()) else {
+            continue;
+        };
+        if !source.contains("macro_export") {
+            continue;
+        }
+        if let Ok(tokens) = tokenize(source) {
+            collect_macro_export_names_with_context(
+                &tokens,
+                &mut exports,
+                GateMode::ProbePolarity { test_build },
+                features,
+                target_cfg,
+            );
+        }
+    }
+    exports
+}
+
 pub(super) fn aggregate_macro_exports_for_polarity(
     files: &[(String, String)],
     raw_exports: &HashMap<String, HashSet<String>>,
@@ -554,7 +598,8 @@ pub(super) fn aggregate_macro_exports_for_polarity(
     target_cfg: Option<&TargetCfg>,
     example_test_build: bool,
 ) -> HashMap<String, HashSet<String>> {
-    let mut per_file: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut reachable_by_root: Vec<(String, HashSet<String>)> = Vec::new();
+    let mut child_files: HashSet<String> = HashSet::new();
     for (root, _) in files {
         if !is_crate_root_file(root) {
             continue;
@@ -564,17 +609,26 @@ pub(super) fn aggregate_macro_exports_for_polarity(
             .and_then(|features| features.as_ref());
         let test_build = root_test_build(root, example_test_build);
         let reachable = reachable_module_files(files, root, test_build, root_features, target_cfg);
+        for file in &reachable {
+            if file != root {
+                child_files.insert(file.clone());
+            }
+        }
+        reachable_by_root.push((root.clone(), reachable));
+    }
+    let mut per_file: HashMap<String, HashSet<String>> = HashMap::new();
+    for (root, reachable) in reachable_by_root {
+        if child_files.contains(&root) {
+            continue;
+        }
         let mut union = HashSet::new();
         for file in &reachable {
             if let Some(exports) = raw_exports.get(file) {
                 union.extend(exports.iter().cloned());
             }
         }
-        if union.is_empty() {
-            continue;
-        }
-        for file in reachable {
-            per_file.entry(file).or_default().extend(union.iter().cloned());
+        if !union.is_empty() {
+            per_file.insert(root, union);
         }
     }
     per_file

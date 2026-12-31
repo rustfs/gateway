@@ -99,6 +99,7 @@ pub(super) fn crate_probe_plan(
     generated_sources: &[String],
     extra_sources: &[String],
     crate_rel: &str,
+    own_package: Option<&str>,
     features: &[String],
     external_template_shadows: &HashSet<String>,
     global_sources: &[String],
@@ -145,17 +146,18 @@ pub(super) fn crate_probe_plan(
         &global_pairs,
         proc_macro_risks,
         dependency_roots,
+        own_package,
     )
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, false, &HashSet::new(), &[], &Default::default(), &[])
+    plan_for_sources_with(features, sources, false, &HashSet::new(), &[], &Default::default(), &[], None)
 }
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, sources, true, &HashSet::new(), &[], &Default::default(), &[])
+    plan_for_sources_with(features, sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
 }
 
 fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
@@ -190,6 +192,7 @@ fn has_shadow_macro_source(source: &str) -> bool {
     super::rust_source::tokenize(source).is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens))
 }
 
+#[allow(clippy::too_many_arguments)] // Crate plan threads sources and workspace-level facts explicitly.
 fn plan_for_sources_with(
     features: &[String],
     sources: &[(String, String)],
@@ -198,6 +201,7 @@ fn plan_for_sources_with(
     global_sources: &[(String, String)],
     proc_macro_risks: &super::proc_macro_risk::ProcMacroRisks,
     dependency_roots: &[(String, String)],
+    own_package: Option<&str>,
 ) -> CrateProbePlan {
     let mut needs_normal = false;
     let mut macro_cfg_risk = false;
@@ -300,11 +304,12 @@ fn plan_for_sources_with(
                 continue;
             }
         };
-        if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error_with_polarity(
+        if let Some(detail) = super::proc_macro_risk::proc_macro_synthesis_error_with_context(
             &tokens,
             proc_macro_risks,
             dependency_roots,
             super::proc_macro_risk::source_proc_macro_polarity(relative),
+            own_package,
         ) {
             errors.push(format!("{relative}: {detail}"));
         }

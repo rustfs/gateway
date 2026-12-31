@@ -28,20 +28,17 @@ use super::Audit;
 use super::build_includes::collect_file_includes_scan;
 use super::cfg_polarity::TargetCfg;
 use super::include_aliases::{
-    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_export_names_with_context, collect_macro_use_export_names,
-    is_include_macro_alias, shadow_local_macro,
+    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_use_export_names, is_include_macro_alias, shadow_local_macro,
 };
 use super::macro_expand::MacroDef;
-use super::module_scope::{
-    aggregate_macro_exports_for_polarity, collect_top_level_macro_defs, module_alias_analysis, reachable_module_files,
-};
+use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis, reachable_module_files, root_shadow_exports};
 use super::package_scan::PackageInfo;
 use super::path_targets::collect_path_attribute_targets_with_bases;
 use super::paths::{
     crate_dir_for, dependency_allowed, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash,
     test_support_allowed,
 };
-use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error_with_polarity};
+use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error_with_context};
 use super::rust_source::{is_rust_source, tokenize};
 
 fn normalize_package(name: &str) -> String {
@@ -173,95 +170,64 @@ pub(super) fn audit_excluded_sources(
             }
         }
     }
-    let mut feature_candidates: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    struct RootInfo {
+        src_rel: String,
+        features: HashSet<String>,
+        polarities: Vec<bool>,
+    }
+    let mut roots: Vec<RootInfo> = Vec::new();
+    let mut target_root_files: HashSet<String> = HashSet::new();
     for package in packages {
         for target in &package.targets {
+            target_root_files.insert(target.src_rel.clone());
             let mut enabled: BTreeSet<String> = package.default_features.iter().cloned().collect();
             enabled.extend(target.required_features.iter().cloned());
-            let features: HashSet<String> = enabled.iter().cloned().collect();
-            let test_builds = if is_example_source(&target.src_rel) {
+            let features: HashSet<String> = enabled.into_iter().collect();
+            let polarities = if target.example_target {
                 vec![false, true]
-            } else if super::paths::is_excluded_source(&target.src_rel) {
+            } else if target.test_target {
                 vec![true]
             } else {
                 vec![false]
             };
-            let mut reachable = HashSet::new();
-            for test_build in test_builds {
-                reachable.extend(reachable_module_files(
-                    &all_source_pairs,
-                    &target.src_rel,
-                    test_build,
-                    Some(&features),
-                    Some(&target_cfg),
-                ));
-            }
-            let sorted: Vec<String> = enabled.into_iter().collect();
-            for file in reachable {
-                feature_candidates.entry(file).or_default().push(sorted.clone());
+            roots.push(RootInfo {
+                src_rel: target.src_rel.clone(),
+                features,
+                polarities,
+            });
+        }
+    }
+    let mut child_files: HashSet<String> = HashSet::new();
+    for root in &roots {
+        for &test_build in &root.polarities {
+            for file in
+                reachable_module_files(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(&target_cfg))
+            {
+                if file != root.src_rel {
+                    child_files.insert(file);
+                }
             }
         }
     }
-    let mut file_features: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-    for (file, sets) in feature_candidates {
-        let mut unique: Vec<Vec<String>> = Vec::new();
-        for set in sets {
-            if !unique.contains(&set) {
-                unique.push(set);
-            }
+    let mut effective_normal: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut effective_test: HashMap<String, HashSet<String>> = HashMap::new();
+    for root in &roots {
+        if child_files.contains(&root.src_rel) {
+            continue;
         }
-        let chosen = if unique.len() == 1 {
-            unique.pop().unwrap_or_default()
-        } else {
-            let mut intersection: Option<HashSet<String>> = None;
-            for set in unique {
-                let set: HashSet<String> = set.into_iter().collect();
-                intersection = Some(match intersection {
-                    Some(existing) => existing.intersection(&set).cloned().collect(),
-                    None => set,
-                });
-            }
-            let mut chosen: Vec<String> = intersection.unwrap_or_default().into_iter().collect();
-            chosen.sort();
-            chosen
-        };
-        file_features.insert(file, Some(chosen.into_iter().collect()));
-    }
-    let mut raw_exports_by_polarity: [HashMap<String, HashSet<String>>; 2] = Default::default();
-    for (pass, example_test_build) in [(0usize, false), (1usize, true)] {
-        for (relative, source) in &all_sources {
-            if !source.contains("macro_export") {
+        for &test_build in &root.polarities {
+            let exports =
+                root_shadow_exports(&all_source_pairs, &root.src_rel, test_build, Some(&root.features), Some(&target_cfg));
+            if exports.is_empty() {
                 continue;
             }
-            let Ok(tokens) = tokenize(source) else {
-                continue;
-            };
-            let test_build = if is_example_source(relative) {
-                example_test_build
+            if test_build {
+                effective_test.insert(root.src_rel.clone(), exports);
             } else {
-                file_build_polarity(relative)
-            };
-            let mode = IncludeGateMode::ProbePolarity { test_build };
-            let mut exports = HashSet::new();
-            let features = file_features.get(relative).and_then(|features| features.as_ref());
-            collect_macro_export_names_with_context(&tokens, &mut exports, mode, features, Some(&target_cfg));
-            raw_exports_by_polarity[pass].insert(relative.clone(), exports);
+                effective_normal.insert(root.src_rel.clone(), exports);
+            }
         }
     }
-    let effective_normal = aggregate_macro_exports_for_polarity(
-        &all_source_pairs,
-        &raw_exports_by_polarity[0],
-        Some(&file_features),
-        Some(&target_cfg),
-        false,
-    );
-    let effective_test = aggregate_macro_exports_for_polarity(
-        &all_source_pairs,
-        &raw_exports_by_polarity[1],
-        Some(&file_features),
-        Some(&target_cfg),
-        true,
-    );
     let mut package_exports: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut package_idents: HashMap<String, Vec<String>> = HashMap::new();
     let mut crate_exports_by_ident: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -384,14 +350,19 @@ pub(super) fn audit_excluded_sources(
         let package_scope = crate_dir_for(&relative);
         if let Ok(tokens) = tokenize(&source) {
             collect_extern_alias_exports(&tokens, &crate_exports_by_ident, &mut inherited);
-            let dependency_roots = package_scope
+            let package = package_scope
                 .as_deref()
-                .and_then(|scope| packages.iter().find(|package| package.crate_rel == scope))
+                .and_then(|scope| packages.iter().find(|package| package.crate_rel == scope));
+            let dependency_roots = package
                 .map(package_proc_macro_roots)
                 .unwrap_or_else(|| all_dependency_roots.clone());
-            if let Some(detail) =
-                proc_macro_synthesis_error_with_polarity(&tokens, proc_macro_risks, &dependency_roots, Some(test_build))
-            {
+            if let Some(detail) = proc_macro_synthesis_error_with_context(
+                &tokens,
+                proc_macro_risks,
+                &dependency_roots,
+                Some(test_build),
+                package.map(|package| package.name.as_str()),
+            ) {
                 guard.issue(format!("{relative}: {detail}"));
             }
         }
@@ -409,10 +380,11 @@ pub(super) fn audit_excluded_sources(
             audit_excluded_target(guard, &relative, &scope, &target);
         }
         let mut edges = Vec::new();
+        let module_dir_override = target_root_files.contains(&relative).then(|| parent_dir(&relative));
         let includes = collect_file_includes_scan(
             &source,
             &relative,
-            None,
+            module_dir_override.as_deref(),
             test_build,
             IncludeGateMode::ProbePolarity { test_build },
             Some(&all_sources),

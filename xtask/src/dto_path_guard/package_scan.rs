@@ -47,6 +47,7 @@ pub(super) struct TargetInfo {
     pub(super) src_rel: String,
     pub(super) crate_type: String,
     pub(super) test_target: bool,
+    pub(super) example_target: bool,
     pub(super) name: String,
     pub(super) required_features: Vec<String>,
 }
@@ -151,6 +152,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     .map(|kinds| kinds.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
                 let test_target = kinds.iter().any(|kind| matches!(*kind, "example" | "test" | "bench"));
+                let example_target = kinds.contains(&"example");
                 let Some(src_path) = target.get("src_path").and_then(Value::as_str) else {
                     continue;
                 };
@@ -201,6 +203,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     src_rel,
                     crate_type: crate_type.to_string(),
                     test_target,
+                    example_target,
                     name: target_name.to_string(),
                     required_features: resolve_cargo_features(&feature_map, &required),
                 });
