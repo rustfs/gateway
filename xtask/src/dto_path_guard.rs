@@ -485,39 +485,46 @@ fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: 
         }
     }
     if job.plan.narrow_probe {
-        let mut narrow_set: BTreeSet<String> = job.package.default_features.iter().cloned().collect();
-        for feature in &job.target.required_features {
-            narrow_set.insert(feature.clone());
+        let required: BTreeSet<String> = job.target.required_features.iter().cloned().collect();
+        let mut with_default = required.clone();
+        with_default.extend(job.package.default_features.iter().cloned());
+        let mut narrow_feature_sets: Vec<Vec<String>> = Vec::new();
+        for set in [with_default, required] {
+            let features: Vec<String> = set.into_iter().collect();
+            if !narrow_feature_sets.contains(&features) {
+                narrow_feature_sets.push(features);
+            }
         }
-        let narrow_features: Vec<String> = narrow_set.into_iter().collect();
         let narrow_overrides = &job.plan.narrow_overrides;
-        for test_build in [true, false] {
-            if !test_build && !(job.plan.needs_normal || omitted_excluded) {
-                continue;
-            }
-            let covered = job
-                .plan
-                .overrides_for(test_build)
-                .iter()
-                .chain(job.plan.conservative_for(test_build).iter())
-                .any(|overrides| overrides == narrow_overrides)
-                && job.plan.feature_sets.contains(&narrow_features);
-            if covered {
-                continue;
-            }
-            for extra_cfgs in &job.plan.extra_cfg_sets {
-                for debug_assertions in &job.plan.debug_variants {
-                    let request = ProbeRequest {
-                        target: job.target,
-                        source: job.source,
-                        features: &narrow_features,
-                        extra_cfgs,
-                        test_cfg: test_build,
-                        debug_assertions: *debug_assertions,
-                        overrides: narrow_overrides,
-                        tag: job.tag,
-                    };
-                    run_probe_pass(guard, scratch, index, job.package, &request);
+        for narrow_features in &narrow_feature_sets {
+            for test_build in [true, false] {
+                if !test_build && !(job.plan.needs_normal || omitted_excluded) {
+                    continue;
+                }
+                let covered = job
+                    .plan
+                    .overrides_for(test_build)
+                    .iter()
+                    .chain(job.plan.conservative_for(test_build).iter())
+                    .any(|overrides| overrides == narrow_overrides)
+                    && job.plan.feature_sets.contains(narrow_features);
+                if covered {
+                    continue;
+                }
+                for extra_cfgs in &job.plan.extra_cfg_sets {
+                    for debug_assertions in &job.plan.debug_variants {
+                        let request = ProbeRequest {
+                            target: job.target,
+                            source: job.source,
+                            features: narrow_features,
+                            extra_cfgs,
+                            test_cfg: test_build,
+                            debug_assertions: *debug_assertions,
+                            overrides: narrow_overrides,
+                            tag: job.tag,
+                        };
+                        run_probe_pass(guard, scratch, index, job.package, &request);
+                    }
                 }
             }
         }

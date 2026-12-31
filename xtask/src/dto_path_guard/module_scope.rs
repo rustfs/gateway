@@ -132,7 +132,9 @@ pub(super) fn export_aliases_for(exports: Option<&HashSet<String>>) -> HashMap<S
     aliases
 }
 
-pub(super) use super::macro_exports::{aggregate_macro_exports, aggregate_macro_exports_with_features};
+#[cfg(test)]
+pub(super) use super::macro_exports::aggregate_macro_exports_with_features;
+pub(super) use super::macro_exports::{aggregate_macro_exports, aggregate_macro_exports_for_polarity, reachable_module_files};
 
 pub(super) struct ScanEnv<'a> {
     pub(super) mode: IncludeGateMode<'a>,

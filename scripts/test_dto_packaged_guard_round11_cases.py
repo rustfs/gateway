@@ -338,9 +338,9 @@ EXAMPLE_MANIFEST = manifest(
     extra_targets='[[example]]\nname = "e"\npath = "examples/e.rs"\nrequired-features = ["never_enabled"]\n',
 )
 check(
-    "example cfg test proc invocation is dead",
+    "example cfg test proc invocation is live under test harness",
     "pub fn lib() {}\n",
-    None,
+    "invokes workspace proc macro `fixture_proc::inject`",
     manifest_text=EXAMPLE_MANIFEST,
     extra={"crates/consumer/examples/e.rs": "#[cfg(test)]\nfixture_proc::inject!();\nfn main() {}\n"},
 )
@@ -352,9 +352,9 @@ check(
     extra={"crates/consumer/examples/e.rs": "#[cfg(not(test))]\nfixture_proc::inject!();\nfn main() {}\n"},
 )
 check(
-    "example cfg test proc attribute is dead",
+    "example cfg test proc attribute is live under test harness",
     "pub fn lib() {}\n",
-    None,
+    "invokes workspace proc macro `fixture_proc::inject`",
     manifest_text=EXAMPLE_MANIFEST,
     extra={"crates/consumer/examples/e.rs": "#[cfg(test)]\n#[fixture_proc::inject]\nfn item() {}\nfn main() {}\n"},
     proc_lib=PROC_ATTR_SYNTH,

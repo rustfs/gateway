@@ -231,21 +231,89 @@ fn active_module_dir(relative: &str, lib_root: &str) -> String {
     relative.strip_suffix(".rs").unwrap_or(relative).to_string()
 }
 
-fn out_of_line_modules(tokens: &[TokenTree], out: &mut Vec<String>) {
+fn path_values_from_attribute(attribute: &[TokenTree]) -> Vec<String> {
+    let mut values = Vec::new();
+    if matches!(attribute.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "path")
+        && matches!(attribute.get(1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
+        && let Some(token) = attribute.get(2)
+        && let Ok(value) = syn::parse2::<syn::LitStr>(proc_macro2::TokenStream::from(token.clone()))
+    {
+        values.push(value.value());
+    }
+    if matches!(attribute.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "cfg_attr")
+        && let Some(TokenTree::Group(group)) = attribute.get(1)
+        && group.delimiter() == Delimiter::Parenthesis
+    {
+        let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+        for part in split_commas(&arguments).into_iter().skip(1) {
+            values.extend(path_values_from_attribute(&part));
+        }
+    }
+    values
+}
+
+fn preceding_path_values(tokens: &[TokenTree], mod_index: usize) -> Vec<String> {
+    let mut cursor = mod_index;
+    if cursor >= 2
+        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+        && matches!(tokens.get(cursor - 2), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "pub")
+    {
+        cursor -= 2;
+    } else if cursor >= 1
+        && matches!(tokens.get(cursor - 1), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "pub")
+    {
+        cursor -= 1;
+    }
+    let mut values = Vec::new();
+    while cursor >= 2
+        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+        && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
+    {
+        if let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) {
+            let attribute: Vec<TokenTree> = group.stream().into_iter().collect();
+            values.extend(path_values_from_attribute(&attribute));
+        }
+        cursor -= 2;
+    }
+    values
+}
+
+struct OutOfLineModule {
+    name: String,
+    prefix: String,
+    paths: Vec<String>,
+}
+
+fn collect_out_of_line_modules(tokens: &[TokenTree], prefix: &str, out: &mut Vec<OutOfLineModule>) {
     let mut index = 0usize;
     while index + 2 < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index]
             && super::cfg_scan::ident_name(ident) == "mod"
             && let Some(TokenTree::Ident(name)) = tokens.get(index + 1)
-            && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
         {
-            out.push(super::cfg_scan::ident_name(name));
-            index += 3;
-            continue;
+            match tokens.get(index + 2) {
+                Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => {
+                    out.push(OutOfLineModule {
+                        name: super::cfg_scan::ident_name(name),
+                        prefix: prefix.to_string(),
+                        paths: preceding_path_values(tokens, index),
+                    });
+                    index += 3;
+                    continue;
+                }
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                    let child = qualify_module_path(prefix, &super::cfg_scan::ident_name(name));
+                    let body: Vec<TokenTree> = group.stream().into_iter().collect();
+                    collect_out_of_line_modules(&body, &child, out);
+                    index += 3;
+                    continue;
+                }
+                _ => {}
+            }
         }
-        if let TokenTree::Group(group) = &tokens[index] {
+        if let Some(TokenTree::Group(group)) = tokens.get(index) {
             let body: Vec<TokenTree> = group.stream().into_iter().collect();
-            out_of_line_modules(&body, out);
+            collect_out_of_line_modules(&body, prefix, out);
         }
         index += 1;
     }
@@ -312,7 +380,7 @@ fn collect_package_aliases(
     }
 }
 
-fn expand_alias_path(mut path: Vec<String>, aliases: &HashMap<String, Vec<String>>) -> Vec<String> {
+fn expand_alias_path(mut path: Vec<String>, module_prefix: &str, aliases: &HashMap<String, Vec<String>>) -> Vec<String> {
     for _ in 0..6 {
         let Some(first) = path.first() else {
             break;
@@ -330,10 +398,28 @@ fn expand_alias_path(mut path: Vec<String>, aliases: &HashMap<String, Vec<String
         }
         path = expanded;
     }
-    while matches!(path.first().map(String::as_str), Some("crate" | "self" | "super")) {
-        path.remove(0);
+    if !matches!(path.first().map(String::as_str), Some("crate" | "self" | "super")) {
+        return path;
     }
-    path
+    let mut prefix_segments: Vec<String> = if module_prefix.is_empty() {
+        Vec::new()
+    } else {
+        module_prefix.split("::").map(str::to_string).collect()
+    };
+    let mut index = 0usize;
+    if path.get(index).map(String::as_str) == Some("crate") {
+        prefix_segments.clear();
+        index += 1;
+    }
+    while path.get(index).map(String::as_str) == Some("super") {
+        prefix_segments.pop();
+        index += 1;
+    }
+    if path.get(index).map(String::as_str) == Some("self") {
+        index += 1;
+    }
+    prefix_segments.extend(path[index..].iter().cloned());
+    prefix_segments
 }
 
 fn add_export(exported: &mut HashSet<String>, module_prefix: &str, name: &str) {
@@ -349,7 +435,7 @@ fn resolve_entry(
     glob_dependencies: &HashSet<String>,
     exported: &mut HashSet<String>,
 ) {
-    let path = expand_alias_path(entry.path.clone(), aliases);
+    let path = expand_alias_path(entry.path.clone(), &entry.module_prefix, aliases);
     let Some(root) = path.first() else {
         return;
     };
@@ -494,15 +580,32 @@ pub(super) fn propagate_reexports(
             };
             let current_prefix = prefixes.get(&relative).cloned().unwrap_or_default();
             let module_dir = active_module_dir(&relative, &lib_root);
-            let mut names = Vec::new();
-            out_of_line_modules(tokens, &mut names);
-            for name in names {
-                if let Some(candidate) = super::module_scope::module_file_candidates(&module_dir, &name)
-                    .into_iter()
-                    .find(|candidate| active_map.contains_key(candidate))
+            let mut declarations = Vec::new();
+            collect_out_of_line_modules(tokens, "", &mut declarations);
+            for declaration in declarations {
+                let full_prefix =
+                    qualify_module_path(&current_prefix, &qualify_module_path(&declaration.prefix, &declaration.name));
+                let mut candidates = Vec::new();
+                if declaration.paths.is_empty() {
+                    candidates.extend(super::module_scope::module_file_candidates(&module_dir, &declaration.name));
+                } else {
+                    for path in declaration.paths {
+                        for base in [parent_dir(&relative).to_string(), module_dir.clone()] {
+                            let joined = if base.is_empty() {
+                                path.clone()
+                            } else {
+                                format!("{base}/{path}")
+                            };
+                            if let Some(normalized) = super::paths::normalize_components(Path::new(&joined)) {
+                                candidates.push(normalized);
+                            }
+                        }
+                    }
+                }
+                if let Some(candidate) = candidates.into_iter().find(|candidate| active_map.contains_key(candidate))
                     && !prefixes.contains_key(&candidate)
                 {
-                    prefixes.insert(candidate.clone(), qualify_module_path(&current_prefix, &name));
+                    prefixes.insert(candidate.clone(), full_prefix);
                     queue.push(candidate);
                 }
             }

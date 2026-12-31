@@ -211,6 +211,39 @@ struct SynthesisSummary {
     risky: bool,
 }
 
+fn skip_trivia(chars: &[char], mut cursor: usize) -> usize {
+    loop {
+        while cursor < chars.len() && chars[cursor].is_whitespace() {
+            cursor += 1;
+        }
+        if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '/' {
+            cursor += 2;
+            while cursor < chars.len() && chars[cursor] != '\n' {
+                cursor += 1;
+            }
+            continue;
+        }
+        if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '*' {
+            cursor += 2;
+            let mut depth = 1usize;
+            while cursor + 1 < chars.len() && depth > 0 {
+                if chars[cursor] == '/' && chars[cursor + 1] == '*' {
+                    depth += 1;
+                    cursor += 2;
+                } else if chars[cursor] == '*' && chars[cursor + 1] == '/' {
+                    depth -= 1;
+                    cursor += 2;
+                } else {
+                    cursor += 1;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+    cursor
+}
+
 fn has_hash_attr_marker(value: &str) -> bool {
     let chars: Vec<char> = value.chars().collect();
     let mut index = 0usize;
@@ -219,38 +252,60 @@ fn has_hash_attr_marker(value: &str) -> bool {
             index += 1;
             continue;
         }
-        let mut cursor = index + 1;
-        loop {
-            while cursor < chars.len() && chars[cursor].is_whitespace() {
-                cursor += 1;
-            }
-            if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '/' {
-                cursor += 2;
-                while cursor < chars.len() && chars[cursor] != '\n' {
-                    cursor += 1;
-                }
-                continue;
-            }
-            if cursor + 1 < chars.len() && chars[cursor] == '/' && chars[cursor + 1] == '*' {
-                cursor += 2;
-                while cursor + 1 < chars.len() && !(chars[cursor] == '*' && chars[cursor + 1] == '/') {
-                    cursor += 1;
-                }
-                cursor = (cursor + 2).min(chars.len());
-                continue;
-            }
-            break;
-        }
+        let mut cursor = skip_trivia(&chars, index + 1);
         if cursor < chars.len() && chars[cursor] == '!' {
-            cursor += 1;
-            while cursor < chars.len() && chars[cursor].is_whitespace() {
-                cursor += 1;
-            }
+            cursor = skip_trivia(&chars, cursor + 1);
         }
         if cursor < chars.len() && chars[cursor] == '[' {
             return true;
         }
         index += 1;
+    }
+    false
+}
+
+fn attr_brackets_contain_placeholder(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] != '#' {
+            index += 1;
+            continue;
+        }
+        let mut cursor = skip_trivia(&chars, index + 1);
+        if cursor < chars.len() && chars[cursor] == '!' {
+            cursor = skip_trivia(&chars, cursor + 1);
+        }
+        if cursor >= chars.len() || chars[cursor] != '[' {
+            index += 1;
+            continue;
+        }
+        let mut depth = 1usize;
+        cursor += 1;
+        let mut in_string = false;
+        while cursor < chars.len() && depth > 0 {
+            let ch = chars[cursor];
+            if in_string {
+                if ch == '\\' {
+                    cursor += 2;
+                    continue;
+                }
+                if ch == '"' {
+                    in_string = false;
+                }
+                cursor += 1;
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                '{' | '}' => return true,
+                _ => {}
+            }
+            cursor += 1;
+        }
+        index = cursor;
     }
     false
 }
@@ -266,7 +321,10 @@ fn is_risky_text(value: &str) -> bool {
         .collect();
     let has_hash_attr = has_hash_attr_marker(&lower);
     let has_attr_word = words.contains(&"path") || words.contains(&"mod") || words.contains(&"cfg_attr");
-    if has_hash_attr && has_attr_word {
+    if has_hash_attr && (has_attr_word || attr_brackets_contain_placeholder(&lower)) {
+        return true;
+    }
+    if has_attr_word && value.contains('{') && value.contains('}') && value.contains('#') && value.contains('[') {
         return true;
     }
     let has_include_word = words

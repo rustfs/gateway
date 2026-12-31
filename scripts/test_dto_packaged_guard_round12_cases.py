@@ -405,9 +405,9 @@ check(
     OUTSIDE,
 )
 check(
-    "default-feature shadow remains valid",
+    "default-feature shadow exposes no-default-features include",
     '#[cfg(feature = "x")]\nmod common;\ninclude!("../../../outside.rs");\npub fn lib() {}\n',
-    None,
+    OUTSIDE,
     manifest_text=manifest(features='default = ["x"]\nx = []\n'),
     extra={"crates/consumer/src/common.rs": "#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n"},
 )
@@ -417,9 +417,9 @@ EXAMPLE_MANIFEST = manifest(
     extra_targets='[[example]]\nname = "e"\npath = "examples/e.rs"\nrequired-features = ["never_enabled"]\n',
 )
 check(
-    "example cfg_attr test attribute is dead",
+    "example cfg_attr test attribute is live under test harness",
     "pub fn lib() {}\n",
-    None,
+    PROC_MSG,
     manifest_text=EXAMPLE_MANIFEST,
     extra={"crates/consumer/examples/e.rs": "#[cfg_attr(test, fixture_proc::inject)]\nfn item() {}\nfn main() {}\n"},
     proc_lib=PROC_ATTR_SYNTH,

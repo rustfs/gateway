@@ -418,7 +418,8 @@ fn macro_export_shadows_builtin_and_evaluating_macros_across_files() {
         ),
         (
             "crates/consumer/src/lib.rs",
-            "pub const A: &str = concat!(include_str!(\"../../../in_concat.txt\"), \"\");\n\
+            "mod helper;\n\
+             pub const A: &str = concat!(include_str!(\"../../../in_concat.txt\"), \"\");\n\
              pub const B: &str = include_str!(\"../../../exported.txt\");\n\
              include!(\"../../../generated/exported.rs\");\n",
         ),

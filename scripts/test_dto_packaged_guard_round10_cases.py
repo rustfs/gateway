@@ -310,7 +310,7 @@ check(
     },
 )
 
-# P2-7: examples compile without cfg(test).
+# P2-7: examples compile under both normal and test-harness cfg(test) polarities.
 EXAMPLE_MANIFEST = manifest(
     extra_targets='[[example]]\nname = "e"\npath = "examples/e.rs"\nrequired-features = ["never_enabled"]\n',
 )
@@ -322,9 +322,9 @@ check(
     extra={"crates/consumer/examples/e.rs": '#[cfg(not(test))]\ninclude!("../../../outside.rs");\nfn main() { outside(); }\n'},
 )
 check(
-    "normal example cfg test branch is dead",
+    "normal example cfg test branch is live under test harness",
     "pub fn lib() {}\n",
-    None,
+    "outside crate directory crates/consumer",
     manifest_text=manifest(extra_targets='[[example]]\nname = "e"\npath = "examples/e.rs"\n'),
     extra={"crates/consumer/examples/e.rs": '#[cfg(test)]\ninclude!("../../../outside.rs");\nfn main() {}\n'},
 )

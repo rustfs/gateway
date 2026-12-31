@@ -258,6 +258,21 @@ fn normalize_use_path(path: &[String]) -> Vec<String> {
     normalized
 }
 
+fn dangerous_root_owner(relative: &str, risks: &ProcMacroRisks, state: &InvocationState) -> Option<String> {
+    if relative.is_empty() {
+        return None;
+    }
+    for package in state.root_packages.values() {
+        if risks
+            .dangerous_names(package)
+            .is_some_and(|dangerous| dangerous.contains(relative))
+        {
+            return Some(package.clone());
+        }
+    }
+    None
+}
+
 fn apply_use_entries(
     entries: &[(Vec<String>, String)],
     globs: &[Vec<String>],
@@ -266,10 +281,18 @@ fn apply_use_entries(
 ) -> bool {
     let mut changed = false;
     for (path, binding) in entries {
+        let rooted = matches!(path.first().map(String::as_str), Some("crate" | "self" | "super"));
         let normalized = normalize_use_path(path);
         let Some(first) = normalized.first() else {
             continue;
         };
+        if rooted
+            && let Some(package) = dangerous_root_owner(&normalized.join("::"), risks, state)
+            && state.bindings.insert(binding.clone(), package).is_none()
+        {
+            changed = true;
+            continue;
+        }
         if normalized.len() == 1 {
             if let Some(package) = state.root_packages.get(first).cloned() {
                 if state.root_packages.insert(binding.clone(), package).is_none() {
@@ -324,20 +347,39 @@ fn apply_use_entries(
     changed
 }
 
-fn risky_proc_macro_reference(segments: &[String], risks: &ProcMacroRisks, state: &InvocationState) -> Option<String> {
+fn risky_proc_macro_reference(
+    segments: &[String],
+    risks: &ProcMacroRisks,
+    state: &InvocationState,
+    root_relative: bool,
+) -> Option<String> {
     if segments.is_empty() {
         return None;
     }
     if segments.len() == 1 {
-        return state.bindings.contains_key(&segments[0]).then(|| segments[0].clone());
+        if state.bindings.contains_key(&segments[0]) {
+            return Some(segments[0].clone());
+        }
+        if root_relative && dangerous_root_owner(&segments[0], risks, state).is_some() {
+            return Some(segments[0].clone());
+        }
+        return None;
     }
     let root = &segments[0];
-    let package = state.root_packages.get(root)?;
-    let relative = segments[1..].join("::");
-    risks
-        .dangerous_names(package)
-        .is_some_and(|dangerous| dangerous.contains(&relative))
-        .then(|| segments.join("::"))
+    if let Some(package) = state.root_packages.get(root) {
+        let relative = segments[1..].join("::");
+        return risks
+            .dangerous_names(package)
+            .is_some_and(|dangerous| dangerous.contains(&relative))
+            .then(|| segments.join("::"));
+    }
+    if root_relative {
+        let relative = segments.join("::");
+        if dangerous_root_owner(&relative, risks, state).is_some() {
+            return Some(relative);
+        }
+    }
+    None
 }
 
 fn attribute_path_segments(tokens: &[TokenTree]) -> Vec<String> {
@@ -382,7 +424,7 @@ fn find_risky_attribute(
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
         for part in split_commas(&inner) {
             let path = attribute_path_segments(&part);
-            if let Some(name) = risky_proc_macro_reference(&path, risks, state) {
+            if let Some(name) = risky_proc_macro_reference(&path, risks, state, false) {
                 return Some(proc_macro_invocation_error(&name));
             }
         }
@@ -409,7 +451,7 @@ fn find_risky_attribute(
         }
         return None;
     }
-    risky_proc_macro_reference(&segments, risks, state).map(|name| proc_macro_invocation_error(&name))
+    risky_proc_macro_reference(&segments, risks, state, false).map(|name| proc_macro_invocation_error(&name))
 }
 
 fn has_preceding_path_ident(tokens: &[TokenTree], index: usize) -> bool {
@@ -494,12 +536,13 @@ fn find_risky_invocation(
                 segments.push(super::cfg_scan::ident_name(next));
                 cursor += 3;
             }
+            let root_relative = matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super"));
             while matches!(segments.first().map(String::as_str), Some("crate" | "self" | "super")) {
                 segments.remove(0);
             }
             if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && matches!(tokens.get(cursor + 2), Some(TokenTree::Group(_)))
-                && let Some(name) = risky_proc_macro_reference(&segments, risks, state)
+                && let Some(name) = risky_proc_macro_reference(&segments, risks, state, root_relative)
             {
                 return Some(proc_macro_invocation_error(&name));
             }
