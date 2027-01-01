@@ -493,6 +493,16 @@ fn build_zip_stream_body(prepared: Archive) -> Body {
             self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
         buffered = text.replace("Body::from_stream(stream)", "Body::from(bytes)")
         self.assertEqual(facts("Read", buffered), ("none", "not-read", "buffered"))
+        discarded = text.replace("StatusCode::OK, body,", "StatusCode::OK, Body::empty(),")
+        self.assertEqual(facts("Read", discarded), ("none", "not-read", "buffered"))
+        shadowed = text.replace("    Ok(AdminResponse::with_headers",
+                                "    let body = Body::empty();\n    Ok(AdminResponse::with_headers")
+        self.assertEqual(facts("Read", shadowed), ("none", "not-read", "buffered"))
+        renamed = text.replace("let body =", "let archive =").replace("StatusCode::OK, body,", "StatusCode::OK, archive,")
+        self.assertEqual(facts("Read", renamed), ("none", "not-read", "streamed"))
+        duplicate = text + "\nfn build_zip_stream_body(other: Archive) -> Body { Body::empty() }\n"
+        with self.assertRaisesRegex(inventory.InventoryError, "ambiguous response helper"):
+            facts("Read", duplicate)
 
     def test_owned_body_from_bytes_stays_buffered(self):
         for spelling in ("Body::from(bytes)", "Body::empty()", "Body::from_streamed_len(n)"):

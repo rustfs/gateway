@@ -321,6 +321,19 @@ def request_readers(text, block, relative, close, fail):
         yield bodies[0]
 
 
+def returned_body_builder(wrapper):
+    """Follow the single local binding passed to the ZIP response's body slot."""
+    response = re.search(r"\bOk\(\s*AdminResponse::with_headers\(\s*StatusCode::OK,\s*(\w+),\s*\w+\s*\)\s*\)\s*$", wrapper)
+    if not response:
+        return None
+    name = response[1]
+    before = wrapper[:response.start()]
+    if len(re.findall(rf"\b{name}\b", before)) != 1:
+        return None
+    binding = re.search(rf"\blet\s+{name}\s*=\s*([a-z_][a-z0-9_]*)\(\s*\w+\s*\)\s*;", before)
+    return binding[1] if binding else None
+
+
 def handler_body(source, type_name, variant, admin, matching_close, split_args, fail, seals=(), defining_file=None):
     for relative, text in source.files.items():
         if not relative.startswith(admin.as_posix() + "/"):
@@ -364,23 +377,25 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
                 continue
             end = matching_close(text, brace, "{", "}")
             helpers.append(text[free.start():end])
-            # ZIP responses delegate the body construction to a same-file function.
-            if re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
-                for builder in re.findall(r"\blet\s+body\s*=\s*([a-z_][a-z0-9_]*)\(", text[brace + 1:end]):
-                    target = rf"^fn {builder}\b[^;{{}}]*->\s*Body\s*\{{"
-                    for definition in re.finditer(target, text, re.M):
-                        start = definition.end() - 1
-                        helpers.append(text[start:matching_close(text, start, "{", "}")])
-            # A response wrapper may only supply the admission handle and await the real body.
-            forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", text[brace + 1:end])
-            if forward and re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
-                target = rf"^async fn {forward[1]}\b[^;{{}}]*->\s*S3Result<AdminResponse>\s*\{{"
-                delegated = list(re.finditer(target, text, re.M))
-                if len(delegated) > 1:
-                    fail(f"{relative}: ambiguous response helper {forward[1]}")
-                if delegated:
-                    start = delegated[0].end() - 1
-                    helpers.append(text[start:matching_close(text, start, "{", "}")])
+            if not re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
+                continue
+            wrapper = text[brace + 1:end]
+            name = returned_body_builder(wrapper)
+            if name:
+                target = rf"^fn {name}\b[^;{{}}]*->\s*Body\s*\{{"
+            else:
+                # A response wrapper may only supply the admission handle and await the real body.
+                forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", wrapper)
+                if not forward:
+                    continue
+                name = forward[1]
+                target = rf"^async fn {name}\b[^;{{}}]*->\s*S3Result<AdminResponse>\s*\{{"
+            delegated = list(re.finditer(target, text, re.M))
+            if len(delegated) > 1:
+                fail(f"{relative}: ambiguous response helper {name}")
+            if delegated:
+                start = delegated[0].end() - 1
+                helpers.append(text[start:matching_close(text, start, "{", "}")])
         # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":
