@@ -25,21 +25,18 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use proc_macro2::TokenTree;
-
 use super::cfg_conflicts::{collect_macro_conflict_groups, collect_macro_definition_path_names, collect_macro_path_conflicts};
 use super::cfg_risk::{
     collect_attributed_macro_names, collect_cfg_atoms, collect_cfg_expressions, collect_feature_mentions,
     collect_metavariable_macro_invocation_atoms, collect_metavariable_negated_invocations, contains_metavariable_attribute,
     has_shadow_macro_source, risk_feature_sets_with_defaults,
 };
-use super::cfg_scan::{
-    CfgOccurrence, ConflictGroup, collect_occurrences, ident_name, meta_predicate_occurrence, tokens_contain_ident,
-};
+use super::cfg_scan::{CfgOccurrence, ConflictGroup, collect_occurrences, meta_predicate_occurrence, tokens_contain_ident};
 use super::feature_solver::{self, FeatureExpr};
 use super::include_aliases::is_include_macro_alias;
 use super::macro_invocations::{collect_local_macro_aliases, collect_macro_invocations};
 use super::macro_rewrite::collect_qualified_macro_edits_with_env;
+pub(super) use super::probe_targets::source_requires_standalone_probe;
 use super::source_scan::SourceHints;
 
 const MAX_OVERLAY_VARIANTS: usize = 64;
@@ -85,7 +82,7 @@ impl CrateProbePlan {
     }
 
     pub(super) fn narrow_feature_worlds(&self, required_features: &[String]) -> Vec<Vec<String>> {
-        feature_solver::enabled_feature_worlds(
+        feature_solver::enabled_feature_worlds_checked(
             &self.package_features,
             &self.default_features,
             required_features,
@@ -93,6 +90,7 @@ impl CrateProbePlan {
             &self.narrow_predicates,
             feature_solver::MAX_FEATURE_WORLDS,
         )
+        .unwrap_or_default()
     }
 
     pub(super) fn overrides_for(&self, test_cfg: bool) -> &[HashMap<String, String>] {
@@ -520,7 +518,19 @@ fn plan_for_sources_with(
     }
     let mut narrow_relevant: Vec<String> = narrow_relevant_set.into_iter().collect();
     narrow_relevant.sort();
-    let debug_variants = if mentions_debug_assertions || narrow_probe {
+    if narrow_probe
+        && let Err(error) = feature_solver::enabled_feature_worlds_checked(
+            features,
+            default_features,
+            &[],
+            &narrow_relevant,
+            &narrow_predicates,
+            feature_solver::MAX_FEATURE_WORLDS,
+        )
+    {
+        errors.push(error);
+    }
+    let debug_variants = if mentions_debug_assertions {
         vec![true, false]
     } else {
         vec![true]
@@ -556,86 +566,6 @@ fn plan_for_sources_with(
         narrow_relevant,
         narrow_predicates,
     }
-}
-
-fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "mod"
-            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_)))
-            && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
-        {
-            return true;
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && tokens_contain_out_of_line_mod(&group.stream().into_iter().collect::<Vec<_>>())
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
-}
-
-pub(super) fn source_requires_standalone_probe(source: &str) -> Result<bool, String> {
-    if !source.contains("path")
-        && !source.contains("include")
-        && !source.contains('$')
-        && !source.contains("mod")
-        && !source.contains("cfg")
-    {
-        return Ok(false);
-    }
-    let tokens = super::rust_source::tokenize(source)?;
-    let mut occurrences = Vec::new();
-    let mut groups = Vec::new();
-    collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
-    if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
-        return Ok(true);
-    }
-    Ok(contains_metavariable_attribute(&tokens)
-        || tokens_contain_include_macro(&tokens, &HashMap::new())
-        || tokens_contain_out_of_line_mod(&tokens))
-}
-
-fn tokens_contain_include_macro(tokens: &[TokenTree], inherited_aliases: &HashMap<String, String>) -> bool {
-    let mut aliases = inherited_aliases.clone();
-    super::include_aliases::collect_include_aliases(tokens, &mut aliases);
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index] {
-            let name = ident_name(ident);
-            if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            {
-                return true;
-            }
-            if aliases
-                .get(&name)
-                .is_some_and(|original| matches!(original.as_str(), "include" | "include_str" | "include_bytes"))
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            {
-                return true;
-            }
-            if matches!(name.as_str(), "std" | "core")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-                && matches!(tokens.get(index + 3), Some(TokenTree::Ident(macro_name))
-                    if matches!(ident_name(macro_name).as_str(), "include" | "include_str" | "include_bytes"))
-                && matches!(tokens.get(index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            {
-                return true;
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index]
-            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>(), &aliases)
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
 }
 
 fn assemble_variants(

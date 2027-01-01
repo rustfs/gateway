@@ -14,8 +14,9 @@
 
 //! Minimal TOML reader for Cargo manifests, profiles, and toolchain files.
 //!
-//! Responsible for: parsing tables, dotted/quoted keys, inline tables, arrays, basic/literal and
-//! multiline strings, booleans, and UTF-8 BOMs into an ordered lookup tree. NOT responsible for
+//! Responsible for: parsing tables, array-of-tables headers, dotted/quoted keys, inline tables,
+//! arrays, basic/literal and multiline strings, booleans, and UTF-8 BOMs into an ordered lookup
+//! tree. NOT responsible for
 //! Cargo semantics, duplicate-key rejection, or serialization. Upstream: manifest text. Downstream:
 //! proc-macro dependency scanning, profile resolution, and toolchain pinning.
 
@@ -88,6 +89,81 @@ impl TomlTable {
         match self.entry_mut(first) {
             TomlValue::Table(table) => table.insert_path(rest, value),
             _ => Err(format!("TOML key `{first}` is not a table")),
+        }
+    }
+
+    /// Navigates a table path for a table header or key assignment. Missing segments create
+    /// tables; an array segment resolves to its last element, which is how TOML `[[table]]`
+    /// entries receive subsequent keys and nested sub-tables.
+    fn table_at_path_mut(&mut self, path: &[String]) -> Result<&mut TomlTable, String> {
+        let Some((first, rest)) = path.split_first() else {
+            return Ok(self);
+        };
+        let entry = self.entry_mut(first);
+        let table = match entry {
+            TomlValue::Table(table) => table,
+            TomlValue::Array(items) => match items.last_mut() {
+                Some(TomlValue::Table(table)) => table,
+                _ => return Err(format!("TOML key `{first}` is not a table")),
+            },
+            _ => return Err(format!("TOML key `{first}` is not a table")),
+        };
+        table.table_at_path_mut(rest)
+    }
+
+    fn array_table_element_mut(&mut self, path: &[String]) -> Result<&mut TomlTable, String> {
+        let Some((last, parent)) = path.split_last() else {
+            return Err("empty table header".to_string());
+        };
+        let table = self.table_at_path_mut(parent)?;
+        let position = match table.entries.iter().position(|(name, _)| name == last) {
+            Some(position) => position,
+            None => {
+                table
+                    .entries
+                    .push((last.clone(), TomlValue::Array(vec![TomlValue::Table(TomlTable::default())])));
+                let position = table.entries.len() - 1;
+                return match &mut table.entries[position].1 {
+                    TomlValue::Array(items) => match items.last_mut() {
+                        Some(TomlValue::Table(element)) => Ok(element),
+                        _ => Err(format!("TOML key `{last}` is not an array of tables")),
+                    },
+                    _ => Err(format!("TOML key `{last}` is not an array of tables")),
+                };
+            }
+        };
+        match &mut table.entries[position].1 {
+            TomlValue::Array(items) => {
+                items.push(TomlValue::Table(TomlTable::default()));
+                match items.last_mut() {
+                    Some(TomlValue::Table(element)) => Ok(element),
+                    _ => Err(format!("TOML key `{last}` is not an array of tables")),
+                }
+            }
+            TomlValue::Table(_) => Err(format!("TOML key `{last}` was already defined as a table")),
+            _ => Err(format!("TOML key `{last}` is not an array of tables")),
+        }
+    }
+
+    fn table_header_mut(&mut self, path: &[String]) -> Result<&mut TomlTable, String> {
+        let Some((last, parent)) = path.split_last() else {
+            return Err("empty table header".to_string());
+        };
+        let table = self.table_at_path_mut(parent)?;
+        match table.entries.iter().position(|(name, _)| name == last) {
+            Some(position) => match &mut table.entries[position].1 {
+                TomlValue::Table(header) => Ok(header),
+                TomlValue::Array(_) => Err(format!("TOML key `{last}` is an array of tables, not a table")),
+                _ => Err(format!("TOML key `{last}` is not a table")),
+            },
+            None => {
+                table.entries.push((last.clone(), TomlValue::Table(TomlTable::default())));
+                let position = table.entries.len() - 1;
+                match &mut table.entries[position].1 {
+                    TomlValue::Table(header) => Ok(header),
+                    _ => Err(format!("TOML key `{last}` is not a table")),
+                }
+            }
         }
     }
 }
@@ -235,15 +311,11 @@ impl Parser {
                 if path.is_empty() {
                     return Err(self.error("empty table header"));
                 }
-                let value = if array_table {
-                    TomlValue::Array(Vec::new())
-                } else {
-                    TomlValue::Table(TomlTable::default())
-                };
                 if array_table {
-                    return Err(self.error("array-of-tables headers are not supported"));
+                    root.array_table_element_mut(&path)?;
+                } else {
+                    root.table_header_mut(&path)?;
                 }
-                root.insert_path(&path, value)?;
                 current = path;
                 continue;
             }
@@ -258,9 +330,8 @@ impl Parser {
             self.skip_spaces();
             let value = self.value()?;
             self.finish_line()?;
-            let mut full = current.clone();
-            full.extend(key);
-            root.insert_path(&full, value)?;
+            let table = root.table_at_path_mut(&current)?;
+            table.insert_path(&key, value)?;
         }
         Ok(root)
     }
@@ -316,7 +387,22 @@ impl Parser {
             Some(_) => {
                 let mut scalar = String::new();
                 while let Some(ch) = self.peek() {
-                    if matches!(ch, ',' | ']' | '}' | '\n' | '\r' | '#' | ' ' | '\t') {
+                    if matches!(ch, ',' | ']' | '}' | '\n' | '\r' | '#') {
+                        break;
+                    }
+                    if matches!(ch, ' ' | '\t') {
+                        let mut look = self.index;
+                        while matches!(self.chars.get(look), Some(' ' | '\t')) {
+                            look += 1;
+                        }
+                        let date_time_space = scalar.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                            && !scalar.contains(' ')
+                            && self.chars.get(look).is_some_and(|ch| ch.is_ascii_digit());
+                        if date_time_space {
+                            self.index = look;
+                            scalar.push(' ');
+                            continue;
+                        }
                         break;
                     }
                     scalar.push(ch);
@@ -417,6 +503,11 @@ impl Parser {
 
     fn multiline_basic_string(&mut self) -> Result<String, String> {
         self.index += 3;
+        if self.peek() == Some('\n') {
+            self.index += 1;
+        } else if self.peek() == Some('\r') && self.peek_at(1) == Some('\n') {
+            self.index += 2;
+        }
         let mut out = String::new();
         loop {
             let Some(ch) = self.bump() else {
@@ -431,13 +522,19 @@ impl Parser {
                 return Ok(out);
             }
             if ch == '\\' {
-                match self.peek() {
-                    Some('\n') | Some('\r') => {
-                        while matches!(self.peek(), Some(' ' | '\t' | '\r' | '\n')) {
-                            self.index += 1;
-                        }
+                let mut look = self.index;
+                while matches!(self.chars.get(look), Some(' ' | '\t')) {
+                    look += 1;
+                }
+                let line_ending = matches!(self.chars.get(look), Some('\n'))
+                    || (matches!(self.chars.get(look), Some('\r')) && matches!(self.chars.get(look + 1), Some('\n')));
+                if line_ending {
+                    self.index = look;
+                    while matches!(self.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                        self.index += 1;
                     }
-                    _ => self.push_escape(&mut out)?,
+                } else {
+                    self.push_escape(&mut out)?;
                 }
                 continue;
             }
@@ -462,6 +559,11 @@ impl Parser {
 
     fn multiline_literal_string(&mut self) -> Result<String, String> {
         self.index += 3;
+        if self.peek() == Some('\n') {
+            self.index += 1;
+        } else if self.peek() == Some('\r') && self.peek_at(1) == Some('\n') {
+            self.index += 2;
+        }
         let mut out = String::new();
         loop {
             let Some(ch) = self.bump() else {

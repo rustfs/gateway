@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     data_module.unlink(); reset_source(); git("add", "-A")
     # Unreferenced generated dto sources that can load code are probed.
     unused_dto = repo / "generated/dto/unused.rs"
-    unused_dto.write_text('#[cfg(any())]\n#[path = "../../outside.rs"] mod pwn;\n'); git("add", "-A")
+    unused_dto.write_text('#[cfg(windows)]\n#[path = "../../outside.rs"] mod pwn;\n'); git("add", "-A")
     check_paths("outside crate directory generated/dto")
     unused_dto.unlink(); git("add", "-A")
     # Generated/mounted sources are cfg-widened through the allowed mount as well.
@@ -171,7 +171,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     source.write_text(
         '#[cfg(any())]\n#[path = "../../../outside.rs"] mod dead_cfg;\n'
     )
-    check_paths("outside crate directory crates/types")
+    check_paths()
     source.write_text(
         '#[cfg(windows)]\n#[path = "../../../outside.rs"] mod windows_cfg;\n'
     )
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         'macro_rules! make { () => { #[cfg(any())] #[path = "../../../outside.rs"] mod hidden; }; }\n'
         'make!();\n'
     )
-    check_paths("outside crate directory crates/types")
+    check_paths("path-producing attribute inside a macro_rules! body")
     source.write_text(
         'macro_rules! apply { ($a:meta) => { #[$a] #[path = "../../../outside.rs"] mod pwn; }; }\n'
         'apply!(cfg(not(feature = "extra")));\n'
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         )
         check_paths("outside crate directory crates/types")
     source.write_text('macro_rules! make { ($m:ident) => { #[$m(windows)] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg);\n'); check_paths("outside crate directory crates/types")
-    source.write_text('macro_rules! make { ($m:ident) => { #[$m(any())] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg);\n'); check_paths("outside crate directory crates/types")
+    source.write_text('macro_rules! make { ($m:ident) => { #[$m(any())] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg);\n'); check_paths("path-producing attribute inside a macro_rules! body")
     source.write_text('macro_rules! make { ($m:ident, $p:meta) => { #[$m($p)] #[path = "../../../outside.rs"] mod pwn; }; }\nmake!(cfg, not(unix));\n'); check_paths("outside crate directory crates/types")
     source.write_text("pub fn cfg(x: i32) -> i32 { x }\n")
     check_paths()
@@ -258,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     source.write_text(
         '#[cfg_attr(unix, cfg_attr(any(), path = "../../../outside.rs"))]\nmod nested_cfg_attr;\n'
     )
-    check_paths("outside crate directory crates/types")
+    check_paths()
     source.write_text(
         '#[cfg(not(feature = "extra"))]\n#[path = "../../../outside.rs"] mod neg_feature;\n'
     )
@@ -433,7 +433,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     # A tracked crate directory outside the workspace is still probed, with cfg widening.
     orphan = repo / "crates/orphan/src/lib.rs"
     orphan.parent.mkdir(parents=True)
-    orphan.write_text('#[cfg(any())]\n#[path = "../../../outside.rs"] mod pwn;\n')
+    orphan.write_text('#[cfg(windows)]\n#[path = "../../../outside.rs"] mod pwn;\n')
     git("add", "-A")
     check_paths("outside crate directory crates/orphan")
     shutil.rmtree(repo / "crates/orphan")

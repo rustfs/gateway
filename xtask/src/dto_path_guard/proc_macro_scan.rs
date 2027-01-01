@@ -31,308 +31,27 @@ use super::cfg_polarity::{GateState, combine_gate_states};
 use super::include_aliases::{GateMode, attribute_gate_state};
 use super::path_targets::item_end;
 use super::proc_macro_builders::{
-    apply_assignment, apply_builder_update, apply_method_at, chain_assignment_op, chain_root, parenthesized_string_method_update,
-    parse_let_binding, postfix_chain, ufcs_string_update, write_macro_update,
+    apply_builder_update, chain_root, parenthesized_string_method_update, ufcs_string_update, write_macro_update,
 };
-use super::proc_macro_safety::{
-    argument_provably_safe, brace_is_block, closure_pipe_start, is_control_flow_block, mutator_method, push_like_method,
-    rhs_is_closure_or_match, rhs_is_quote_macro, rhs_is_simple_literal, safe_quote_repetition_rhs,
-};
+use super::proc_macro_safety::{brace_is_block, closure_pipe_start, is_control_flow_block};
 use super::proc_macro_sink::{
-    expression_risky_text, is_diagnostic_macro, is_parse_sink_name, note_parse_sink, sink_expression_is_risky, tail_risky,
+    is_diagnostic_macro, is_parse_sink_name, note_parse_sink, return_expression_is_risky, sink_expression_is_risky, tail_risky,
 };
 use super::proc_macro_strings::{
     PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, collect_const_strings, parse_path_call_at, receiver_ident, split_commas,
 };
 use super::proc_macro_taint::{
-    ScopeSnapshot, ScopeState, closure_parameter_names, for_loop_info, function_signature_parameters, let_pattern_bindings,
-    let_rhs_range, merge_child_scope, restore_names, rhs_alias_target, rhs_has_mutable_reference, rhs_has_unknown_call,
-    rhs_mentions_unknown, rhs_reference_aliases, snapshot_scope, tokens_mention_any,
+    ScopeSnapshot, ScopeState, closure_parameter_names, function_signature_parameters, merge_child_scope, restore_names,
+    snapshot_scope, tokens_mention_any,
 };
-use super::proc_macro_text::{SynthesisSummary, is_risky_text};
+use super::proc_macro_text::SynthesisSummary;
 use super::proc_macro_tokens::{
-    bracket_mentions_path_or_cfg_attr, collect_token_source_aliases, interpolated_attr_bracket_is_risky, is_risky_ident_name,
-    note_token_api_call, rhs_constructor_item, rhs_dangerous_ident_assignment,
+    bracket_mentions_path_or_cfg_attr, collect_token_source_aliases, is_risky_ident_name, note_token_api_call,
 };
 use super::rust_source::tokenize;
 
-fn interpolation_risky(name: &str, scoped: &HashMap<String, String>, summary: &SynthesisSummary) -> bool {
-    if summary.dangerous_idents.contains(name) || summary.tainted.contains(name) {
-        return true;
-    }
-    scoped.get(name).is_some_and(|value| {
-        value.contains(UNKNOWN_BUILDER)
-            || value.contains(super::proc_macro_text::UNKNOWN_FORMAT)
-            || value.contains(PARAM_TOKEN)
-            || is_risky_ident_name(value)
-            || is_risky_text(value)
-    })
-}
-
-fn interpolate_handle_bracket(contents: &[TokenTree], summary: &mut SynthesisSummary) {
-    let known_safe = if contents.len() == 2
-        && matches!(contents.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-        && let Some(TokenTree::Ident(name)) = contents.get(1)
-    {
-        let name = super::cfg_scan::ident_name(name);
-        summary.safe_attr_vars.contains(&name) && !summary.tainted.contains(&name)
-    } else {
-        false
-    };
-    if contents.first().is_some_and(|token| {
-        matches!(token, TokenTree::Ident(ident)
-            if matches!(super::cfg_scan::ident_name(ident).as_str(), "path" | "cfg_attr"))
-    }) || bracket_mentions_path_or_cfg_attr(contents)
-        || interpolated_attr_bracket_is_risky(contents, known_safe)
-    {
-        summary.risky = true;
-    }
-}
-
-fn mutation_targets(chain: &super::proc_macro_builders::PostfixChain, scope: &ScopeState) -> Vec<String> {
-    let mut keys = vec![chain.key.clone()];
-    if chain.base != chain.key {
-        keys.push(chain.base.clone());
-    }
-    let mut index = 0usize;
-    while index < keys.len() && index < 16 {
-        let key = keys[index].clone();
-        if let Some(target) = scope.aliases.get(&key)
-            && !keys.contains(target)
-        {
-            keys.push(target.clone());
-        }
-        index += 1;
-    }
-    if let Some(target) = scope.aliases.get(&chain.base)
-        && !keys.contains(target)
-    {
-        keys.push(target.clone());
-    }
-    keys.sort();
-    keys.dedup();
-    keys
-}
-
-fn handle_mutator(
-    chain: &super::proc_macro_builders::PostfixChain,
-    method: &str,
-    arguments: &[TokenTree],
-    context: &ScanContext<'_>,
-    scope: &mut ScopeState,
-    summary: &mut SynthesisSummary,
-) {
-    let parts = split_commas(arguments);
-    let args_safe = parts
-        .iter()
-        .filter(|part| !part.is_empty())
-        .all(|part| argument_provably_safe(part, context, &scope.values));
-    let args_tainted = tokens_mention_any(arguments, &summary.tainted)
-        || rhs_has_unknown_call(arguments)
-        || rhs_mentions_unknown(arguments, &scope.values);
-    let targets = mutation_targets(chain, scope);
-    let receiver_safe = targets.iter().any(|key| summary.safe_attr_vars.contains(key));
-    if push_like_method(method) && args_safe && !args_tainted && receiver_safe {
-        return;
-    }
-    for key in &targets {
-        summary.safe_attr_vars.remove(key);
-        if args_tainted || !args_safe {
-            summary.tainted.insert(key.clone());
-        }
-    }
-    let is_string_mutator = super::proc_macro_builders::is_string_mutator(method);
-    if is_string_mutator {
-        let update = apply_method_at(&chain.key, method, arguments, context, &scope.values);
-        apply_builder_update(update, scope);
-    }
-    if args_tainted || !args_safe {
-        let key_unknown = scope
-            .values
-            .get(&chain.key)
-            .is_some_and(|value| value.contains(UNKNOWN_BUILDER));
-        if !is_string_mutator || key_unknown {
-            for key in &targets {
-                scope.values.insert(key.clone(), UNKNOWN_BUILDER.to_string());
-            }
-        }
-    }
-}
-
-fn chain_deref_mutation(
-    targets: &[String],
-    rhs: &[TokenTree],
-    context: &ScanContext<'_>,
-    scope: &mut ScopeState,
-    summary: &mut SynthesisSummary,
-) {
-    let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
-    let rhs_unknown = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call(rhs)
-        || rhs_mentions_unknown(rhs, &scope.values);
-    let rhs_safe = safe_quote_repetition_rhs(rhs);
-    for key in targets {
-        if !rhs_safe {
-            summary.safe_attr_vars.remove(key);
-        }
-        if rhs_tainted || rhs_unknown {
-            summary.tainted.insert(key.clone());
-            scope.values.insert(key.clone(), UNKNOWN_BUILDER.to_string());
-        }
-    }
-}
-
-fn handle_chain(
-    tokens: &[TokenTree],
-    index: usize,
-    context: &ScanContext<'_>,
-    scope: &mut ScopeState,
-    summary: &mut SynthesisSummary,
-) {
-    let Some(chain) = postfix_chain(tokens, index) else {
-        return;
-    };
-    if let Some((method, arguments)) = &chain.method {
-        if mutator_method(method) {
-            handle_mutator(&chain, method, arguments, context, scope, summary);
-        }
-        return;
-    }
-    let Some((append, rhs_start)) = chain_assignment_op(tokens, chain.end) else {
-        return;
-    };
-    let mut end = rhs_start;
-    while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
-        end += 1;
-    }
-    let rhs = &tokens[rhs_start..end];
-    if rhs.is_empty() {
-        return;
-    }
-    let targets = mutation_targets(&chain, scope);
-    chain_deref_mutation(&targets, rhs, context, scope, summary);
-    if !chain.has_suffix {
-        let dangerous_rhs = rhs_dangerous_ident_assignment(rhs, context, &scope.values, summary)
-            || tokens_mention_any(rhs, &summary.dangerous_idents);
-        if dangerous_rhs {
-            summary.dangerous_idents.insert(chain.base.clone());
-        } else {
-            summary.dangerous_idents.remove(&chain.base);
-        }
-    }
-    let update = apply_assignment(&chain.key, append, rhs, context, &scope.values);
-    apply_builder_update(update, scope);
-}
-
-fn scan_let(
-    tokens: &[TokenTree],
-    index: usize,
-    context: &ScanContext<'_>,
-    scope: &mut ScopeState,
-    summary: &mut SynthesisSummary,
-) {
-    let rhs_range = let_rhs_range(tokens, index);
-    let parsed = parse_let_binding(tokens, index, context, &scope.values);
-    let mut bound = Vec::new();
-    let success = if let Some((binding, value)) = parsed {
-        bound.push(binding.clone());
-        scope.declared.insert(binding.clone());
-        scope.values.insert(binding, value);
-        true
-    } else {
-        bound = let_pattern_bindings(tokens, index);
-        for binding in &bound {
-            scope.declared.insert(binding.clone());
-        }
-        false
-    };
-    let Some((start, end)) = rhs_range else {
-        return;
-    };
-    let rhs = &tokens[start..end];
-    let constructor = rhs_constructor_item(rhs, summary, scope);
-    let dangerous_rhs = rhs_dangerous_ident_assignment(rhs, context, &scope.values, summary)
-        || tokens_mention_any(rhs, &summary.dangerous_idents);
-    let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
-    let rhs_risky = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call(rhs)
-        || rhs_mentions_unknown(rhs, &scope.values);
-    let safe_rhs = !dangerous_rhs && !rhs_tainted && !rhs_risky && safe_quote_repetition_rhs(rhs);
-    for binding in &bound {
-        if dangerous_rhs {
-            summary.dangerous_idents.insert(binding.clone());
-        } else {
-            summary.dangerous_idents.remove(binding);
-        }
-        if rhs_tainted {
-            summary.tainted.insert(binding.clone());
-        } else {
-            summary.tainted.remove(binding);
-        }
-        summary.safe_attr_vars.remove(binding);
-        if safe_rhs {
-            summary.safe_attr_vars.insert(binding.clone());
-        }
-        match &constructor {
-            Some(owner) => {
-                scope.constructors.insert(binding.clone(), owner.clone());
-            }
-            None => {
-                scope.constructors.remove(binding);
-            }
-        }
-    }
-    if success {
-        return;
-    }
-    let skip_unknown = safe_rhs
-        || constructor.is_some()
-        || rhs_is_closure_or_match(rhs)
-        || rhs_is_quote_macro(rhs)
-        || rhs_is_simple_literal(rhs);
-    for binding in &bound {
-        if safe_rhs {
-            scope.values.insert(binding.clone(), String::new());
-        } else if !skip_unknown {
-            scope.values.insert(binding.clone(), UNKNOWN_BUILDER.to_string());
-            if rhs_risky {
-                summary.tainted.insert(binding.clone());
-            }
-        }
-    }
-    let mut reference_targets = Vec::new();
-    rhs_reference_aliases(rhs, &scope.values, &mut reference_targets);
-    let has_reference = !reference_targets.is_empty();
-    let mutable = rhs_has_mutable_reference(rhs);
-    if let Some(target) = rhs_alias_target(rhs, &scope.values) {
-        reference_targets.push(target);
-    }
-    reference_targets.sort();
-    reference_targets.dedup();
-    for target in &reference_targets {
-        let target_value = scope.values.get(target).cloned();
-        let target_safe = summary.safe_attr_vars.contains(target);
-        if let Some(target_value) = &target_value {
-            for binding in &bound {
-                if !scope.values.contains_key(binding) {
-                    scope.values.insert(binding.clone(), target_value.clone());
-                }
-            }
-        }
-        if has_reference && (target_value.is_some() || target_safe) {
-            scope.values.insert(target.clone(), UNKNOWN_BUILDER.to_string());
-            summary.safe_attr_vars.remove(target);
-            if mutable || rhs_risky {
-                summary.tainted.insert(target.clone());
-            }
-        }
-        if has_reference && bound.len() == 1 {
-            for binding in &bound {
-                scope.aliases.insert(binding.clone(), target.clone());
-            }
-        }
-    }
-}
+#[path = "proc_macro_flow.rs"]
+mod flow;
 
 type ClosureRestore = (ScopeSnapshot, HashSet<String>);
 
@@ -391,14 +110,22 @@ fn scan_risky_slice(
                 if matches!(tokens.get(cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
                     cursor += 1;
                 }
-                if let Some(TokenTree::Group(group)) = tokens.get(cursor)
-                    && group.delimiter() == Delimiter::Bracket
-                {
+                if matches!(tokens.get(cursor), Some(TokenTree::Punct(next)) if next.as_char() == '$') {
+                    summary.risky = true;
+                } else if let Some(TokenTree::Group(group)) = tokens.get(cursor) {
                     let contents: Vec<TokenTree> = group.stream().into_iter().collect();
-                    interpolate_handle_bracket(&contents, summary);
+                    if contents
+                        .iter()
+                        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'))
+                    {
+                        summary.risky = true;
+                    }
+                    if group.delimiter() == Delimiter::Bracket {
+                        flow::interpolate_handle_bracket(&contents, summary);
+                    }
                 } else if let Some(TokenTree::Ident(variable)) = tokens.get(cursor) {
                     let variable = super::cfg_scan::ident_name(variable);
-                    if interpolation_risky(&variable, &scope.values, summary) {
+                    if flow::interpolation_is_risky(&variable, &scope.values, summary) {
                         summary.risky = true;
                     }
                     if let Some(TokenTree::Group(group)) = tokens.get(cursor + 1)
@@ -433,6 +160,7 @@ fn scan_risky_slice(
                         if tracked {
                             summary.safe_attr_vars.remove(&base);
                             summary.tainted.insert(base.clone());
+                            scope.composites.remove(&base);
                             scope.values.insert(base, UNKNOWN_BUILDER.to_string());
                         }
                     }
@@ -453,6 +181,7 @@ fn scan_risky_slice(
                             scope.values.insert(parameter.clone(), PARAM_TOKEN.to_string());
                             scope.aliases.remove(parameter);
                             scope.constructors.remove(parameter);
+                            scope.composites.remove(parameter);
                             summary.tainted.insert(parameter.clone());
                             summary.safe_attr_vars.remove(parameter);
                             summary.dangerous_idents.remove(parameter);
@@ -469,23 +198,15 @@ fn scan_risky_slice(
                     {
                         pending_fn_taints.push(parameters);
                     }
-                    if name == "for"
-                        && let Some((bindings, targets)) = for_loop_info(tokens, index)
-                        && let Some(target) = targets.first()
-                    {
-                        summary.safe_attr_vars.remove(target);
-                        summary.tainted.insert(target.clone());
-                        scope.values.insert(target.clone(), UNKNOWN_BUILDER.to_string());
-                        for binding in &bindings {
-                            scope.aliases.insert(binding.clone(), target.clone());
-                        }
+                    if name == "for" {
+                        flow::handle_for_loop(tokens, index, context, &mut scope, summary);
                     }
                     if name == "let" {
-                        scan_let(tokens, index, context, &mut scope, summary);
+                        flow::scan_let(tokens, index, context, &mut scope, summary);
                     }
                     if name != "let" && chain_root(tokens, index) {
                         apply_builder_update(ufcs_string_update(tokens, index, context, &scope.values), &mut scope);
-                        handle_chain(tokens, index, context, &mut scope, summary);
+                        flow::handle_chain(tokens, index, context, &mut scope, summary);
                     }
                 }
                 if name == "parse" {
@@ -495,7 +216,7 @@ fn scan_risky_slice(
                     while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
                         end += 1;
                     }
-                    if expression_risky_text(&tokens[index + 1..end], context, &scope.values) {
+                    if return_expression_is_risky(&tokens[index + 1..end], context, &scope.values) {
                         summary.risky = true;
                     }
                 } else if is_parse_sink_name(&name)
@@ -575,6 +296,7 @@ fn scan_risky_slice(
                         child_initial.values.insert(parameter.clone(), PARAM_TOKEN.to_string());
                         child_initial.aliases.remove(parameter);
                         child_initial.constructors.remove(parameter);
+                        child_initial.composites.remove(parameter);
                         summary.tainted.insert(parameter.clone());
                         summary.safe_attr_vars.remove(parameter);
                         summary.dangerous_idents.remove(parameter);

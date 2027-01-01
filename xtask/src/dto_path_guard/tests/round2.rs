@@ -335,9 +335,9 @@ fn probe_include_targets_follow_widened_cfg_overlays() {
 }
 
 #[test]
-fn generic_path_expressions_are_rust_source() {
+fn generic_path_expression_with_nested_item_is_rust_source() {
     assert!(is_rust_source("foo::<{ #[path = \"outside.rs\"] mod pwn; 0 }>"));
-    assert!(is_rust_source("Foo::<u8>"));
+    assert!(!is_rust_source("Foo::<u8>"));
     assert!(is_rust_source("#[cfg(unix)] 1"));
     assert!(!is_rust_source("\"data\\n\""));
     assert!(!is_rust_source("foo::bar"));

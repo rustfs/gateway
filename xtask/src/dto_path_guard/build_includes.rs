@@ -21,7 +21,7 @@
 //! tracked source files and rustc dep-info dependency lists. Downstream: `build_depinfo.rs` and
 //! `dto_path_guard.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use proc_macro2::TokenTree;
@@ -33,9 +33,9 @@ use super::cfg_scan::{attribute_start, ident_is, ident_name, is_preceded_by_doub
 use super::include_aliases::MACRO_ALIAS_PREFIX;
 use super::include_aliases::{
     GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_emits_ident, attribute_gate_state, child_module_aliases,
-    collect_include_aliases_with_gate_at, defined_macro_name, inline_module_macro_names, is_evaluating_macro,
-    macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path_at, shadow_all_include_macros,
-    shadow_local_macro,
+    collect_include_aliases_with_gate_at, defined_macro_name, gate_may_emit, gate_stops, inline_module_macro_names,
+    is_evaluating_macro, macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path_at,
+    shadow_all_include_macros, shadow_local_macro,
 };
 use super::include_syntax::{inline_module_path_dir, item_is_extern_crate, path_attribute_base, source_is_test_only};
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
@@ -47,42 +47,6 @@ use super::module_scope::{
 use super::path_targets::{EvalContext, evaluate_include_path_with, item_end, path_attribute_targets};
 use super::rust_source::tokenize;
 
-#[derive(Default)]
-pub(super) struct IncludeOwners {
-    crates: HashMap<String, bool>,
-}
-
-impl IncludeOwners {
-    pub(super) fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
-        self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
-            || self.crates.get("*").is_some_and(|has_normal| *has_normal || test_unit)
-    }
-
-    pub(super) fn merge(&mut self, crate_rel: &str, normal: bool) {
-        let has_normal = self.crates.entry(crate_rel.to_string()).or_insert(false);
-        *has_normal |= normal;
-    }
-}
-
-#[derive(Default)]
-pub(super) struct IncludeTargets {
-    pub(super) data: HashMap<String, IncludeOwners>,
-    pub(super) code: HashMap<String, IncludeOwners>,
-    pub(super) blocked_code_targets: HashSet<String>,
-}
-
-pub(super) fn is_include_target(
-    targets: &HashMap<String, IncludeOwners>,
-    lexical: &str,
-    actual_rel: &str,
-    crate_rel: &str,
-    test_unit: bool,
-) -> bool {
-    [lexical, actual_rel]
-        .iter()
-        .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel, test_unit)))
-}
-
 #[derive(Default, Clone)]
 pub(super) struct FileIncludes {
     pub(super) code: Vec<(String, bool)>,
@@ -93,7 +57,7 @@ pub(super) struct FileIncludes {
 
 #[cfg(test)]
 pub(super) use super::static_targets::collect_include_targets;
-pub(super) use super::static_targets::collect_include_targets_for_target;
+pub(super) use super::static_targets::{IncludeOwners, IncludeTargets, collect_include_targets_for_target, is_include_target};
 
 #[allow(clippy::too_many_arguments)] // Per-file scan threads module context explicitly.
 pub(super) fn collect_file_includes_scan(
@@ -110,8 +74,39 @@ pub(super) fn collect_file_includes_scan(
     root: Option<&std::path::Path>,
     edges: &mut Vec<ModuleEdge>,
 ) -> Result<FileIncludes, String> {
-    let mut includes = FileIncludes::default();
     let tokens = tokenize(source).map_err(|error| format!("{source_rel}: cannot tokenize Rust source: {error}"))?;
+    collect_file_includes_tokens(
+        &tokens,
+        source_rel,
+        module_dir_override,
+        baseline_test_only,
+        mode,
+        sources,
+        file_macro_names,
+        file_macro_defs,
+        initial_aliases,
+        initial_macro_defs,
+        root,
+        edges,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // Per-file scan threads module context explicitly.
+pub(super) fn collect_file_includes_tokens(
+    tokens: &[TokenTree],
+    source_rel: &str,
+    module_dir_override: Option<&str>,
+    baseline_test_only: bool,
+    mode: IncludeGateMode<'_>,
+    sources: Option<&HashMap<String, String>>,
+    file_macro_names: Option<&HashMap<String, Vec<String>>>,
+    file_macro_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
+    initial_aliases: HashMap<String, String>,
+    initial_macro_defs: HashMap<String, MacroDef>,
+    root: Option<&std::path::Path>,
+    edges: &mut Vec<ModuleEdge>,
+) -> Result<FileIncludes, String> {
+    let mut includes = FileIncludes::default();
     let context = if baseline_test_only {
         GateState::TestOnly
     } else {
@@ -127,12 +122,12 @@ pub(super) fn collect_file_includes_scan(
         root,
     };
     let mut initial_macro_defs = initial_macro_defs;
-    collect_inline_module_macro_defs(&tokens, mode, "", &mut initial_macro_defs);
-    module_macros::load_out_of_line_defs(&tokens, &module_dir, &module_path, file_macro_defs, &mut initial_macro_defs);
-    module_macros::collect_macro_reexports(&tokens, &mut initial_macro_defs);
+    collect_inline_module_macro_defs(tokens, mode, "", &mut initial_macro_defs);
+    module_macros::load_out_of_line_defs(tokens, &module_dir, &module_path, file_macro_defs, &mut initial_macro_defs);
+    module_macros::collect_macro_reexports(tokens, &mut initial_macro_defs);
     let mut top_aliases = HashMap::new();
     collect_include_tokens(
-        &tokens,
+        tokens,
         source_rel,
         &module_dir,
         &module_path,
@@ -219,16 +214,16 @@ pub(super) fn collect_include_tokens(
                     outer_gate = combine_gate_states(outer_gate, state);
                 }
             }
-            if matches!(inner_gate, GateState::Dead | GateState::Unknown) {
+            if gate_stops(mode, inner_gate) {
                 return;
             }
             let inner_state = combine_gate_states(context, inner_gate);
-            if matches!(inner_state, GateState::Dead | GateState::Unknown) {
+            if gate_stops(mode, inner_state) {
                 return;
             }
             context = inner_state;
             let effective = combine_gate_states(inner_state, outer_gate);
-            if !matches!(effective, GateState::Dead | GateState::Unknown) {
+            if gate_may_emit(mode, effective) {
                 for (inner_tokens, _) in &attributes {
                     collect_attribute_includes(
                         inner_tokens,
@@ -248,7 +243,7 @@ pub(super) fn collect_include_tokens(
                 }
             }
             let end = item_end(tokens, current);
-            if !matches!(effective, GateState::Dead | GateState::Unknown)
+            if gate_may_emit(mode, effective)
                 && let Some(module_name) = item_out_of_line_mod_name(&tokens[current..end])
             {
                 let path_base = path_attribute_base(source_rel, module_dir);
@@ -280,7 +275,7 @@ pub(super) fn collect_include_tokens(
                     });
                 }
             }
-            if !matches!(effective, GateState::Dead | GateState::Unknown) {
+            if gate_may_emit(mode, effective) {
                 collect_include_tokens(
                     &tokens[current..end],
                     source_rel,

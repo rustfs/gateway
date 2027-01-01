@@ -45,43 +45,8 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn strip_array_tables(text: &str) -> String {
-    let mut output = String::new();
-    let mut skip = false;
-    let mut multiline: Option<&str> = None;
-    for line in text.lines() {
-        if multiline.is_none() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("[[") {
-                skip = true;
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                skip = false;
-            }
-        }
-        let double = line.matches("\"\"\"").count();
-        let literal = line.matches("'''").count();
-        if double % 2 == 1 {
-            multiline = if multiline == Some("\"\"\"") { None } else { Some("\"\"\"") };
-        }
-        if literal % 2 == 1 {
-            multiline = if multiline == Some("'''") { None } else { Some("'''") };
-        }
-        if !skip {
-            output.push_str(line);
-            output.push('\n');
-        }
-    }
-    output
-}
-
 fn parse_profile_toml(text: &str) -> Option<super::toml_lite::TomlTable> {
-    match super::toml_lite::parse(text) {
-        Ok(table) => Some(table),
-        Err(error) if error.contains("array-of-tables") => super::toml_lite::parse(&strip_array_tables(text)).ok(),
-        Err(_) => None,
-    }
+    super::toml_lite::parse(text).ok()
 }
 
 #[derive(Default, Clone)]

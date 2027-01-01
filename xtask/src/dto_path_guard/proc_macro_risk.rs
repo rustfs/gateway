@@ -21,7 +21,7 @@
 //! streams. Downstream: `cfg.rs`, `dto_path_guard.rs`, and `excluded_audit.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenTree};
 
@@ -61,11 +61,14 @@ fn normalize_ident(name: &str) -> String {
 }
 
 use super::proc_macro_deps::{
-    active_package_sources, dependency_package_source, discover_path_dependencies, manifest_dev_only_dependencies,
-    manifest_path_dependencies_checked, package_lib_root,
+    active_package_sources, dependency_package_source, discover_path_dependencies, manifest_dev_only_dependency_pairs,
+    manifest_external_path_dependencies, manifest_path_dependencies_checked, package_lib_root,
 };
 use super::proc_macro_invocation::collect_export_names;
 use super::proc_macro_scan::risky_synthesis_in_sources;
+
+#[path = "proc_macro_audit.rs"]
+mod audit;
 
 pub(super) fn package_proc_macro_roots(package: &PackageInfo) -> Vec<(String, String)> {
     let own = normalize_ident(&package.name);
@@ -91,6 +94,27 @@ pub(super) fn collect_proc_macro_risks(
     let discovered = discover_path_dependencies(root, packages)?;
     let mut all_packages: Vec<PackageInfo> = packages.to_vec();
     all_packages.extend(discovered);
+    let mut external_dependencies = Vec::new();
+    let mut seen_external: HashSet<PathBuf> = HashSet::new();
+    for package in &all_packages {
+        for dependency in manifest_external_path_dependencies(root, &package.crate_rel)? {
+            if seen_external.insert(dependency.dir.clone()) {
+                external_dependencies.push(dependency);
+            }
+        }
+    }
+    for dependency in external_dependencies {
+        let mut visited = HashSet::new();
+        let audit = audit::scan_external_crate(&dependency.dir, &mut visited, 0)?;
+        if audit.is_proc_macro && audit.risky {
+            let package_name = if audit.package_name.is_empty() {
+                dependency.package_name
+            } else {
+                audit.package_name
+            };
+            risks.dangerous.insert(normalize_ident(&package_name), audit.exports);
+        }
+    }
     for package in &all_packages {
         if !package
             .targets
@@ -114,12 +138,14 @@ pub(super) fn collect_proc_macro_risks(
         if !exports.is_empty() {
             let mut scan_files = active.clone();
             let mut visited: HashSet<String> = HashSet::new();
-            let dev_only = manifest_dev_only_dependencies(root, &package.crate_rel);
+            let dev_only = manifest_dev_only_dependency_pairs(root, &package.crate_rel);
             let mut queue: Vec<String> = package
                 .dependency_roots
                 .iter()
+                .filter(|(root_alias, dependency)| {
+                    !dev_only.contains(&(normalize_ident(root_alias), normalize_ident(dependency)))
+                })
                 .map(|(_, dependency)| dependency.clone())
-                .filter(|dependency| !dev_only.contains(&normalize_ident(dependency)))
                 .collect();
             let mut extra_dependencies: HashMap<String, (String, String)> = HashMap::new();
             for (alias, dependency_rel, dependency_name) in manifest_path_dependencies_checked(root, &package.crate_rel)? {
@@ -148,13 +174,15 @@ pub(super) fn collect_proc_macro_risks(
                         extra_dependencies.insert(normalize_ident(&alias), (dependency_rel.clone(), dependency_name.clone()));
                         extra_dependencies.insert(normalize_ident(&dependency_name), (dependency_rel, dependency_name));
                     }
-                    let dependency_dev_only = manifest_dev_only_dependencies(root, &dependency.crate_rel);
+                    let dependency_dev_only = manifest_dev_only_dependency_pairs(root, &dependency.crate_rel);
                     queue.extend(
                         dependency
                             .dependency_roots
                             .iter()
-                            .map(|(_, name)| name.clone())
-                            .filter(|name| !dependency_dev_only.contains(&normalize_ident(name))),
+                            .filter(|(root_alias, name)| {
+                                !dependency_dev_only.contains(&(normalize_ident(root_alias), normalize_ident(name)))
+                            })
+                            .map(|(_, name)| name.clone()),
                     );
                     continue;
                 }

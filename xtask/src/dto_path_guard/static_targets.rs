@@ -25,15 +25,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use super::build_includes::{FileIncludes, IncludeTargets, collect_file_includes_scan};
+use super::build_includes::{FileIncludes, collect_file_includes_scan};
 use super::cfg_polarity::TargetCfg;
 use super::include_aliases::{
     GateMode as IncludeGateMode, collect_macro_export_names, collect_macro_use_export_names, merge_alias_maps,
 };
 use super::macro_expand::MacroDef;
 use super::module_scope::{
-    aggregate_macro_exports, collect_top_level_macro_defs, export_aliases_for, is_crate_root_file, macro_export_scope,
-    merge_generated_owner, record_owner, source_contains_word,
+    SourceIndex, aggregate_macro_exports, collect_top_level_macro_defs, export_aliases_for, is_crate_root_file,
+    macro_export_scope, merge_generated_owner, record_owner, source_contains_word,
 };
 use super::path_targets::{
     canonical_or_lexical, collect_explicit_path_targets_with_context, collect_path_attribute_targets_with_context,
@@ -47,23 +47,26 @@ pub(super) fn compute_mounted_files(
     include_bases: &super::path_targets::IncludeBases,
     root_file: impl Fn(&str) -> bool,
 ) -> HashSet<String> {
-    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
-    let source_map: HashMap<&str, &str> = files
-        .iter()
-        .map(|(relative, source)| (relative.as_str(), source.as_str()))
-        .collect();
+    let index = SourceIndex::from_pairs(files);
+    let relatives: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    compute_mounted_files_indexed(&index, &relatives, include_bases, root_file)
+}
+
+pub(super) fn compute_mounted_files_indexed(
+    index: &SourceIndex<'_>,
+    relatives: &[String],
+    include_bases: &super::path_targets::IncludeBases,
+    root_file: impl Fn(&str) -> bool,
+) -> HashSet<String> {
+    let file_set: HashSet<&str> = relatives.iter().map(String::as_str).collect();
     let mut reachable: HashSet<String> = HashSet::new();
     let mut mounted = HashSet::new();
-    let mut stack: Vec<String> = files
-        .iter()
-        .filter(|(relative, _)| root_file(relative))
-        .map(|(relative, _)| relative.clone())
-        .collect();
+    let mut stack: Vec<String> = relatives.iter().filter(|relative| root_file(relative)).cloned().collect();
     while let Some(relative) = stack.pop() {
         if !reachable.insert(relative.clone()) {
             continue;
         }
-        let Some(source) = source_map.get(relative.as_str()) else {
+        let Some(source) = index.source(&relative) else {
             continue;
         };
         let file_bases = include_bases.bases.get(&relative).cloned().unwrap_or_default();
@@ -80,7 +83,7 @@ pub(super) fn compute_mounted_files(
                 }
             }
         }
-        if let Ok(tokens) = tokenize(source) {
+        if let Some(tokens) = index.tokens(&relative) {
             let mut declared = HashSet::new();
             collect_declared_modules(&tokens, &default_base, &file_set, &mut declared);
             stack.extend(declared);
@@ -149,6 +152,42 @@ fn declared_module_files(files: &[(String, String)]) -> HashSet<String> {
         collect_declared_modules(&tokens, &module_dir, &file_set, &mut declared);
     }
     declared
+}
+
+#[derive(Default)]
+pub(super) struct IncludeOwners {
+    crates: HashMap<String, bool>,
+}
+
+impl IncludeOwners {
+    pub(super) fn allows(&self, crate_rel: &str, test_unit: bool) -> bool {
+        self.crates.get(crate_rel).is_some_and(|has_normal| *has_normal || test_unit)
+            || self.crates.get("*").is_some_and(|has_normal| *has_normal || test_unit)
+    }
+
+    pub(super) fn merge(&mut self, crate_rel: &str, normal: bool) {
+        let has_normal = self.crates.entry(crate_rel.to_string()).or_insert(false);
+        *has_normal |= normal;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct IncludeTargets {
+    pub(super) data: HashMap<String, IncludeOwners>,
+    pub(super) code: HashMap<String, IncludeOwners>,
+    pub(super) blocked_code_targets: HashSet<String>,
+}
+
+pub(super) fn is_include_target(
+    targets: &HashMap<String, IncludeOwners>,
+    lexical: &str,
+    actual_rel: &str,
+    crate_rel: &str,
+    test_unit: bool,
+) -> bool {
+    [lexical, actual_rel]
+        .iter()
+        .any(|target| targets.get(*target).is_some_and(|owners| owners.allows(crate_rel, test_unit)))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -288,7 +327,6 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
         aggregate_macro_exports(&files, &macro_exports_by_file[0]),
         aggregate_macro_exports(&files, &macro_exports_by_file[1]),
     ];
-    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
     let empty_envs = || {
         files
             .iter()
@@ -301,16 +339,53 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
             .map(|(relative, _)| (relative.clone(), HashMap::new()))
             .collect::<HashMap<String, HashMap<String, MacroDef>>>()
     };
+    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
+    let mut normal_roots = Vec::new();
+    let mut test_roots = Vec::new();
+    for (relative, _) in &files {
+        if !relative.starts_with("crates/") {
+            continue;
+        }
+        if let Some(polarity) = metadata.get(relative) {
+            if polarity.example_target {
+                normal_roots.push(relative.clone());
+                test_roots.push(relative.clone());
+            } else if polarity.test_target {
+                test_roots.push(relative.clone());
+            } else if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
+                normal_roots.push(relative.clone());
+                test_roots.push(relative.clone());
+            }
+            continue;
+        }
+        if metadata_known {
+            continue;
+        }
+        if is_excluded_source(relative) {
+            if relative.split('/').nth(2) == Some("examples") {
+                normal_roots.push(relative.clone());
+            }
+            test_roots.push(relative.clone());
+            continue;
+        }
+        if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
+            normal_roots.push(relative.clone());
+            test_roots.push(relative.clone());
+        }
+    }
+    let mut normal_adjacency: HashMap<String, Vec<String>> = HashMap::new();
+    let mut test_adjacency: HashMap<String, Vec<String>> = HashMap::new();
     let mut inherited_envs = [empty_envs(), empty_envs()];
     let mut inherited_defs = [empty_defs(), empty_defs()];
     let mut per_file: HashMap<String, FileIncludes> = HashMap::new();
     let mut per_file_passes: HashMap<(String, bool), FileIncludes> = HashMap::new();
-    let mut reach_edges: Vec<(bool, String, String)> = Vec::new();
     let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
-    for _ in 0..=files.len() {
+    let mut normal_pass_scanned: HashSet<String> = HashSet::new();
+    for _ in 0..=files.len().saturating_add(2) {
         if dirty.is_empty() {
             break;
         }
+        let reachable_normal_now = reachable_files(&normal_roots, &normal_adjacency);
         let mut edges = Vec::new();
         for (relative, source) in &files {
             if !dirty.contains(relative) {
@@ -321,7 +396,8 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
             let metadata_test_only = metadata
                 .get(relative)
                 .is_some_and(|polarity| polarity.test_target && !polarity.example_target);
-            let test_only_pass = (is_excluded_source(relative) && !example_source) || metadata_test_only;
+            let test_only_pass = metadata_test_only
+                || (is_excluded_source(relative) && !example_source && !reachable_normal_now.contains(relative));
             let passes: &[bool] = if test_only_pass { &[true] } else { &[false, true] };
             let mut combined = FileIncludes::default();
             for &test_build in passes {
@@ -343,7 +419,7 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
                     None,
                     test_build,
                     mode,
-                    Some(&sources_map),
+                    None,
                     Some(&file_macro_names[pass]),
                     Some(&file_macro_defs[pass]),
                     initial_aliases,
@@ -351,13 +427,25 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
                     Some(root),
                     &mut file_edges,
                 )?;
+                let adjacency = if test_build {
+                    &mut test_adjacency
+                } else {
+                    &mut normal_adjacency
+                };
                 for (target, _) in &includes.code {
-                    reach_edges.push((test_build, relative.clone(), target.clone()));
+                    if file_set.contains(target.as_str()) {
+                        adjacency.entry(relative.clone()).or_default().push(target.clone());
+                    }
                 }
                 for edge in &file_edges {
                     for candidate in &edge.candidates {
-                        reach_edges.push((test_build, edge.parent.clone(), candidate.clone()));
+                        if file_set.contains(candidate.as_str()) {
+                            adjacency.entry(edge.parent.clone()).or_default().push(candidate.clone());
+                        }
                     }
+                }
+                if !test_build {
+                    normal_pass_scanned.insert(relative.clone());
                 }
                 combined.code.extend(includes.code.iter().cloned());
                 combined.data.extend(includes.data.iter().cloned());
@@ -413,54 +501,13 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
                 }
             }
         }
+        let reachable_normal_now = reachable_files(&normal_roots, &normal_adjacency);
+        for relative in reachable_normal_now {
+            if !normal_pass_scanned.contains(&relative) {
+                next_dirty.insert(relative);
+            }
+        }
         dirty = next_dirty;
-    }
-    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
-    let mut normal_adjacency: HashMap<String, Vec<String>> = HashMap::new();
-    let mut test_adjacency: HashMap<String, Vec<String>> = HashMap::new();
-    for (test_build, parent, target) in &reach_edges {
-        if !file_set.contains(target.as_str()) {
-            continue;
-        }
-        let adjacency = if *test_build {
-            &mut test_adjacency
-        } else {
-            &mut normal_adjacency
-        };
-        adjacency.entry(parent.clone()).or_default().push(target.clone());
-    }
-    let mut normal_roots = Vec::new();
-    let mut test_roots = Vec::new();
-    for (relative, _) in &files {
-        if !relative.starts_with("crates/") {
-            continue;
-        }
-        if let Some(polarity) = metadata.get(relative) {
-            if polarity.example_target {
-                normal_roots.push(relative.clone());
-                test_roots.push(relative.clone());
-            } else if polarity.test_target {
-                test_roots.push(relative.clone());
-            } else if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
-                normal_roots.push(relative.clone());
-                test_roots.push(relative.clone());
-            }
-            continue;
-        }
-        if metadata_known {
-            continue;
-        }
-        if is_excluded_source(relative) {
-            if relative.split('/').nth(2) == Some("examples") {
-                normal_roots.push(relative.clone());
-            }
-            test_roots.push(relative.clone());
-            continue;
-        }
-        if root_file(relative) || relative.ends_with("/build.rs") || relative.contains("/src/bin/") {
-            normal_roots.push(relative.clone());
-            test_roots.push(relative.clone());
-        }
     }
     let normal_reachable = reachable_files(&normal_roots, &normal_adjacency);
     let test_reachable = reachable_files(&test_roots, &test_adjacency);
@@ -479,7 +526,7 @@ pub(super) fn collect_include_targets_for_target_with_metadata<'a>(
             None if is_under(relative, "fuzz/support") => "*".to_string(),
             None => continue,
         };
-        let test_only_source = test_only_source_for(relative, metadata);
+        let test_only_source = test_only_source_for(relative, metadata, &normal_reachable);
         let reachable_normal = normal_reachable.contains(relative);
         let reachable_test = test_reachable.contains(relative);
         let fallback = !test_only_source && !reachable_normal && !reachable_test;
@@ -548,14 +595,17 @@ fn example_source_for(relative: &str, metadata: &TargetMetadata) -> bool {
     )
 }
 
-fn test_only_source_for(relative: &str, metadata: &TargetMetadata) -> bool {
+fn test_only_source_for(relative: &str, metadata: &TargetMetadata, reachable_normal: &HashSet<String>) -> bool {
     if is_under(relative, "fuzz/support") {
         return true;
     }
     if let Some(polarity) = metadata.get(relative) {
         return polarity.test_target && !polarity.example_target;
     }
-    is_excluded_source(relative) && !example_source_for(relative, metadata)
+    if is_excluded_source(relative) && !example_source_for(relative, metadata) {
+        return !reachable_normal.contains(relative);
+    }
+    false
 }
 
 fn reachable_files(roots: &[String], adjacency: &HashMap<String, Vec<String>>) -> HashSet<String> {

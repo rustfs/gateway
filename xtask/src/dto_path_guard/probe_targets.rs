@@ -15,8 +15,9 @@
 //! Probe-side include and path target collection for the DTO path guard.
 //!
 //! Responsible for: walking reachable source files from a probe's dependency list, collecting
-//! code-include targets for cfg-widened probes, and gathering path-attribute targets. NOT
-//! responsible for: running rustc probes, classifying targets, or static include allowlists.
+//! code-include targets for cfg-widened probes, gathering path-attribute targets, and deciding
+//! which unloaded generated sources require standalone probes. NOT responsible for: running rustc
+//! probes, classifying targets, or static include allowlists.
 //! Upstream: tracked source text and dependency paths. Downstream: `build_includes.rs` and
 //! `dto_path_guard.rs`.
 
@@ -24,7 +25,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use proc_macro2::TokenTree;
+
 use super::build_includes::{FileIncludes, collect_file_includes_scan};
+use super::cfg_risk::contains_metavariable_attribute;
+use super::cfg_scan::{collect_occurrences, ident_name};
 use super::include_aliases::GateMode as IncludeGateMode;
 use super::include_aliases::{collect_macro_export_names, collect_macro_use_export_names, merge_alias_maps, shadow_local_macro};
 use super::macro_expand::MacroDef;
@@ -233,4 +238,84 @@ pub(super) fn collect_probe_path_targets(
         }
     }
     Ok(targets)
+}
+
+fn tokens_contain_out_of_line_mod(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index]
+            && ident == "mod"
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_)))
+            && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ';')
+        {
+            return true;
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_out_of_line_mod(&group.stream().into_iter().collect::<Vec<_>>())
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+pub(super) fn source_requires_standalone_probe(source: &str) -> Result<bool, String> {
+    if !source.contains("path")
+        && !source.contains("include")
+        && !source.contains('$')
+        && !source.contains("mod")
+        && !source.contains("cfg")
+    {
+        return Ok(false);
+    }
+    let tokens = super::rust_source::tokenize(source)?;
+    let mut occurrences = Vec::new();
+    let mut groups = Vec::new();
+    collect_occurrences(&tokens, &mut occurrences, &mut groups, false, false);
+    if occurrences.iter().any(|occurrence| occurrence.produces_path()) {
+        return Ok(true);
+    }
+    Ok(contains_metavariable_attribute(&tokens)
+        || tokens_contain_include_macro(&tokens, &HashMap::new())
+        || tokens_contain_out_of_line_mod(&tokens))
+}
+
+fn tokens_contain_include_macro(tokens: &[TokenTree], inherited_aliases: &HashMap<String, String>) -> bool {
+    let mut aliases = inherited_aliases.clone();
+    super::include_aliases::collect_include_aliases(tokens, &mut aliases);
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = ident_name(ident);
+            if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+            if aliases
+                .get(&name)
+                .is_some_and(|original| matches!(original.as_str(), "include" | "include_str" | "include_bytes"))
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+            if matches!(name.as_str(), "std" | "core")
+                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+                && matches!(tokens.get(index + 3), Some(TokenTree::Ident(macro_name))
+                    if matches!(ident_name(macro_name).as_str(), "include" | "include_str" | "include_bytes"))
+                && matches!(tokens.get(index + 4), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+            {
+                return true;
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index]
+            && tokens_contain_include_macro(&group.stream().into_iter().collect::<Vec<_>>(), &aliases)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }

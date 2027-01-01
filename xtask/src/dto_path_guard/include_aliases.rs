@@ -24,9 +24,13 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::alias_paths::{collect_inline_module_aliases, parse_use_tree, shadow_local_path};
+use super::alias_paths::{
+    collect_inline_module_aliases, parse_use_tree, propagate_self_extern_crate_aliases, shadow_local_path,
+    std_glob_include_macros,
+};
 use super::cfg_polarity::{
-    GateState, TargetCfg, combine_gate_states, expression_active_at, gate_state_at_polarity, probe_gate_state,
+    GateState, TargetCfg, combine_gate_states, expression_active_at, expression_never_true, expression_world_truth,
+    gate_state_at_polarity, probe_gate_state,
 };
 use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas, tokens_contain_ident};
 use super::include_syntax::{clause_binds_std_core, has_cfg_attributes_before};
@@ -57,7 +61,7 @@ impl GateMode<'_> {
                 test_build,
             } => gate_state_at_polarity(expression, target, crate_rel, test_build),
             Self::ProbePolarity { test_build } => {
-                if cfg_always_false(expression) {
+                if cfg_always_false(expression) || expression_never_true(expression) {
                     GateState::Dead
                 } else if expression_active_at(expression, test_build) {
                     GateState::Normal
@@ -69,60 +73,36 @@ impl GateMode<'_> {
                 test_build,
                 debug_assertions,
             } => {
-                if cfg_always_false(expression)
-                    || (expression_mentions_debug_assertions(expression)
-                        && debug_expression_truth(expression, test_build, debug_assertions) == Some(false))
-                {
+                if cfg_always_false(expression) || expression_never_true(expression) {
                     GateState::Dead
-                } else if expression_active_at(expression, test_build) {
-                    GateState::Normal
                 } else {
+                    match expression_world_truth(expression, test_build, debug_assertions) {
+                        Some(true) => GateState::Normal,
+                        Some(false) => GateState::Dead,
+                        None => GateState::Unknown,
+                    }
+                }
+            }
+            Self::ProbeWidened => {
+                if expression_never_true(expression) {
                     GateState::Dead
+                } else {
+                    probe_gate_state(expression)
                 }
             }
-            Self::ProbeWidened => probe_gate_state(expression),
         }
     }
 }
 
-fn expression_mentions_debug_assertions(expression: &CfgExpr) -> bool {
-    match expression {
-        CfgExpr::Atom { name, value: None } => name == "debug_assertions",
-        CfgExpr::Not(child) => expression_mentions_debug_assertions(child),
-        CfgExpr::Any(children) | CfgExpr::All(children) => children.iter().any(expression_mentions_debug_assertions),
-        _ => false,
+pub(super) fn gate_stops(mode: GateMode<'_>, state: GateState) -> bool {
+    match mode {
+        GateMode::ProbePolarityDebug { .. } => state == GateState::Dead,
+        _ => matches!(state, GateState::Dead | GateState::Unknown),
     }
 }
 
-fn debug_expression_truth(expression: &CfgExpr, test_build: bool, debug_assertions: bool) -> Option<bool> {
-    match expression {
-        CfgExpr::Test => Some(test_build),
-        CfgExpr::Atom { name, value: None } if name == "debug_assertions" => Some(debug_assertions),
-        CfgExpr::Atom { .. } | CfgExpr::Feature(_) | CfgExpr::Other => None,
-        CfgExpr::Not(child) => debug_expression_truth(child, test_build, debug_assertions).map(|value| !value),
-        CfgExpr::Any(children) => {
-            let mut result = Some(false);
-            for child in children {
-                match (result, debug_expression_truth(child, test_build, debug_assertions)) {
-                    (Some(true), _) | (_, Some(true)) => return Some(true),
-                    (Some(_), None) | (None, _) => result = None,
-                    _ => {}
-                }
-            }
-            result
-        }
-        CfgExpr::All(children) => {
-            let mut result = Some(true);
-            for child in children {
-                match (result, debug_expression_truth(child, test_build, debug_assertions)) {
-                    (Some(false), _) | (_, Some(false)) => return Some(false),
-                    (Some(_), None) | (None, _) => result = None,
-                    _ => {}
-                }
-            }
-            result
-        }
-    }
+pub(super) fn gate_may_emit(mode: GateMode<'_>, state: GateState) -> bool {
+    !gate_stops(mode, state)
 }
 
 pub(super) fn cfg_gate(tokens: &[TokenTree], mode: GateMode<'_>) -> GateState {
@@ -177,15 +157,30 @@ pub(super) fn attribute_gate_state(tokens: &[TokenTree], mode: GateMode<'_>) -> 
                 }
                 payload_state = combine_gate_states(payload_state, attribute_gate_state(attribute, mode));
             }
-            if let Some(test_build) = match mode {
-                GateMode::ProbePolarity { test_build } | GateMode::ProbePolarityDebug { test_build, .. } => Some(test_build),
-                _ => None,
-            } && let Some(expression) = parse_cfg_expr(predicate)
-            {
-                return match super::cfg_polarity::expression_definite_truth(&expression, test_build) {
-                    Some(true) => payload_state,
-                    _ => GateState::Normal,
-                };
+            match mode {
+                GateMode::ProbePolarityDebug {
+                    test_build,
+                    debug_assertions,
+                } => {
+                    if let Some(expression) = parse_cfg_expr(predicate) {
+                        return match expression_world_truth(&expression, test_build, debug_assertions) {
+                            Some(true) => payload_state,
+                            Some(false) => GateState::Normal,
+                            None if payload_state == GateState::Normal => GateState::Normal,
+                            None => GateState::Unknown,
+                        };
+                    }
+                    return conditional_cfg_attr_state(predicate_state, payload_state);
+                }
+                GateMode::ProbePolarity { test_build } => {
+                    if let Some(expression) = parse_cfg_expr(predicate) {
+                        return match super::cfg_polarity::expression_definite_truth(&expression, test_build) {
+                            Some(true) => payload_state,
+                            _ => GateState::Normal,
+                        };
+                    }
+                }
+                _ => {}
             }
             conditional_cfg_attr_state(predicate_state, payload_state)
         }
@@ -201,7 +196,9 @@ pub(super) fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>)
         && arguments.delimiter() == Delimiter::Parenthesis
     {
         let predicate: Vec<TokenTree> = arguments.stream().into_iter().collect();
-        if parse_cfg_expr(&predicate).is_some_and(|expression| cfg_always_false(&expression)) {
+        if parse_cfg_expr(&predicate)
+            .is_some_and(|expression| cfg_always_false(&expression) || expression_never_true(&expression))
+        {
             state = GateState::Dead;
         }
     }
@@ -209,7 +206,7 @@ pub(super) fn attribute_effective_state(inner: &[TokenTree], mode: GateMode<'_>)
 }
 
 pub(super) fn cfg_tokens_state(tokens: &[TokenTree], mode: GateMode<'_>) -> GateState {
-    if parse_cfg_expr(tokens).is_some_and(|expression| cfg_always_false(&expression)) {
+    if parse_cfg_expr(tokens).is_some_and(|expression| cfg_always_false(&expression) || expression_never_true(&expression)) {
         return GateState::Dead;
     }
     cfg_gate(tokens, mode)
@@ -499,6 +496,7 @@ fn collect_include_aliases_inner(
                 lookup.insert(name.clone(), value.clone().unwrap_or_default());
             }
             super::alias_paths::propagate_module_renames(&mut lookup);
+            propagate_self_extern_crate_aliases(tokens, mode, &mut lookup);
             let mut clause_index = 0usize;
             parse_use_tree(
                 clause,
@@ -552,6 +550,12 @@ fn collect_include_aliases_inner(
             }
             continue;
         }
+        if let Some(macros) = std_glob_include_macros(glob) {
+            for name in macros {
+                glob_bindings.insert((*name).to_string(), (*name).to_string());
+            }
+            continue;
+        }
         let mut module_path = glob.clone();
         if matches!(module_path.first().map(String::as_str), Some("crate" | "self")) && module_path.len() > 1 {
             module_path.remove(0);
@@ -584,7 +588,48 @@ fn collect_include_aliases_inner(
         }
         aliases.entry(name).or_insert(value);
     }
+    propagate_self_extern_crate_aliases(tokens, mode, aliases);
     compact_aliases(aliases);
+}
+
+pub(super) fn macro_use_extern_crate_names(tokens: &[TokenTree], mode: GateMode<'_>) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_macro_use_extern_crate_names(tokens, mode, &mut names);
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn collect_macro_use_extern_crate_names(tokens: &[TokenTree], mode: GateMode<'_>, names: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Ident(ident) if ident_is(ident, "extern"))
+            && matches!(tokens.get(index + 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "crate"))
+            && let Some(TokenTree::Ident(root)) = tokens.get(index + 2)
+        {
+            let mut cursor = index;
+            let mut has_macro_use = false;
+            while cursor >= 2
+                && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+                && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
+            {
+                if let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    if tokens_contain_ident(&inner, "macro_use") {
+                        has_macro_use = true;
+                    }
+                }
+                cursor -= 2;
+            }
+            if has_macro_use && preceding_attribute_gate(tokens, index, mode) != GateState::Dead {
+                names.push(ident_name(root));
+            }
+        }
+        if let Some(TokenTree::Group(group)) = tokens.get(index) {
+            collect_macro_use_extern_crate_names(&group.stream().into_iter().collect::<Vec<_>>(), mode, names);
+        }
+        index += 1;
+    }
 }
 
 pub(super) fn child_module_aliases(

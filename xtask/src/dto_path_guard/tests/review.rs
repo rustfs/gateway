@@ -306,9 +306,9 @@ fn inject_include_shadows_preserves_bom_shebang_and_inner_attribute_offsets() {
 }
 
 #[test]
-fn is_rust_source_detects_expression_and_nbsp_shebang_sources() {
+fn is_rust_source_detects_block_items_and_nbsp_shebang_sources() {
     assert!(is_rust_source("{ fn secret() -> i32 { 42 } secret() }"));
-    assert!(is_rust_source("secret()"));
+    assert!(!is_rust_source("secret()"));
     assert!(is_rust_source("#!\u{00a0}[a]\npub fn pwn() {}"));
     assert!(!is_rust_source("data\n"));
     assert!(!is_rust_source("[1, \"two\", three]\n"));

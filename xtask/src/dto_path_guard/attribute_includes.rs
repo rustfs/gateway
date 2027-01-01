@@ -84,7 +84,11 @@ pub(super) fn collect_attribute_includes(
         return;
     }
     let effective = combine_gate_states(item_gate, inherited_emission);
-    if matches!(effective, GateState::Dead | GateState::Unknown) {
+    let blocked = match env.mode {
+        super::include_aliases::GateMode::ProbePolarityDebug { .. } => effective == GateState::Dead,
+        _ => matches!(effective, GateState::Dead | GateState::Unknown),
+    };
+    if blocked {
         return;
     }
     collect_include_tokens(

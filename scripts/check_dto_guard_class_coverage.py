@@ -38,7 +38,7 @@ classes = {
         "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "benign bracketed compile_error message"),
     },
     "proc-macro-synthesis": {
-        "modules": ["proc_macro_risk", "proc_macro_invocation", "proc_macro_deps", "proc_macro_reexport", "proc_macro_scan", "proc_macro_safety", "proc_macro_builders", "proc_macro_strings", "proc_macro_sink", "proc_macro_taint", "proc_macro_allowlist", "proc_macro_text", "proc_macro_tokens", "proc_macro_format"],
+        "modules": ["proc_macro_risk", "proc_macro_invocation", "proc_macro_deps", "proc_macro_reexport", "proc_macro_scan", "proc_macro_safety", "proc_macro_builders", "proc_macro_strings", "proc_macro_sink", "proc_macro_taint", "proc_macro_allowlist", "proc_macro_text", "proc_macro_tokens", "proc_macro_format", "proc_macro_flow", "proc_macro_values", "proc_macro_token_aliases", "proc_macro_audit"],
         "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "split quote attribute interpolation"),
         "negative": ("scripts/test_dto_packaged_guard_round16_cases.py", "benign diagnostic builder"),
     },
@@ -60,6 +60,7 @@ REQUIRED_SUITE_SCRIPTS = (
     "test_dto_packaged_guard_round17_cases.py",
     "test_dto_packaged_guard_round18_cases.py",
     "test_dto_packaged_guard_round19_cases.py",
+    "test_dto_packaged_guard_round20_cases.py",
     "test_dto_packaged_guard_differential.py",
     "check_dto_guard_class_coverage.py",
 )
@@ -70,7 +71,8 @@ def strip_rust_comments(text):
     return re.sub(r"//[^\n]*", " ", text)
 
 
-def python_string_literals(text):
+def python_call_string_literals(text):
+    """String literal contents excluding docstrings, bare dead assignments, and if-False blocks."""
     try:
         tree = ast.parse(text)
     except SyntaxError as error:
@@ -86,15 +88,29 @@ def python_string_literals(text):
                 and isinstance(body[0].value.value, str)
             ):
                 docstrings.add(id(body[0].value))
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    dead = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and not node.test.value:
+            for child in ast.walk(node):
+                dead.add(id(child))
     parts = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in docstrings:
-                parts.append(node.value)
+            if id(node) in docstrings or id(node) in dead:
+                continue
+            parent = parents.get(id(node))
+            if isinstance(parent, ast.Assign) and parent.value is node:
+                continue
+            parts.append(node.value)
         elif isinstance(node, ast.JoinedStr):
             for value in node.values:
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    parts.append(value.value)
+                    if id(value) not in docstrings and id(value) not in dead:
+                        parts.append(value.value)
     return "\n".join(parts)
 
 
@@ -104,7 +120,7 @@ def fixture_source_text(relative):
         raise SystemExit(f"class marker source {relative} does not exist")
     text = path.read_text()
     if relative.endswith(".py"):
-        return python_string_literals(text)
+        return python_call_string_literals(text)
     if relative.endswith(".rs"):
         return strip_rust_comments(text)
     raise SystemExit(f"class marker source {relative} has an unsupported file type")
@@ -149,6 +165,19 @@ def main():
             raise SystemExit(f"{path.relative_to(root)} has {lines} lines (limit {max_lines})")
         if not re.search(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", text):
             raise SystemExit(f"{path.relative_to(root)} is a stub: no function definition")
+
+    tests_rs = (guard_dir / "tests.rs").read_text()
+    registered = set(re.findall(r"^\s*mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", tests_rs, flags=re.M))
+    test_files = {path.stem: path for path in (guard_dir / "tests").glob("*.rs")}
+    for name, path in sorted(test_files.items()):
+        lines = len(path.read_text().splitlines())
+        if lines > max_lines:
+            raise SystemExit(f"{path.relative_to(root)} has {lines} lines (limit {max_lines})")
+        if name not in registered:
+            raise SystemExit(f"test module {name} is not registered with `mod {name};` in tests.rs")
+    for name in sorted(registered):
+        if name not in test_files:
+            raise SystemExit(f"tests.rs registers missing test module `{name}`")
 
     for name, entry in classes.items():
         for polarity in ("positive", "negative"):

@@ -16,15 +16,16 @@
 //! analysis.
 //!
 //! Responsible for: parsing crate `Cargo.toml` files with `toml_lite` (inline/dotted/quoted keys,
-//! workspace-inherited dependencies, target-qualified tables, custom `[lib]` paths), resolving
-//! dependency directories even when excluded from the workspace, failing closed on escaping paths,
-//! discovering non-workspace path dependencies, and enumerating the active module graph of a
+//! `[[array.of.tables]]` headers, workspace-inherited dependencies, target-qualified tables,
+//! custom `[lib]` paths), resolving dependency directories even when excluded from the workspace,
+//! failing closed on escaping paths, discovering non-workspace path dependencies (including
+//! read-only out-of-repo proc-macro inspection), and enumerating the active module graph of a
 //! package. NOT responsible for: proc-macro body scanning, reexport propagation, or invocation
 //! detection. Upstream: workspace manifests. Downstream: `proc_macro_risk.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenTree};
 
@@ -35,45 +36,6 @@ use super::package_scan::{PackageInfo, TargetInfo};
 use super::paths::{is_excluded_source, normalize_components};
 use super::rust_source::tokenize;
 use super::toml_lite::{self, TomlTable, TomlValue};
-
-fn strip_array_tables(text: &str) -> String {
-    let mut output = String::new();
-    let mut skip = false;
-    let mut multiline: Option<&str> = None;
-    for line in text.lines() {
-        if multiline.is_none() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("[[") {
-                skip = true;
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                skip = false;
-            }
-        }
-        let double = line.matches("\"\"\"").count();
-        let literal = line.matches("'''").count();
-        if double % 2 == 1 {
-            multiline = if multiline == Some("\"\"\"") { None } else { Some("\"\"\"") };
-        }
-        if literal % 2 == 1 {
-            multiline = if multiline == Some("'''") { None } else { Some("'''") };
-        }
-        if !skip {
-            output.push_str(line);
-            output.push('\n');
-        }
-    }
-    output
-}
-
-fn parse_manifest_table(text: &str) -> Result<TomlTable, String> {
-    match toml_lite::parse(text) {
-        Ok(table) => Ok(table),
-        Err(error) if error.contains("array-of-tables") => toml_lite::parse(&strip_array_tables(text)),
-        Err(error) => Err(error),
-    }
-}
 
 fn read_manifest(root: &Path, crate_rel: &str) -> Result<Option<TomlTable>, String> {
     let relative = if crate_rel.is_empty() {
@@ -86,7 +48,7 @@ fn read_manifest(root: &Path, crate_rel: &str) -> Result<Option<TomlTable>, Stri
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{relative}: cannot read manifest: {error}")),
     };
-    parse_manifest_table(&text)
+    toml_lite::parse(&text)
         .map(Some)
         .map_err(|error| format!("{relative}: {error}"))
 }
@@ -135,12 +97,18 @@ fn resolve_relative(base_crate_rel: &str, path: &str, alias: &str) -> Result<Str
     Ok(normalized)
 }
 
-fn resolve_dependency_path(
-    base_crate_rel: &str,
+/// A path dependency location: either normalized inside the repository or a repo-root-relative
+/// path that escapes it.
+enum DependencyLocation {
+    InRepo,
+    External(String),
+}
+
+fn dependency_path_source(
     alias: &str,
     value: &TomlValue,
     workspace_dependencies: Option<&TomlTable>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool)>, String> {
     let Some(table) = value.as_table() else {
         return Ok(None);
     };
@@ -148,7 +116,7 @@ fn resolve_dependency_path(
         let Some(path) = path_value.as_str() else {
             return Err(format!("dependency `{alias}` path is not a string"));
         };
-        return resolve_relative(base_crate_rel, path, alias).map(Some);
+        return Ok(Some((path.to_string(), false)));
     }
     if table.get_bool("workspace") == Some(true) {
         let Some(workspace) = workspace_dependencies else {
@@ -170,9 +138,52 @@ fn resolve_dependency_path(
         let Some(path) = path_value.as_str() else {
             return Err(format!("workspace dependency `{alias}` path is not a string"));
         };
-        return resolve_relative("", path, alias).map(Some);
+        return Ok(Some((path.to_string(), true)));
     }
     Ok(None)
+}
+
+fn resolve_dependency_location(
+    base_crate_rel: &str,
+    alias: &str,
+    value: &TomlValue,
+    workspace_dependencies: Option<&TomlTable>,
+) -> Result<Option<DependencyLocation>, String> {
+    let Some((path, from_workspace_root)) = dependency_path_source(alias, value, workspace_dependencies)? else {
+        return Ok(None);
+    };
+    let base = if from_workspace_root { "" } else { base_crate_rel };
+    let joined = if Path::new(&path).is_absolute() || base.is_empty() {
+        path.clone()
+    } else {
+        format!("{base}/{path}")
+    };
+    match normalize_components(Path::new(&joined)) {
+        Some(normalized) if normalized.is_empty() => {
+            Err(format!("path dependency `{alias}` at `{path}` does not name a directory"))
+        }
+        Some(_) => Ok(Some(DependencyLocation::InRepo)),
+        None => {
+            if Path::new(&path).is_absolute() {
+                Err(format!("path dependency `{alias}` at `{path}` escapes the repository root"))
+            } else {
+                Ok(Some(DependencyLocation::External(joined)))
+            }
+        }
+    }
+}
+
+fn resolve_dependency_path(
+    base_crate_rel: &str,
+    alias: &str,
+    value: &TomlValue,
+    workspace_dependencies: Option<&TomlTable>,
+) -> Result<Option<String>, String> {
+    let Some((path, from_workspace_root)) = dependency_path_source(alias, value, workspace_dependencies)? else {
+        return Ok(None);
+    };
+    let base = if from_workspace_root { "" } else { base_crate_rel };
+    resolve_relative(base, &path, alias).map(Some)
 }
 
 /// Resolves non-dev path dependencies of a manifest, failing closed on escaping paths and
@@ -215,27 +226,169 @@ fn manifest_path_dependencies_with_policy(
     Ok(dependencies)
 }
 
+pub(super) struct ExternalPathDependency {
+    pub(super) package_name: String,
+    pub(super) dir: PathBuf,
+}
+
+fn read_external_manifest(dir: &Path) -> Result<TomlTable, String> {
+    let manifest = dir.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .map_err(|error| format!("out-of-repo path dependency `{}`: cannot read manifest: {error}", dir.display()))?;
+    toml_lite::parse(&text).map_err(|error| format!("out-of-repo path dependency `{}`: {}", dir.display(), error))
+}
+
+/// Lists non-dev path dependencies of a manifest that resolve outside the repository, with their
+/// canonical directories resolved read-only. Escaping paths are not errors here because callers
+/// audit the external crate instead of trusting an uninspected build input.
+pub(super) fn manifest_external_path_dependencies(root: &Path, crate_rel: &str) -> Result<Vec<ExternalPathDependency>, String> {
+    let Some(table) = read_manifest(root, crate_rel)? else {
+        return Ok(Vec::new());
+    };
+    let root_table = read_manifest(root, "")?;
+    let workspace_dependencies = root_table
+        .as_ref()
+        .and_then(|manifest| manifest.get_table("workspace"))
+        .and_then(|workspace| workspace.get_table("dependencies"));
+    let mut dependencies = Vec::new();
+    let mut seen = HashSet::new();
+    for (alias, value, dev) in dependency_entries(&table) {
+        if dev {
+            continue;
+        }
+        let Some(DependencyLocation::External(joined)) =
+            resolve_dependency_location(crate_rel, &alias, value, workspace_dependencies)?
+        else {
+            continue;
+        };
+        let dir = fs::canonicalize(root.join(&joined))
+            .map_err(|error| format!("path dependency `{alias}` at `{joined}` cannot be audited read-only: {error}"))?;
+        if !dir.is_dir() {
+            return Err(format!("path dependency `{alias}` at `{joined}` is not a directory"));
+        }
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let manifest = read_external_manifest(&dir)?;
+        let package_name = toml_lite::lookup(&manifest, &["package", "name"])
+            .and_then(TomlValue::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                value
+                    .as_table()
+                    .and_then(|entry| entry.get_str("package"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| alias.clone());
+        dependencies.push(ExternalPathDependency { package_name, dir });
+    }
+    Ok(dependencies)
+}
+
+/// Resolves non-dev path dependencies directly below an arbitrary package directory (used for
+/// read-only auditing of out-of-repo crates). Missing or unreadable dependency directories fail
+/// closed because their sources cannot be audited.
+pub(super) fn manifest_dir_path_dependencies(dir: &Path) -> Result<Vec<ExternalPathDependency>, String> {
+    let table = read_external_manifest(dir)?;
+    let mut dependencies = Vec::new();
+    let mut seen = HashSet::new();
+    for (alias, value, dev) in dependency_entries(&table) {
+        if dev {
+            continue;
+        }
+        let Some((path, _from_workspace_root)) = dependency_path_source(&alias, value, None)? else {
+            continue;
+        };
+        let joined = dir.join(&path);
+        let dependency_dir = fs::canonicalize(&joined).map_err(|error| {
+            format!(
+                "out-of-repo path dependency `{}` dependency `{alias}` at `{path}` cannot be audited read-only: {error}",
+                dir.display()
+            )
+        })?;
+        if !dependency_dir.is_dir() {
+            return Err(format!(
+                "out-of-repo path dependency `{}` dependency `{alias}` at `{path}` is not a directory",
+                dir.display()
+            ));
+        }
+        if !seen.insert(dependency_dir.clone()) {
+            continue;
+        }
+        let dependency_manifest = read_external_manifest(&dependency_dir)?;
+        let package_name = toml_lite::lookup(&dependency_manifest, &["package", "name"])
+            .and_then(TomlValue::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                value
+                    .as_table()
+                    .and_then(|entry| entry.get_str("package"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| alias.clone());
+        dependencies.push(ExternalPathDependency {
+            package_name,
+            dir: dependency_dir,
+        });
+    }
+    Ok(dependencies)
+}
+
+fn dependency_package_key(alias: &str, value: &TomlValue, workspace_dependencies: Option<&TomlTable>) -> String {
+    if let Some(table) = value.as_table() {
+        if let Some(package) = table.get_str("package") {
+            return package.to_string();
+        }
+        if table.get_bool("workspace") == Some(true)
+            && let Some(entry) = workspace_dependencies
+                .and_then(|workspace| workspace.get(alias))
+                .and_then(TomlValue::as_table)
+            && let Some(package) = entry.get_str("package")
+        {
+            return package.to_string();
+        }
+    }
+    alias.to_string()
+}
+
+/// Returns `(alias, package)` keys normalized for Cargo metadata for every dev-only dependency.
+/// Matching both components keeps a renamed dev-dependency alias from shadowing a normal
+/// dependency whose package name happens to equal that alias (and vice versa).
+pub(super) fn manifest_dev_only_dependency_pairs(root: &Path, crate_rel: &str) -> HashSet<(String, String)> {
+    let Ok(Some(table)) = read_manifest(root, crate_rel) else {
+        return HashSet::new();
+    };
+    let root_table = read_manifest(root, "").ok().flatten();
+    let workspace_dependencies = root_table
+        .as_ref()
+        .and_then(|manifest| manifest.get_table("workspace"))
+        .and_then(|workspace| workspace.get_table("dependencies"));
+    let mut normal = HashSet::new();
+    let mut dev = HashSet::new();
+    for (alias, value, is_dev) in dependency_entries(&table) {
+        let alias_key = alias.replace('-', "_");
+        let package_key = dependency_package_key(&alias, value, workspace_dependencies).replace('-', "_");
+        if is_dev {
+            dev.insert((alias_key, package_key));
+        } else {
+            normal.insert(alias_key);
+        }
+    }
+    dev.retain(|(alias, _)| !normal.contains(alias));
+    dev
+}
+
 #[cfg(test)]
 pub(super) fn manifest_path_dependencies(root: &Path, crate_rel: &str) -> Vec<(String, String, String)> {
     manifest_path_dependencies_checked(root, crate_rel).unwrap_or_default()
 }
 
+#[cfg(test)]
 pub(super) fn manifest_dev_only_dependencies(root: &Path, crate_rel: &str) -> HashSet<String> {
-    let Ok(Some(table)) = read_manifest(root, crate_rel) else {
-        return HashSet::new();
-    };
-    let mut normal = HashSet::new();
-    let mut dev = HashSet::new();
-    for (alias, _value, is_dev) in dependency_entries(&table) {
-        let name = alias.replace('-', "_");
-        if is_dev {
-            dev.insert(name);
-        } else {
-            normal.insert(name);
-        }
-    }
-    dev.retain(|name| !normal.contains(name));
-    dev
+    manifest_dev_only_dependency_pairs(root, crate_rel)
+        .into_iter()
+        .map(|(alias, _)| alias)
+        .collect()
 }
 
 fn manifest_proc_macro(root: &Path, crate_rel: &str) -> Result<bool, String> {

@@ -27,10 +27,11 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{attribute_start, cfg_always_false, ident_is, ident_name, parse_cfg_expr};
+use super::cfg_polarity::{expression_always_true, expression_never_true};
+use super::cfg_scan::{attribute_start, ident_is, ident_name, parse_cfg_expr};
 use super::include_aliases::{GateMode as IncludeGateMode, collect_macro_use_export_names};
 use super::macro_expand::MacroDef;
-use super::module_scope::{collect_top_level_macro_defs, module_alias_analysis};
+use super::module_scope::{AliasEnvironments, SourceIndex, collect_top_level_macro_defs, module_alias_analysis_indexed};
 use super::paths::{crate_dir_for, is_under, lexical_climbs_above_crate, normalize_components, path_to_slash};
 use super::rust_source::tokenize;
 
@@ -309,7 +310,17 @@ fn leading_inner_path_targets<'a>(
 }
 
 fn attribute_always_false(tokens: &[TokenTree]) -> bool {
-    if !matches!(tokens.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg")) {
+    if matches!(tokens.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg")) {
+        let Some(TokenTree::Group(group)) = tokens.get(1) else {
+            return false;
+        };
+        if group.delimiter() != Delimiter::Parenthesis {
+            return false;
+        }
+        let predicate: Vec<TokenTree> = group.stream().into_iter().collect();
+        return parse_cfg_expr(&predicate).is_some_and(|expression| expression_never_true(&expression));
+    }
+    if !matches!(tokens.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg_attr")) {
         return false;
     }
     let Some(TokenTree::Group(group)) = tokens.get(1) else {
@@ -318,8 +329,21 @@ fn attribute_always_false(tokens: &[TokenTree]) -> bool {
     if group.delimiter() != Delimiter::Parenthesis {
         return false;
     }
-    let predicate: Vec<TokenTree> = group.stream().into_iter().collect();
-    parse_cfg_expr(&predicate).is_some_and(|expression| cfg_always_false(&expression))
+    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+    let parts = split_commas(&arguments);
+    let Some(predicate) = parts.first() else {
+        return false;
+    };
+    let Some(expression) = parse_cfg_expr(predicate) else {
+        return false;
+    };
+    if !expression_always_true(&expression) {
+        return false;
+    }
+    parts
+        .iter()
+        .skip(1)
+        .any(|payload| !payload.is_empty() && attribute_always_false(payload))
 }
 
 pub(super) fn path_attribute_targets(attributes: &[(Vec<TokenTree>, bool)], base: &str) -> Vec<String> {
@@ -372,7 +396,7 @@ fn collect_paths_in_attribute_tokens(tokens: &[TokenTree], base: &str, crate_rel
         let parts = split_commas(&arguments);
         if parts
             .first()
-            .is_some_and(|predicate| parse_cfg_expr(predicate).is_some_and(|expression| cfg_always_false(&expression)))
+            .is_some_and(|predicate| parse_cfg_expr(predicate).is_some_and(|expression| expression_never_true(&expression)))
         {
             return;
         }
@@ -400,52 +424,6 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
     if matches!(tokens.get(start), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) {
         return start + 1;
     }
-    let mut brace_item = false;
-    let mut index = start;
-    while index < tokens.len() {
-        match &tokens[index] {
-            TokenTree::Ident(ident) => {
-                let name = ident_name(ident);
-                if matches!(
-                    name.as_str(),
-                    "pub" | "crate" | "self" | "super" | "default" | "unsafe" | "async" | "extern" | "const" | "static"
-                ) {
-                    if name == "extern" {
-                        brace_item = true;
-                    }
-                    index += 1;
-                    if name == "extern"
-                        && let Some(TokenTree::Literal(_)) = tokens.get(index)
-                    {
-                        index += 1;
-                        continue;
-                    }
-                    continue;
-                }
-                brace_item = matches!(
-                    name.as_str(),
-                    "mod" | "fn" | "impl" | "trait" | "struct" | "enum" | "union" | "macro_rules"
-                );
-                if name == "macro_rules" {
-                    return if matches!(tokens.get(index + 3), Some(TokenTree::Group(_))) {
-                        index + 4
-                    } else {
-                        tokens.len()
-                    };
-                }
-                break;
-            }
-            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => {
-                index += 1;
-                continue;
-            }
-            TokenTree::Literal(_) => {
-                index += 1;
-                continue;
-            }
-            _ => break,
-        }
-    }
     let mut angle_depth = 0usize;
     let mut index = start;
     while index < tokens.len() {
@@ -453,8 +431,36 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
             TokenTree::Punct(punct) if punct.as_char() == ';' => return index + 1,
             TokenTree::Punct(punct) if punct.as_char() == '<' => angle_depth += 1,
             TokenTree::Punct(punct) if punct.as_char() == '>' => angle_depth = angle_depth.saturating_sub(1),
-            TokenTree::Group(group) if brace_item && angle_depth == 0 && group.delimiter() == Delimiter::Brace => {
-                return index + 1;
+            TokenTree::Group(group) if angle_depth == 0 && group.delimiter() == Delimiter::Brace => {
+                let mut end = index + 1;
+                while matches!(tokens.get(end), Some(TokenTree::Ident(ident)) if ident_is(ident, "else")) {
+                    let mut cursor = end + 1;
+                    if matches!(tokens.get(cursor), Some(TokenTree::Ident(ident)) if ident_is(ident, "if")) {
+                        cursor += 1;
+                    }
+                    let mut condition_angle = 0usize;
+                    let mut found = None;
+                    while cursor < tokens.len() {
+                        match &tokens[cursor] {
+                            TokenTree::Punct(punct) if punct.as_char() == '<' => condition_angle += 1,
+                            TokenTree::Punct(punct) if punct.as_char() == '>' => {
+                                condition_angle = condition_angle.saturating_sub(1)
+                            }
+                            TokenTree::Group(group) if condition_angle == 0 && group.delimiter() == Delimiter::Brace => {
+                                found = Some(cursor + 1);
+                                break;
+                            }
+                            TokenTree::Punct(punct) if punct.as_char() == ';' && condition_angle == 0 => break,
+                            _ => {}
+                        }
+                        cursor += 1;
+                    }
+                    match found {
+                        Some(next) => end = next,
+                        None => break,
+                    }
+                }
+                return end;
             }
             _ => {}
         }
@@ -526,38 +532,54 @@ pub(super) fn compute_include_bases_with_macros(
     file_macro_names: &FileMacroNames,
     file_macro_defs: &FileMacroDefs,
 ) -> Result<IncludeBases, String> {
-    let file_set: HashSet<&str> = files.iter().map(|(relative, _)| relative.as_str()).collect();
-    let bases: HashMap<String, BTreeSet<String>> = files
+    let index = SourceIndex::from_pairs(files);
+    let relatives: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    let alias_analysis = module_alias_analysis_indexed(&index, &relatives, Some(file_macro_names), Some(file_macro_defs), None);
+    compute_include_bases_with_analysis(root, root_canon, &index, &relatives, file_macro_names, file_macro_defs, &alias_analysis)
+}
+
+#[allow(clippy::too_many_arguments)] // Include-base analysis shares the prebuilt source and alias indexes.
+pub(super) fn compute_include_bases_with_analysis(
+    root: &Path,
+    root_canon: &Path,
+    index: &SourceIndex<'_>,
+    relatives: &[String],
+    file_macro_names: &FileMacroNames,
+    file_macro_defs: &FileMacroDefs,
+    alias_analysis: &AliasEnvironments,
+) -> Result<IncludeBases, String> {
+    let bases: HashMap<String, BTreeSet<String>> = relatives
         .iter()
-        .map(|(relative, _)| {
+        .map(|relative| {
             let mut set = BTreeSet::new();
             set.insert(parent_dir(relative).to_string());
             (relative.clone(), set)
         })
         .collect();
-    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
-    let alias_analysis = module_alias_analysis(files, Some(file_macro_names), Some(file_macro_defs), None);
     let mut included: HashSet<String> = HashSet::new();
     let mut ambiguous: HashSet<String> = HashSet::new();
     let mut includes: HashMap<String, HashSet<String>> = HashMap::new();
     let resolve_file_key = |target: &str| -> Option<String> {
-        if file_set.contains(target) {
+        if index.contains(target) {
             return Some(target.to_string());
         }
         let canonical = canonical_or_lexical(root, root_canon, target);
-        file_set.contains(canonical.as_str()).then_some(canonical)
+        index.contains(&canonical).then_some(canonical)
     };
-    for (relative, source) in files {
+    for relative in relatives {
         let initial_aliases = alias_analysis.inherited.get(relative).cloned().unwrap_or_default();
+        let tokens = index
+            .tokenize_checked(relative)
+            .map_err(|error| format!("{relative}: cannot tokenize Rust source: {error}"))?;
         for test_build in [false, true] {
             let mut edges = Vec::new();
-            let includes_result = super::build_includes::collect_file_includes_scan(
-                source,
+            let includes_result = super::build_includes::collect_file_includes_tokens(
+                &tokens,
                 relative,
                 None,
                 false,
                 IncludeGateMode::ProbePolarity { test_build },
-                Some(&sources_map),
+                None,
                 Some(file_macro_names),
                 Some(file_macro_defs),
                 initial_aliases.clone(),

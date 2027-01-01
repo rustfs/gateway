@@ -81,6 +81,72 @@ pub(super) struct ProbeInvocation<'a> {
     pub(super) overrides: &'a HashMap<String, String>,
 }
 
+const STUB_ROUND_LIMIT: usize = 64;
+
+fn run_probe_rustc(
+    root: &Path,
+    context: &ProbeContext<'_>,
+    mode: ProbeMode,
+    mirror: &Path,
+    out_dir: &Path,
+    stub_out_dir: Option<&Path>,
+) -> Result<std::process::Output, String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let mut command = Command::new(rustc);
+    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
+        && let Some(toolchain) = super::cargo_oracle::pinned_toolchain(root)
+    {
+        command.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    command
+        .current_dir(mirror)
+        .arg("--edition")
+        .arg(context.edition)
+        .arg("--crate-type")
+        .arg(context.crate_type)
+        .arg("--crate-name")
+        .arg("dto_path_guard_probe")
+        .arg(format!("-Cdebug-assertions={}", if mode.debug_assertions { "on" } else { "off" }))
+        .arg("--emit=dep-info")
+        .arg("--out-dir")
+        .arg(out_dir)
+        .arg(context.source_rel)
+        .env("CARGO_MANIFEST_DIR", mirror.join(context.crate_rel))
+        .env("CARGO_PKG_NAME", context.package_name)
+        .env("CARGO_PKG_VERSION", context.package_version)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    if mode.test_cfg {
+        command.arg("--cfg").arg("test");
+    }
+    for feature in context.features {
+        command.arg("--cfg").arg(format!("feature=\"{feature}\""));
+    }
+    for cfg in context.extra_cfgs {
+        command.arg("--cfg").arg(cfg);
+    }
+    if let Some(stub_out_dir) = stub_out_dir {
+        command.env("OUT_DIR", stub_out_dir);
+    }
+    command.output().map_err(|error| format!("cannot run rustc: {error}"))
+}
+
+fn missing_out_dir_paths(stderr: &str) -> Vec<&str> {
+    let mut paths = Vec::new();
+    for line in stderr.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("error: couldn't read `") else {
+            continue;
+        };
+        let Some((path, _)) = rest.split_once('`') else {
+            continue;
+        };
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 pub(super) fn probe(
     root: &Path,
     context: &ProbeContext<'_>,
@@ -100,60 +166,63 @@ pub(super) fn probe(
         .scratch
         .join(format!("out-{}-{}", invocation.index, invocation.tag));
     fs::create_dir_all(&out_dir).map_err(|error| format!("cannot create probe output directory: {error}"))?;
-    let stub_out_dir = mirror.join(context.crate_rel).join(super::out_dir_stubs::OUT_DIR_STUB_DIR);
-    if mode.stub_out_dir {
-        fs::create_dir_all(&stub_out_dir).map_err(|error| format!("cannot create probe OUT_DIR stub directory: {error}"))?;
-        super::out_dir_stubs::create_out_dir_stubs(&stub_out_dir, effective_source)?;
-    }
-
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let mut command = Command::new(rustc);
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
-        && let Some(toolchain) = super::cargo_oracle::pinned_toolchain(root)
-    {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
-    }
-    command
-        .current_dir(&mirror)
-        .arg("--edition")
-        .arg(context.edition)
-        .arg("--crate-type")
-        .arg(context.crate_type)
-        .arg("--crate-name")
-        .arg("dto_path_guard_probe")
-        .arg(format!("-Cdebug-assertions={}", if mode.debug_assertions { "on" } else { "off" }))
-        .arg("--emit=dep-info")
-        .arg("--out-dir")
-        .arg(&out_dir)
-        .arg(context.source_rel)
-        .env("CARGO_MANIFEST_DIR", mirror.join(context.crate_rel))
-        .env("CARGO_PKG_NAME", context.package_name)
-        .env("CARGO_PKG_VERSION", context.package_version)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS");
-    if mode.test_cfg {
-        command.arg("--cfg").arg("test");
-    }
-    for feature in context.features {
-        command.arg("--cfg").arg(format!("feature=\"{feature}\""));
-    }
-    for cfg in context.extra_cfgs {
-        command.arg("--cfg").arg(cfg);
-    }
-    if mode.stub_out_dir {
-        command.env("OUT_DIR", &stub_out_dir);
-    }
-    let output = command.output().map_err(|error| format!("cannot run rustc: {error}"))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !mode.stub_out_dir && stderr.contains("OUT_DIR") {
-        return Err(out_dir_probe_message(context.source_rel));
-    }
+    let mut stub_root = if mode.stub_out_dir {
+        let real_stub = root.join(context.crate_rel).join(super::out_dir_stubs::OUT_DIR_STUB_DIR);
+        if fs::symlink_metadata(&real_stub).is_ok() {
+            return Err(format!(
+                "probe OUT_DIR stub path {} already exists in the crate directory; refusing to reuse it",
+                real_stub.display()
+            ));
+        }
+        Some(super::out_dir_stubs::OutDirStubRoot::prepare(&mirror, context.crate_rel)?)
+    } else {
+        None
+    };
+    let stub_out_dir = stub_root.as_ref().map(|root| root.root().to_path_buf());
     let dep_file = out_dir.join("dto_path_guard_probe.d");
+    let mut stub_round = 0usize;
+    let output = loop {
+        let output = run_probe_rustc(root, context, mode, &mirror, &out_dir, stub_out_dir.as_deref())?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !mode.stub_out_dir && stderr.contains("OUT_DIR") {
+            return Err(out_dir_probe_message(context.source_rel));
+        }
+        if dep_file.is_file() {
+            break output;
+        }
+        if !mode.stub_out_dir {
+            let detail = concise_rustc_error(&stderr);
+            let error = match fs::read_to_string(&dep_file) {
+                Ok(_) => "dep-info file is missing".to_string(),
+                Err(error) => error.to_string(),
+            };
+            return Err(format!("rustc did not emit dep-info for {}: {detail} ({error})", context.source_rel));
+        }
+        let Some(stub_root) = stub_root.as_mut() else {
+            return Err("missing probe OUT_DIR stub root".to_string());
+        };
+        if stub_round >= STUB_ROUND_LIMIT {
+            return Err(stub_out_dir_probe_message(context.source_rel, &concise_rustc_error(&stderr)));
+        }
+        let mut created = false;
+        for raw in missing_out_dir_paths(&stderr) {
+            if let Some(relative) = stub_root.relative_from_diagnostic(raw)
+                && stub_root.ensure_stub(&relative)?
+            {
+                created = true;
+            }
+        }
+        if !created {
+            return Err(stub_out_dir_probe_message(context.source_rel, &concise_rustc_error(&stderr)));
+        }
+        stub_round += 1;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let dep_info = match fs::read_to_string(&dep_file) {
         Ok(dep_info) => dep_info,
         Err(error) => {
-            if mode.stub_out_dir && (stderr.contains("OUT_DIR") || stderr.contains(super::out_dir_stubs::OUT_DIR_STUB_DIR)) {
-                return Err(out_dir_probe_message(context.source_rel));
+            if mode.stub_out_dir {
+                return Err(stub_out_dir_probe_message(context.source_rel, &concise_rustc_error(&stderr)));
             }
             let detail = concise_rustc_error(&stderr);
             return Err(format!("rustc did not emit dep-info for {}: {detail} ({error})", context.source_rel));
@@ -163,203 +232,14 @@ pub(super) fn probe(
     Ok(ProbeOutcome { mirror, dependencies })
 }
 
-const DEP_PARSE_BRANCH_LIMIT: usize = 4096;
-const DEP_TOKENIZE_LIMIT: usize = 512;
-const DEP_TOKENIZE_STEP_LIMIT: usize = 4_000_000;
-
-fn escape_dep_path(dependency: &str) -> String {
-    dependency.replace(' ', "\\ ")
-}
-
-fn strip_env_dep_section(body: &str) -> &str {
-    let Some(position) = body.rfind("\n\n# env-dep:") else {
-        return body;
-    };
-    let suffix = &body[position + 2..];
-    if suffix
-        .split('\n')
-        .all(|line| line.starts_with("# env-dep:") || line.starts_with("# ") || line == "#")
-    {
-        &body[..position]
-    } else {
-        body
-    }
-}
-
-struct DepInfoParser<'a> {
-    pieces: &'a [&'a str],
-    token_cache: HashMap<String, Vec<Vec<String>>>,
-    results: Vec<Vec<String>>,
-    nodes: usize,
-}
-
-impl DepInfoParser<'_> {
-    fn parse(
-        &mut self,
-        index: usize,
-        completed: Vec<Vec<String>>,
-        current: Option<String>,
-        tail: Option<String>,
-    ) -> Result<(), String> {
-        self.nodes += 1;
-        if self.nodes > DEP_PARSE_BRANCH_LIMIT {
-            return Err("rustc dep-info rules are too ambiguous to parse safely".to_string());
-        }
-        if index == self.pieces.len() {
-            if let Some(tail_text) = tail {
-                let mut rules = completed;
-                if let Some(payload) = current {
-                    rules.extend(self.tokenize(&payload)?);
-                }
-                if let Some(first) = rules.first()
-                    && !first.is_empty()
-                    && rules.iter().all(|rule| rule == first)
-                {
-                    let expected = first
-                        .iter()
-                        .map(|dependency| format!("{}:", escape_dep_path(dependency)))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if tail_text == expected {
-                        self.results.push(first.clone());
-                    }
-                }
-            }
-            return Ok(());
-        }
-        let piece = self.pieces[index];
-        if let Some(tail_text) = tail {
-            if piece.contains(": ") {
-                return Ok(());
-            }
-            return self.parse(index + 1, completed, None, Some(format!("{tail_text}\n\n{piece}")));
-        }
-        if index == 0 {
-            for position in separator_positions(piece) {
-                if position == 0 {
-                    continue;
-                }
-                self.parse(index + 1, completed.clone(), Some(piece[position + 2..].to_string()), None)?;
-            }
-            return Ok(());
-        }
-        if let Some(payload) = &current {
-            let joined = format!("{payload}\n\n{piece}");
-            self.parse(index + 1, completed.clone(), Some(joined), None)?;
-        }
-        if piece.contains(": ")
-            && let Some(payload) = &current
-        {
-            for rule in self.tokenize(payload)? {
-                let mut next = completed.clone();
-                next.push(rule);
-                for position in separator_positions(piece) {
-                    if position == 0 {
-                        continue;
-                    }
-                    self.parse(index + 1, next.clone(), Some(piece[position + 2..].to_string()), None)?;
-                }
-            }
-        }
-        if !piece.contains(": ")
-            && let Some(payload) = &current
-        {
-            for rule in self.tokenize(payload)? {
-                let mut next = completed.clone();
-                next.push(rule);
-                self.parse(index + 1, next, None, Some(piece.to_string()))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn tokenize(&mut self, payload: &str) -> Result<Vec<Vec<String>>, String> {
-        if let Some(cached) = self.token_cache.get(payload) {
-            return Ok(cached.clone());
-        }
-        let chars: Vec<char> = payload.chars().collect();
-        let mut candidates: Vec<Vec<String>> = Vec::new();
-        let mut stack: Vec<(usize, String, Vec<String>)> = vec![(0, String::new(), Vec::new())];
-        let mut steps = 0usize;
-        while let Some((index, current, tokens)) = stack.pop() {
-            steps += 1;
-            if steps > DEP_TOKENIZE_STEP_LIMIT {
-                return Err("rustc dep-info dependency list is too ambiguous to parse safely".to_string());
-            }
-            if index >= chars.len() {
-                if current.is_empty() {
-                    continue;
-                }
-                let mut finished = tokens;
-                finished.push(current);
-                if !candidates.contains(&finished) {
-                    candidates.push(finished);
-                    if candidates.len() > DEP_TOKENIZE_LIMIT {
-                        return Err("rustc dep-info dependency list is too ambiguous to parse safely".to_string());
-                    }
-                }
-                continue;
-            }
-            if chars[index] == '\\' && chars.get(index + 1) == Some(&' ') {
-                let mut escaped = current.clone();
-                escaped.push(' ');
-                stack.push((index + 2, escaped, tokens.clone()));
-                let mut raw = current;
-                raw.push('\\');
-                let mut raw_tokens = tokens;
-                raw_tokens.push(raw);
-                stack.push((index + 2, String::new(), raw_tokens));
-            } else if chars[index] == ' ' {
-                if current.is_empty() {
-                    continue;
-                }
-                let mut next_tokens = tokens;
-                next_tokens.push(current);
-                stack.push((index + 1, String::new(), next_tokens));
-            } else {
-                let mut next = current;
-                next.push(chars[index]);
-                stack.push((index + 1, next, tokens));
-            }
-        }
-        self.token_cache.insert(payload.to_string(), candidates.clone());
-        Ok(candidates)
-    }
-}
-
-fn separator_positions(piece: &str) -> Vec<usize> {
-    piece.match_indices(": ").map(|(index, _)| index).collect()
-}
-
-pub(super) fn parse_dep_info(text: &str) -> Result<Vec<String>, String> {
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    if body.is_empty() {
-        return Err("rustc emitted no dependency rules".to_string());
-    }
-    let body = strip_env_dep_section(body);
-    let pieces: Vec<&str> = body.split("\n\n").collect();
-    let mut parser = DepInfoParser {
-        pieces: &pieces,
-        token_cache: HashMap::new(),
-        results: Vec::new(),
-        nodes: 0,
-    };
-    parser.parse(0, Vec::new(), None, None)?;
-    let mut distinct: Vec<Vec<String>> = Vec::new();
-    for result in parser.results {
-        if !distinct.contains(&result) {
-            distinct.push(result);
-        }
-    }
-    match distinct.len() {
-        0 => Err("cannot parse rustc dep-info rules".to_string()),
-        1 => Ok(distinct.remove(0)),
-        _ => Err("ambiguous rustc dep-info rules; rebuild before auditing".to_string()),
-    }
-}
+pub(super) use super::depinfo_scan::parse_dep_info;
 
 fn out_dir_probe_message(source_rel: &str) -> String {
     format!("rustc probe for {source_rel} requires build-script OUT_DIR; run check-dto-cargo-oracle for Cargo-generated paths")
+}
+
+fn stub_out_dir_probe_message(source_rel: &str, detail: &str) -> String {
+    format!("rustc probe for {source_rel} could not resolve build-script OUT_DIR paths: {detail}")
 }
 
 fn concise_rustc_error(stderr: &str) -> String {

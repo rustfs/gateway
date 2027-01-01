@@ -21,7 +21,7 @@
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_polarity::expression_active_at;
+use super::cfg_polarity::{expression_active_at, expression_never_true};
 use super::cfg_risk::tokens_contain_dollar;
 
 pub(super) fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
@@ -178,14 +178,35 @@ impl CfgOccurrence {
         }
     }
 
+    fn dead_marker(&self, inner: bool) -> String {
+        if inner {
+            "#![cfg(not(all()))] #![cfg(all())]".to_string()
+        } else {
+            "#[cfg(not(all()))] #[cfg(all())]".to_string()
+        }
+    }
+
     pub(super) fn replacement(&self, test_cfg: bool) -> String {
         match &self.kind {
-            CfgKind::Cfg { inner: false } => "#[cfg(all())]".to_string(),
-            CfgKind::Cfg { inner: true } => "#![cfg(all())]".to_string(),
+            CfgKind::Cfg { inner } => {
+                if self.expr.as_ref().is_some_and(expression_never_true) {
+                    // Keep the item dead while retaining the probe-widened `cfg(all())` spelling.
+                    self.dead_marker(*inner)
+                } else if *inner {
+                    "#![cfg(all())]".to_string()
+                } else {
+                    "#[cfg(all())]".to_string()
+                }
+            }
             CfgKind::CfgAttr { inner, attributes } => {
                 let attributes = normalized_attributes(attributes, test_cfg);
-                let wrapper = if *inner { "#![cfg_attr(all(), " } else { "#[cfg_attr(all(), " };
-                format!("{wrapper}{})]", attributes)
+                let predicate = if self.expr.as_ref().is_some_and(expression_never_true) {
+                    "not(all())"
+                } else {
+                    "all()"
+                };
+                let wrapper = if *inner { "#![cfg_attr(" } else { "#[cfg_attr(" };
+                format!("{wrapper}{predicate}, {attributes})]")
             }
             CfgKind::PathAttr => String::new(),
             CfgKind::MetaCfg => "cfg(all())".to_string(),
@@ -266,6 +287,9 @@ fn reduced_predicate(expression: Option<&CfgExpr>, test_cfg: bool) -> String {
     let Some(expression) = expression else {
         return "all()".to_string();
     };
+    if expression_never_true(expression) {
+        return "not(all())".to_string();
+    }
     if !expression_active_at(expression, test_cfg) {
         return "any()".to_string();
     }

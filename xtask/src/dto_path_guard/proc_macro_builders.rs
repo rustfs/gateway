@@ -292,7 +292,19 @@ pub(super) fn parse_let_binding(
 pub(super) fn is_string_mutator(method: &str) -> bool {
     matches!(
         method,
-        "push_str" | "push" | "insert_str" | "insert" | "replace_range" | "extend" | "extend_from_slice" | "write_fmt"
+        "push_str"
+            | "push"
+            | "insert_str"
+            | "insert"
+            | "replace_range"
+            | "extend"
+            | "extend_from_slice"
+            | "write_fmt"
+            | "write_str"
+            | "write_char"
+            | "write"
+            | "writeln"
+            | "clone_from"
     )
 }
 
@@ -329,10 +341,15 @@ fn apply_string_method(
     locals: &HashMap<String, String>,
 ) -> Option<String> {
     match method {
-        "push_str" | "push" | "extend_from_slice" => {
+        "push_str" | "push" | "extend_from_slice" | "write_str" | "write_char" | "write" => {
             let appended = evaluate_string_expr(parts.first()?, context, locals, 0)?;
             Some(format!("{current}{appended}"))
         }
+        "writeln" => {
+            let appended = evaluate_string_expr(parts.first()?, context, locals, 0)?;
+            Some(format!("{current}{appended}\n"))
+        }
+        "clone_from" => evaluate_string_expr(parts.first()?, context, locals, 0),
         "extend" => {
             let values = super::proc_macro_strings::evaluate_element_list(parts.first()?, context, locals, 0)?;
             Some(format!("{current}{}", values.concat()))

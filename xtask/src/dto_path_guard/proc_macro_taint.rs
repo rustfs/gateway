@@ -15,10 +15,10 @@
 //! Taint, pattern, and scope-state helpers for proc-macro source scanning.
 //!
 //! Responsible for: extracting per-function parameter taint sets, propagating reference aliases and
-//! unknown builder calls, pattern bindings (including typed and destructured forms), lexical scope
-//! snapshots, and identifier mentions. NOT responsible for: token stream risk classification, quote
-//! analysis, or source traversal. Upstream: proc-macro token trees. Downstream:
-//! `proc_macro_scan.rs`.
+//! unknown builder calls, pattern bindings (including typed, destructured, and composite-value
+//! forms), loop/`while let`/`if let` binding propagation, lexical scope snapshots, and identifier
+//! mentions. NOT responsible for: token stream risk classification, quote analysis, or source
+//! traversal. Upstream: proc-macro token trees. Downstream: `proc_macro_scan.rs`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,12 +26,32 @@ use proc_macro2::{Delimiter, TokenTree};
 
 use super::proc_macro_text::SynthesisSummary;
 
+#[path = "proc_macro_values.rs"]
+pub(super) mod values;
+
+/// One destructured value: its folded string (when evaluable) and whether it carries taint or an
+/// unresolved producer.
+#[derive(Clone, Debug)]
+pub(super) struct ValueSlot {
+    pub(super) value: Option<String>,
+    pub(super) risky: bool,
+    pub(super) composite: Option<Box<CompositeValue>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum CompositeValue {
+    Tuple(Vec<ValueSlot>),
+    Array(Vec<ValueSlot>),
+    Struct(Vec<(String, ValueSlot)>),
+}
+
 /// Lexical state tracked per source-token scope.
 #[derive(Clone, Default)]
 pub(super) struct ScopeState {
     pub(super) values: HashMap<String, String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) constructors: HashMap<String, String>,
+    pub(super) composites: HashMap<String, CompositeValue>,
     pub(super) declared: HashSet<String>,
 }
 
@@ -43,6 +63,7 @@ pub(super) struct ScopeSnapshot {
     pub(super) values: HashMap<String, String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) constructors: HashMap<String, String>,
+    pub(super) composites: HashMap<String, CompositeValue>,
 }
 
 pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> ScopeSnapshot {
@@ -53,6 +74,7 @@ pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> 
         values: scope.values.clone(),
         aliases: scope.aliases.clone(),
         constructors: scope.constructors.clone(),
+        composites: scope.composites.clone(),
     }
 }
 
@@ -87,6 +109,25 @@ fn merged_map(
     merged
 }
 
+fn merged_composite_map(
+    current: &HashMap<String, CompositeValue>,
+    before: &HashMap<String, CompositeValue>,
+    declared: &HashSet<String>,
+) -> HashMap<String, CompositeValue> {
+    let mut merged = current.clone();
+    for name in declared {
+        match before.get(name) {
+            Some(value) => {
+                merged.insert(name.clone(), value.clone());
+            }
+            None => {
+                merged.remove(name);
+            }
+        }
+    }
+    merged
+}
+
 /// Restores the captured state for `names` only, keeping mutations to all other bindings.
 pub(super) fn restore_names(
     scope: &mut ScopeState,
@@ -100,6 +141,7 @@ pub(super) fn restore_names(
     scope.values = merged_map(&scope.values, &snapshot.values, names);
     scope.aliases = merged_map(&scope.aliases, &snapshot.aliases, names);
     scope.constructors = merged_map(&scope.constructors, &snapshot.constructors, names);
+    scope.composites = merged_composite_map(&scope.composites, &snapshot.composites, names);
 }
 
 /// Merges a scanned child scope into its parent: declared names are restored to the parent state,
@@ -116,6 +158,7 @@ pub(super) fn merge_child_scope(
     parent.values = merged_map(&child.values, &snapshot.values, &child.declared);
     parent.aliases = merged_map(&child.aliases, &snapshot.aliases, &child.declared);
     parent.constructors = merged_map(&child.constructors, &snapshot.constructors, &child.declared);
+    parent.composites = merged_composite_map(&child.composites, &snapshot.composites, &child.declared);
 }
 
 fn split_top_level(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
@@ -335,6 +378,16 @@ pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
                         | "call_site"
                         | "span"
                         | "from"
+                        | "from_iter"
+                        | "once"
+                        | "empty"
+                        | "repeat"
+                        | "iter"
+                        | "into_iter"
+                        | "collect"
+                        | "cloned"
+                        | "copied"
+                        | "chain"
                         | "default"
                         | "with_capacity"
                 )
@@ -394,8 +447,9 @@ pub(super) fn collect_pattern_bindings(tokens: &[TokenTree], names: &mut Vec<Str
     }
 }
 
-/// Extracts `for <pattern> in <iter> { ... }` binding names and `&mut` iterator targets.
-pub(super) fn for_loop_info(tokens: &[TokenTree], index: usize) -> Option<(Vec<String>, Vec<String>)> {
+/// Extracts `for <pattern> in <iter> { ... }` binding names, mutable iterator targets, and the
+/// iterated expression tokens.
+pub(super) fn for_loop_info(tokens: &[TokenTree], index: usize) -> Option<(Vec<String>, Vec<String>, Vec<TokenTree>)> {
     if !matches!(tokens.get(index), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "for") {
         return None;
     }
@@ -419,9 +473,92 @@ pub(super) fn for_loop_info(tokens: &[TokenTree], index: usize) -> Option<(Vec<S
         }
         iter_end += 1;
     }
+    let iter_tokens = tokens[in_index + 1..iter_end].to_vec();
     let mut targets = Vec::new();
-    collect_mutable_reference_targets(&tokens[in_index + 1..iter_end], &mut targets);
-    Some((bindings, targets))
+    collect_mutable_reference_targets(&iter_tokens, &mut targets);
+    collect_mutable_iterator_targets(&iter_tokens, &mut targets);
+    targets.sort();
+    targets.dedup();
+    Some((bindings, targets, iter_tokens))
+}
+
+/// Extracts bindings, iterated expression tokens, and the body start index for `while let` /
+/// `if let` conditions (which have no terminating semicolon before the body).
+pub(super) struct LetCondition<'a> {
+    pub(super) bindings: Vec<String>,
+    pub(super) rhs: &'a [TokenTree],
+}
+
+pub(super) fn let_condition_info<'a>(tokens: &'a [TokenTree], let_index: usize) -> Option<LetCondition<'a>> {
+    if let_index == 0 {
+        return None;
+    }
+    let TokenTree::Ident(previous) = tokens.get(let_index - 1)? else {
+        return None;
+    };
+    if !matches!(super::cfg_scan::ident_name(previous).as_str(), "while" | "if") {
+        return None;
+    }
+    let mut cursor = let_index + 1;
+    let mut equals = None;
+    while cursor < tokens.len() {
+        match &tokens[cursor] {
+            TokenTree::Punct(punct) if punct.as_char() == '=' && equals.is_none() => {
+                if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(next)) if matches!(next.as_char(), '=' | '>')) {
+                    return None;
+                }
+                equals = Some(cursor);
+                break;
+            }
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return None,
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return None,
+            _ => {}
+        }
+        cursor += 1;
+    }
+    let equals = equals?;
+    let pattern = split_pattern_and_type(&tokens[let_index + 1..equals]);
+    let mut bindings = Vec::new();
+    collect_pattern_bindings(pattern, &mut bindings);
+    let mut end = equals + 1;
+    while end < tokens.len() {
+        if matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) {
+            break;
+        }
+        end += 1;
+    }
+    Some(LetCondition {
+        bindings,
+        rhs: &tokens[equals + 1..end],
+    })
+}
+
+pub(super) fn collect_mutable_iterator_targets(tokens: &[TokenTree], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = super::cfg_scan::ident_name(ident);
+            if super::proc_macro_safety::mutable_borrow_method(&name)
+                && matches!(tokens.get(index + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+                && index >= 2
+                && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '.')
+            {
+                let mut cursor = index - 2;
+                while let Some(TokenTree::Ident(receiver)) = tokens.get(cursor) {
+                    out.push(super::cfg_scan::ident_name(receiver));
+                    if cursor >= 2 && matches!(tokens.get(cursor - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '.') {
+                        cursor -= 2;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            collect_mutable_iterator_targets(&group.stream().into_iter().collect::<Vec<_>>(), out);
+        }
+        index += 1;
+    }
 }
 
 pub(super) fn collect_mutable_reference_targets(tokens: &[TokenTree], out: &mut Vec<String>) {

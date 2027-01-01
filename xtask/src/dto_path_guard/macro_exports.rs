@@ -29,10 +29,9 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use super::cfg_polarity::{GateState, TargetCfg, expression_definite_truth_with_context};
 use super::cfg_scan::{attribute_start, ident_is, ident_name, parse_cfg_expr, split_commas};
 use super::include_aliases::{GateMode, attribute_effective_state, attribute_emits_ident};
-use super::module_scope::{file_module_dir, is_crate_root_file, join_module_dir, module_file_candidates};
+use super::module_scope::{SourceIndex, file_module_dir, is_crate_root_file, join_module_dir, module_file_candidates};
 use super::path_targets::item_end;
 use super::paths::normalize_components;
-use super::rust_source::tokenize;
 
 struct ModuleItem {
     name: String,
@@ -554,10 +553,17 @@ pub(super) fn reachable_module_files(
     features: Option<&HashSet<String>>,
     target: Option<&TargetCfg>,
 ) -> HashSet<String> {
-    let source_map: HashMap<&str, &str> = files
-        .iter()
-        .map(|(relative, source)| (relative.as_str(), source.as_str()))
-        .collect();
+    let index = SourceIndex::from_pairs(files);
+    reachable_module_files_indexed(&index, root, test_build, features, target)
+}
+
+pub(super) fn reachable_module_files_indexed(
+    index: &SourceIndex<'_>,
+    root: &str,
+    test_build: bool,
+    features: Option<&HashSet<String>>,
+    target: Option<&TargetCfg>,
+) -> HashSet<String> {
     let mut reachable = HashSet::new();
     let mut visited_contexts: HashSet<(String, String)> = HashSet::new();
     let mut stack = vec![(root.to_string(), parent_dir(root).to_string())];
@@ -566,14 +572,13 @@ pub(super) fn reachable_module_files(
             continue;
         }
         reachable.insert(current.clone());
-        if let Some(source) = source_map.get(current.as_str())
-            && source.contains("mod")
-            && let Ok(tokens) = tokenize(source)
+        if index.source(&current).is_some_and(|source| source.contains("mod"))
+            && let Some(tokens) = index.tokens(&current)
         {
             let mut candidates = Vec::new();
             collect_module_candidates(&tokens, &current, &module_dir, test_build, features, target, &mut candidates, 0);
             for (candidate, path_mounted) in candidates {
-                if source_map.contains_key(candidate.as_str()) {
+                if index.contains(&candidate) {
                     let role = if path_mounted {
                         parent_dir(&candidate).to_string()
                     } else {
@@ -612,6 +617,7 @@ pub(super) fn aggregate_macro_exports_with_features(
     aggregate_macro_exports_for_polarity(files, raw_exports, features_by_file, None, false)
 }
 
+#[cfg(test)]
 pub(super) fn root_shadow_exports(
     files: &[(String, String)],
     root: &str,
@@ -619,19 +625,27 @@ pub(super) fn root_shadow_exports(
     features: Option<&HashSet<String>>,
     target_cfg: Option<&TargetCfg>,
 ) -> HashSet<String> {
-    let source_map: HashMap<&str, &str> = files
-        .iter()
-        .map(|(relative, source)| (relative.as_str(), source.as_str()))
-        .collect();
+    let index = SourceIndex::from_pairs(files);
+    let reachable = reachable_module_files_indexed(&index, root, test_build, features, target_cfg);
+    shadow_exports_for_reachable_indexed(&index, &reachable, test_build, features, target_cfg)
+}
+
+pub(super) fn shadow_exports_for_reachable_indexed(
+    index: &SourceIndex<'_>,
+    reachable: &HashSet<String>,
+    test_build: bool,
+    features: Option<&HashSet<String>>,
+    target_cfg: Option<&TargetCfg>,
+) -> HashSet<String> {
     let mut exports = HashSet::new();
-    for file in reachable_module_files(files, root, test_build, features, target_cfg) {
-        let Some(source) = source_map.get(file.as_str()) else {
+    for file in reachable {
+        let Some(source) = index.source(file) else {
             continue;
         };
         if !source.contains("macro_export") {
             continue;
         }
-        if let Ok(tokens) = tokenize(source) {
+        if let Some(tokens) = index.tokens(file) {
             collect_macro_export_names_with_context(
                 &tokens,
                 &mut exports,

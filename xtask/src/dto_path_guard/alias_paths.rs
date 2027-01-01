@@ -28,10 +28,14 @@ use super::cfg_scan::{
     ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path, split_commas,
 };
 use super::include_aliases::{
-    GateMode, LOCAL_PATH_SHADOW, LOCAL_SHADOW, MACRO_ALIAS_PREFIX, ROOT_ALIAS_PREFIX, child_module_aliases,
+    GateMode, INCLUDE_MACROS, LOCAL_PATH_SHADOW, LOCAL_SHADOW, MACRO_ALIAS_PREFIX, ROOT_ALIAS_PREFIX, child_module_aliases,
     collect_include_aliases_with_gate_at, collect_macro_use_export_names, is_include_macro_alias, preceding_attribute_gate,
     shadow_local_macro,
 };
+
+fn keeps_macro_binding(value: &str) -> bool {
+    is_include_macro_alias(value) || value.starts_with(ROOT_ALIAS_PREFIX) || value.starts_with(MACRO_ALIAS_PREFIX)
+}
 
 pub(super) fn shadow_local_path(aliases: &mut HashMap<String, String>, name: &str) {
     aliases.insert(name.to_string(), LOCAL_PATH_SHADOW.to_string());
@@ -298,21 +302,40 @@ pub(super) fn parse_use_tree(
     } else {
         name
     };
-    explicit.insert(
-        binding.clone(),
-        if conditional {
-            if matches!(binding.as_str(), "std" | "core") {
-                match resolve_use_binding(&binding, &path, inherited_aliases, module_path) {
-                    Some(resolved) if is_include_macro_alias(&resolved) => Some(resolved),
-                    _ => Some(format!("{ROOT_ALIAS_PREFIX}{binding}")),
-                }
-            } else {
-                None
+    let resolved = resolve_use_binding(&binding, &path, inherited_aliases, module_path);
+    if conditional {
+        if matches!(binding.as_str(), "std" | "core") {
+            let value = match resolved {
+                Some(resolved) if is_include_macro_alias(&resolved) => resolved,
+                _ => format!("{ROOT_ALIAS_PREFIX}{binding}"),
+            };
+            explicit.insert(binding, Some(value));
+        } else if INCLUDE_MACROS.contains(&binding.as_str()) {
+            if let Some(resolved) = resolved
+                && is_include_macro_alias(&resolved)
+            {
+                explicit.insert(binding, Some(resolved));
             }
         } else {
-            resolve_use_binding(&binding, &path, inherited_aliases, module_path)
-        },
-    );
+            // Keep conditional non-include aliases conservative: they may resolve to a
+            // non-include macro in one polarity and must not poison the other world's resolution.
+            explicit.insert(binding, None);
+        }
+        return;
+    }
+    if let Some(resolved) = resolved {
+        explicit.insert(binding, Some(resolved));
+        return;
+    }
+    let local_root = path
+        .first()
+        .is_some_and(|segment| matches!(segment.as_str(), "crate" | "self" | "super"));
+    let std_root = path.first().is_some_and(|segment| matches!(segment.as_str(), "std" | "core"));
+    if !std_root && (path.len() == 1 || local_root) {
+        // Preserve unresolved crate-local or bare bindings as shadow markers, matching the
+        // previous conservative behavior for `use crate::...::include_str;`.
+        explicit.insert(binding, None);
+    }
 }
 
 fn path_root_locally_bound(inherited_aliases: &HashMap<String, String>, root: &str) -> bool {
@@ -329,7 +352,7 @@ fn resolve_use_binding(
 ) -> Option<String> {
     if let Some(canonical) = crate_rooted_key(module_path, path)
         && let Some(original) = inherited_aliases.get(&canonical)
-        && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+        && keeps_macro_binding(original)
     {
         return Some(original.clone());
     }
@@ -345,7 +368,7 @@ fn resolve_use_binding(
             .get(&crate_key)
             .or_else(|| inherited_aliases.get(&self_key))
             .or_else(|| inherited_aliases.get(&root_key))
-            && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+            && keeps_macro_binding(original)
         {
             return Some(original.clone());
         }
@@ -403,18 +426,16 @@ fn resolve_use_binding(
 fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, String>) -> Option<String> {
     if path.len() == 1 {
         let original = inherited_aliases.get(&path[0])?;
-        return is_include_macro_alias(original)
-            .then(|| original.clone())
-            .or_else(|| original.starts_with(ROOT_ALIAS_PREFIX).then(|| original.clone()));
+        return keeps_macro_binding(original).then(|| original.clone());
     }
     if path.len() >= 2 && path[..path.len() - 1].iter().all(|segment| segment == "super") {
         let key = format!("{}{}", "super::".repeat(path.len() - 1), path.last()?);
         let original = inherited_aliases.get(&key)?;
-        return is_include_macro_alias(original).then(|| original.clone());
+        return keeps_macro_binding(original).then(|| original.clone());
     }
     let joined = path.join("::");
     if let Some(original) = inherited_aliases.get(&joined)
-        && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+        && keeps_macro_binding(original)
     {
         return Some(original.clone());
     }
@@ -430,7 +451,7 @@ fn resolve_use_tree_alias(path: &[String], inherited_aliases: &HashMap<String, S
             .get(&crate_key)
             .or_else(|| inherited_aliases.get(&self_key))
             .or_else(|| inherited_aliases.get(&root_key))
-            && (is_include_macro_alias(original) || original.starts_with(ROOT_ALIAS_PREFIX))
+            && keeps_macro_binding(original)
         {
             return Some(original.clone());
         }
@@ -669,4 +690,70 @@ pub(super) fn resolve_include_macro_path_at(
         }
     }
     None
+}
+
+pub(super) fn std_glob_include_macros(glob: &[String]) -> Option<&'static [&'static str]> {
+    const MACROS: [&str; 5] = ["include", "include_str", "include_bytes", "concat", "env"];
+    match glob {
+        [root] if matches!(root.as_str(), "std" | "core") => Some(&MACROS),
+        [root, prelude] if matches!(root.as_str(), "std" | "core") && prelude == "prelude" => Some(&MACROS),
+        [root, prelude, edition]
+            if matches!(root.as_str(), "std" | "core")
+                && prelude == "prelude"
+                && matches!(edition.as_str(), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024") =>
+        {
+            Some(&MACROS)
+        }
+        _ => None,
+    }
+}
+
+fn self_extern_crate_aliases(tokens: &[TokenTree], mode: GateMode<'_>) -> Vec<String> {
+    let mut aliases = Vec::new();
+    let mut index = 0usize;
+    while index + 4 < tokens.len() {
+        if matches!(&tokens[index], TokenTree::Ident(ident) if ident_is(ident, "extern"))
+            && matches!(&tokens[index + 1], TokenTree::Ident(ident) if ident_is(ident, "crate"))
+            && matches!(&tokens[index + 2], TokenTree::Ident(ident) if ident_is(ident, "self"))
+            && matches!(&tokens[index + 3], TokenTree::Ident(ident) if ident_is(ident, "as"))
+            && let Some(TokenTree::Ident(alias)) = tokens.get(index + 4)
+        {
+            let alias = ident_name(alias);
+            if matches!(alias.as_str(), "std" | "core") && preceding_attribute_gate(tokens, index, mode) != GateState::Dead {
+                aliases.push(alias);
+            }
+        }
+        index += 1;
+    }
+    aliases
+}
+
+pub(super) fn propagate_self_extern_crate_aliases(
+    tokens: &[TokenTree],
+    mode: GateMode<'_>,
+    aliases: &mut HashMap<String, String>,
+) {
+    let self_aliases = self_extern_crate_aliases(tokens, mode);
+    if self_aliases.is_empty() {
+        return;
+    }
+    let snapshot: Vec<(String, String)> = aliases
+        .iter()
+        .filter(|(name, value)| {
+            !name.contains("::")
+                && (is_include_macro_alias(value)
+                    || matches!(value.as_str(), LOCAL_SHADOW)
+                    || value.starts_with(ROOT_ALIAS_PREFIX)
+                    || value.starts_with(MACRO_ALIAS_PREFIX))
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    for alias in self_aliases {
+        for (name, value) in &snapshot {
+            if name == &alias {
+                continue;
+            }
+            aliases.entry(format!("{alias}::{name}")).or_insert_with(|| value.clone());
+        }
+    }
 }

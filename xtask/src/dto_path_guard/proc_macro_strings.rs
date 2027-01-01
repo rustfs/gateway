@@ -462,6 +462,12 @@ pub(super) fn evaluate_string_expr(
             }
             TokenTree::Group(group) => {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if group.delimiter() == Delimiter::Bracket {
+                    return None;
+                }
+                if group.delimiter() == Delimiter::Parenthesis && split_commas(&inner).len() > 1 {
+                    return None;
+                }
                 return evaluate_string_expr(&inner, context, locals, depth + 1);
             }
             _ => return None,

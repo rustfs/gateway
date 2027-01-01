@@ -16,16 +16,19 @@
 //!
 //! Responsible for: mapping Rust source files and module declarations to candidate on-disk
 //! module files, locating out-of-line `#[macro_use]` macro names, seeding macro_export shadows,
-//! and carrying the per-file scan environment. NOT responsible for: scanning includes, resolving
-//! aliases, or evaluating cfg gates. Upstream: tracked source paths and token streams. Downstream:
-//! `build_includes.rs`.
+//! caching per-file tokenization and module alias environments, and carrying the per-file scan
+//! environment. NOT responsible for: scanning includes, resolving aliases, or evaluating cfg gates.
+//! Upstream: tracked source paths and token streams. Downstream: `build_includes.rs`,
+//! `excluded_audit.rs`, and `macro_exports.rs`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::build_includes::{IncludeOwners, collect_file_includes_scan};
+use super::build_includes::{IncludeOwners, collect_file_includes_tokens};
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{
@@ -33,6 +36,7 @@ use super::include_aliases::{
     preceding_attribute_gate, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition};
+use super::package_scan::PackageInfo;
 use super::path_targets::canonical_or_lexical;
 use super::paths::{ALLOWED_MOUNTS, crate_dir_for, is_under};
 use super::rust_source::tokenize;
@@ -137,7 +141,75 @@ pub(super) fn export_aliases_for(exports: Option<&HashSet<String>>) -> HashMap<S
 pub(super) use super::macro_exports::aggregate_macro_exports_for_polarity;
 #[cfg(test)]
 pub(super) use super::macro_exports::aggregate_macro_exports_with_features;
-pub(super) use super::macro_exports::{aggregate_macro_exports, reachable_module_files, root_shadow_exports};
+pub(super) use super::macro_exports::{aggregate_macro_exports, reachable_module_files_indexed};
+#[cfg(test)]
+pub(super) use super::macro_exports::{reachable_module_files, root_shadow_exports};
+
+type SourceTokenCache = RefCell<HashMap<String, Result<Rc<Vec<TokenTree>>, String>>>;
+
+/// Shared source lookup with lazy, per-file token caching for module/include analyses.
+pub(super) struct SourceIndex<'a> {
+    sources: HashMap<&'a str, &'a str>,
+    tokens: SourceTokenCache,
+}
+
+impl<'a> SourceIndex<'a> {
+    pub(super) fn from_pairs(files: &'a [(String, String)]) -> Self {
+        let mut sources = HashMap::with_capacity(files.len());
+        for (relative, source) in files {
+            sources.insert(relative.as_str(), source.as_str());
+        }
+        Self {
+            sources,
+            tokens: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn from_map(sources: &'a HashMap<String, String>) -> Self {
+        let mut index = HashMap::with_capacity(sources.len());
+        for (relative, source) in sources {
+            index.insert(relative.as_str(), source.as_str());
+        }
+        Self {
+            sources: index,
+            tokens: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn contains(&self, relative: &str) -> bool {
+        self.sources.contains_key(relative)
+    }
+
+    pub(super) fn source(&self, relative: &str) -> Option<&'a str> {
+        self.sources.get(relative).copied()
+    }
+
+    pub(super) fn tokens(&self, relative: &str) -> Option<Rc<Vec<TokenTree>>> {
+        self.tokenize_checked(relative).ok()
+    }
+
+    pub(super) fn tokenize_checked(&self, relative: &str) -> Result<Rc<Vec<TokenTree>>, String> {
+        if let Some(cached) = self.tokens.borrow().get(relative) {
+            return cached.clone();
+        }
+        let source = match self.source(relative) {
+            Some(source) => source,
+            None => return Err("source is not indexed".to_string()),
+        };
+        let parsed = tokenize(source).map(Rc::new);
+        self.tokens.borrow_mut().insert(relative.to_string(), parsed.clone());
+        parsed
+    }
+
+    pub(super) fn tokenize_for_source(&self, relative: &str, source: &str) -> Result<Rc<Vec<TokenTree>>, String> {
+        if let Some(cached) = self.tokens.borrow().get(relative) {
+            return cached.clone();
+        }
+        let parsed = tokenize(source).map(Rc::new);
+        self.tokens.borrow_mut().insert(relative.to_string(), parsed.clone());
+        parsed
+    }
+}
 
 pub(super) struct ScanEnv<'a> {
     pub(super) mode: IncludeGateMode<'a>,
@@ -249,18 +321,32 @@ pub(super) fn module_alias_analysis(
     provided_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
     initial_envs: Option<&HashMap<String, HashMap<String, String>>>,
 ) -> AliasEnvironments {
-    let sources_map: HashMap<String, String> = files.iter().cloned().collect();
+    let index = SourceIndex::from_pairs(files);
+    let relatives: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    module_alias_analysis_indexed(&index, &relatives, provided_names, provided_defs, initial_envs)
+}
+
+pub(super) fn module_alias_analysis_indexed(
+    index: &SourceIndex<'_>,
+    relatives: &[String],
+    provided_names: Option<&HashMap<String, Vec<String>>>,
+    provided_defs: Option<&HashMap<String, HashMap<String, MacroDef>>>,
+    initial_envs: Option<&HashMap<String, HashMap<String, String>>>,
+) -> AliasEnvironments {
     let computed_names;
     let file_macro_names = match provided_names {
         Some(names) => names,
         None => {
             let mut names = HashMap::new();
-            for (relative, source) in files {
+            for relative in relatives {
+                let Some(source) = index.source(relative) else {
+                    continue;
+                };
                 if !source_contains_word(source, "macro_rules") {
                     names.insert(relative.clone(), Vec::new());
                     continue;
                 }
-                if let Ok(tokens) = tokenize(source) {
+                if let Some(tokens) = index.tokens(relative) {
                     names.insert(relative.clone(), collect_macro_use_export_names(&tokens, IncludeGateMode::ProbeWidened));
                 }
             }
@@ -273,11 +359,14 @@ pub(super) fn module_alias_analysis(
         Some(defs) => defs,
         None => {
             let mut defs = HashMap::new();
-            for (relative, source) in files {
+            for relative in relatives {
+                let Some(source) = index.source(relative) else {
+                    continue;
+                };
                 if !source_contains_word(source, "macro_rules") {
                     continue;
                 }
-                if let Ok(tokens) = tokenize(source) {
+                if let Some(tokens) = index.tokens(relative) {
                     let mut file_defs = HashMap::new();
                     collect_top_level_macro_defs(&tokens, IncludeGateMode::ProbeWidened, &mut file_defs);
                     if !file_defs.is_empty() {
@@ -290,7 +379,7 @@ pub(super) fn module_alias_analysis(
         }
     };
     let mut envs: HashMap<String, HashMap<String, String>> =
-        files.iter().map(|(relative, _)| (relative.clone(), HashMap::new())).collect();
+        relatives.iter().map(|relative| (relative.clone(), HashMap::new())).collect();
     if let Some(initial) = initial_envs {
         for (relative, env) in initial {
             if let Some(target) = envs.get_mut(relative) {
@@ -299,36 +388,39 @@ pub(super) fn module_alias_analysis(
         }
     }
     let mut top_aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut contexts: HashMap<String, HashSet<String>> = files
+    let mut contexts: HashMap<String, HashSet<String>> = relatives
         .iter()
-        .map(|(relative, _)| (relative.clone(), HashSet::from([file_module_dir(relative)])))
+        .map(|relative| (relative.clone(), HashSet::from([file_module_dir(relative)])))
         .collect();
-    let mut dirty: HashSet<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    let mut dirty: HashSet<String> = relatives.iter().cloned().collect();
     let mut all_edges: Vec<ModuleEdge> = Vec::new();
-    let max_iterations = files.len().saturating_mul(8).clamp(8, 512);
+    let max_iterations = relatives.len().saturating_mul(8).clamp(8, 512);
     for _ in 0..max_iterations {
         if dirty.is_empty() {
             break;
         }
         let dirty_snapshot = dirty.clone();
         let mut fresh_edges: Vec<ModuleEdge> = Vec::new();
-        for (relative, source) in files {
+        for relative in relatives {
             if !dirty_snapshot.contains(relative) {
                 continue;
             }
+            let Some(tokens) = index.tokens(relative) else {
+                continue;
+            };
             let initial_aliases = envs.get(relative).cloned().unwrap_or_default();
             let mut file_edges = Vec::new();
             let mut module_dirs: Vec<String> = contexts.get(relative).cloned().unwrap_or_default().into_iter().collect();
             module_dirs.sort();
             for module_dir in module_dirs {
                 let mut edges_for_dir = Vec::new();
-                if let Ok(includes) = collect_file_includes_scan(
-                    source,
+                if let Ok(includes) = collect_file_includes_tokens(
+                    &tokens,
                     relative,
                     Some(&module_dir),
                     false,
                     IncludeGateMode::ProbeWidened,
-                    Some(&sources_map),
+                    None,
                     Some(file_macro_names),
                     Some(file_macro_defs),
                     initial_aliases.clone(),
@@ -345,9 +437,8 @@ pub(super) fn module_alias_analysis(
         }
         all_edges.retain(|edge| !dirty_snapshot.contains(&edge.parent));
         all_edges.extend(fresh_edges);
-        let edges = all_edges.clone();
         let mut next_dirty = HashSet::new();
-        for edge in edges {
+        for edge in &all_edges {
             if edge.include {
                 for candidate in &edge.candidates {
                     if let Some(inherited) = envs.get_mut(candidate)
@@ -502,5 +593,76 @@ pub(super) fn record_owner(
     let canonical = canonical_or_lexical(root, root_canon, target);
     for key in [target, canonical.as_str()] {
         map.entry(key.to_string()).or_default().merge(owner, normal);
+    }
+}
+
+pub(super) fn normalize_package(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+pub(super) fn is_support_source(relative: &str) -> bool {
+    is_under(relative, "fuzz/support")
+}
+
+pub(super) fn scope_exports_map(
+    packages: &[PackageInfo],
+    package_exports: &HashMap<String, HashMap<String, String>>,
+    package_idents: &HashMap<String, Vec<String>>,
+) -> HashMap<String, HashMap<String, String>> {
+    let mut scopes = HashMap::new();
+    for package in packages {
+        let mut exports = HashMap::new();
+        let own = normalize_package(&package.name);
+        if let Some(names) = package_idents.get(&own) {
+            for ident in names {
+                if let Some(entries) = package_exports.get(&own) {
+                    for (name, value) in entries {
+                        exports.insert(format!("{ident}::{name}"), value.clone());
+                    }
+                }
+            }
+        }
+        for (root, dependency) in &package.dependency_roots {
+            let dependency = normalize_package(dependency);
+            if let Some(entries) = package_exports.get(&dependency) {
+                for (name, value) in entries {
+                    exports.entry(format!("{root}::{name}")).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        scopes.insert(package.crate_rel.clone(), exports);
+    }
+    scopes
+}
+
+pub(super) fn collect_extern_alias_exports(
+    tokens: &[proc_macro2::TokenTree],
+    crate_exports_by_ident: &HashMap<String, HashMap<String, String>>,
+    inherited: &mut HashMap<String, String>,
+) {
+    let mut index = 0usize;
+    while index + 2 < tokens.len() {
+        if matches!(&tokens[index], proc_macro2::TokenTree::Ident(ident) if ident == "extern")
+            && matches!(&tokens[index + 1], proc_macro2::TokenTree::Ident(ident) if ident == "crate")
+            && let proc_macro2::TokenTree::Ident(root) = &tokens[index + 2]
+        {
+            let root = super::cfg_scan::ident_name(root);
+            let alias = if matches!(tokens.get(index + 3), Some(proc_macro2::TokenTree::Ident(ident)) if ident == "as")
+                && let Some(proc_macro2::TokenTree::Ident(alias)) = tokens.get(index + 4)
+            {
+                super::cfg_scan::ident_name(alias)
+            } else {
+                root.clone()
+            };
+            if let Some(exports) = crate_exports_by_ident.get(&normalize_package(&root)) {
+                for (name, value) in exports {
+                    inherited.insert(format!("{alias}::{name}"), value.clone());
+                }
+            }
+        }
+        if let proc_macro2::TokenTree::Group(group) = &tokens[index] {
+            collect_extern_alias_exports(&group.stream().into_iter().collect::<Vec<_>>(), crate_exports_by_ident, inherited);
+        }
+        index += 1;
     }
 }

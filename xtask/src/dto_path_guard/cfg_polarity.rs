@@ -31,6 +31,157 @@ enum CfgTruth {
     True,
 }
 
+const CFG_SAT_BUDGET: usize = 4096;
+
+fn cfg_variable_key(expression: &CfgExpr) -> Option<String> {
+    match expression {
+        CfgExpr::Test => Some("#test".to_string()),
+        CfgExpr::Other => Some("#other".to_string()),
+        CfgExpr::Feature(name) => Some(format!("#feature:{name}")),
+        CfgExpr::Atom { name, value } => Some(match value {
+            Some(value) => format!("#atom:{name}={value}"),
+            None => format!("#atom:{name}"),
+        }),
+        CfgExpr::Any(_) | CfgExpr::All(_) | CfgExpr::Not(_) => None,
+    }
+}
+
+fn collect_cfg_variables(expression: &CfgExpr, variables: &mut std::collections::BTreeSet<String>) {
+    match expression {
+        CfgExpr::Not(child) => collect_cfg_variables(child, variables),
+        CfgExpr::Any(children) | CfgExpr::All(children) => {
+            for child in children {
+                collect_cfg_variables(child, variables);
+            }
+        }
+        leaf => {
+            if let Some(key) = cfg_variable_key(leaf) {
+                variables.insert(key);
+            }
+        }
+    }
+}
+
+fn eval_cfg_tri(expression: &CfgExpr, fixed: &HashMap<String, bool>, assignment: &HashMap<String, bool>) -> CfgTruth {
+    let lookup = |key: &str| match fixed.get(key).or_else(|| assignment.get(key)) {
+        Some(true) => CfgTruth::True,
+        Some(false) => CfgTruth::False,
+        None => CfgTruth::Unknown,
+    };
+    match expression {
+        CfgExpr::Test => lookup("#test"),
+        CfgExpr::Other => lookup("#other"),
+        CfgExpr::Feature(name) => lookup(&format!("#feature:{name}")),
+        CfgExpr::Atom { name, value } => {
+            let key = match value {
+                Some(value) => format!("#atom:{name}={value}"),
+                None => format!("#atom:{name}"),
+            };
+            lookup(&key)
+        }
+        CfgExpr::Not(child) => match eval_cfg_tri(child, fixed, assignment) {
+            CfgTruth::True => CfgTruth::False,
+            CfgTruth::False => CfgTruth::True,
+            CfgTruth::Unknown => CfgTruth::Unknown,
+        },
+        CfgExpr::Any(children) => {
+            let mut result = CfgTruth::False;
+            for child in children {
+                result = match (result, eval_cfg_tri(child, fixed, assignment)) {
+                    (CfgTruth::True, _) | (_, CfgTruth::True) => CfgTruth::True,
+                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
+                    _ => CfgTruth::False,
+                };
+            }
+            result
+        }
+        CfgExpr::All(children) => {
+            let mut result = CfgTruth::True;
+            for child in children {
+                result = match (result, eval_cfg_tri(child, fixed, assignment)) {
+                    (CfgTruth::False, _) | (_, CfgTruth::False) => CfgTruth::False,
+                    (CfgTruth::Unknown, _) | (_, CfgTruth::Unknown) => CfgTruth::Unknown,
+                    _ => CfgTruth::True,
+                };
+            }
+            result
+        }
+    }
+}
+
+fn sat_dfs(
+    expression: &CfgExpr,
+    variables: &[String],
+    index: usize,
+    fixed: &HashMap<String, bool>,
+    assignment: &mut HashMap<String, bool>,
+    want: bool,
+    budget: &mut usize,
+) -> Option<bool> {
+    match eval_cfg_tri(expression, fixed, assignment) {
+        CfgTruth::True => return Some(want),
+        CfgTruth::False => return Some(!want),
+        CfgTruth::Unknown => {}
+    }
+    let Some(variable) = variables.get(index) else {
+        return Some(false);
+    };
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    for value in [false, true] {
+        assignment.insert(variable.clone(), value);
+        match sat_dfs(expression, variables, index + 1, fixed, assignment, want, budget) {
+            Some(true) => return Some(true),
+            None => return None,
+            Some(false) => {}
+        }
+        assignment.remove(variable);
+    }
+    Some(false)
+}
+
+/// Returns `Some(true)` when an assignment satisfies `expression == want`, `Some(false)` when the
+/// opposite is proven, and `None` when the bounded search could not decide.
+fn cfg_satisfiability(expression: &CfgExpr, want: bool, fixed: &HashMap<String, bool>) -> Option<bool> {
+    let mut all_variables = std::collections::BTreeSet::new();
+    collect_cfg_variables(expression, &mut all_variables);
+    let variables: Vec<String> = all_variables
+        .into_iter()
+        .filter(|variable| !fixed.contains_key(variable))
+        .collect();
+    let mut assignment = HashMap::new();
+    let mut budget = CFG_SAT_BUDGET;
+    sat_dfs(expression, &variables, 0, fixed, &mut assignment, want, &mut budget)
+}
+
+/// True when no assignment of `test`, target atoms, and feature leaves can satisfy the expression.
+pub(super) fn expression_never_true(expression: &CfgExpr) -> bool {
+    cfg_satisfiability(expression, true, &HashMap::new()) == Some(false)
+}
+
+/// True when every assignment of `test`, target atoms, and feature leaves satisfies the expression.
+pub(super) fn expression_always_true(expression: &CfgExpr) -> bool {
+    cfg_satisfiability(expression, false, &HashMap::new()) == Some(false)
+}
+
+/// Evaluates `expression` in the fixed `test`/`debug_assertions` world while every other cfg leaf
+/// remains freely variable. Returns `Some(true)` when definitely active, `Some(false)` when
+/// definitely inactive, and `None` when the answer depends on unknown atoms or features.
+pub(super) fn expression_world_truth(expression: &CfgExpr, test_build: bool, debug_assertions: bool) -> Option<bool> {
+    let mut fixed = HashMap::new();
+    fixed.insert("#test".to_string(), test_build);
+    fixed.insert("#atom:debug_assertions".to_string(), debug_assertions);
+    let can_true = cfg_satisfiability(expression, true, &fixed);
+    let can_false = cfg_satisfiability(expression, false, &fixed);
+    match (can_true, can_false) {
+        (Some(false), _) => Some(false),
+        (_, Some(false)) => Some(true),
+        _ => None,
+    }
+}
+
 fn evaluate_cfg(
     expression: &CfgExpr,
     test_cfg: bool,

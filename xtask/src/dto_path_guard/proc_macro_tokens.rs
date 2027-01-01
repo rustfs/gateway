@@ -22,11 +22,14 @@
 //! source files, or collecting exports. Upstream: token streams. Downstream:
 //! `proc_macro_scan.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use proc_macro2::TokenTree;
 
 use super::cfg_scan::ident_name;
+
+#[path = "proc_macro_token_aliases.rs"]
+mod aliases;
 use super::proc_macro_strings::{ScanContext, UNKNOWN_BUILDER, evaluate_string_expr, split_commas};
 use super::proc_macro_taint::ScopeState;
 use super::proc_macro_text::{SynthesisSummary, UNKNOWN_FORMAT};
@@ -35,6 +38,40 @@ const RISKY_IDENT_NAMES: [&str; 6] = ["path", "mod", "cfg_attr", "include", "inc
 
 pub(super) fn is_risky_ident_name(name: &str) -> bool {
     RISKY_IDENT_NAMES.contains(&name)
+}
+
+fn known_constructor_owner(name: &str) -> bool {
+    matches!(
+        name,
+        "Ident"
+            | "Punct"
+            | "Group"
+            | "String"
+            | "Vec"
+            | "VecDeque"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "BinaryHeap"
+            | "LinkedList"
+            | "Box"
+            | "Rc"
+            | "Arc"
+            | "Cell"
+            | "RefCell"
+            | "Mutex"
+            | "RwLock"
+            | "Path"
+            | "PathBuf"
+            | "OsStr"
+            | "OsString"
+            | "CStr"
+            | "CString"
+            | "Cow"
+            | "TokenStream"
+            | "Formatter"
+    )
 }
 
 fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
@@ -185,223 +222,19 @@ fn resolve_owner_path(segments: &[String], summary: &SynthesisSummary) -> String
     owner.to_string()
 }
 
-fn collect_type_aliases(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_name(ident) == "type"
-            && let Some(TokenTree::Ident(alias)) = tokens.get(index + 1)
-        {
-            let mut cursor = index + 2;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == '=') {
-                cursor += 1;
-            }
-            if cursor + 1 < tokens.len() {
-                cursor += 1;
-                let mut path = Vec::new();
-                while cursor < tokens.len() {
-                    match &tokens[cursor] {
-                        TokenTree::Ident(segment) => path.push(ident_name(segment)),
-                        TokenTree::Punct(punct) if punct.as_char() == ':' => {}
-                        TokenTree::Punct(punct) if matches!(punct.as_char(), ';' | '<') => break,
-                        _ => break,
-                    }
-                    cursor += 1;
-                }
-                if !path.is_empty() {
-                    entries.push((path, ident_name(alias)));
-                }
-            }
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            collect_type_aliases(&group.stream().into_iter().collect::<Vec<_>>(), entries);
-        }
-        index += 1;
-    }
-}
-
-fn collect_use_entries_recursive(tokens: &[TokenTree], entries: &mut Vec<(Vec<String>, String)>, globs: &mut Vec<Vec<String>>) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_name(ident) == "use"
-            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-        {
-            let mut cursor = index + 1;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                cursor += 1;
-            }
-            let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
-            let mut clause_index = 0usize;
-            super::proc_macro_reexport::parse_use_entries(&clause, &mut clause_index, &[], entries, globs);
-            index = cursor.saturating_add(1);
-            continue;
-        }
-        if let TokenTree::Group(group) = &tokens[index] {
-            collect_use_entries_recursive(&group.stream().into_iter().collect::<Vec<_>>(), entries, globs);
-        }
-        index += 1;
-    }
-}
-
-#[derive(Default)]
-struct RawModule {
-    entries: Vec<(Vec<String>, String)>,
-    globs: Vec<Vec<String>>,
-    alias_paths: HashMap<String, Vec<String>>,
-    conflicts: HashSet<String>,
-}
-
 pub(super) struct TokenSourceAliases {
     pub(super) per_file: Vec<HashMap<String, String>>,
     pub(super) modules: HashMap<String, HashMap<String, String>>,
     pub(super) module_of_file: Vec<String>,
 }
 
-fn resolve_token_path(
-    module_key: &str,
-    path: &[String],
-    raw: &HashMap<String, RawModule>,
-    resolved: &HashMap<String, HashMap<String, String>>,
-) -> Option<String> {
-    let alias_paths = raw.get(module_key).map(|module| &module.alias_paths);
-    let mut segments = path.to_vec();
-    for _ in 0..16 {
-        let Some(first) = segments.first() else {
-            break;
-        };
-        let Some(target) = alias_paths.and_then(|aliases| aliases.get(first)) else {
-            break;
-        };
-        if target.len() == 1 && target.first() == Some(first) {
-            break;
-        }
-        let mut expanded = target.clone();
-        expanded.extend(segments.iter().skip(1).cloned());
-        if expanded == segments {
-            break;
-        }
-        segments = expanded;
-    }
-    for full in normalized_use_candidates(&segments, module_key) {
-        if full.len() == 2
-            && matches!(full[0].as_str(), "proc_macro" | "proc_macro2")
-            && matches!(full[1].as_str(), "Ident" | "Punct" | "Group")
-        {
-            return Some(full[1].clone());
-        }
-        if full.len() >= 2 {
-            let module_part = full[..full.len() - 1].join("::");
-            let name = full.last()?;
-            if let Some(map) = resolved.get(&module_part)
-                && let Some(canonical) = map.get(name)
-            {
-                return Some(canonical.clone());
-            }
-        } else if let Some(name) = full.first() {
-            for key in ["", module_key] {
-                if let Some(map) = resolved.get(key)
-                    && let Some(canonical) = map.get(name)
-                {
-                    return Some(canonical.clone());
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Resolves token aliases and reexport chains per source module and returns one alias map per file.
 /// Conflicting bindings inside a module are marked with the `?` sentinel so callers fail closed.
 pub(super) fn collect_token_source_aliases(parsed: &[(String, Vec<TokenTree>)]) -> TokenSourceAliases {
-    let mut raw: HashMap<String, RawModule> = HashMap::new();
-    let mut module_of_file = Vec::new();
-    for (relative, tokens) in parsed {
-        let module_key = module_path_segments(relative).join("::");
-        let mut entries = Vec::new();
-        let mut globs = Vec::new();
-        collect_use_entries_recursive(tokens, &mut entries, &mut globs);
-        collect_type_aliases(tokens, &mut entries);
-        let module = raw.entry(module_key.clone()).or_default();
-        for (path, binding) in entries {
-            match module.alias_paths.get(&binding) {
-                Some(existing) if existing != &path => {
-                    module.conflicts.insert(binding.clone());
-                }
-                Some(_) => {}
-                None => {
-                    module.alias_paths.insert(binding.clone(), path.clone());
-                }
-            }
-            module.entries.push((path, binding));
-        }
-        for glob in globs {
-            module.globs.push(glob);
-        }
-        module_of_file.push(module_key);
-    }
-    let mut resolved: HashMap<String, HashMap<String, String>> = raw.keys().map(|key| (key.clone(), HashMap::new())).collect();
-    let mut module_keys: Vec<String> = raw.keys().cloned().collect();
-    module_keys.sort();
-    for _ in 0..64 {
-        let mut changed = false;
-        for module_key in &module_keys {
-            let Some(module) = raw.get(module_key) else {
-                continue;
-            };
-            let mut exports = resolved.get(module_key).cloned().unwrap_or_default();
-            for glob in &module.globs {
-                for target in normalized_use_candidates(glob, module_key) {
-                    let target_key = target.join("::");
-                    if let Some(source) = resolved.get(&target_key) {
-                        for (name, canonical) in source {
-                            if module.conflicts.contains(name) || exports.get(name).is_some_and(|existing| existing != canonical)
-                            {
-                                continue;
-                            }
-                            if exports.insert(name.clone(), canonical.clone()).is_none() {
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-            for (path, binding) in &module.entries {
-                if module.conflicts.contains(binding) {
-                    continue;
-                }
-                let Some(canonical) = resolve_token_path(module_key, path, &raw, &resolved) else {
-                    continue;
-                };
-                match exports.get(binding) {
-                    Some(existing) if existing != &canonical => {}
-                    Some(_) => {}
-                    None => {
-                        exports.insert(binding.clone(), canonical);
-                        changed = true;
-                    }
-                }
-            }
-            resolved.insert(module_key.clone(), exports);
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (module_key, module) in &raw {
-        if let Some(exports) = resolved.get_mut(module_key) {
-            for conflict in &module.conflicts {
-                exports.insert(conflict.clone(), "?".to_string());
-            }
-        }
-    }
-    let per_file = module_of_file
-        .iter()
-        .map(|module_key| resolved.get(module_key).cloned().unwrap_or_default())
-        .collect();
+    let (per_file, modules, module_of_file) = aliases::resolve_aliases(parsed);
     TokenSourceAliases {
         per_file,
-        modules: resolved,
+        modules,
         module_of_file,
     }
 }
@@ -482,8 +315,15 @@ pub(super) fn note_token_api_call(
         ("Punct", "new") => match evaluate_string_expr(first, context, &scope.values, 0) {
             Some(value) if value == "#" => summary.record_punct_hash(),
             Some(value) if value == "!" => summary.record_punct_bang(),
-            Some(_) => {}
-            None => summary.record_punct_hash(),
+            Some(value) if value.chars().count() == 1 => {}
+            Some(_) => {
+                summary.record_punct_hash();
+                summary.record_punct_bang();
+            }
+            None => {
+                summary.record_punct_hash();
+                summary.record_punct_bang();
+            }
         },
         ("Group", "new") => {
             let mut static_delimiter = None;
@@ -513,8 +353,10 @@ pub(super) fn note_token_api_call(
                     }
                     if value == "#" {
                         summary.record_punct_hash();
-                    }
-                    if value == "!" {
+                    } else if value == "!" {
+                        summary.record_punct_bang();
+                    } else if value.chars().count() != 1 {
+                        summary.record_punct_hash();
                         summary.record_punct_bang();
                     }
                 }
@@ -528,6 +370,7 @@ pub(super) fn note_token_api_call(
                 }
             }
         }
+        (owner, "new" | "new_raw") if !known_constructor_owner(owner) => summary.risky = true,
         _ => {}
     }
 }
@@ -561,7 +404,7 @@ pub(super) fn rhs_dangerous_ident_assignment(
                         Some(_) => {}
                         None => return true,
                     }
-                } else if owner == "?" {
+                } else if owner == "?" || !known_constructor_owner(&owner) {
                     return true;
                 }
             }

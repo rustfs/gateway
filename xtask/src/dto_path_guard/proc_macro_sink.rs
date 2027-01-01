@@ -93,6 +93,20 @@ pub(super) fn expression_risky_text(tokens: &[TokenTree], context: &ScanContext<
     contains_risky_literal(tokens, context, locals)
 }
 
+/// Classifies a `return` expression. Returning a raw input-parameter stream unchanged is the
+/// common benign passthrough shape; any transformed or synthesized value keeps the normal
+/// risky-text classification.
+pub(super) fn return_expression_is_risky(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+) -> bool {
+    if evaluate_string_expr(tokens, context, scoped, 0).is_some_and(|value| value == PARAM_TOKEN) {
+        return false;
+    }
+    expression_risky_text(tokens, context, scoped)
+}
+
 /// Evaluates a parse-sink argument or receiver. Anything not provably a safe folded string is
 /// treated as risky, including unresolved calls, method chains, and tainted parameters.
 pub(super) fn sink_expression_is_risky(

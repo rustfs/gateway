@@ -189,7 +189,7 @@ fn excluded_crate_manifests_resolve_fingerprint_facts_and_build_cfgs() {
 }
 
 #[test]
-fn build_script_out_dir_requires_anchored_flag_free_evidence() {
+fn build_script_out_dir_requires_cargo_oracle_out_dir_evidence() {
     let root = temp_root("outdir-evidence");
     let layout = root.join("target");
     let profile = layout.join("debug");
@@ -202,7 +202,9 @@ fn build_script_out_dir_requires_anchored_flag_free_evidence() {
     fs::write(build_unit.join("output"), "").expect("write output");
     let actual = build_unit.join("out").join("gen.rs");
     fs::write(&actual, "").expect("write gen");
-    assert!(build_script_out_dir_allowed(&actual, "fixture-consumer", &layout, Some("debug"), None));
+    // Repo-local fingerprint/output files can be committed; only Cargo's build-script-executed
+    // out_dir from the oracle command is trustworthy evidence.
+    assert!(!build_script_out_dir_allowed(&actual, "fixture-consumer", &layout, Some("debug"), None));
 
     let allowed: HashSet<PathBuf> = HashSet::from([build_unit.join("out")]);
     assert!(build_script_out_dir_allowed(
@@ -228,6 +230,13 @@ fn build_script_out_dir_requires_anchored_flag_free_evidence() {
 
     fs::remove_file(build_unit.join("output")).expect("remove output");
     assert!(!build_script_out_dir_allowed(&actual, "fixture-consumer", &layout, Some("debug"), None));
+    assert!(build_script_out_dir_allowed(
+        &actual,
+        "fixture-consumer",
+        &layout,
+        Some("debug"),
+        Some(&allowed)
+    ));
 
     let nested_layout = root.join("build/target");
     let nested_unit = nested_layout.join("debug/build/fixture-consumer-0123456789abcdef");
@@ -246,12 +255,20 @@ fn build_script_out_dir_requires_anchored_flag_free_evidence() {
         "build/target/debug/build/fixture-consumer-0123456789abcdef/out/gen.rs",
         "fixture-consumer"
     ));
-    assert!(build_script_out_dir_allowed(
+    assert!(!build_script_out_dir_allowed(
         &nested_actual,
         "fixture-consumer",
         &nested_layout,
         Some("debug"),
         None
+    ));
+    let nested_allowed: HashSet<PathBuf> = HashSet::from([nested_unit.join("out")]);
+    assert!(build_script_out_dir_allowed(
+        &nested_actual,
+        "fixture-consumer",
+        &nested_layout,
+        Some("debug"),
+        Some(&nested_allowed)
     ));
     fs::remove_dir_all(&root).expect("remove outdir root");
 }

@@ -576,14 +576,94 @@ pub(super) fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
     false
 }
 
+fn tokens_have_include_shadow_source(tokens: &[TokenTree]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenTree::Ident(ident) = &tokens[index] {
+            let name = ident_name(ident);
+            if name == "use" {
+                let mut cursor = index + 1;
+                let mut mentions_include = false;
+                while cursor < tokens.len() {
+                    if matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                        break;
+                    }
+                    if let TokenTree::Ident(item) = &tokens[cursor]
+                        && matches!(ident_name(item).as_str(), "include" | "include_str" | "include_bytes")
+                    {
+                        mentions_include = true;
+                    }
+                    if let TokenTree::Group(group) = &tokens[cursor] {
+                        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                        if tokens_have_include_shadow_source(&inner) {
+                            return true;
+                        }
+                    }
+                    cursor += 1;
+                }
+                if mentions_include {
+                    return true;
+                }
+                index = cursor.saturating_add(1);
+                continue;
+            }
+            if name == "mod"
+                && matches!(tokens.get(index + 1), Some(TokenTree::Ident(module))
+                    if matches!(ident_name(module).as_str(), "std" | "core"))
+            {
+                return true;
+            }
+            if name == "extern" && matches!(tokens.get(index + 1), Some(TokenTree::Ident(krate)) if ident_name(krate) == "crate")
+            {
+                if matches!(tokens.get(index + 2), Some(TokenTree::Ident(root)) if ident_name(root) == "self") {
+                    return true;
+                }
+                let mut cursor = index + 2;
+                while cursor < tokens.len() {
+                    if matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
+                        break;
+                    }
+                    if let TokenTree::Ident(item) = &tokens[cursor]
+                        && ident_name(item) == "as"
+                        && matches!(tokens.get(cursor + 1), Some(TokenTree::Ident(alias))
+                            if matches!(ident_name(alias).as_str(), "std" | "core"))
+                    {
+                        return true;
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        if let TokenTree::Group(group) = &tokens[index] {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            if tokens_have_include_shadow_source(&inner) {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 pub(super) fn has_shadow_macro_source(source: &str) -> bool {
     if source.contains("macro_export") || source.contains("macro_use") {
         return true;
     }
-    if !source.contains("macro_rules") {
+    let looks_like_shadow = source.contains("macro_rules")
+        || source.contains(" as include")
+        || source.contains(" as include_str")
+        || source.contains(" as include_bytes")
+        || source.contains("::include")
+        || source.contains("include as ")
+        || source.contains("mod std")
+        || source.contains("mod core")
+        || source.contains("extern crate self")
+        || (source.contains("extern crate") && (source.contains(" as std") || source.contains(" as core")));
+    if !looks_like_shadow {
         return false;
     }
-    super::rust_source::tokenize(source).is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens))
+    super::rust_source::tokenize(source)
+        .is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens) || tokens_have_include_shadow_source(&tokens))
 }
 
 #[cfg(test)]

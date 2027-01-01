@@ -31,59 +31,81 @@ use std::time::SystemTime;
 use super::build_includes::{IncludeTargets, collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
 use super::depinfo_facts::{SortedExtraCfgs, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind};
+use super::depinfo_scan::{
+    DepInfoFormat, crate_sources_for, generated_sources_inert, is_uplifted_example_duplicate, parse_dep_info_detailed,
+    rust_like_sources,
+};
 use super::depinfo_scan::{anchored_out_dir, collect_build_script_dep_files, collect_profile_dep_files};
 use super::package_scan::load_packages;
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
     normalize_components, path_to_slash, target_matches, test_support_allowed,
 };
-use super::probe::parse_dep_info;
 use super::proc_macro_deps::manifest_package_name;
 use super::profile_cfgs::{CfgWorld, ProfileResolver, build_script_cfgs};
 
 type SortedCfgWorld = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub(super) struct UnitIncludeKey {
-    crate_rel: Option<String>,
+pub(super) struct WorldIncludeKey {
+    crate_rel: String,
     features: Option<Vec<String>>,
     extra: Option<SortedExtraCfgs>,
-    debug_assertions: Option<Vec<bool>>,
-    test_unit: bool,
+    debug_assertions: bool,
     proc_macro: bool,
-    build_script_worlds: Option<Vec<SortedCfgWorld>>,
+    build_script_world: Option<SortedCfgWorld>,
 }
 
 struct MergedIncludes {
-    worlds: Vec<IncludeTargets>,
+    worlds: Vec<WorldIncludeKey>,
 }
 
 impl MergedIncludes {
-    fn code(&self, lexical: &str, actual_rel: &str, crate_rel: &str, test_unit: bool) -> bool {
-        self.worlds
-            .iter()
-            .any(|targets| is_include_target(&targets.code, lexical, actual_rel, crate_rel, test_unit))
+    fn code(
+        &self,
+        cache: &HashMap<WorldIncludeKey, IncludeTargets>,
+        lexical: &str,
+        actual_rel: &str,
+        crate_rel: &str,
+        test_unit: bool,
+    ) -> bool {
+        self.worlds.iter().any(|key| {
+            cache
+                .get(key)
+                .is_some_and(|targets| is_include_target(&targets.code, lexical, actual_rel, crate_rel, test_unit))
+        })
     }
 
-    fn data(&self, lexical: &str, actual_rel: &str, crate_rel: &str, test_unit: bool) -> bool {
-        self.worlds
-            .iter()
-            .any(|targets| is_include_target(&targets.data, lexical, actual_rel, crate_rel, test_unit))
+    fn data(
+        &self,
+        cache: &HashMap<WorldIncludeKey, IncludeTargets>,
+        lexical: &str,
+        actual_rel: &str,
+        crate_rel: &str,
+        test_unit: bool,
+    ) -> bool {
+        self.worlds.iter().any(|key| {
+            cache
+                .get(key)
+                .is_some_and(|targets| is_include_target(&targets.data, lexical, actual_rel, crate_rel, test_unit))
+        })
     }
 
-    fn blocked(&self, lexical: &str, actual_rel: &str) -> bool {
-        self.worlds.iter().any(|targets| {
-            target_matches(&targets.blocked_code_targets, lexical) || target_matches(&targets.blocked_code_targets, actual_rel)
+    fn blocked(&self, cache: &HashMap<WorldIncludeKey, IncludeTargets>, lexical: &str, actual_rel: &str) -> bool {
+        self.worlds.iter().any(|key| {
+            cache.get(key).is_some_and(|targets| {
+                target_matches(&targets.blocked_code_targets, lexical)
+                    || target_matches(&targets.blocked_code_targets, actual_rel)
+            })
         })
     }
 }
 
-fn candidate_profiles(dir_profile: &str, kind: UnitTargetKind) -> Vec<String> {
+pub(super) fn candidate_profiles(dir_profile: &str, kind: UnitTargetKind) -> Vec<String> {
     match dir_profile {
         "debug" => match kind {
-            UnitTargetKind::Test => vec!["test".to_string(), "dev".to_string()],
             UnitTargetKind::Bench => vec!["bench".to_string(), "release".to_string(), "dev".to_string()],
-            _ => vec!["dev".to_string()],
+            _ => vec!["test".to_string(), "dev".to_string()],
         },
         "release" => match kind {
             UnitTargetKind::Test => vec!["test".to_string(), "bench".to_string(), "release".to_string()],
@@ -182,23 +204,9 @@ pub(super) fn run_filtered_with(
             }
         }
     }
-    let sources: Vec<String> = tracked
-        .sources
-        .iter()
-        .chain(tracked.excluded.iter())
-        .chain(tracked.generated_sources.iter())
-        .chain(tracked.extra_sources.iter())
-        .chain(tracked.support_sources.iter())
-        .cloned()
-        .collect();
-    let baseline_key = UnitIncludeKey::default();
-    let mut include_cache: HashMap<UnitIncludeKey, MergedIncludes> = HashMap::new();
-    include_cache.insert(
-        baseline_key.clone(),
-        MergedIncludes {
-            worlds: vec![collect_include_targets_for_target(&root, sources.iter(), &baseline_cfg)?],
-        },
-    );
+    let sources = rust_like_sources(&root, &tracked);
+    let generated_inert = generated_sources_inert(&root, &tracked, &sources);
+    let mut include_cache: HashMap<WorldIncludeKey, IncludeTargets> = HashMap::new();
     let mut dep_files = Vec::new();
     for entry in
         fs::read_dir(&deps_dir).map_err(|error| format!("cannot read Cargo deps directory {}: {error}", deps_dir.display()))?
@@ -243,13 +251,16 @@ pub(super) fn run_filtered_with(
                 continue;
             }
         };
-        let dependencies = match parse_dep_info(&text) {
-            Ok(dependencies) => dependencies,
+        let (dependencies, dep_format) = match parse_dep_info_detailed(&text) {
+            Ok(parsed) => parsed,
             Err(detail) => {
                 push_issue(&mut issues, &mut seen, format!("{name}: {detail}"));
                 continue;
             }
         };
+        if dep_format == DepInfoFormat::Uplifted && is_uplifted_example_duplicate(&dep_file) {
+            continue;
+        }
         let Some(unit_root_raw) = dependencies.first() else {
             continue;
         };
@@ -279,6 +290,10 @@ pub(super) fn run_filtered_with(
                     .iter()
                     .any(|target| !target.test_target && target.crate_type == "proc-macro")
         });
+        if !unit_root.filesystem.exists() {
+            // A Cargo target cache can retain dep-info for a source removed in a later revision.
+            continue;
+        }
         let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
         let candidate_profiles = match profile_override {
             Some(profile) => vec![profile.to_string()],
@@ -300,11 +315,11 @@ pub(super) fn run_filtered_with(
             .and_then(|unit| unit.features.as_ref())
             .map(|features| features.iter().cloned().collect::<HashSet<String>>());
         let unit_extra = unit_facts.and_then(|unit| unit.extra.as_ref()).map(|extra| {
-            (
-                extra.flags.iter().cloned().collect::<Vec<String>>(),
-                extra.values.iter().cloned().collect::<Vec<String>>(),
-                extra.debug_assertions,
-            )
+            let mut flags: Vec<String> = extra.flags.iter().cloned().collect();
+            flags.sort();
+            let mut values: Vec<String> = extra.values.iter().cloned().collect();
+            values.sort();
+            (flags, values, extra.debug_assertions)
         });
         let ambiguous = facts.by_crate.get(&crate_rel) == Some(&None) || facts.by_crate_cfgs.get(&crate_rel) == Some(&None);
         let proc_macro_unit = proc_macro_crate && unit_kind == UnitTargetKind::Lib;
@@ -316,74 +331,54 @@ pub(super) fn run_filtered_with(
             .unwrap_or_default();
         let debug_differs = debug_values.len() != 1 || debug_values.first() != Some(&baseline_debug);
         let needs_unit_key = ambiguous || proc_macro_unit || debug_differs || extra_debug_differs || has_build_script_outputs;
-        let unit_key = needs_unit_key.then(|| UnitIncludeKey {
-            crate_rel: Some(crate_rel.clone()),
-            features: unit_features.as_ref().map(|features| {
-                let mut sorted: Vec<String> = features.iter().cloned().collect();
-                sorted.sort();
-                sorted
-            }),
-            extra: unit_extra,
-            debug_assertions: Some(debug_values.clone()),
-            test_unit,
-            proc_macro: proc_macro_unit,
-            build_script_worlds: has_build_script_outputs.then(|| crate_worlds.clone()),
-        });
-        if let Some(key) = &unit_key
-            && !include_cache.contains_key(key)
-        {
-            let crate_prefix = format!("{crate_rel}/");
-            let crate_sources: Vec<String> = sources
-                .iter()
-                .filter(|source| {
-                    source.starts_with(&crate_prefix) || source.starts_with("generated/") || source.starts_with("fuzz/support/")
-                })
-                .cloned()
-                .collect();
-            let world_options: Vec<Option<&SortedCfgWorld>> = if crate_worlds.is_empty() {
-                vec![None]
+        let (key_features, key_extra, key_worlds) =
+            if needs_unit_key {
+                (
+                    unit_features.as_ref().map(|features| sorted_strings(features.iter())),
+                    unit_extra,
+                    has_build_script_outputs.then(|| crate_worlds.clone()),
+                )
             } else {
-                crate_worlds.iter().map(Some).collect()
+                let baseline_features = facts
+                    .by_crate
+                    .get(&crate_rel)
+                    .and_then(|features| features.as_ref())
+                    .map(|features| sorted_strings(features.iter()));
+                let baseline_extra = facts.by_crate_cfgs.get(&crate_rel).and_then(|entry| entry.as_ref()).map(
+                    |(flags, values, debug_assertions)| {
+                        (sorted_strings(flags.iter()), sorted_strings(values.iter()), *debug_assertions)
+                    },
+                );
+                (baseline_features, baseline_extra, None)
             };
-            let mut worlds_targets = Vec::new();
-            for debug_assertions in &debug_values {
-                for world in &world_options {
-                    let mut unit_cfg = baseline_cfg.clone();
-                    unit_cfg.set_debug_assertions(*debug_assertions);
-                    unit_cfg.set_crate_features(&crate_rel, unit_features.clone());
-                    if let Some(unit) = unit_facts
-                        && let Some(extra) = unit.extra.as_ref()
-                    {
-                        unit_cfg.set_crate_extra_cfgs(
-                            &crate_rel,
-                            extra.flags.iter().cloned().collect(),
-                            extra.values.iter().cloned().collect(),
-                        );
-                    }
-                    if let Some((flags, values)) = world {
-                        let flags: HashSet<String> = flags.iter().cloned().collect();
-                        let values: HashSet<String> = values.iter().cloned().collect();
-                        unit_cfg.extend_crate_extra_cfgs(&crate_rel, &flags, &values);
-                    }
-                    if proc_macro_unit {
-                        unit_cfg.extend_crate_extra_cfgs(&crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
-                    }
-                    worlds_targets.push(collect_include_targets_for_target(&root, crate_sources.iter(), &unit_cfg)?);
+        let unit_proc_macro = needs_unit_key && proc_macro_unit;
+        let world_options: Vec<Option<SortedCfgWorld>> = match &key_worlds {
+            Some(worlds) if !worlds.is_empty() => worlds.iter().cloned().map(Some).collect(),
+            _ => vec![None],
+        };
+        let mut world_keys = Vec::new();
+        for debug_assertions in &debug_values {
+            for world in &world_options {
+                let world_key = WorldIncludeKey {
+                    crate_rel: crate_rel.clone(),
+                    features: key_features.clone(),
+                    extra: key_extra.clone(),
+                    debug_assertions: *debug_assertions,
+                    proc_macro: unit_proc_macro,
+                    build_script_world: world.clone(),
+                };
+                if !include_cache.contains_key(&world_key) {
+                    let crate_sources = crate_sources_for(&sources, &crate_rel, generated_inert);
+                    let targets = compute_unit_world(&root, &baseline_cfg, &world_key, &crate_sources)?;
+                    include_cache.insert(world_key.clone(), targets);
                 }
+                world_keys.push(world_key);
             }
-            include_cache.insert(key.clone(), MergedIncludes { worlds: worlds_targets });
         }
-        let selected_key = unit_key.as_ref().unwrap_or(&baseline_key);
-        let includes = include_cache
-            .get(selected_key)
-            .ok_or_else(|| format!("missing include target cache for {name}"))?;
+        let includes = MergedIncludes { worlds: world_keys };
         let excluded_root = is_excluded_crate_subpath(unit_root_lexical, &crate_rel);
         let allow_excluded = test_unit || excluded_root;
         let test_context = test_unit || excluded_root;
-        if !unit_root.filesystem.exists() {
-            // A Cargo target cache can retain dep-info for a source removed in a later revision.
-            continue;
-        }
         let resolved_dependencies: Vec<Option<DependencyPath>> =
             dependencies.iter().map(|raw| dependency_paths(&root, raw)).collect();
         if let Some((index, dependency)) = resolved_dependencies
@@ -463,13 +458,13 @@ pub(super) fn run_filtered_with(
             if lexical == unit_root_lexical && actual_rel == unit_root_actual_rel {
                 continue;
             }
-            let blocked_target = includes.blocked(&lexical, &actual_rel);
-            let code_target = includes.code(&lexical, &actual_rel, &crate_rel, test_context);
+            let blocked_target = includes.blocked(&include_cache, &lexical, &actual_rel);
+            let code_target = includes.code(&include_cache, &lexical, &actual_rel, &crate_rel, test_context);
             let data_candidate = !is_under(&lexical, "generated/dto")
                 && !is_under(&actual_rel, "generated/dto")
                 && !blocked_target
                 && !code_target
-                && includes.data(&lexical, &actual_rel, &crate_rel, test_context);
+                && includes.data(&include_cache, &lexical, &actual_rel, &crate_rel, test_context);
             let rust_module_source = data_candidate
                 && (lexical.ends_with(".rs") || actual_rel.ends_with(".rs") || is_rust_module_source(&dependency.filesystem));
             let data_target = data_candidate && !rust_module_source;
@@ -534,7 +529,11 @@ pub(super) fn run_filtered_with(
             );
         }
     }
-    if audited_units == 0 {
+    finish_audit(audited_units, issues, &deps_dir)
+}
+
+pub(super) fn finish_audit(audited_units: usize, issues: Vec<String>, deps_dir: &Path) -> Result<Vec<String>, String> {
+    if audited_units == 0 && issues.is_empty() {
         return Err(format!(
             "no workspace crate source units found in {}; build the workspace before running this audit",
             deps_dir.display()
@@ -550,6 +549,9 @@ pub(super) fn build_script_out_dir_allowed(
     profile_name: Option<&str>,
     allowed_out_dirs: Option<&HashSet<PathBuf>>,
 ) -> bool {
+    let Some(allowed) = allowed_out_dirs else {
+        return false;
+    };
     if package_name.is_empty() {
         return false;
     }
@@ -559,17 +561,44 @@ pub(super) fn build_script_out_dir_allowed(
     let Some(relative) = path_to_slash(relative) else {
         return false;
     };
-    let Some((unit_dir, profile_prefix)) = anchored_out_dir(&relative, package_name, profile_name) else {
+    if anchored_out_dir(&relative, package_name, profile_name).is_none() {
         return false;
-    };
-    if let Some(allowed) = allowed_out_dirs {
-        return allowed.iter().any(|directory| actual.starts_with(directory));
     }
-    let profile_dir = layout_root.join(profile_prefix);
-    let fingerprint_dir = profile_dir.join(".fingerprint").join(unit_dir);
-    let run_marker = fingerprint_dir.join("run-build-script-build-script-build");
-    let run_marker_json = fingerprint_dir.join("run-build-script-build-script-build.json");
-    (run_marker.exists() || run_marker_json.exists()) && profile_dir.join("build").join(unit_dir).join("output").is_file()
+    allowed.iter().any(|directory| actual.starts_with(directory))
+}
+
+fn sorted_strings<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut sorted: Vec<String> = values.cloned().collect();
+    sorted.sort();
+    sorted
+}
+
+fn compute_unit_world(
+    root: &Path,
+    baseline_cfg: &TargetCfg,
+    key: &WorldIncludeKey,
+    crate_sources: &[String],
+) -> Result<IncludeTargets, String> {
+    let mut unit_cfg = baseline_cfg.clone();
+    unit_cfg.set_debug_assertions(key.debug_assertions);
+    unit_cfg.set_crate_features(
+        &key.crate_rel,
+        key.features
+            .as_ref()
+            .map(|features| features.iter().cloned().collect::<HashSet<String>>()),
+    );
+    if let Some((flags, values, _)) = &key.extra {
+        unit_cfg.set_crate_extra_cfgs(&key.crate_rel, flags.iter().cloned().collect(), values.iter().cloned().collect());
+    }
+    if let Some((flags, values)) = &key.build_script_world {
+        let flags: HashSet<String> = flags.iter().cloned().collect();
+        let values: HashSet<String> = values.iter().cloned().collect();
+        unit_cfg.extend_crate_extra_cfgs(&key.crate_rel, &flags, &values);
+    }
+    if key.proc_macro {
+        unit_cfg.extend_crate_extra_cfgs(&key.crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
+    }
+    collect_include_targets_for_target(root, crate_sources.iter(), &unit_cfg)
 }
 
 fn derive_layout_root(deps_dir: &Path) -> PathBuf {
