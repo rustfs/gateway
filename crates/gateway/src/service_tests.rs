@@ -45,6 +45,11 @@ fn claimed_ceiling_keeps_legacy_limits_out_of_v5_speed_streams() {
         .expect("assemble a legacy-profile service");
     let config = service.inner.config.load();
     let ceiling = |operation| service.claimed_ceiling(&config.config, true, operation, Some(SigService::S3));
+    assert_eq!(ceiling("rustfs:ConsoleVectors"), Some(20 * 1024 * 1024));
+    assert_eq!(ceiling("rustfs:ConsoleKv"), Some(1024 * 1024 + 1024));
+    for operation in ["rustfs:ConsoleVectors", "rustfs:ConsoleKv"] {
+        assert_eq!(service.claimed_ceiling(&config.config, false, operation, Some(SigService::S3)), None);
+    }
     for operation in [
         "rustfs:ClientSpeedTest",
         "rustfs:PeerSpeedTest",
@@ -59,6 +64,11 @@ fn claimed_ceiling_keeps_legacy_limits_out_of_v5_speed_streams() {
         "rustfs:ClientSpeedTestExtra",
         "rustfs:PeerSpeedTestExtra",
         "rustfs:WriteObjectUploadPartExtra",
+        "rustfs:ConsoleVectorsExtra",
+        "rustfs:ConsoleKvExtra",
+        "rustfs:ConsoleSessions",
+        "rustfs:ConsoleTables",
+        "rustfs:ConsoleKV",
         "rustfs:WriteObjectUpload",
     ] {
         assert_eq!(ceiling(operation), Some(1024 * 1024), "{operation}");
