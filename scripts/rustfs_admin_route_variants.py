@@ -321,6 +321,24 @@ def request_readers(text, block, relative, close, fail):
         yield bodies[0]
 
 
+def free_calls(text):
+    """Keep path-qualified function calls, excluding methods even across a line break."""
+    return set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", re.sub(r"\.\s+", ".", text)))
+
+
+def returned_body_builder(wrapper):
+    """Follow the single local binding passed to the ZIP response's body slot."""
+    response = re.search(r"\bOk\(\s*AdminResponse::with_headers\(\s*StatusCode::OK,\s*(\w+),\s*\w+\s*\)\s*\)\s*$", wrapper)
+    if not response:
+        return None
+    name = response[1]
+    before = wrapper[:response.start()]
+    if len(re.findall(rf"\b{name}\b", before)) != 1:
+        return None
+    binding = re.search(rf"\blet\s+{name}\s*=\s*([a-z_][a-z0-9_]*)\(\s*\w+\s*\)\s*;", before)
+    return binding[1] if binding else None
+
+
 def handler_body(source, type_name, variant, admin, matching_close, split_args, fail, seals=(), defining_file=None):
     for relative, text in source.files.items():
         if not relative.startswith(admin.as_posix() + "/"):
@@ -354,7 +372,7 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
         # One level of same-file free functions: the work a handler delegates in its own file.
         # Methods are excluded on purpose: every handler has a `call`, and pulling in the other
         # handlers' `call` bodies would give each handler its neighbours' facts.
-        called = set(re.findall(r"\b([a-z_][a-z0-9_]*)\(", block))
+        called = free_calls(block)
         helpers = list(request_readers(text, block, relative, matching_close, fail))
         for free in re.finditer(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-z_][a-z0-9_]*)\b", text, re.M):
             if free.group(1) not in called:
@@ -364,23 +382,39 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
                 continue
             end = matching_close(text, brace, "{", "}")
             helpers.append(text[free.start():end])
-            # A response wrapper may only supply the admission handle and await the real body.
-            forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", text[brace + 1:end])
-            if forward and re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
-                target = rf"^async fn {forward[1]}\b[^;{{}}]*->\s*S3Result<AdminResponse>\s*\{{"
-                delegated = list(re.finditer(target, text, re.M))
-                if len(delegated) > 1:
-                    fail(f"{relative}: ambiguous response helper {forward[1]}")
-                if delegated:
-                    start = delegated[0].end() - 1
-                    helpers.append(text[start:matching_close(text, start, "{", "}")])
-        # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
+            if not re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
+                continue
+            wrapper = text[brace + 1:end]
+            builder = returned_body_builder(wrapper)
+            if builder:
+                name = builder
+                target = rf"^fn {name}\b[^;{{}}]*->\s*Body\s*\{{"
+            else:
+                # A response wrapper may only supply the admission handle and await the real body.
+                forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", wrapper)
+                if not forward:
+                    continue
+                name = forward[1]
+                target = rf"^async fn {name}\b[^;{{}}]*->\s*S3Result<AdminResponse>\s*\{{"
+            delegated = list(re.finditer(target, text, re.M))
+            if len(delegated) > 1:
+                fail(f"{relative}: ambiguous response helper {name}")
+            if delegated:
+                start = delegated[0].end() - 1
+                body = text[start + 1:matching_close(text, start, "{", "}")]
+                if builder:
+                    # A ReaderStream can be prepared and then discarded. Only the returned Body counts.
+                    tail = body.rsplit(";", 1)[-1].strip()
+                    constructor = r"Body::(?:empty\(\)|from(?:_stream)?\(\s*\w+\s*\))"
+                    if re.search(r"\breturn\b|[{}]", body) or not re.fullmatch(constructor, tail):
+                        fail(f"{relative}: unsupported body builder {builder}")
+                    body = tail
+                helpers.append(body)
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":
             helpers.append(storage_update_body(text, block, matching_close, fail))
         helpers.append(site_replication_body_reader(source, relative, reached, matching_close, fail))
-        lent = shared_seals(source, set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", reached)), admin,
-                            matching_close, seals)
+        lent = shared_seals(source, free_calls(reached), admin, matching_close, seals)
         helpers.extend(f"/* sealed by a shared helper: {marker} */" for marker in lent)
         stream_types = set(re.findall(rf"impl\s+{PATH}(?:Stream|ByteStream)\s+for\s+(\w+)", text))
         return relative, block + "\n".join(helpers), stream_types

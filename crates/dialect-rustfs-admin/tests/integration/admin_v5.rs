@@ -129,6 +129,20 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             None,
         ),
         (
+            "/rustfs/admin/v5/bucketEngines",
+            "rustfs:GetV5BucketEngines",
+            "anyOf(s3:ListAllMyBuckets, s3:ListBucket, s3:GetBucketLocation)",
+            Some("S3Action"),
+            None,
+        ),
+        (
+            "/rustfs/admin/v5/buckets/{bucket}/engine",
+            "rustfs:GetV5BucketsByBucketEngine",
+            "s3:GetBucketLocation",
+            Some("S3Action"),
+            Some(BucketParam::Path("bucket")),
+        ),
+        (
             "/rustfs/admin/v5/bucketSummaries",
             "rustfs:GetV5BucketSummaries",
             "s3:ListAllMyBuckets",
@@ -199,6 +213,8 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
             Some("quota") => assert_eq!(row.retained, ["quota-view-and-bucket-action"]),
             Some("quotaStats") => assert_eq!(row.retained, ["quota-stats-bucket-action"]),
             Some("kvOverview") => assert_eq!(row.retained, ["kv-sample-list-bucket"]),
+            Some("bucketEngines") => assert_eq!(row.retained, ["bucket-engine-visibility"]),
+            Some("engine") => assert_eq!(row.retained, ["bucket-engine-authorization"]),
             Some("bucketSummaries") => assert_eq!(row.retained, ["bucket-summary-visibility"]),
             Some("objectEntries") => assert_eq!(row.retained, ["object-listing-authorization"]),
             Some("lifecycle") => assert_eq!(row.retained, ["bucket-lifecycle-sections"]),
@@ -224,39 +240,6 @@ fn native_v5_reads_only_match_their_rustfs_get_paths() {
         for suffix in ["/", "/extra", ":clear"] {
             assert_eq!(resolve("GET", &format!("{target}{suffix}")), fallback, "{target}{suffix}");
         }
-    }
-    for path in [
-        "/rustfs/admin/v5",
-        "/rustfs/admin/v5/apicapabilities",
-        "/rustfs/admin/v5/account/admin-status",
-        "/rustfs/admin/v5/account/MFA",
-        "/rustfs/admin/v5/accounts/usage",
-        "/rustfs/admin/v5/account/other/usage",
-        "/rustfs/admin/v5/module-switches",
-        "/rustfs/admin/v5/modules/switches",
-        "/rustfs/admin/v5/buckets//quota",
-        "/rustfs/admin/v5/buckets//quotaStats",
-        "/rustfs/admin/v5/buckets/photos/quotastats",
-        "/rustfs/admin/v5/buckets/photos/archive/kvOverview",
-        "/rustfs/admin/v5/buckets/photos/kvOverview:verifyRead",
-        "/rustfs/admin/v5/runtime/capabilities",
-        "/rustfs/admin/v5/release-info",
-        "/rustfs/admin/v5/cluster/snapshot",
-        "/rustfs/admin/v5/clusterSnapshot:refresh",
-        "/rustfs/admin/v5/data-usage",
-        "/rustfs/admin/v5/health",
-        "/rustfs/admin/v5/storage/info",
-        "/rustfs/admin/v5/bucket-summaries",
-        "/rustfs/admin/v5/buckets/photos/bucketSummaries",
-        "/rustfs/admin/v5/buckets//objectEntries",
-        "/rustfs/admin/v5/buckets/photos/archive/objectEntries",
-        "/rustfs/admin/v5/buckets/photos/objectentries",
-        "/rustfs/admin/v5/objectEntries",
-        "/rustfs/admin/v5/buckets/photos/archive/quota",
-        "/rustfs/admin/media/v5/uploads/file",
-        "/minio/admin/media/v5/uploads/file",
-    ] {
-        assert_eq!(resolve("GET", path), fallback, "{path}");
     }
 }
 

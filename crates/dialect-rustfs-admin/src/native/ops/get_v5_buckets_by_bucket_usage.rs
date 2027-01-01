@@ -129,14 +129,14 @@ impl AdminOperation for GetV5BucketsByBucketUsage {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 329,
+    precedence: 331,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/usage\") ∧ Method(GET) ⇒ BucketParam(\"bucket\")",
     action: "anyOf(admin:DataUsageInfo, s3:ListBucket)",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/bucket_usage_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/bucket_usage_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ADR_0030,

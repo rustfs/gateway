@@ -249,3 +249,47 @@ fn account_mutations_require_the_caller_and_keep_their_own_checks() {
         }
     }
 }
+
+#[test]
+fn native_v5_unregistered_get_paths_keep_the_admin_fallback() {
+    let dialect = native::dialect().expect("the native dialect assembles");
+    let resolve = resolver(Some(&dialect));
+    let fallback = Some("rustfs:AdminFallback");
+    for path in [
+        "/rustfs/admin/v5",
+        "/rustfs/admin/v5/apicapabilities",
+        "/rustfs/admin/v5/account/admin-status",
+        "/rustfs/admin/v5/account/MFA",
+        "/rustfs/admin/v5/accounts/usage",
+        "/rustfs/admin/v5/account/other/usage",
+        "/rustfs/admin/v5/module-switches",
+        "/rustfs/admin/v5/modules/switches",
+        "/rustfs/admin/v5/buckets//quota",
+        "/rustfs/admin/v5/buckets//quotaStats",
+        "/rustfs/admin/v5/buckets/photos/quotastats",
+        "/rustfs/admin/v5/buckets/photos/archive/kvOverview",
+        "/rustfs/admin/v5/buckets/photos/kvOverview:verifyRead",
+        "/rustfs/admin/v5/runtime/capabilities",
+        "/rustfs/admin/v5/release-info",
+        "/rustfs/admin/v5/cluster/snapshot",
+        "/rustfs/admin/v5/clusterSnapshot:refresh",
+        "/rustfs/admin/v5/data-usage",
+        "/rustfs/admin/v5/health",
+        "/rustfs/admin/v5/storage/info",
+        "/rustfs/admin/v5/bucket-engines",
+        "/rustfs/admin/v5/buckets/photos/bucketEngines",
+        "/rustfs/admin/v5/buckets//engine",
+        "/rustfs/admin/v5/buckets/photos/archive/engine",
+        "/rustfs/admin/v5/bucket-summaries",
+        "/rustfs/admin/v5/buckets/photos/bucketSummaries",
+        "/rustfs/admin/v5/buckets//objectEntries",
+        "/rustfs/admin/v5/buckets/photos/archive/objectEntries",
+        "/rustfs/admin/v5/buckets/photos/objectentries",
+        "/rustfs/admin/v5/objectEntries",
+        "/rustfs/admin/v5/buckets/photos/archive/quota",
+        "/rustfs/admin/media/v5/uploads/file",
+        "/minio/admin/media/v5/uploads/file",
+    ] {
+        assert_eq!(resolve("GET", path), fallback, "{path}");
+    }
+}

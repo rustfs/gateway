@@ -476,6 +476,45 @@ async fn with_admission(req: Request, permit: &Permit) -> S3Result<AdminResponse
         self.assertEqual(facts("Read", text.replace("with_admission(req,", "other.with_admission(req,")),
                          ("none", "not-read", "buffered"))
 
+    def test_zip_response_follows_its_local_body_builder(self):
+        text = read_with("zip_response(record).await") + """
+async fn zip_response(record: Record) -> S3Result<AdminResponse> {
+    let body = build_zip_stream_body(prepared);
+    Ok(AdminResponse::with_headers(StatusCode::OK, body, headers))
+}
+fn build_zip_stream_body(prepared: Archive) -> Body {
+    let stream = ReaderStream::with_capacity(prepared, ZIP_STREAM_BUFFER_SIZE);
+    Body::from_stream(stream)
+}
+"""
+        self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
+        self.assertEqual(facts("Probe", text), ("none", "not-read", "buffered"))
+        for receiver in ("other.", "other . ", "other\n    ."):
+            changed = text.replace("zip_response(record).await", f"{receiver}zip_response(record).await")
+            self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
+        for replacement in ("other(prepared)", "other.build_zip_stream_body(prepared)"):
+            changed = text.replace("build_zip_stream_body(prepared)", replacement)
+            self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
+        buffered = text.replace("Body::from_stream(stream)", "Body::from(bytes)")
+        self.assertEqual(facts("Read", buffered), ("none", "not-read", "buffered"))
+        dropped = text.replace("Body::from_stream(stream)", "drop(stream); Body::empty()")
+        self.assertEqual(facts("Read", dropped), ("none", "not-read", "buffered"))
+        unused = text.replace("Body::from_stream(stream)", "let unused = Body::from_stream(stream); Body::empty()")
+        self.assertEqual(facts("Read", unused), ("none", "not-read", "buffered"))
+        branched = text.replace("Body::from_stream(stream)", "if ready { return Body::empty(); } Body::from_stream(stream)")
+        with self.assertRaisesRegex(inventory.InventoryError, "unsupported body builder"):
+            facts("Read", branched)
+        discarded = text.replace("StatusCode::OK, body,", "StatusCode::OK, Body::empty(),")
+        self.assertEqual(facts("Read", discarded), ("none", "not-read", "buffered"))
+        shadowed = text.replace("    Ok(AdminResponse::with_headers",
+                                "    let body = Body::empty();\n    Ok(AdminResponse::with_headers")
+        self.assertEqual(facts("Read", shadowed), ("none", "not-read", "buffered"))
+        renamed = text.replace("let body =", "let archive =").replace("StatusCode::OK, body,", "StatusCode::OK, archive,")
+        self.assertEqual(facts("Read", renamed), ("none", "not-read", "streamed"))
+        duplicate = text + "\nfn build_zip_stream_body(other: Archive) -> Body { Body::empty() }\n"
+        with self.assertRaisesRegex(inventory.InventoryError, "ambiguous response helper"):
+            facts("Read", duplicate)
+
     def test_owned_body_from_bytes_stays_buffered(self):
         for spelling in ("Body::from(bytes)", "Body::empty()", "Body::from_streamed_len(n)"):
             with self.subTest(spelling=spelling):

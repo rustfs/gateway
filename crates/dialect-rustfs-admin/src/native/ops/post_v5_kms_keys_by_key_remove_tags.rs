@@ -121,14 +121,14 @@ impl AdminOperation for PostV5KmsKeysByKeyRemoveTags {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 672,
+    precedence: 674,
     selector: "PathTemplate(\"/rustfs/admin/v5/kmsKeys/{key}:removeTags\") ∧ Method(POST)",
     action: "kms:UntagResource",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/kms_v5/metadata.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/kms_v5/metadata.rs",
         record::ADR_0027,
         record::ISSUE,
     ],

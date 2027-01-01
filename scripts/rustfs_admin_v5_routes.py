@@ -35,6 +35,8 @@ CLIENT_OPS = {
 }
 
 ROUTES = {
+    "GetV5BucketEngines": ("GET", "/rustfs/admin/v5/bucketEngines"),
+    "GetV5BucketsByBucketEngine": ("GET", "/rustfs/admin/v5/buckets/{bucket}/engine"),
     "GetV5TopLocks": ("GET", "/rustfs/admin/v5/topLocks"),
     "GetV5ServerLicense": ("GET", "/rustfs/admin/v5/serverLicense"),
     "PostV5ServerLicenseImport": ("POST", "/rustfs/admin/v5/serverLicense:import"),

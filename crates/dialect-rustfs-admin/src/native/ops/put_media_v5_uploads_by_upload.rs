@@ -133,14 +133,14 @@ impl AdminOperation for PutMediaV5UploadsByUpload {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 762,
+    precedence: 764,
     selector: "PathTemplate(\"/rustfs/admin/media/v5/uploads/{+upload}\") ∧ Method(PUT)",
     action: "anyOf(admin:ImportIAM, admin:ImportBucketMetadata, kms:Restore, admin:TLSCertificatePublish, admin:InspectData)",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/upload_v5.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/upload_v5.rs",
         record::ADR_0025,
         record::ADR_0027,
         record::ISSUE,

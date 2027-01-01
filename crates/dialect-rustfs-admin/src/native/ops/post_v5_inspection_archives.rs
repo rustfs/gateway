@@ -119,14 +119,14 @@ impl AdminOperation for PostV5InspectionArchives {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 656,
+    precedence: 658,
     selector: "PathTemplate(\"/rustfs/admin/v5/inspectionArchives\") ∧ Method(POST)",
     action: "admin:InspectData",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/23721016dfce1561a23430432badc75d33d30a98/rustfs/src/admin/handlers/artifact_v5/inspection.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/artifact_v5/inspection.rs",
         record::ISSUE,
     ],
 };
