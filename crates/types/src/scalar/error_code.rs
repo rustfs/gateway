@@ -185,4 +185,4 @@ const fn const_str_eq(left: &str, right: &str) -> bool {
     true
 }
 
-include!("../../../../generated/error_status.rs");
+include!("../../generated-root/error_status.rs");
