@@ -24,7 +24,7 @@ run_guard = partial(_run_guard, xtask)
 
 def assert_fails(result, diagnostic, context):
     output = result.stdout + result.stderr
-    assert result.returncode != 0, f"{context}: expected failure, got rc=0\n{output}"
+    assert result.returncode == 1, f"{context}: expected exact rc=1 failure, got rc={result.returncode}\n{output}"
     assert diagnostic in output, f"{context}: missing {diagnostic!r}\n{output}"
 
 

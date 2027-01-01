@@ -29,6 +29,7 @@ pub(super) struct CodegenFacts {
     pub(super) debug_assertions: Option<bool>,
     pub(super) opt_level: Option<String>,
     pub(super) target_features: BTreeMap<String, bool>,
+    pub(super) target_cpu: Option<String>,
     pub(super) extra_filename: Option<String>,
 }
 
@@ -101,6 +102,11 @@ impl CodegenFacts {
             }
         } else if let Some(value) = option.strip_prefix("target-feature=") {
             apply_target_features(value, &mut self.target_features);
+        } else if let Some(value) = option.strip_prefix("target-cpu=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                self.target_cpu = Some(value.to_string());
+            }
         } else if let Some(value) = option.strip_prefix("extra-filename=") {
             self.extra_filename = Some(value.to_string());
         }
@@ -114,6 +120,79 @@ impl CodegenFacts {
         self.debug_assertions
             .unwrap_or_else(|| default_debug_assertions(self.opt_level.as_deref()))
     }
+}
+
+/// Shell-style word splitting for Cargo's string-valued `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`,
+/// `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, and string config rustflags. Whitespace separates tokens;
+/// single and double quotes group text and are removed; a backslash escapes the next character.
+/// Array-valued config rustflags and encoded env rustflags must be passed as tokens without this.
+pub(super) fn shell_split(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut chars = text.chars().peekable();
+    let mut single = false;
+    let mut double = false;
+    while let Some(ch) = chars.next() {
+        if single {
+            if ch == '\'' {
+                single = false;
+            } else {
+                current.push(ch);
+            }
+            started = true;
+            continue;
+        }
+        if double {
+            match ch {
+                '"' => double = false,
+                '\\' => match chars.peek() {
+                    Some('"') | Some('\\') | Some('$') | Some('`') => {
+                        if let Some(escaped) = chars.next() {
+                            current.push(escaped);
+                        }
+                    }
+                    Some('\n') => {
+                        chars.next();
+                    }
+                    _ => current.push('\\'),
+                },
+                _ => current.push(ch),
+            }
+            started = true;
+            continue;
+        }
+        match ch {
+            '\'' => {
+                single = true;
+                started = true;
+            }
+            '"' => {
+                double = true;
+                started = true;
+            }
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                    started = true;
+                }
+            }
+            ch if ch.is_whitespace() => {
+                if started {
+                    args.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                started = true;
+            }
+        }
+    }
+    if started {
+        args.push(current);
+    }
+    args
 }
 
 /// Parses rustc argv or RUSTFLAGS tokens, accepting `-C value`, `-Cvalue`, `--codegen value`,

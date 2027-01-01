@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::proc_macro_text::SynthesisSummary;
+use super::proc_macro_text::{MacroAliases, SynthesisSummary};
 
 #[path = "proc_macro_values.rs"]
 pub(super) mod values;
@@ -53,6 +53,7 @@ pub(super) struct ScopeState {
     pub(super) constructors: HashMap<String, String>,
     pub(super) composites: HashMap<String, CompositeValue>,
     pub(super) parsed_streams: HashMap<String, bool>,
+    pub(super) delimiters: HashMap<String, String>,
     pub(super) declared: HashSet<String>,
 }
 
@@ -66,6 +67,9 @@ pub(super) struct ScopeSnapshot {
     pub(super) constructors: HashMap<String, String>,
     pub(super) composites: HashMap<String, CompositeValue>,
     pub(super) parsed_streams: HashMap<String, bool>,
+    pub(super) delimiters: HashMap<String, String>,
+    pub(super) macro_aliases: MacroAliases,
+    pub(super) source_module: String,
 }
 
 pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> ScopeSnapshot {
@@ -78,6 +82,9 @@ pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> 
         constructors: scope.constructors.clone(),
         composites: scope.composites.clone(),
         parsed_streams: scope.parsed_streams.clone(),
+        delimiters: scope.delimiters.clone(),
+        macro_aliases: summary.macro_aliases.clone(),
+        source_module: summary.source_module.clone(),
     }
 }
 
@@ -165,10 +172,12 @@ pub(super) fn restore_names(
     scope.constructors = merged_map(&scope.constructors, &snapshot.constructors, names);
     scope.composites = merged_composite_map(&scope.composites, &snapshot.composites, names);
     scope.parsed_streams = merged_bool_map(&scope.parsed_streams, &snapshot.parsed_streams, names);
+    scope.delimiters = merged_map(&scope.delimiters, &snapshot.delimiters, names);
 }
 
 /// Merges a scanned child scope into its parent: declared names are restored to the parent state,
-/// while mutations of outer bindings propagate.
+/// while mutations of outer bindings propagate. Import aliases and the active module path are
+/// lexical, so they always restore to the parent state after the child scope ends.
 pub(super) fn merge_child_scope(
     parent: &mut ScopeState,
     child: ScopeState,
@@ -178,11 +187,14 @@ pub(super) fn merge_child_scope(
     summary.tainted = merged_set(&summary.tainted, &snapshot.tainted, &child.declared);
     summary.safe_attr_vars = merged_set(&summary.safe_attr_vars, &snapshot.safe, &child.declared);
     summary.dangerous_idents = merged_set(&summary.dangerous_idents, &snapshot.dangerous, &child.declared);
+    summary.macro_aliases = snapshot.macro_aliases.clone();
+    summary.source_module = snapshot.source_module.clone();
     parent.values = merged_map(&child.values, &snapshot.values, &child.declared);
     parent.aliases = merged_map(&child.aliases, &snapshot.aliases, &child.declared);
     parent.constructors = merged_map(&child.constructors, &snapshot.constructors, &child.declared);
     parent.composites = merged_composite_map(&child.composites, &snapshot.composites, &child.declared);
     parent.parsed_streams = merged_bool_map(&child.parsed_streams, &snapshot.parsed_streams, &child.declared);
+    parent.delimiters = merged_map(&child.delimiters, &snapshot.delimiters, &child.declared);
 }
 
 fn split_top_level(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
@@ -369,10 +381,10 @@ pub(super) fn rhs_has_mutable_reference(tokens: &[TokenTree]) -> bool {
 }
 
 pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
-    rhs_has_unknown_call_in(tokens, &HashSet::new())
+    rhs_has_unknown_call_in(tokens, &MacroAliases::default())
 }
 
-pub(super) fn rhs_has_unknown_call_in(tokens: &[TokenTree], quote_aliases: &HashSet<String>) -> bool {
+pub(super) fn rhs_has_unknown_call_in(tokens: &[TokenTree], quote_aliases: &MacroAliases) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
@@ -380,7 +392,7 @@ pub(super) fn rhs_has_unknown_call_in(tokens: &[TokenTree], quote_aliases: &Hash
             if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
             {
-                if name != "quote" && !quote_aliases.contains(&name) {
+                if name != "quote" && name != "quote_spanned" && !quote_aliases.is_quote_like(&name) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
                     if rhs_has_unknown_call_in(&inner, quote_aliases) {
                         return true;

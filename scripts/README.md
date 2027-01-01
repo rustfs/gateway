@@ -128,7 +128,7 @@ fixed now so that the same check does not get written twice under two names.
 | `check_ci_annotation_integrity.sh` | No author-controlled webhook text reaches the CI log unencoded, where the runner would read a leading `::` as a workflow command; the pull-request body is exported through `toJSON(...)`, both consumers refuse a body that is not one JSON line, and the guard proves both directions against a control that renders the same fixtures the vulnerable way | rustfs/gateway#224 |
 | `check_template_contract.sh` | Four issue templates, their enabled contact configuration and the PR template retain structured headings, stable gate anchors and byte-matched AGENTS checklist items | P0-05 |
 | `check_adr_contract.sh` | ADR names, continuous numbering, metadata, five-section shape, supersession backlinks and the hand-maintained README index form one structured record | P0-06 |
-| `check_generated_dto_packaged.sh` | `crates/types/generated` is a symlink to `generated/dto`; rustc dep-info probes over every workspace target and every unmounted tracked source reject any loaded dependency outside its crate directory or the allowed generated mounts, so macro expansion, name resolution, includes, and symlink traversal are observed by the compiler; cfg-widened source overlays enable every static cfg branch (feature, target, dead cfg, and test/test-cfg polarity) in the rustc probes; tracked symlinks are audited and `cargo package --list -p rustfs-gateway-types` must list exactly the tracked `generated/dto` tree under `generated/`; the dep-info checker lives in `xtask/src/dto_path_guard.rs` with cfg, probe, path, build-depinfo, and fixture tests under `xtask/src/dto_path_guard/`; `cargo xtask check-dto-build-depinfo <root> <target/debug/deps>` audits real Cargo build dep-info for proc-macro and real-configuration escapes and is wired into all three workspace-test CI jobs together with check-dto-packaged-invariants, and check-dto-packaged-paths runs in workspace-tests 1; data-only include_str!/include_bytes! targets are shadowed and intentionally exempt from the code-package boundary (baseline conformance and difftest read data outside their crate), while #[path]/module and include! code dependencies must stay inside the crate or an allowed generated mount; macro-synthesized path attributes, include! code includes, metavariable module attributes, and token-split attribute markers fail closed instead of being modeled, Rust-source data targets (`.rs` or content that parses as a Rust file) are rejected in every build-dep-info and oracle unit (the rustc path probe deliberately shadows data includes, so the oracle/build-dep-info audits enforce that boundary), include ownership propagates through generated files, inline-module #[path] bases block their directory prefix, and stale cached dep-info fails the build-dep-info audit instead of skipping a crate unit; fixture regressions for the fail-closed rules live in scripts/test_dto_packaged_guard_review_cases.py, scripts/test_dto_packaged_guard_round2_cases.py, scripts/test_dto_packaged_guard_round3_cases.py, scripts/test_dto_packaged_guard_round4_cases.py, scripts/test_dto_packaged_guard_round5_cases.py, scripts/test_dto_packaged_guard_round6_cases.py, scripts/test_dto_packaged_guard_round7_cases.py, and scripts/test_dto_packaged_guard_round8_cases.py, and scripts/test_dto_packaged_guard_round9_cases.py, and scripts/test_dto_packaged_guard_round10_cases.py, and scripts/test_dto_packaged_guard_round11_cases.py, and scripts/test_dto_packaged_guard_round12_cases.py, and scripts/test_dto_packaged_guard_round13_cases.py, and scripts/test_dto_packaged_guard_round14_cases.py, and scripts/test_dto_packaged_guard_round15_cases.py, and scripts/test_dto_packaged_guard_round16_cases.py, and scripts/test_dto_packaged_guard_round17_cases.py, and scripts/test_dto_packaged_guard_round18_cases.py, and scripts/test_dto_packaged_guard_round19_cases.py, and scripts/test_dto_packaged_guard_round20_cases.py, and scripts/test_dto_packaged_guard_differential.py; `python3 scripts/test_dto_guard_fuzz.py [--seeds N]` is a manual deterministic differential fuzz harness that compares `check-dto-packaged-paths` against real rustc dep-info across every feature subset x cfg(test) x debug-assertions world plus weird-filename parser cases; `check-dto-packaged-paths` now probes every Cargo target, including test/bench `--test` harness probes and example targets in both normal-bin and harness polarities with metadata-based excluded-subpath allowance and required-feature union; the oracle derives authoritative per-unit facts from Cargo's own `compiler-artifact` and `build-script-executed` JSON messages (package, profile test/debug-assertions/opt-level, features, target kind, build-script cfgs, emitted artifacts, including fresh cached units that invoke no rustc) plus per-unit fingerprint rustflags facts (`--cfg`, `-C`/`--codegen` including `-O`, debug-assertions/opt-level defaults, signed target-feature toggles), and cross-checks its internal `RUSTC_WRAPPER` observer records against those facts by canonical dep-info so conflicting duplicate records or records for unattributable dep files fail closed; standalone `check-dto-build-depinfo` falls back to fingerprint/profile inference with opt-level-derived debug assertions, target-feature toggles, `[profile.<name>.build-override]` profiles, and cfg(test) test-unit classification from rustflags/build-script cfgs; repository Cargo config overriding the compiler (`build.rustc`, `build.rustc-wrapper`, `build.rustc-workspace-wrapper`, or compiler `[env]` entries) fails closed in the oracle, build-dep-info, and packaged-paths guards. `cargo xtask check-dto-cargo-oracle [--all-features] <root> [<target-dir>]` is a dedicated full-matrix compiler oracle gate (not part of the default CI budget because it compiles every workspace target and takes several minutes on the real workspace; run it manually or periodically and exercise its mutation fixtures through the differential and round-17/18/19/20 scripts); it runs Cargo across all workspace targets including required-features targets, audits the emitted dep-info, runs the static path guard as a fail-closed cross-check, and recognizes only a source-hash-pinned reviewed-safe workspace proc-macro crate allowlist while other macro crates receive fail-closed synthesis analysis, `scripts/check_dto_guard_class_coverage.py` enforces the class ledger and 800-line/module-ownership limits; cross-crate template macro shadows fail closed, integration test sources are audited statically and through build dep-info, and cfg(test) shadow reachability follows build polarity; climb-out-of-crate code dependencies are rejected across rustc probes, build dep-info, and excluded static audits, workspace proc-macro path synthesis fails closed through dependency renames, globs, attributes, and derives, proc-macro invocations in examples and integration tests follow per-target build polarity, split format/byte-string/include_str! synthesis and out-of-line proc-macro modules are scanned, macro_export shadows are aggregated by test-module reachability with cfg and target-feature gating, proc-macro reexports resolve intra-crate/aliased/out-of-line paths, spaced attribute markers and local/named format arguments are scanned, module-renamed and extern-crate std/core include aliases resolve through crate/self/super chains, narrow default/no-default-feature probes keep cfg-gated shadows from hiding unconditional dependencies, root-scoped macro_export shadows honor target features/polarity/custom roots without submodule leakage, path-mounted submodule directories and relative module uses resolve in proc-macro reexports, nested-comment/unresolved-format/String-builder proc-macro markers fail closed with string-literal-aware benign heuristics, crate/super-relative invocations respect own-package scope, examples are audited under both normal and test-harness cfg(test) polarities, unresolved include! expressions fail closed in excluded static audits, and folded String builders, scoped builder state, path-precedence reexports, inline-module #[path] directories, token-API/quote synthesis, crate-root shadow isolation, and no-default excluded-target auditing hold; the round-17 hardening parses rustc dep-info with its real space-only escaping and target-only tail cross-check (raw newlines and backslashes in filenames included, ambiguity fails closed), reads Cargo manifests/profiles/toolchain files with a TOML subset reader (dotted/quoted/inline tables, multiline strings, BOM), uses a bounded cfg feature-world solver for both truth polarities including partial default and pair combinations, probes debug_assertions=[true,false] when mentioned, resolves cross-file macro_use include bases and file-local include aliases, resolves canonical crate:: module reexports, blocks extern-crate std/core shadowing, derives example/reachability polarity from target metadata, ignores always-false cfg path attributes, scopes proc-macro consts/token aliases/taint per module and brace scope, requires all collection elements safe, tracks indexed/referenced/loop mutations, treats every unresolved marker as risky at parse/token sinks while keeping explicit diagnostic-macro context, hashes the full macros crate surface including manifest and rejects build scripts, scans excluded or out-of-repo proc-macro path dependencies, parses Cargo dependencies with workspace inheritance and escaped target tables, stubs OUT_DIR files only for oracle static cross-checks while direct probes stay fail-closed, detects ctime mtime rollback, requires real build-script OUT_DIR ownership evidence, derives layout roots for nested/external targets, resolves per-unit profiles and build-script cfg worlds via union merge, applies excluded-crate fingerprint facts and wildcard profiles, honors build-script feature cfgs, scopes cfg(proc_macro) to proc-macro lib units, and classifies empty/object data includes as non-Rust hold; the round-18 hardening adds structural `[[array-of-tables]]` TOML parsing (no manifest truncation heuristic), mutator/borrow invalidation including `write_str`/`write_char`/`splice`/`clone_from`/`iter_mut`/`as_mut_slice`, inline/path-renamed token alias modules with fail-closed unresolved constructor owners, unknown `Punct::new` char sentinels, macro_rules metavariable quote taint, `while let`/`for` binding taint, dev-dependency alias/package matching, benign return/if-match/from_iter/destructuring provenance, read-only audit of out-of-repo proc-macro path dependencies, semantic cfg-shadow truth and cfg_attr debug worlds, witness-complete bounded feature worlds, precise item_end and dead-cfg narrowing, unresolved include-import fallback, std/core glob and self reexports, macro_use extern crate shadows, example-helper polarity, symlink-safe iterative OUT_DIR stub creation, cargo-test profile worlds, standalone OUT_DIR ownership fail-closed, plain-text data classification, bounded token nesting, fast fail-closed dep-info parsing with uplifted single-rule support, accumulated build-depinfo diagnostics, source-index caching and world cache performance hold | P1-06 |
+| `check_generated_dto_packaged.sh` | ADR-0005 DTO package boundary. The mount symlink and `cargo package --list` tree are audited; `cargo xtask check-dto-packaged-paths` runs isolated rustc dep-info probes over every Cargo target, unmounted tracked source, and generated mount source with a probe exit-status + JSON diagnostic gate, full `include!`-closure rewriting, cfg/target worlds, and static-vs-probe witness coverage; `cargo xtask check-dto-build-depinfo` audits real Cargo build/test/example/build-script dep-info with expected-unit integrity, authenticated build-script/fingerprint/profile/rustflags facts, and missing dependency checks; `cargo xtask check-dto-packaged-invariants` audits the mount symlink, tracked symlinks, and package list; `cargo xtask check-dto-cargo-oracle` is a dedicated full-matrix compiler oracle gate that is not part of the default CI and adds authoritative per-command Cargo JSON build-script facts, `--fresh`, and observed-unit cross-checks; `scripts/check_dto_guard_class_coverage.py` enforces the executed-fixture class ledger, module ownership and mounting, ≤800-line limits including the parent module and `tests.rs`, real-command suite wiring, uncommented test registrations, and fixture-helper self-tests. PR CI runs build-dep-info and invariants in the workspace-test jobs and packaged-paths in its dedicated `dto-packaged-paths` job through `scripts/guard_cargo.sh`; the differential and round fixture suites and the class ledger run in the scheduled maintenance DTO compiler self-test. See [DTO package-boundary guard](#dto-package-boundary-guard). | P1-06 |
 | `check_no_dto_non_exhaustive.sh` | No generated dto struct carries `#[non_exhaustive]`; it forbids `..Default::default()` (E0639), which is the very syntax that keeps a new field minor (ADR-0004 P1) | P1-06 |
 | `check_no_exhaustive_destructuring.sh` | No hand-written code destructures a dto without a trailing `..`; that is the one pattern a new field breaks (ADR-0004 P3) | P1-06 |
 | `check_dto_fields.sh` | DTO public field count only grows (the `non_exhaustive` and destructuring halves are now implemented separately, see above) | P0-08 |
@@ -226,6 +226,107 @@ fixed now so that the same check does not get written twice under two names.
 | `check_no_header_unwrap.sh` | Header parsing never `unwrap`s | P3 |
 | `check_no_duplicate_fuzz_targets.sh` | Fuzz targets are not duplicated between P2-07 and P8-07 | P8-07 |
 | `check_agents_no_dup.sh` | Scoped `AGENTS.md` files do not restate root rules | Deferred until layered `AGENTS.md` files exist |
+
+
+## DTO package-boundary guard
+
+The detailed contract behind the `check_generated_dto_packaged.sh` registry row:
+
+- **Probe path gate (`check-dto-packaged-paths`).** Runs `rustc --emit=dep-info` probes (with
+  `--error-format=json`) over every Cargo target, unmounted tracked source, and generated mount
+  source. A nonzero rustc exit is accepted only when every error is a narrow probe-mirror
+  unresolved dependency-root import/module, missing-module, or post-expansion name-resolution
+  artifact; missing include files, ambiguous imports, and other compiler errors fail closed
+  instead of trusting a partial `.d`.
+  The mirror rewrites the whole transitive code-`include!` splice closure, not only the target
+  source, so dependency-use and alias rewrites reach included fragments. A static-vs-probe witness
+  coverage check rejects any statically visible out-of-crate code `include!` or `#[path]` target
+  that no probe world's dep-info witnessed.
+- **Cfg and target worlds.** Source overlays widen every static `cfg`/`cfg_attr` branch (features
+  including partial default and pair combinations, `debug_assertions`, `test` polarity, custom and
+  build-script cfgs, target/dead cfg, and target-cfg atoms). Target-cfg-gated `macro_rules!`
+  shadows, out-of-line `mod` declarations (including `#[path]`/`#[cfg_attr(..., path = ...)]`
+  selection), and `include!` fragments are disabled in a conservative non-host probe world so a
+  shadow that disappears on another target fails closed; the same target-cfg module/fragment
+  shadow families are exercised by fixtures. `cfg_attr` path alternatives are probed separately,
+  multiple/path-synthesized attributes fail closed, and referenced `tracked` non-`.rs` module
+  sources are probed too.
+- **Build-script facts.** A bounded build-script evaluator follows `mod`/`include!` closures and
+  reachable functions, folds `let`/`const` values, string/byte literals, `concat!`, `format!`,
+  split `print!`/`println!`/stdout writes, and `cargo:rustc-cfg`/`cargo:rustc-env` directives only
+  from executed stdout output. Dead string literals are ignored; format placeholders are never
+  passed as `--cfg`; dynamic/unknown output marks cfg/env facts dynamic and fails closed instead
+  of guessing. Literal `cargo:rustc-env` values feed probe paths (dynamic env keys are given
+  placeholders only while probing, and unresolved includes still fail closed). Probes also supply
+  Cargo-provided `CARGO_PKG_*`, `CARGO_CRATE_NAME`, `CARGO_BIN_NAME`, `CARGO_MANIFEST_PATH`,
+  `CARGO_CFG_*`, and `CARGO_FEATURE_*` values. Cargo's authoritative per-command
+  `build-script-executed` env/OUT_DIR facts and authenticated `build/<pkg>-<hash>/output` facts
+  (requiring a real build script and the matching `run-build-script` fingerprint) are materialized
+  into a containment-checked mirror stub with symlink refusal and file/byte/nesting limits;
+  unknown or unauthenticated OUT_DIR references fail closed.
+- **Dependencies and macros.** Dependency macro facts use the consumer-selected feature set
+  (`features`, `default-features = false`, optional features) and resolve transitive `pub use`
+  re-exports to a fixed point across inline/out-of-line modules, globs, aliases,
+  `self`/`crate`/`super`, `std`/`core` include macros, and nested module-qualified macro paths.
+  Nested dependency macro calls in `include!` arguments are fail-closed, as is `$crate::<alias>!`
+  include synthesis inside a dependency `macro_rules!` body. Local macro shadows, macro bodies,
+  qualified/aliased builtin includes, and proc-macro synthesis markers remain fail-closed with the
+  reviewed allowlist and static synthesis scanner.
+- **Rustflags, profile, and target-cpu facts.** Rustflags are parsed token-wise from fingerprint
+  argv arrays and shell-split string values, preserving `--cfg` values with spaces and honoring
+  `CARGO_ENCODED_RUSTFLAGS`/`RUSTFLAGS`/matching `[target.*]` config entries/`[build]` rustflags
+  precedence; only config target selectors matching the effective target apply. `-C target-cpu`
+  replaces baseline `target_feature` values before explicit toggles; `-C`/`--codegen` opt-level
+  (`-O`), debug-assertions, and signed target-feature facts are modeled. Profile package-override
+  specs match Cargo exactly (`name`, `name@version`, `name:version` prefix, `*` for non-workspace
+  packages; hyphens and underscores are not interchangeable), and package/env opt-level,
+  build-override/env debug assertions, config-vs-manifest profile precedence, and custom profile
+  inheritance are resolved.
+- **Build dep-info (`check-dto-build-depinfo`).** Audits real Cargo dep-info and fingerprint facts
+  for lib/bin/test/example/bench/proc-macro/build-script units, including profile/test-unit
+  inference, target-cpu/target-feature/debug-assertion worlds, config/build rustflags, `--cfg test`
+  polarity, data vs Rust-source data targets, and build-script cfgs. Expected dep-info files are
+  derived from `.fingerprint` units so a self-deleted/missing build-script or test dep-info fails
+  closed; statically active code-include targets are cross-checked against observed dep-info so a
+  rewritten `.d` cannot hide an escape. Stale dep-info, missing dependencies, spoofed build-script
+  `output` directories, and unauthenticated OUT_DIR generated code fail closed.
+- **Compiler oracle (`check-dto-cargo-oracle`).** Runs Cargo offline across the metadata target
+  matrix (default workspace all-targets plus every required-features target), audits emitted
+  dep-info with the filtered build-depinfo engine, and cross-checks static/probe analysis. It
+  binds Cargo `compiler-artifact` and `build-script-executed` facts (package, profile, features,
+  target kind, build-script cfgs/env/OUT_DIR) to the Cargo command that produced them, uses
+  fingerprint facts for fresh cached units, and rejects `RUSTC_WRAPPER` records with missing/null/
+  empty `dep_file` or conflicting facts. `--fresh` rejects any unit Cargo marked fresh;
+  `--all-features` and an explicit target directory are supported. It is a dedicated full-matrix
+  compiler oracle gate that is not part of the default CI budget because it compiles every
+  workspace target; run it manually or periodically (its differential and round fixture scripts
+  run in the scheduled maintenance DTO compiler self-test, not on pull requests).
+- **Cargo config and build guard.** Repository `.cargo/config`/`config.toml` compiler overrides
+  (`build.rustc`, `rustc-wrapper`, `rustc-workspace-wrapper`, compiler `[env]` entries),
+  `build.target-dir`, and non-host `build.target` fail closed in the oracle, build-dep-info, and
+  packaged-paths guards. `xtask/build.rs` refuses those build keys before the xtask binary is
+  linked. Guard-building cargo commands in CI and scripts go through `scripts/guard_cargo.sh`,
+  which overrides repository and ambient compiler/wrapper selection with Cargo `--config` and
+  `RUSTC`/`CARGO_BUILD_RUSTC*` environment sanitization while leaving rustflags intact.
+- **Fixtures, class ledger, and fuzz harness.** Fail-closed regressions live in
+  `scripts/test_dto_packaged_guard_review_cases.py`, `scripts/test_dto_packaged_guard_round2_cases.py`
+  through `scripts/test_dto_packaged_guard_round21_cases.py`, and
+  `scripts/test_dto_packaged_guard_differential.py`; `scripts/test_dto_guard_fixture_selftest.py`
+  pins the fixture helper verdict contract (pass rc=0, finding exact rc=1; panic/usage rcs are
+  rejected). `scripts/check_dto_guard_class_coverage.py` enforces module ownership and mounting,
+  ≤800-line limits for guard modules, `dto_path_guard.rs`, `tests.rs`, and test modules, markers
+  in string literals of executed fixture code (not dead functions/branches/docstrings), real
+  command invocations in `test_guard_scripts.sh` (rejecting comments, echo/printf, heredocs,
+  statically false branches, and function bodies), uncommented `mod` test registrations,
+  non-stub modules, the fixture helper self-tests, and xtask/README oracle wiring.
+  `scripts/test_dto_guard_fuzz.py [--seeds N]` is a manual deterministic differential fuzz
+  harness: escape seeds require exact rc=1 and benign seeds exact rc=0; generated worlds cover
+  feature, debug-assertions, test, and target-cfg predicates (target cfg sets from
+  `rustc --print cfg --target`), inline and out-of-line module shadows, and cfg-gated path
+  attributes against real rustc dep-info; witness-backed semantic cases cover the round-20
+  target-cfg module, build-script dead/live/dynamic cfg, target-restricted/build config rustflags,
+  dependency reexport/nested-macro/`$crate`/feature cases, `--cfg test`, and example polarity;
+  weird-filename dep-info parsing is also exercised.
 
 ## Scalar fuzz entry points
 

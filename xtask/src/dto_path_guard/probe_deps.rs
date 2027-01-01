@@ -15,27 +15,23 @@
 //! Dependency macro-export facts for the DTO path guard's probes.
 //!
 //! Responsible for: collecting each workspace library's cfg-filtered `#[macro_export]` names and
-//! root `pub use` re-exports of `std`/`core` include macros under the dependency's default
-//! features and conservative host target cfg, mapping dependency roots to those facts per consumer
-//! package, and caching the catalog for probe rewriting. NOT responsible for: rewriting source,
-//! evaluating probe cfg worlds, or running rustc. Upstream: package metadata, tracked source
-//! paths, and `build.rs` facts. Downstream: `guard_probes.rs` and `probe.rs`.
+//! transitive `pub use` re-exports (builtin and arbitrary macros, inline and out-of-line modules,
+//! globs, aliases, `self`/`crate`/`super`, `std`/`core`) under the consumer-selected dependency
+//! feature set and conservative host target cfg, mapping dependency roots to those facts per
+//! consumer package, and caching the catalog for probe rewriting. NOT responsible for: rewriting
+//! source, evaluating probe cfg worlds, or running rustc. Upstream: package metadata, tracked
+//! source paths, and `build.rs` facts. Downstream: `guard_probes.rs` and `probe.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use proc_macro2::TokenTree;
-
-use super::alias_paths::{std_glob_include_macros, trusted_std_include_path};
 use super::build_facts;
 use super::include_aliases::{GateMode, INCLUDE_MACROS};
 use super::macro_exports::collect_macro_export_names_with_context;
 use super::module_scope::{SourceIndex, normalize_package, reachable_module_files_indexed};
-use super::package_scan::PackageInfo;
-use super::probe_gates::{CfgWorld, item_attributes};
-use super::token_util::{macro_rules_body_at, parse_use_entries_loose_self, preceding_attributes, use_clause_at};
+use super::package_scan::{PackageInfo, dependency_feature_set, package_extras};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct DependencyFacts {
@@ -50,37 +46,115 @@ pub(super) struct DependencyCatalog {
     by_name: HashMap<String, DependencyFacts>,
 }
 
+type FeatureMemo = HashMap<(String, Vec<String>), DependencyFacts>;
+
+fn package_lib_src(package: &PackageInfo) -> Option<&str> {
+    package
+        .targets
+        .iter()
+        .find(|target| !target.test_target && target.crate_type == "lib")
+        .map(|target| target.src_rel.as_str())
+}
+
+fn facts_for_features(
+    root: &Path,
+    package: &PackageInfo,
+    lib_src: &str,
+    source_paths: &[String],
+    features: &HashSet<String>,
+    memo: &mut FeatureMemo,
+) -> DependencyFacts {
+    let mut key_features: Vec<String> = features.iter().cloned().collect();
+    key_features.sort();
+    let key = (package.crate_rel.clone(), key_features);
+    if let Some(cached) = memo.get(&key) {
+        return cached.clone();
+    }
+    let facts = collect_package_dependency_facts(root, package, lib_src, source_paths, features);
+    memo.insert(key, facts.clone());
+    facts
+}
+
+fn default_facts(root: &Path, package: &PackageInfo, source_paths: &[String], memo: &mut FeatureMemo) -> DependencyFacts {
+    let Some(lib_src) = package_lib_src(package) else {
+        return DependencyFacts::default();
+    };
+    let features: HashSet<String> = package.default_features.iter().cloned().collect();
+    facts_for_features(root, package, lib_src, source_paths, &features, memo)
+}
+
 impl DependencyCatalog {
     pub(super) fn build(root: &Path, packages: &[PackageInfo], source_paths: &[String]) -> Self {
-        let mut facts_by_ident: HashMap<String, DependencyFacts> = HashMap::new();
+        let mut memo: FeatureMemo = HashMap::new();
         let mut by_name = HashMap::new();
         for package in packages {
-            let Some(lib) = package
+            if package_lib_src(package).is_none() {
+                continue;
+            }
+            let facts = default_facts(root, package, source_paths, &mut memo);
+            let lib = package
                 .targets
                 .iter()
-                .find(|target| !target.test_target && target.crate_type == "lib")
-            else {
-                continue;
-            };
-            let facts = collect_package_dependency_facts(root, package, &lib.src_rel, source_paths);
-            let mut idents = vec![normalize_package(&package.name), normalize_package(&lib.name)];
+                .find(|target| !target.test_target && target.crate_type == "lib");
+            let mut idents = vec![normalize_package(&package.name)];
+            if let Some(lib) = lib {
+                idents.push(normalize_package(&lib.name));
+            }
             idents.sort();
             idents.dedup();
             for ident in idents {
-                facts_by_ident.entry(ident.clone()).or_insert_with(|| facts.clone());
                 by_name.entry(ident).or_insert_with(|| facts.clone());
             }
         }
         let mut by_crate_root = HashMap::new();
         for package in packages {
-            for (root, dependency) in &package.dependency_roots {
-                let dependency_key = normalize_package(dependency);
-                let facts = facts_by_ident.get(&dependency_key).cloned().unwrap_or_default();
-                let root_key = normalize_package(root);
+            let extras = package_extras(root, &package.crate_rel);
+            if extras.dependencies.is_empty() {
+                for (root_key, dependency) in &package.dependency_roots {
+                    let dependency_key = normalize_package(dependency);
+                    let facts = packages
+                        .iter()
+                        .find(|candidate| candidate.name == *dependency)
+                        .map(|candidate| default_facts(root, candidate, source_paths, &mut memo))
+                        .unwrap_or_default();
+                    let root_key = normalize_package(root_key);
+                    by_crate_root.insert((package.crate_rel.clone(), root_key), facts.clone());
+                    by_crate_root
+                        .entry((package.crate_rel.clone(), dependency_key))
+                        .or_insert(facts);
+                }
+                continue;
+            }
+            for spec in &extras.dependencies {
+                let dependency_key = normalize_package(&spec.name);
+                let root_key = normalize_package(&spec.root);
+                let facts = packages
+                    .iter()
+                    .find(|candidate| candidate.name == spec.name && candidate.crate_rel != package.crate_rel)
+                    .and_then(|candidate| {
+                        let lib_src = package_lib_src(candidate)?;
+                        let dep_extras = package_extras(root, &candidate.crate_rel);
+                        let features: HashSet<String> =
+                            dependency_feature_set(candidate, &dep_extras, spec).into_iter().collect();
+                        Some(facts_for_features(root, candidate, lib_src, source_paths, &features, &mut memo))
+                    })
+                    .unwrap_or_default();
                 by_crate_root.insert((package.crate_rel.clone(), root_key), facts.clone());
                 by_crate_root
                     .entry((package.crate_rel.clone(), dependency_key))
                     .or_insert(facts);
+            }
+            for (root_key, dependency) in &package.dependency_roots {
+                let root_key = normalize_package(root_key);
+                if by_crate_root.contains_key(&(package.crate_rel.clone(), root_key.clone())) {
+                    continue;
+                }
+                let facts = packages
+                    .iter()
+                    .find(|candidate| candidate.name == *dependency)
+                    .map(|candidate| default_facts(root, candidate, source_paths, &mut memo))
+                    .unwrap_or_default();
+                by_crate_root.insert((package.crate_rel.clone(), root_key), facts);
             }
         }
         Self { by_crate_root, by_name }
@@ -137,6 +211,7 @@ fn collect_package_dependency_facts(
     package: &PackageInfo,
     lib_src: &str,
     source_paths: &[String],
+    features: &HashSet<String>,
 ) -> DependencyFacts {
     let prefix = format!("{}/", package.crate_rel);
     let mut files = Vec::new();
@@ -151,124 +226,32 @@ fn collect_package_dependency_facts(
     if files.is_empty() {
         return DependencyFacts::default();
     }
-    let features: HashSet<String> = package.default_features.iter().cloned().collect();
     let index = SourceIndex::from_pairs(&files);
-    let reachable = reachable_module_files_indexed(&index, lib_src, false, Some(&features), None);
+    let reachable = reachable_module_files_indexed(&index, lib_src, false, Some(features), None);
     let mode = GateMode::ProbePolarity { test_build: false };
     let mut all_names = HashSet::new();
     for relative in &reachable {
         if let Some(tokens) = index.tokens(relative) {
-            collect_macro_export_names_with_context(&tokens, &mut all_names, mode, Some(&features), None);
+            collect_macro_export_names_with_context(&tokens, &mut all_names, mode, Some(features), None);
         }
     }
-    let mut builtin_reexports = BTreeMap::new();
-    if let Some(tokens) = index.tokens(lib_src) {
-        let fixed_cfgs = build_facts::package_cfgs(root, &package.crate_rel);
-        let world = CfgWorld::for_dependency(&package.default_features, &fixed_cfgs);
-        collect_root_builtin_reexports(&tokens, &world, &mut builtin_reexports);
-    }
+    let fixed_cfgs = build_facts::package_cfgs(root, &package.crate_rel);
+    let reexports = super::dep_reexports::collect_reexports(lib_src, &files, features, &fixed_cfgs, &all_names);
     let shadow_macros: BTreeSet<String> = all_names
         .iter()
         .filter(|name| INCLUDE_MACROS.contains(&name.as_str()))
         .cloned()
         .collect();
     let mut exported_names: BTreeSet<String> = all_names.into_iter().collect();
-    for name in builtin_reexports.keys() {
+    for name in reexports.exported_names {
+        exported_names.insert(name);
+    }
+    for name in reexports.builtin_reexports.keys() {
         exported_names.insert(name.clone());
     }
     DependencyFacts {
         shadow_macros,
-        builtin_reexports,
+        builtin_reexports: reexports.builtin_reexports,
         exported_names,
-    }
-}
-
-fn collect_root_builtin_reexports(tokens: &[TokenTree], world: &CfgWorld<'_>, out: &mut BTreeMap<String, String>) {
-    collect_builtin_reexports_prefixed(tokens, world, "", out);
-}
-
-fn collect_builtin_reexports_prefixed(
-    tokens: &[TokenTree],
-    world: &CfgWorld<'_>,
-    prefix: &str,
-    out: &mut BTreeMap<String, String>,
-) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if macro_rules_body_at(tokens, index).is_some() {
-            index += 4;
-            continue;
-        }
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident == "pub"
-        {
-            let next_is_use = matches!(tokens.get(index + 1), Some(TokenTree::Ident(next)) if next == "use");
-            let module_name = if matches!(tokens.get(index + 1), Some(TokenTree::Ident(next)) if next == "mod") {
-                match (tokens.get(index + 2), tokens.get(index + 3)) {
-                    (Some(TokenTree::Ident(name)), Some(TokenTree::Group(group)))
-                        if group.delimiter() == proc_macro2::Delimiter::Brace =>
-                    {
-                        Some((super::cfg_scan::ident_name(name), group))
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if next_is_use || module_name.is_some() {
-                let attributes: Vec<Vec<TokenTree>> = preceding_attributes(tokens, index, false)
-                    .into_iter()
-                    .map(|group| group.stream().into_iter().collect())
-                    .collect();
-                let gate = item_attributes(&attributes, world);
-                if next_is_use {
-                    if let Some((clause, next_index)) = use_clause_at(tokens, index + 1) {
-                        if gate.active {
-                            let mut entries = Vec::new();
-                            let mut globs = Vec::new();
-                            let mut cursor = 0usize;
-                            parse_use_entries_loose_self(&clause, &mut cursor, &[], &mut entries, &mut globs);
-                            for (path, binding) in entries {
-                                if let Some(kind) = trusted_std_include_path(&path) {
-                                    let key = if prefix.is_empty() {
-                                        binding
-                                    } else {
-                                        format!("{prefix}::{binding}")
-                                    };
-                                    out.insert(key, kind);
-                                }
-                            }
-                            for glob in globs {
-                                if let Some(names) = std_glob_include_macros(&glob) {
-                                    for name in names {
-                                        let key = if prefix.is_empty() {
-                                            (*name).to_string()
-                                        } else {
-                                            format!("{prefix}::{name}")
-                                        };
-                                        out.insert(key.clone(), (*name).to_string());
-                                    }
-                                }
-                            }
-                        }
-                        index = next_index;
-                        continue;
-                    }
-                } else if let Some((module_name, group)) = module_name {
-                    if gate.active {
-                        let body: Vec<TokenTree> = group.stream().into_iter().collect();
-                        let child_prefix = if prefix.is_empty() {
-                            module_name
-                        } else {
-                            format!("{prefix}::{module_name}")
-                        };
-                        collect_builtin_reexports_prefixed(&body, world, &child_prefix, out);
-                    }
-                    index += 4;
-                    continue;
-                }
-            }
-        }
-        index += 1;
     }
 }

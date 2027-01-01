@@ -288,8 +288,10 @@ impl<'a> Rewriter<'a> {
         let binding_inc = INCLUDE_MACROS.contains(&binding);
         let path_inc = INCLUDE_MACROS.contains(&path_name.as_str());
         let builtin_reexport = facts.builtin_reexports.get(&export_key).cloned();
-        let exported_shadow = (path.len() == 2 && facts.shadow_macros.contains(&path_name))
-            || (facts.exported_names.contains(&export_key) && binding_inc && !path_inc && builtin_reexport.is_none());
+        let shadow_name =
+            facts.shadow_macros.contains(&path_name) && (path.len() == 2 || facts.exported_names.contains(&export_key));
+        let exported_shadow =
+            shadow_name || (facts.exported_names.contains(&export_key) && binding_inc && !path_inc && builtin_reexport.is_none());
         if exported_shadow {
             let kind = if let Some(kind) = include_macro_kind(&path_name) {
                 kind.to_string()
@@ -390,6 +392,9 @@ impl<'a> Rewriter<'a> {
             let facts = self.facts(&dep_root);
             if glob.len() == 1 {
                 for (name, kind) in &facts.builtin_reexports {
+                    if name.contains("::") {
+                        continue;
+                    }
                     let tail = if name == kind {
                         kind.clone()
                     } else {
@@ -466,7 +471,9 @@ impl<'a> Rewriter<'a> {
         }
         let facts = self.facts(&dep_root);
         let export_key = dependency_export_key(&path.segments);
-        if path.segments.len() == 2 && facts.shadow_macros.contains(&last) {
+        let shadow_export =
+            facts.shadow_macros.contains(&last) && (path.segments.len() == 2 || facts.exported_names.contains(&export_key));
+        if shadow_export {
             let unique = self.unique_shadow_name(&last);
             let kind = include_macro_kind(&last).unwrap_or("include").to_string();
             self.add_root_shadow(&unique, &kind);

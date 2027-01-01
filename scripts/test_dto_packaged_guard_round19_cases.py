@@ -196,14 +196,14 @@ oracle_check(
 )
 oracle_check(
     "oracle honors build script feature cfg value",
-    '#[cfg(feature = "on")]\npub const D: &str = include_str!("../../../outside.txt");\npub fn lib() {}\n',
+    '#[cfg(feature = "on")]\npub const D: &str = include_str!("../../../outside.rs");\npub fn lib() {}\n',
     manifest(features="on = []\n"),
     {
         "crates/consumer/build.rs": (
             "fn main() {\n    println!(\"cargo:rustc-cfg=feature=\\\"on\\\"\");\n}\n"
         ),
     },
-    0,
+    1,
 )
 oracle_check(
     "oracle wildcard profile override applies to excluded path dependency",
@@ -216,11 +216,11 @@ oracle_check(
             '[profile.dev.package."*"]\ndebug-assertions = false\n'
         ),
         "crates/helper/src/lib.rs": (
-            '#[cfg(not(debug_assertions))]\npub const D: &str = include_str!("../../../outside.txt");\n'
+            '#[cfg(not(debug_assertions))]\npub const D: &str = include_str!("../../../outside.rs");\n'
             "pub fn helper() {}\n"
         ),
     },
-    0,
+    1,
 )
 oracle_check(
     "oracle example target under tests directory uses normal polarity",
@@ -228,11 +228,11 @@ oracle_check(
     manifest(autotests="false", extra_targets='[[example]]\nname = "ex"\npath = "tests/ex.rs"\n'),
     {
         "crates/consumer/tests/ex.rs": (
-            '#[cfg(not(test))]\nconst DATA: &str = include_str!("../../../outside.txt");\n'
+            '#[cfg(not(test))]\nconst DATA: &str = include_str!("../../../outside.rs");\n'
             'fn main() { println!("{}", DATA); }\n'
         ),
     },
-    0,
+    1,
 )
 oracle_check(
     "empty and object data includes are not Rust sources",

@@ -159,11 +159,13 @@ pub(super) fn crate_probe_plan(
             global_pairs.push((relative.clone(), source));
         }
     }
-    let fixed_cfgs = super::build_facts::package_cfgs(root, crate_rel);
+    let facts = super::build_facts::package_facts(root, crate_rel);
+    let fixed_cfgs = facts.cfgs.clone();
     plan_for_sources_with(
         features,
         default_features,
         &fixed_cfgs,
+        facts.dynamic_cfgs,
         &sources,
         false,
         external_template_shadows,
@@ -198,6 +200,7 @@ fn plan_for_sources_with_with_defaults(
         features,
         default_features,
         &[],
+        false,
         sources,
         false,
         &HashSet::new(),
@@ -210,7 +213,19 @@ fn plan_for_sources_with_with_defaults(
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, &[], &[], sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
+    plan_for_sources_with(
+        features,
+        &[],
+        &[],
+        false,
+        sources,
+        true,
+        &HashSet::new(),
+        &[],
+        &Default::default(),
+        &[],
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)] // Crate plan threads sources and workspace-level facts explicitly.
@@ -218,6 +233,7 @@ fn plan_for_sources_with(
     features: &[String],
     default_features: &[String],
     fixed_cfgs: &[String],
+    dynamic_build_cfgs: bool,
     sources: &[(String, String)],
     forced: bool,
     external_template_shadows: &HashSet<String>,
@@ -245,6 +261,10 @@ fn plan_for_sources_with(
     let mut conservative_normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut conservative_test_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
     let mut narrow_overrides = HashMap::new();
+    let source_lookup: std::collections::HashMap<&str, &str> = sources
+        .iter()
+        .map(|(relative, source)| (relative.as_str(), source.as_str()))
+        .collect();
     let attributed_macro_names = match collect_attributed_macro_names(sources) {
         Ok(names) => names,
         Err(error) => {
@@ -365,7 +385,7 @@ fn plan_for_sources_with(
             }
         }
         let mut narrow_text = (source_text != *source).then(|| source_text.clone());
-        match super::probe_shadow::disable_target_gated_include_shadows(&source_text) {
+        match super::probe_shadow::disable_target_gated_include_shadows_with_files(relative, &source_text, Some(&source_lookup)) {
             Ok(Some(transformed)) => {
                 narrow_text = Some(transformed);
                 target_shadow_probe = true;
@@ -546,6 +566,13 @@ fn plan_for_sources_with(
         )
     {
         errors.push(error);
+    }
+    if dynamic_build_cfgs {
+        macro_cfg_risk = true;
+        cfg_atoms.retain(|atom| {
+            let name = atom.split('=').next().unwrap_or(atom);
+            !super::probe_gates::is_target_cfg_atom(name) && !matches!(name, "debug_assertions" | "test" | "proc_macro" | "panic")
+        });
     }
     let debug_variants = if mentions_debug_assertions {
         vec![true, false]

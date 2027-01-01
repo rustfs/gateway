@@ -38,6 +38,7 @@ pub(super) struct ObservedUnit {
     pub(super) extra_flags: Vec<String>,
     pub(super) extra_values: Vec<String>,
     pub(super) target_features: BTreeMap<String, bool>,
+    pub(super) target_cpu: Option<String>,
     pub(super) debug_assertions: bool,
     pub(super) test_unit: bool,
     pub(super) proc_macro: bool,
@@ -71,29 +72,36 @@ pub(super) struct CargoArtifact {
     pub(super) debug_assertions: bool,
     pub(super) opt_level: String,
     pub(super) features: Vec<String>,
+    pub(super) command_index: usize,
+    pub(super) fresh: bool,
 }
 
-/// Cargo-reported `build-script-executed` cfg facts for one package build script.
+/// Cargo-reported `build-script-executed` cfg, env, and OUT_DIR facts for one package build
+/// script invocation in one Cargo command.
 #[derive(Clone, Debug)]
 pub(super) struct CargoBuildScript {
     pub(super) package_id: String,
     pub(super) cfgs: Vec<String>,
+    pub(super) env: Vec<(String, String)>,
+    pub(super) out_dir: Option<PathBuf>,
+    pub(super) command_index: usize,
 }
 
 #[derive(Clone, Debug)]
 struct WrapperRecord {
-    dep_file: Option<String>,
+    dep_file: String,
     package_name: Option<String>,
     features: Vec<String>,
     extra_flags: Vec<String>,
     extra_values: Vec<String>,
     target_features: BTreeMap<String, bool>,
+    target_cpu: Option<String>,
     debug_assertions: Option<bool>,
     test_unit: bool,
     proc_macro: bool,
 }
 
-fn package_name_from_id(package_id: &str) -> Option<String> {
+pub(super) fn package_name_from_id(package_id: &str) -> Option<String> {
     let (_, rest) = package_id.split_once('#')?;
     let name = rest.split('@').next().unwrap_or(rest).trim();
     (!name.is_empty()).then(|| name.to_string())
@@ -163,11 +171,21 @@ fn load_wrapper_records(observe_dir: &Path) -> Result<Vec<WrapperRecord>, String
                     .collect()
             })
             .unwrap_or_default();
-        let dep_file = value.get("dep_file").and_then(serde_json::Value::as_str).map(|raw| {
-            let path = Path::new(raw);
-            let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            slash_path(&canonical)
-        });
+        let Some(raw_dep_file) = value.get("dep_file").and_then(serde_json::Value::as_str) else {
+            return Err(format!(
+                "observed unit record {} has no dep_file; refusing to skip an unattributable record",
+                path.display()
+            ));
+        };
+        if raw_dep_file.trim().is_empty() {
+            return Err(format!(
+                "observed unit record {} has an empty dep_file; refusing to skip an unattributable record",
+                path.display()
+            ));
+        }
+        let dep_path = Path::new(raw_dep_file);
+        let canonical = fs::canonicalize(dep_path).unwrap_or_else(|_| dep_path.to_path_buf());
+        let dep_file = slash_path(&canonical);
         records.push(WrapperRecord {
             dep_file,
             package_name: value
@@ -178,6 +196,11 @@ fn load_wrapper_records(observe_dir: &Path) -> Result<Vec<WrapperRecord>, String
             extra_flags,
             extra_values,
             target_features,
+            target_cpu: value
+                .get("target_cpu")
+                .and_then(serde_json::Value::as_str)
+                .filter(|cpu| !cpu.is_empty())
+                .map(str::to_string),
             debug_assertions: value.get("debug_assertions").and_then(serde_json::Value::as_bool),
             test_unit: value.get("test_unit").and_then(serde_json::Value::as_bool).unwrap_or(false),
             proc_macro: value.get("proc_macro").and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -218,10 +241,16 @@ fn build_authoritative_units(
     artifacts: &[CargoArtifact],
     build_scripts: &[CargoBuildScript],
 ) -> Result<HashMap<String, ObservedUnit>, String> {
-    let mut build_script_cfgs: HashMap<String, Vec<String>> = HashMap::new();
+    // Build-script facts belong to the command invocation that reported them; unioning across
+    // separate Cargo commands would corrupt per-feature units (for example a required-features
+    // per-target command next to the default workspace command).
+    let mut build_script_cfgs: HashMap<(usize, String), Vec<String>> = HashMap::new();
     for script in build_scripts {
         if let Some(name) = package_name_from_id(&script.package_id) {
-            build_script_cfgs.entry(name).or_default().extend(script.cfgs.iter().cloned());
+            build_script_cfgs
+                .entry((script.command_index, name))
+                .or_default()
+                .extend(script.cfgs.iter().cloned());
         }
     }
     let mut units: HashMap<String, ObservedUnit> = HashMap::new();
@@ -250,7 +279,7 @@ fn build_authoritative_units(
             sorted_cfgs(&raw_values, &mut features, &mut extra_flags, &mut extra_values);
         }
         let is_build_script = artifact.target_kinds.iter().any(|kind| kind == "custom-build");
-        if !is_build_script && let Some(cfgs) = build_script_cfgs.get(&package.name) {
+        if !is_build_script && let Some(cfgs) = build_script_cfgs.get(&(artifact.command_index, package.name.clone())) {
             sorted_cfgs(cfgs, &mut features, &mut extra_flags, &mut extra_values);
         }
         let test_unit = artifact.test_profile || extra_flags.contains("test");
@@ -261,6 +290,7 @@ fn build_authoritative_units(
             extra_flags: extra_flags.into_iter().collect(),
             extra_values: extra_values.into_iter().collect(),
             target_features: extra.map(|extra| extra.target_features.clone()).unwrap_or_default(),
+            target_cpu: extra.and_then(|extra| extra.target_cpu.clone()),
             debug_assertions,
             test_unit,
             proc_macro,
@@ -305,9 +335,7 @@ pub(super) fn build_observed_units(
     let owned = canonical_slashes(scope.owned_dep_files);
     let group = canonical_slashes(scope.group_dep_files);
     for record in load_wrapper_records(scope.observe_dir)? {
-        let Some(dep_file) = record.dep_file.as_deref() else {
-            continue;
-        };
+        let dep_file = record.dep_file.as_str();
         if !owned.contains(dep_file) {
             return Err(format!("observed unit record for {dep_file} does not match any Cargo-reported artifact"));
         }
@@ -360,6 +388,12 @@ pub(super) fn build_observed_units(
                 return Err(format!(
                     "observed unit record for {dep_file} conflicts with Cargo artifact facts: target features {:?} vs {:?}",
                     record.target_features, authorized.target_features
+                ));
+            }
+            if record.target_cpu != authorized.target_cpu {
+                return Err(format!(
+                    "observed unit record for {dep_file} conflicts with Cargo artifact facts: target cpu {:?} vs {:?}",
+                    record.target_cpu, authorized.target_cpu
                 ));
             }
         }
@@ -420,6 +454,8 @@ mod tests {
             debug_assertions: true,
             opt_level: "0".to_string(),
             features: vec!["on".to_string()],
+            command_index: 0,
+            fresh: false,
         }
     }
 
@@ -502,6 +538,9 @@ mod tests {
         let scripts = vec![CargoBuildScript {
             package_id: format!("path+file://{}#fixture-consumer@0.1.0", root.display()),
             cfgs: vec!["bs_cfg".to_string(), "test".to_string()],
+            env: Vec::new(),
+            out_dir: None,
+            command_index: 0,
         }];
         let units = build_observed_units(
             &root,

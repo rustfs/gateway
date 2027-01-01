@@ -17,8 +17,9 @@
 //! Responsible for: detecting repository-controlled `.cargo/config` and `.cargo/config.toml`
 //! files (at the repository root, in nested packages, or anywhere in the tree) that override
 //! Cargo's compiler or wrapper selection via `[build] rustc`, `rustc-wrapper`,
-//! `rustc-workspace-wrapper` (hyphen or underscore spelling), or `[env]` entries for `RUSTC`,
-//! `RUSTC_WRAPPER`, or `RUSTC_WORKSPACE_WRAPPER`. NOT responsible for: parsing rustflags facts
+//! `rustc-workspace-wrapper` (hyphen or underscore spelling), `[env]` entries for `RUSTC`,
+//! `RUSTC_WRAPPER`, or `RUSTC_WORKSPACE_WRAPPER`, or the output/target layout via `[build]
+//! target-dir` and non-host `[build] target`. NOT responsible for: parsing rustflags facts
 //! (those are legitimate and parsed separately) or invoking Cargo. Upstream: repository files.
 //! Downstream: `cargo_oracle.rs`, `build_depinfo.rs`, and `dto_path_guard.rs`.
 
@@ -86,6 +87,18 @@ fn config_override_issues_in(path: &Path, root: &Path) -> Vec<String> {
                 issues.push(format!("{relative}: [build] {key} overrides the Cargo compiler"));
             }
         }
+        if build.get("target-dir").is_some() || build.get("target_dir").is_some() {
+            issues.push(format!(
+                "{relative}: [build] target-dir redirects Cargo output away from the audited directory"
+            ));
+        }
+        if let Some(target) = build.get("target") {
+            let host = super::cargo_env::host_target_triple(root);
+            let is_host = !host.is_empty() && target.as_str().map(str::trim) == Some(host.as_str());
+            if !is_host {
+                issues.push(format!("{relative}: [build] target overrides the Cargo build target"));
+            }
+        }
     }
     if let Some(env) = table.get_table("env") {
         for key in COMPILER_ENV_KEYS {
@@ -116,7 +129,7 @@ pub(super) fn compiler_override_error(root: &Path) -> Option<String> {
     let issues = compiler_override_issues(root);
     (!issues.is_empty()).then(|| {
         format!(
-            "repository Cargo configuration overrides the compiler and is not trusted: {}",
+            "repository Cargo configuration overrides the compiler or target layout and is not trusted: {}",
             issues.join("; ")
         )
     })

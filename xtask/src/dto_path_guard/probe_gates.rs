@@ -80,7 +80,14 @@ pub(super) fn attribute_mentions_target(attribute: &[TokenTree]) -> bool {
             let Some(predicate) = parts.first() else {
                 return false;
             };
-            predicate_tokens_mention_target(predicate) || parts.iter().skip(1).any(|part| attribute_mentions_target(part))
+            // Only a cfg-like or path payload changes item existence/module selection; an export
+            // attribute such as `cfg_attr(unix, macro_export)` leaves the local macro in scope on
+            // every target.
+            let payload_gates = parts.iter().skip(1).any(|part| {
+                matches!(part.first(), Some(TokenTree::Ident(ident)) if ident_is(ident, "cfg") || ident_is(ident, "cfg_attr") || ident_is(ident, "path"))
+            });
+            (predicate_tokens_mention_target(predicate) && payload_gates)
+                || parts.iter().skip(1).any(|part| attribute_mentions_target(part))
         }
         _ => false,
     }

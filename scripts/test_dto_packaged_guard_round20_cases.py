@@ -215,8 +215,8 @@ oracle_check(
 
 # Cargo-test lib unit uses the test profile; standalone build-depinfo must pass.
 directory, repo = with_repo(
-    '#[cfg(debug_assertions)]\npub const A: &str = include_str!("../../../outside.txt");\n'
-    '#[cfg(not(debug_assertions))]\npub const B: &str = include_str!("../../../data.txt");\npub fn lib() {}\n',
+    '#[cfg(debug_assertions)]\npub const A: &str = include_str!("../../../data.txt");\n'
+    '#[cfg(not(debug_assertions))]\npub const B: &str = include_str!("../../../outside.rs");\npub fn lib() {}\n',
     manifest_text=manifest(),
     extra={
         "Cargo.toml": (
@@ -239,14 +239,18 @@ try:
     assert build.returncode == 0, f"profile test cargo test failed\n{build.stdout}{build.stderr}"
     audit = run_xtask(xtask, "check-dto-build-depinfo", repo, repo / "target/debug/deps")
     audit_out = audit.stdout + audit.stderr
-    assert audit.returncode == 0, f"cargo test profile build-depinfo failed\n{audit_out}"
+    assert audit.returncode == 1, (
+        f"cargo test profile build-depinfo rc={audit.returncode}, expected exact rc=1 under "
+        f"test profile debug-assertions=false\n{audit_out}"
+    )
+    assert "loads outside.rs" in audit_out, f"test profile world did not load outside.rs\n{audit_out}"
 finally:
     directory.cleanup()
 
 # RUSTC_WRAPPER observed unit facts override profile inference for the oracle.
 directory, repo = with_repo(
     '#[cfg(debug_assertions)]\npub const A: &str = include_str!("../../../data.txt");\n'
-    '#[cfg(not(debug_assertions))]\npub const B: &str = include_str!("../../../outside.txt");\npub fn lib() {}\n',
+    '#[cfg(not(debug_assertions))]\npub const B: &str = include_str!("../../../outside.rs");\npub fn lib() {}\n',
     manifest_text=manifest(),
     extra={},
     prefix="gateway-dto-r20-observed-",
@@ -260,7 +264,10 @@ try:
         text=True,
         timeout=240,
     )
-    assert result.returncode == 0, f"observed debug-assertions oracle failed\n{result.stdout}{result.stderr}"
+    assert result.returncode == 1, (
+        f"observed debug-assertions oracle rc={result.returncode}, expected exact rc=1 "
+        f"(RUSTFLAGS debug-assertions=off activates the outside.rs branch)\n{result.stdout}{result.stderr}"
+    )
     second = subprocess.run(
         [str(xtask), "check-dto-cargo-oracle", str(repo)],
         env=observed_env,
@@ -268,7 +275,10 @@ try:
         text=True,
         timeout=240,
     )
-    assert second.returncode == 0, f"cached-unit oracle fallback failed\n{second.stdout}{second.stderr}"
+    assert second.returncode == 1, (
+        f"cached-unit oracle fallback rc={second.returncode}, expected exact rc=1\n"
+        f"{second.stdout}{second.stderr}"
+    )
 finally:
     directory.cleanup()
 
@@ -290,7 +300,7 @@ try:
 
     before = source_paths()
     result = run_xtask(xtask, "check-dto-cargo-oracle", repo, timeout=240)
-    assert result.returncode != 0, f"stub symlink fixture unexpectedly passed\n{result.stdout}{result.stderr}"
+    assert result.returncode == 1, f"stub symlink fixture rc={result.returncode}, expected exact rc=1\n{result.stdout}{result.stderr}"
     after = source_paths()
     assert before == after, f"stub symlink fixture wrote into repo: {set(after) - set(before)}"
 finally:

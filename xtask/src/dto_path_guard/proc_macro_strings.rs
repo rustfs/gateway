@@ -369,6 +369,9 @@ pub(super) fn evaluate_string_expr(
         if owner == "String" && matches!(last, "new" | "default" | "with_capacity") {
             return Some(String::new());
         }
+        if owner == "TokenStream" && matches!(last, "new" | "default") {
+            return Some(String::new());
+        }
         if (owner == "String" || owner == "TokenStream") && last == "from" {
             let parts = split_commas(&arguments);
             return evaluate_string_expr(parts.first()?, context, locals, depth + 1);

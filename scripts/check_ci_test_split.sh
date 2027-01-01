@@ -46,6 +46,7 @@ require_equal(workflow.fetch("env", {}).keys, workflow_env_keys,
 
 workspace_ids = ["workspace-tests", "workspace-tests-2", "workspace-tests-3"]
 workspaces = workspace_ids.map { |job_id| jobs.fetch(job_id) }
+dto_paths = jobs.fetch("dto-packaged-paths")
 external_payload = jobs.fetch("external-payload-tests")
 signing_suite = jobs.fetch("signing-suite")
 persistence_goldens = jobs.fetch("persistence-goldens")
@@ -79,6 +80,11 @@ workspaces.each_with_index do |job, index|
                 ["Workspace tests #{index + 1}", "ubuntu-latest", 9],
                 "#{workspace_ids[index]} identity or budget changed")
 end
+require_equal(dto_paths.keys, worker_keys,
+              "dto-packaged-paths changed its parallel nine-minute contract")
+require_equal(dto_paths.values_at("name", "runs-on", "timeout-minutes"),
+              ["DTO packaged paths guard", "ubuntu-latest", 9],
+              "dto-packaged-paths identity or budget changed")
 guard_groups.each_with_index do |job, index|
   require_equal(job.keys, worker_keys,
                 "#{guard_group_ids[index]} changed its parallel six-minute contract")
@@ -140,7 +146,7 @@ rust_toolchain_reader = {
 }
 # Each build worker reads the channel immediately after checkout. Check that step before
 # comparing the ordered checkout, install, cache, host setup and test commands.
-(workspaces + [external_payload, signing_suite, persistence_goldens, dto_compiler] + guard_groups + build_guards).each do |job|
+(workspaces + [dto_paths, external_payload, signing_suite, persistence_goldens, dto_compiler] + guard_groups + build_guards).each do |job|
   steps = job.fetch("steps")
   require_equal(steps[1], rust_toolchain_reader, "#{job.fetch('name')} must read the repository Rust channel")
   job["steps"] = [steps.first, *steps.drop(2)]
@@ -148,7 +154,7 @@ end
 require_equal(external_payload.fetch("steps").first(3).map(&:keys),
               [["uses"], ["uses", "with"], ["uses"]],
               "external-payload-tests setup gained executable control")
-(workspaces + [external_payload] + guard_groups).each do |job|
+(workspaces + [dto_paths, external_payload] + guard_groups).each do |job|
   steps = job.fetch("steps")
   require_equal(steps.length, 5, "a split worker changed its setup or command step count")
   expected_setup = [
@@ -165,6 +171,8 @@ workspaces.each_with_index do |job, index|
   require_equal(job.fetch("steps").first(3).map(&:keys), [["uses"], ["uses", "with"], ["uses"]],
                 "#{workspace_ids[index]} setup gained executable control")
 end
+require_equal(dto_paths.fetch("steps").first(3).map(&:keys), [["uses"], ["uses", "with"], ["uses"]],
+              "dto-packaged-paths setup gained executable control")
 signing_suite_steps = signing_suite.fetch("steps")
 require_equal(signing_suite_steps.length, 5, "signing-suite changed its setup or command step count")
 require_equal(signing_suite_steps.first(3).map { |step| step.fetch("uses") }, [
@@ -251,13 +259,13 @@ require_equal(error_status_steps.last.keys, ["name", "run"],
               "error-status-self-test command can skip or hide failure")
 
 workspace_runs = [<<~'RUN', <<~'RUN', <<~'RUN']
-  scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD" && cargo run --quiet --locked --package xtask -- check-dto-packaged-paths "$PWD"'
+  scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
 RUN
-  scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c 'cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
+  scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c 'cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
   scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh
 RUN
   scripts/ci_budget.sh 120 "difftest runners build" cargo build --quiet --package rustfs-gateway-difftest --bins
-  scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c 'cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
+  scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c 'cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
   scripts/ci_budget.sh 200 "difftest runners" bash -c 'target/debug/decode-diff --corpus corpus --budget-seconds 180 && target/debug/encode-diff --builtin --budget-seconds 180'
 RUN
 signing_suite_run = <<~'RUN'
@@ -318,6 +326,11 @@ workspaces.each_with_index do |job, index|
 end
 require_equal(workspace_runs.uniq.length, 3,
               "the workspace test runners do not cover three distinct shards")
+dto_paths_run = <<~'RUN'
+  scripts/ci_budget.sh 480 "dto packaged paths guard" bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-paths "$PWD"
+RUN
+require_equal(dto_paths.fetch("steps").last.fetch("run"), dto_paths_run,
+              "dto-packaged-paths command changed, lost its sanitized cargo invocation, or can hide a failure")
 external_payload_run = <<~'RUN'
   scripts/ci_budget.sh 420 "external payload tests" cargo test --package rustfs-gateway --package rustfs-gateway-fs --features rustfs-gateway/external-payload,rustfs-gateway-fs/external-payload external_payload
   scripts/ci_budget.sh 90 "rdma manifest compile check" bash scripts/verify_rdma_manifest.sh
@@ -396,7 +409,7 @@ end
 aggregate_keys = ["name", "needs", "if", "runs-on", "timeout-minutes", "steps"]
 require_equal(aggregate.keys, aggregate_keys, "the Test job changed its dependency, failure, or budget contract")
 require_equal(aggregate.values_at("name", "needs", "if", "runs-on", "timeout-minutes"),
-              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "ubuntu-latest", 1],
+              ["Test", ["workspace-tests", "workspace-tests-2", "workspace-tests-3", "dto-packaged-paths", "transport-parity", "transport-parity-2", "persistence-goldens", "signing-suite", "gateway-tsan", "docs", "examples", "external-payload-tests"], "always()", "ubuntu-latest", 1],
               "the Test job no longer aggregates all required workers within the budget")
 steps = aggregate.fetch("steps")
 require_equal(steps.length, 1, "the Test job must have exactly one result-checking step")
@@ -405,6 +418,7 @@ expected_env = {
   "WORKSPACE_RESULT" => "${{ needs.workspace-tests.result }}",
   "WORKSPACE_2_RESULT" => "${{ needs.workspace-tests-2.result }}",
   "WORKSPACE_3_RESULT" => "${{ needs.workspace-tests-3.result }}",
+  "DTO_PACKAGED_PATHS_RESULT" => "${{ needs.dto-packaged-paths.result }}",
   "TRANSPORT_PARITY_RESULT" => "${{ needs.transport-parity.result }}",
   "TRANSPORT_PARITY_2_RESULT" => "${{ needs.transport-parity-2.result }}",
   "PERSISTENCE_GOLDENS_RESULT" => "${{ needs.persistence-goldens.result }}",
@@ -419,6 +433,7 @@ expected_run = <<~'RUN'
   test "$WORKSPACE_RESULT" = success
   test "$WORKSPACE_2_RESULT" = success
   test "$WORKSPACE_3_RESULT" = success
+  test "$DTO_PACKAGED_PATHS_RESULT" = success
   test "$TRANSPORT_PARITY_RESULT" = success
   test "$TRANSPORT_PARITY_2_RESULT" = success
   test "$PERSISTENCE_GOLDENS_RESULT" = success

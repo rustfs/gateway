@@ -139,7 +139,7 @@ fi
 # -----------------------------------------------------------------------------
 if [[ "$status" -eq 0 ]]; then
     target_dir="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/../target}"
-    build_output="$(CARGO_TARGET_DIR="$target_dir" cargo build --quiet --locked \
+    build_output="$(CARGO_TARGET_DIR="$target_dir" bash "${SCRIPT_DIR}/guard_cargo.sh" build --quiet --locked \
         --manifest-path "${SCRIPT_DIR}/../xtask/Cargo.toml" 2>&1)" || status=1
     if [[ "$status" -eq 0 ]]; then
         "$target_dir/debug/xtask" check-dto-packaged-paths "$ROOT_DIR" || status=1

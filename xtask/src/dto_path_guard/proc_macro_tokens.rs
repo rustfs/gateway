@@ -27,13 +27,17 @@ use std::collections::HashMap;
 use proc_macro2::TokenTree;
 
 use super::cfg_scan::ident_name;
-use super::token_util::{is_double_colon, skip_angle_generics};
+use super::proc_macro_format::evaluate_format_parts;
+use super::token_util::{is_double_colon, is_tuple_index, skip_angle_generics};
 
 #[path = "proc_macro_token_aliases.rs"]
 mod aliases;
-use super::proc_macro_strings::{ScanContext, UNKNOWN_BUILDER, evaluate_string_expr, split_commas};
+use super::proc_macro_strings::{PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, evaluate_string_expr, parse_path_call, split_commas};
 use super::proc_macro_taint::ScopeState;
 use super::proc_macro_text::{SynthesisSummary, UNKNOWN_FORMAT};
+pub(super) use aliases::{
+    delimiter_variant_from_use_path, is_delimiter_glob, record_delimiter_const, resolve_delimiter_expression,
+};
 
 const RISKY_IDENT_NAMES: [&str; 6] = ["path", "mod", "cfg_attr", "include", "include_str", "include_bytes"];
 
@@ -179,7 +183,9 @@ fn resolve_owner_path(segments: &[String], summary: &SynthesisSummary) -> String
         return String::new();
     }
     let owner = segments.get(segments.len() - 2).map(String::as_str).unwrap_or("");
-    if let Some(mapped) = summary.token_aliases.get(owner) {
+    if let Some(map) = summary.token_modules.get(&summary.source_module)
+        && let Some(mapped) = map.get(owner)
+    {
         return mapped.clone();
     }
     let module_part = &segments[..segments.len() - 2];
@@ -192,6 +198,9 @@ fn resolve_owner_path(segments: &[String], summary: &SynthesisSummary) -> String
                 return mapped.clone();
             }
         }
+    }
+    if let Some(mapped) = summary.token_aliases.get(owner) {
+        return mapped.clone();
     }
     owner.to_string()
 }
@@ -214,38 +223,205 @@ pub(super) fn collect_token_source_aliases(parsed: &[(String, Vec<TokenTree>)]) 
 }
 
 fn strip_constructor_trailing_semicolons(mut tokens: &[TokenTree]) -> &[TokenTree] {
-    while matches!(tokens.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == ';') {
+    while matches!(tokens.last(), Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), ';' | '?')) {
         tokens = &tokens[..tokens.len() - 1];
     }
     tokens
 }
 
-pub(super) fn rhs_constructor_item(tokens: &[TokenTree], summary: &SynthesisSummary, scope: &ScopeState) -> Option<String> {
-    let tokens = strip_constructor_trailing_semicolons(tokens);
-    if tokens.is_empty() {
+fn trim_trailing_commas(mut tokens: &[TokenTree]) -> &[TokenTree] {
+    while matches!(tokens.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == ',') {
+        tokens = &tokens[..tokens.len() - 1];
+    }
+    tokens
+}
+
+fn has_top_level_comma(tokens: &[TokenTree]) -> bool {
+    tokens
+        .iter()
+        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+}
+
+fn strip_leading_ref_or_deref(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    let TokenTree::Punct(punct) = tokens.first()? else {
+        return None;
+    };
+    if !matches!(punct.as_char(), '&' | '*') {
         return None;
     }
-    if let Some(as_index) = tokens
+    let mut rest = &tokens[1..];
+    if punct.as_char() == '&' && matches!(rest.first(), Some(TokenTree::Ident(ident)) if ident_name(ident) == "mut") {
+        rest = &rest[1..];
+    }
+    Some(rest)
+}
+
+fn strip_trailing_wrapper_method(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    let len = tokens.len();
+    if len < 4 {
+        return None;
+    }
+    let TokenTree::Group(group) = tokens.last()? else {
+        return None;
+    };
+    if group.delimiter() != proc_macro2::Delimiter::Parenthesis {
+        return None;
+    }
+    let TokenTree::Ident(method) = tokens.get(len - 2)? else {
+        return None;
+    };
+    let TokenTree::Punct(dot) = tokens.get(len - 3)? else {
+        return None;
+    };
+    if dot.as_char() != '.' {
+        return None;
+    }
+    if !matches!(
+        ident_name(method).as_str(),
+        "unwrap"
+            | "expect"
+            | "unwrap_or"
+            | "unwrap_or_else"
+            | "unwrap_or_default"
+            | "as_ref"
+            | "as_mut"
+            | "clone"
+            | "into"
+            | "ok"
+            | "to_owned"
+    ) {
+        return None;
+    }
+    Some(&tokens[..len - 3])
+}
+
+fn strip_trailing_accessor(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    let len = tokens.len();
+    if len < 2 {
+        return None;
+    }
+    if let (Some(TokenTree::Punct(punct)), Some(TokenTree::Literal(literal))) = (tokens.get(len - 2), tokens.get(len - 1))
+        && punct.as_char() == '.'
+        && is_tuple_index(literal)
+    {
+        return Some(&tokens[..len - 2]);
+    }
+    if let Some(TokenTree::Group(group)) = tokens.last()
+        && group.delimiter() == proc_macro2::Delimiter::Bracket
+    {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        if inner.len() == 1 && matches!(&inner[0], TokenTree::Literal(literal) if is_tuple_index(literal)) {
+            return Some(&tokens[..len - 1]);
+        }
+    }
+    None
+}
+
+fn container_wrapper_argument(tokens: &[TokenTree]) -> Option<Vec<TokenTree>> {
+    let (segments, arguments) = parse_path_call(tokens)?;
+    let last = segments.last()?.as_str();
+    let parent = if segments.len() >= 2 {
+        segments[segments.len() - 2].as_str()
+    } else {
+        ""
+    };
+    let is_container = matches!(last, "Some" | "Ok")
+        || (last == "new" && matches!(parent, "Box" | "Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock" | "UnsafeCell"));
+    if !is_container {
+        return None;
+    }
+    let mut parts = split_commas(&arguments).into_iter().filter(|part| !part.is_empty());
+    let argument = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(argument)
+}
+
+fn array_element_tokens(inner: &[TokenTree]) -> Option<&[TokenTree]> {
+    let inner = trim_trailing_commas(inner);
+    if let Some(semi) = inner
         .iter()
-        .position(|token| matches!(token, TokenTree::Ident(ident) if ident_name(ident) == "as"))
-        && as_index > 0
-        && as_index + 1 < tokens.len()
+        .position(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';'))
     {
-        return rhs_constructor_item(&tokens[..as_index], summary, scope);
+        if semi == 0 || semi + 1 >= inner.len() {
+            return None;
+        }
+        let lhs = trim_trailing_commas(&inner[..semi]);
+        return (!has_top_level_comma(lhs)).then_some(lhs);
     }
-    if let [TokenTree::Group(group)] = tokens
-        && matches!(group.delimiter(), proc_macro2::Delimiter::Brace | proc_macro2::Delimiter::Parenthesis)
-    {
-        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        return rhs_constructor_item(&inner, summary, scope);
+    (!has_top_level_comma(inner)).then_some(inner)
+}
+
+pub(super) fn rhs_constructor_item(tokens: &[TokenTree], summary: &SynthesisSummary, scope: &ScopeState) -> Option<String> {
+    rhs_constructor_item_inner(tokens, summary, scope, 0)
+}
+
+fn rhs_constructor_item_inner(
+    mut tokens: &[TokenTree],
+    summary: &SynthesisSummary,
+    scope: &ScopeState,
+    depth: usize,
+) -> Option<String> {
+    if depth > 16 {
+        return None;
     }
-    if tokens.len() == 2
-        && matches!(&tokens[0], TokenTree::Ident(ident) if matches!(ident_name(ident).as_str(), "unsafe" | "async" | "move" | "const"))
-        && matches!(&tokens[1], TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace)
-        && let TokenTree::Group(group) = &tokens[1]
-    {
-        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        return rhs_constructor_item(&inner, summary, scope);
+    loop {
+        tokens = strip_constructor_trailing_semicolons(tokens);
+        if tokens.is_empty() {
+            return None;
+        }
+        if let Some(as_index) = tokens
+            .iter()
+            .position(|token| matches!(token, TokenTree::Ident(ident) if ident_name(ident) == "as"))
+            && as_index > 0
+            && as_index + 1 < tokens.len()
+        {
+            tokens = &tokens[..as_index];
+            continue;
+        }
+        if let Some(rest) = strip_leading_ref_or_deref(tokens) {
+            tokens = rest;
+            continue;
+        }
+        if let Some(rest) = strip_trailing_wrapper_method(tokens) {
+            tokens = rest;
+            continue;
+        }
+        if let Some(rest) = strip_trailing_accessor(tokens) {
+            tokens = rest;
+            continue;
+        }
+        if tokens.len() == 2
+            && matches!(&tokens[0], TokenTree::Ident(ident) if matches!(ident_name(ident).as_str(), "unsafe" | "async" | "move" | "const"))
+            && let TokenTree::Group(group) = &tokens[1]
+            && group.delimiter() == proc_macro2::Delimiter::Brace
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            return rhs_constructor_item_inner(&inner, summary, scope, depth + 1);
+        }
+        break;
+    }
+    if let [TokenTree::Group(group)] = tokens {
+        match group.delimiter() {
+            proc_macro2::Delimiter::Brace | proc_macro2::Delimiter::Parenthesis => {
+                let raw: Vec<TokenTree> = group.stream().into_iter().collect();
+                let inner = trim_trailing_commas(&raw);
+                if has_top_level_comma(inner) {
+                    return None;
+                }
+                return rhs_constructor_item_inner(inner, summary, scope, depth + 1);
+            }
+            proc_macro2::Delimiter::Bracket => {
+                let raw: Vec<TokenTree> = group.stream().into_iter().collect();
+                let element = array_element_tokens(&raw)?;
+                return rhs_constructor_item_inner(element, summary, scope, depth + 1);
+            }
+            _ => {}
+        }
+    }
+    if let Some(argument) = container_wrapper_argument(tokens) {
+        return rhs_constructor_item_inner(&argument, summary, scope, depth + 1);
     }
     let mut cursor = 0usize;
     while is_double_colon(tokens, cursor) {
@@ -279,40 +455,109 @@ pub(super) fn rhs_constructor_item(tokens: &[TokenTree], summary: &SynthesisSumm
     matches!(owner.as_str(), "Ident" | "Punct" | "Group").then_some(owner)
 }
 
-pub(super) fn note_token_api_call(
+fn path_segments_ending_at(tokens: &[TokenTree], index: usize) -> Vec<String> {
+    let Some(TokenTree::Ident(ident)) = tokens.get(index) else {
+        return Vec::new();
+    };
+    let mut segments = vec![ident_name(ident)];
+    let mut cursor = index;
+    while cursor >= 3
+        && matches!(&tokens[cursor - 1], TokenTree::Punct(punct) if punct.as_char() == ':')
+        && matches!(&tokens[cursor - 2], TokenTree::Punct(punct) if punct.as_char() == ':')
+    {
+        match &tokens[cursor - 3] {
+            TokenTree::Ident(previous) => {
+                segments.insert(0, ident_name(previous));
+                cursor -= 3;
+            }
+            _ => break,
+        }
+    }
+    segments
+}
+
+fn note_format_ident_invocation(
     tokens: &[TokenTree],
     index: usize,
     context: &ScanContext<'_>,
     scope: &ScopeState,
     summary: &mut SynthesisSummary,
-) {
-    let Some((_, segments, arguments)) = call_at(tokens, index) else {
-        return;
-    };
-    let parameters = split_commas(&arguments);
-    let first = parameters.first().map(Vec::as_slice).unwrap_or(&[]);
-    if first.is_empty() {
-        return;
+) -> bool {
+    if !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
+        return false;
     }
-    let (owner, last) = if segments.len() == 1 {
-        let Some(owner) = scope.constructors.get(&segments[0]) else {
-            return;
-        };
-        (owner.clone(), "new".to_string())
-    } else {
-        let last = segments.last().cloned().unwrap_or_default();
-        if !matches!(last.as_str(), "new" | "new_raw") {
-            return;
-        }
-        (resolve_owner_path(&segments, summary), last)
+    let Some(TokenTree::Group(group)) = tokens.get(index + 2) else {
+        return false;
     };
-    match (owner.as_str(), last.as_str()) {
+    let segments = path_segments_ending_at(tokens, index);
+    if !summary.macro_aliases.is_format_ident_path(&segments) {
+        return false;
+    }
+    let body: Vec<TokenTree> = group.stream().into_iter().collect();
+    let parts = split_commas(&body);
+    let value = evaluate_format_parts(&parts, context, &scope.values, 0);
+    match value {
+        Some(value)
+            if is_risky_ident_name(&value)
+                || value.contains(UNKNOWN_BUILDER)
+                || value.contains(UNKNOWN_FORMAT)
+                || value.contains(PARAM_TOKEN) =>
+        {
+            summary.record_dangerous_ident();
+        }
+        Some(_) => {}
+        None => summary.record_dangerous_ident(),
+    }
+    true
+}
+
+fn accessor_call_at(tokens: &[TokenTree], index: usize) -> Option<Vec<TokenTree>> {
+    let TokenTree::Ident(_) = tokens.get(index)? else {
+        return None;
+    };
+    let mut cursor = index + 1;
+    let mut saw_accessor = false;
+    loop {
+        match tokens.get(cursor) {
+            Some(TokenTree::Punct(punct)) if punct.as_char() == '.' => match tokens.get(cursor + 1) {
+                Some(TokenTree::Literal(literal)) if is_tuple_index(literal) => {
+                    cursor += 2;
+                    saw_accessor = true;
+                }
+                _ => return None,
+            },
+            Some(TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Bracket => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if inner.len() == 1 && matches!(&inner[0], TokenTree::Literal(literal) if is_tuple_index(literal)) {
+                    cursor += 1;
+                    saw_accessor = true;
+                } else {
+                    return None;
+                }
+            }
+            Some(TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Parenthesis && saw_accessor => {
+                return Some(group.stream().into_iter().collect());
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn apply_token_api_call(
+    owner: &str,
+    last: &str,
+    first: &[TokenTree],
+    context: &ScanContext<'_>,
+    scope: &ScopeState,
+    summary: &mut SynthesisSummary,
+) {
+    match (owner, last) {
         ("Ident", "new" | "new_raw") => match evaluate_string_expr(first, context, &scope.values, 0) {
             Some(value)
                 if is_risky_ident_name(&value)
                     || value.contains(UNKNOWN_BUILDER)
                     || value.contains(UNKNOWN_FORMAT)
-                    || value.contains(super::proc_macro_strings::PARAM_TOKEN) =>
+                    || value.contains(PARAM_TOKEN) =>
             {
                 summary.record_dangerous_ident();
             }
@@ -333,16 +578,8 @@ pub(super) fn note_token_api_call(
             }
         },
         ("Group", "new") => {
-            let mut static_delimiter = None;
-            for token in first {
-                if let TokenTree::Ident(ident) = token {
-                    let name = ident_name(ident);
-                    if matches!(name.as_str(), "Bracket" | "Brace" | "Parenthesis" | "None") {
-                        static_delimiter = Some(name);
-                    }
-                }
-            }
-            match static_delimiter.as_deref() {
+            let resolved = resolve_delimiter_expression(first, summary, scope);
+            match resolved.as_deref() {
                 Some("Bracket") => summary.record_bracket_group(),
                 Some(_) => {}
                 None => summary.record_bracket_group(),
@@ -354,7 +591,7 @@ pub(super) fn note_token_api_call(
                     if is_risky_ident_name(&value)
                         || value.contains(UNKNOWN_BUILDER)
                         || value.contains(UNKNOWN_FORMAT)
-                        || value.contains(super::proc_macro_strings::PARAM_TOKEN)
+                        || value.contains(PARAM_TOKEN)
                     {
                         summary.record_dangerous_ident();
                     }
@@ -369,16 +606,61 @@ pub(super) fn note_token_api_call(
                 }
                 None => summary.record_dangerous_ident(),
             }
-            for token in first {
-                if let TokenTree::Ident(ident) = token
-                    && ident_name(ident) == "Bracket"
-                {
-                    summary.record_bracket_group();
-                }
+            let resolved = resolve_delimiter_expression(first, summary, scope);
+            match resolved.as_deref() {
+                Some("Brace" | "Parenthesis" | "None") => {}
+                _ => summary.record_bracket_group(),
             }
         }
         (owner, "new" | "new_raw") if !known_constructor_owner(owner) => summary.risky = true,
         _ => {}
+    }
+}
+
+pub(super) fn note_token_api_call(
+    tokens: &[TokenTree],
+    index: usize,
+    context: &ScanContext<'_>,
+    scope: &ScopeState,
+    summary: &mut SynthesisSummary,
+) {
+    if note_format_ident_invocation(tokens, index, context, scope, summary) {
+        return;
+    }
+    if let Some((_, segments, arguments)) = call_at(tokens, index) {
+        let parameters = split_commas(&arguments);
+        let first = parameters.first().map(Vec::as_slice).unwrap_or(&[]);
+        if first.is_empty() {
+            return;
+        }
+        let (owner, last) = if segments.len() == 1 {
+            let Some(owner) = scope.constructors.get(&segments[0]) else {
+                return;
+            };
+            (owner.clone(), "new".to_string())
+        } else {
+            let last = segments.last().cloned().unwrap_or_default();
+            if !matches!(last.as_str(), "new" | "new_raw") {
+                return;
+            }
+            (resolve_owner_path(&segments, summary), last)
+        };
+        apply_token_api_call(&owner, &last, first, context, scope, summary);
+        return;
+    }
+    if let Some(arguments) = accessor_call_at(tokens, index) {
+        let Some(TokenTree::Ident(ident)) = tokens.get(index) else {
+            return;
+        };
+        let Some(owner) = scope.constructors.get(&ident_name(ident)) else {
+            return;
+        };
+        let parameters = split_commas(&arguments);
+        let first = parameters.first().map(Vec::as_slice).unwrap_or(&[]);
+        if first.is_empty() {
+            return;
+        }
+        apply_token_api_call(owner, "new", first, context, scope, summary);
     }
 }
 

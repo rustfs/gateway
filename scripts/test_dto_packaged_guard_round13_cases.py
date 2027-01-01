@@ -163,11 +163,13 @@ check(
     extra={"crates/consumer/src/unused.rs": "#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n"},
 )
 
-# P1-9: target-atom cfg truth in static macro-export analysis.
+# P1-9: target-atom cfg truth in static macro-export analysis. A host-true target-cfg gate on an
+# out-of-line `mod` declaration is absent on non-host targets, where the builtin include! loads the
+# outside file, so fail closed (round 20 P1-1/F1).
 rf_check(
-    "cfg unix module shadow passes",
+    "cfg unix module shadow fails closed for non-host targets",
     '#[cfg(unix)]\nmod common;\ninclude!("../../../outside.rs");\n',
-    None,
+    OUTSIDE,
     extra={"crates/consumer/tests/common.rs": "#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n"},
 )
 rf_check(

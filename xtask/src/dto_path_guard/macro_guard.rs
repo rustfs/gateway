@@ -345,7 +345,22 @@ fn transcriber_has_unsupported_module_item(tokens: &[TokenTree]) -> bool {
     false
 }
 
+fn crate_include_alias_names(tokens: &[TokenTree]) -> HashSet<String> {
+    let mut aliases = HashMap::new();
+    collect_include_aliases(tokens, &mut aliases);
+    aliases
+        .into_iter()
+        .filter(|(_, original)| original == "include")
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn contains_macro_synthesized_code_include(tokens: &[TokenTree]) -> bool {
+    let alias_names = crate_include_alias_names(tokens);
+    contains_macro_synthesized_code_include_with(tokens, &alias_names)
+}
+
+fn contains_macro_synthesized_code_include_with(tokens: &[TokenTree], alias_names: &HashSet<String>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
@@ -355,7 +370,7 @@ fn contains_macro_synthesized_code_include(tokens: &[TokenTree]) -> bool {
                 && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
                 && let Some(TokenTree::Group(group)) = tokens.get(index + 3)
             {
-                if macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>()) {
+                if macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>(), alias_names) {
                     return true;
                 }
                 index += 4;
@@ -363,13 +378,13 @@ fn contains_macro_synthesized_code_include(tokens: &[TokenTree]) -> bool {
             }
             if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
-                && macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>())
+                && macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>(), alias_names)
             {
                 return true;
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && contains_macro_synthesized_code_include(&group.stream().into_iter().collect::<Vec<_>>())
+            && contains_macro_synthesized_code_include_with(&group.stream().into_iter().collect::<Vec<_>>(), alias_names)
         {
             return true;
         }
@@ -378,9 +393,44 @@ fn contains_macro_synthesized_code_include(tokens: &[TokenTree]) -> bool {
     false
 }
 
-fn macro_context_contains_code_include(tokens: &[TokenTree]) -> bool {
+fn ident_is_option(token: Option<&TokenTree>, expected: &str) -> bool {
+    matches!(token, Some(TokenTree::Ident(ident)) if ident_is(ident, expected))
+}
+
+fn crate_macro_alias_invocation_at(tokens: &[TokenTree], index: usize, alias_names: &HashSet<String>) -> bool {
+    if !matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == '$')
+        || !ident_is_option(tokens.get(index + 1), "crate")
+        || !matches!(tokens.get(index + 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+        || !matches!(tokens.get(index + 3), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+    {
+        return false;
+    }
+    let mut cursor = index + 4;
+    let mut last = String::new();
+    while let Some(TokenTree::Ident(ident)) = tokens.get(cursor) {
+        last = ident_name(ident);
+        cursor += 1;
+        if matches!(tokens.get(cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+            && matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
+            && matches!(tokens.get(cursor + 2), Some(TokenTree::Ident(_)))
+        {
+            cursor += 2;
+            continue;
+        }
+        break;
+    }
+    !last.is_empty()
+        && (last == "include" || alias_names.contains(&last))
+        && matches!(tokens.get(cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+        && matches!(tokens.get(cursor + 1), Some(TokenTree::Group(_)))
+}
+
+fn macro_context_contains_code_include(tokens: &[TokenTree], alias_names: &HashSet<String>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
+        if crate_macro_alias_invocation_at(tokens, index, alias_names) {
+            return true;
+        }
         if let TokenTree::Ident(ident) = &tokens[index] {
             let name = ident_name(ident);
             if name == "include"
@@ -401,7 +451,7 @@ fn macro_context_contains_code_include(tokens: &[TokenTree]) -> bool {
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>())
+            && macro_context_contains_code_include(&group.stream().into_iter().collect::<Vec<_>>(), alias_names)
         {
             return true;
         }

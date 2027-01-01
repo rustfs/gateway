@@ -24,6 +24,9 @@ use proc_macro2::TokenTree;
 use std::collections::{HashMap, HashSet};
 
 use super::super::cfg_scan::ident_name;
+use super::super::proc_macro_taint::ScopeState;
+use super::super::proc_macro_text::SynthesisSummary;
+use super::super::token_util::is_double_colon;
 use super::module_path_segments;
 use super::normalized_use_candidates;
 
@@ -310,6 +313,149 @@ impl<'a> AliasWalker<'a> {
                 self.collect_module_items(&inner, module_key, dir);
             }
             index += 1;
+        }
+    }
+}
+
+const DELIMITER_VARIANTS: [&str; 4] = ["Bracket", "Brace", "Parenthesis", "None"];
+
+fn delimiter_walk(
+    tokens: &[TokenTree],
+    summary: &SynthesisSummary,
+    scope: &ScopeState,
+    variants: &mut Vec<String>,
+    unknown: &mut bool,
+) {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        match &tokens[index] {
+            TokenTree::Group(group) => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                delimiter_walk(&inner, summary, scope, variants, unknown);
+            }
+            TokenTree::Ident(ident) => {
+                let name = ident_name(ident);
+                if is_double_colon(tokens, index + 1) {
+                    // Path prefix such as `Delimiter` or `proc_macro2`.
+                } else if index >= 2
+                    && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == ':')
+                    && matches!(&tokens[index - 2], TokenTree::Punct(punct) if punct.as_char() == ':')
+                {
+                    if DELIMITER_VARIANTS.contains(&name.as_str()) {
+                        variants.push(name);
+                    } else {
+                        *unknown = true;
+                    }
+                } else if let Some(mapped) = summary
+                    .macro_aliases
+                    .delimiters
+                    .get(&name)
+                    .or_else(|| scope.delimiters.get(&name))
+                {
+                    if DELIMITER_VARIANTS.contains(&mapped.as_str()) {
+                        variants.push(mapped.clone());
+                    } else {
+                        *unknown = true;
+                    }
+                } else {
+                    // Unqualified names could be aliases of `Bracket`; fail closed.
+                    *unknown = true;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
+pub(in crate::dto_path_guard) fn resolve_delimiter_expression(
+    tokens: &[TokenTree],
+    summary: &SynthesisSummary,
+    scope: &ScopeState,
+) -> Option<String> {
+    let mut variants = Vec::new();
+    let mut unknown = false;
+    delimiter_walk(tokens, summary, scope, &mut variants, &mut unknown);
+    if unknown || variants.is_empty() {
+        return None;
+    }
+    variants.sort();
+    variants.dedup();
+    if variants.len() == 1 { variants.pop() } else { None }
+}
+
+/// Resolves a `use proc_macro::Delimiter::Bracket as Brace;` style variant import.
+pub(in crate::dto_path_guard) fn delimiter_variant_from_use_path(path: &[String]) -> Option<&'static str> {
+    if path.len() < 3 {
+        return None;
+    }
+    let last = path.last()?;
+    let variant = DELIMITER_VARIANTS.iter().find(|variant| *variant == last)?;
+    if path.get(path.len() - 2).map(String::as_str) != Some("Delimiter") {
+        return None;
+    }
+    if !path[..path.len() - 2]
+        .iter()
+        .any(|segment| matches!(segment.as_str(), "proc_macro" | "proc_macro2"))
+    {
+        return None;
+    }
+    Some(*variant)
+}
+
+/// True for `use proc_macro::Delimiter::*;` style glob imports.
+pub(in crate::dto_path_guard) fn is_delimiter_glob(path: &[String]) -> bool {
+    path.last().map(String::as_str) == Some("Delimiter")
+        && path
+            .iter()
+            .any(|segment| matches!(segment.as_str(), "proc_macro" | "proc_macro2"))
+}
+
+pub(in crate::dto_path_guard) fn record_delimiter_const(
+    tokens: &[TokenTree],
+    index: usize,
+    summary: &mut SynthesisSummary,
+    scope: &ScopeState,
+) {
+    let mut cursor = index + 1;
+    if matches!(tokens.get(cursor), Some(TokenTree::Ident(ident)) if ident_name(ident) == "mut") {
+        cursor += 1;
+    }
+    let Some(TokenTree::Ident(name)) = tokens.get(cursor) else {
+        return;
+    };
+    let binding = ident_name(name);
+    cursor += 1;
+    let mut equals = None;
+    while cursor < tokens.len() {
+        match &tokens[cursor] {
+            TokenTree::Punct(punct) if punct.as_char() == '=' => {
+                if matches!(tokens.get(cursor + 1), Some(TokenTree::Punct(next)) if matches!(next.as_char(), '=' | '>')) {
+                    break;
+                }
+                equals = Some(cursor);
+                break;
+            }
+            TokenTree::Punct(punct) if punct.as_char() == ';' => break,
+            _ => {}
+        }
+        cursor += 1;
+    }
+    let Some(equals) = equals else {
+        summary.macro_aliases.delimiters.remove(&binding);
+        return;
+    };
+    let mut end = equals + 1;
+    while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
+        end += 1;
+    }
+    let resolved = resolve_delimiter_expression(&tokens[equals + 1..end], summary, scope);
+    match resolved {
+        Some(variant) => {
+            summary.macro_aliases.delimiters.insert(binding, variant);
+        }
+        None => {
+            summary.macro_aliases.delimiters.remove(&binding);
         }
     }
 }

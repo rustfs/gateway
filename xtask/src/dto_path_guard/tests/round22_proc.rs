@@ -201,7 +201,7 @@ fn proc_macro_fragmented_token_stream_assembly_fails_closed() {
 
 #[test]
 fn proc_macro_constructor_casts_and_blocks_fail_closed() {
-    let builder = "let inner: TokenStream = vec![TokenTree::Ident(Ident::new(\"path\", span)), TokenTree::Punct(Punct::new('=', Spacing::Alone)), TokenTree::Literal(Literal::string(\"../../../outside.rs\"))].into_iter().collect();\nvec![TokenTree::Punct(p_new('#', Spacing::Alone)), TokenTree::Group(Group::new(Delimiter::Bracket, inner)), TokenTree::Ident(Ident::new(\"mod\", span)), TokenTree::Ident(Ident::new(\"pwn\", span))].into_iter().collect()";
+    let builder = "let inner: TokenStream = vec![TokenTree::Ident(Ident::new(\"path\", span)), TokenTree::Punct(Punct::new('=', Spacing::Alone)), TokenTree::Literal(Literal::string(\"../../../outside.rs\"))].into_iter().collect();\nvec![TokenTree::Punct(p_new('#', Spacing::Alone)), TokenTree::Group(Group::new(Delimiter::Bracket, inner)), TokenTree::Ident(Ident::new(\"mod\", span)), TokenTree::Ident(Ident::new(\"pwn\", span)), TokenTree::Punct(Punct::new(';', Spacing::Alone))].into_iter().collect()";
     let body = |binding: &str| -> String {
         format!(
             "{}#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {{\nlet span = proc_macro::Span::call_site();\n{binding}\n{builder}\n}}\n",
@@ -209,7 +209,7 @@ fn proc_macro_constructor_casts_and_blocks_fail_closed() {
         )
     };
     let all_three = format!(
-        "{}#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {{\nlet span = proc_macro::Span::call_site();\nlet id_new = Ident::new as fn(&str, proc_macro::Span) -> Ident;\nlet p_new = Punct::new as fn(char, Spacing) -> Punct;\nlet g_new = Group::new as fn(Delimiter, TokenStream) -> Group;\nlet inner: TokenStream = vec![TokenTree::Ident(id_new(\"path\", span)), TokenTree::Punct(p_new('=', Spacing::Alone)), TokenTree::Literal(Literal::string(\"../../../outside.rs\"))].into_iter().collect();\nvec![TokenTree::Punct(p_new('#', Spacing::Alone)), TokenTree::Group(g_new(Delimiter::Bracket, inner)), TokenTree::Ident(id_new(\"mod\", span)), TokenTree::Ident(id_new(\"pwn\", span))].into_iter().collect()\n}}\n",
+        "{}#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {{\nlet span = proc_macro::Span::call_site();\nlet id_new = Ident::new as fn(&str, proc_macro::Span) -> Ident;\nlet p_new = Punct::new as fn(char, Spacing) -> Punct;\nlet g_new = Group::new as fn(Delimiter, TokenStream) -> Group;\nlet inner: TokenStream = vec![TokenTree::Ident(id_new(\"path\", span)), TokenTree::Punct(p_new('=', Spacing::Alone)), TokenTree::Literal(Literal::string(\"../../../outside.rs\"))].into_iter().collect();\nvec![TokenTree::Punct(p_new('#', Spacing::Alone)), TokenTree::Group(g_new(Delimiter::Bracket, inner)), TokenTree::Ident(id_new(\"mod\", span)), TokenTree::Ident(id_new(\"pwn\", span)), TokenTree::Punct(p_new(';', Spacing::Alone))].into_iter().collect()\n}}\n",
         token_head()
     );
     let cases: Vec<(&str, String, bool)> = vec![

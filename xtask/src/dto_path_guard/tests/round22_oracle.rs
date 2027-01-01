@@ -184,6 +184,8 @@ fn observed_fixture(label: &str) -> (PathBuf, PathBuf, CargoArtifact, HashSet<Pa
         debug_assertions: true,
         opt_level: "0".to_string(),
         features: vec!["on".to_string()],
+        command_index: 0,
+        fresh: false,
     };
     (root, deps, artifact, HashSet::from([dep_file]))
 }
@@ -273,6 +275,9 @@ fn observed_records_conflict_duplicate_and_unmatched_are_rejected() {
     let scripts = [CargoBuildScript {
         package_id: format!("path+file://{}#fixture-consumer@0.1.0", root.display()),
         cfgs: vec!["bs_cfg".to_string()],
+        env: Vec::new(),
+        out_dir: None,
+        command_index: 0,
     }];
     let units = build_observed_units(
         &root,

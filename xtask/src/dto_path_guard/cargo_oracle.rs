@@ -21,7 +21,7 @@
 //! invariants, or feature discovery beyond metadata/default/all-features modes. Upstream: Cargo and
 //! workspace metadata. Downstream: `cargo_oracle_command`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,10 +35,13 @@ use super::rustc_wrapper::OBSERVE_ENV;
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let mut all_features = false;
+    let mut require_fresh = false;
     let mut positional = Vec::new();
     for arg in args {
         if arg == "--all-features" {
             all_features = true;
+        } else if arg == "--fresh" {
+            require_fresh = true;
         } else if arg.starts_with('-') {
             eprintln!("check-dto-cargo-oracle: unknown option {arg}");
             return ExitCode::from(2);
@@ -50,14 +53,16 @@ pub(super) fn command(args: &[String]) -> ExitCode {
         [root] => (PathBuf::from(root), None),
         [root, target_dir] => (PathBuf::from(root), Some(PathBuf::from(target_dir))),
         _ => {
-            eprintln!("usage: cargo xtask check-dto-cargo-oracle [--all-features] <repository-root> [<cargo-target-dir>]");
+            eprintln!(
+                "usage: cargo xtask check-dto-cargo-oracle [--all-features] [--fresh] <repository-root> [<cargo-target-dir>]"
+            );
             return ExitCode::from(2);
         }
     };
     let default_target = root.join("target");
     super::finish(
         "check-dto-cargo-oracle",
-        run(&root, target_dir.as_deref().unwrap_or(&default_target), all_features),
+        run(&root, target_dir.as_deref().unwrap_or(&default_target), all_features, require_fresh),
     )
 }
 
@@ -274,18 +279,41 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String], observe_dir: &Path
                         debug_assertions,
                         opt_level,
                         features: message_strings(&message, "features"),
+                        command_index: 0,
+                        fresh: message.get("fresh").and_then(serde_json::Value::as_bool).unwrap_or(false),
                     });
                 }
             }
             Some("build-script-executed") => {
+                let out_dir = message.get("out_dir").and_then(serde_json::Value::as_str).map(PathBuf::from);
                 if let Some(package_id) = message.get("package_id").and_then(serde_json::Value::as_str) {
+                    let env = message
+                        .get("env")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|pairs| {
+                            pairs
+                                .iter()
+                                .filter_map(|pair| {
+                                    let pair = pair.as_array()?;
+                                    let key = pair.first()?.as_str()?;
+                                    let value = pair.get(1)?.as_str()?;
+                                    Some((key.to_string(), value.to_string()))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     facts.build_scripts.push(CargoBuildScript {
                         package_id: package_id.to_string(),
                         cfgs: message_strings(&message, "cfgs"),
+                        env,
+                        out_dir: out_dir
+                            .as_deref()
+                            .and_then(|path| fs::canonicalize(path).ok())
+                            .or_else(|| out_dir.clone()),
+                        command_index: 0,
                     });
                 }
-                if let Some(out_dir) = message.get("out_dir").and_then(serde_json::Value::as_str) {
-                    let out_path = Path::new(out_dir);
+                if let Some(out_path) = out_dir.as_deref() {
                     if let Ok(canonical) = fs::canonicalize(out_path) {
                         facts.out_dirs.insert(canonical);
                     }
@@ -347,7 +375,7 @@ fn dependency_matches(dep: &str, root: &Path, root_canon: &Path, src_rel: &str) 
         .is_some_and(|relative| relative == src_rel)
 }
 
-fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>, String> {
+fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     if let Some(error) = super::cargo_config::compiler_override_error(&root) {
         return Err(error);
@@ -388,8 +416,14 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
     let mut executed_out_dirs: HashSet<PathBuf> = HashSet::new();
     let mut artifacts: Vec<CargoArtifact> = Vec::new();
     let mut build_scripts: Vec<CargoBuildScript> = Vec::new();
-    for args in &commands {
-        let facts = run_cargo(&root, &target_dir, args, &observe_dir.path)?;
+    for (command_index, args) in commands.iter().enumerate() {
+        let mut facts = run_cargo(&root, &target_dir, args, &observe_dir.path)?;
+        for artifact in &mut facts.artifacts {
+            artifact.command_index = command_index;
+        }
+        for script in &mut facts.build_scripts {
+            script.command_index = command_index;
+        }
         owned_dep_files.extend(facts.owned);
         executed_out_dirs.extend(facts.out_dirs);
         artifacts.extend(facts.artifacts);
@@ -397,6 +431,19 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
     }
     if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
+    }
+    if require_fresh {
+        let fresh: Vec<String> = artifacts
+            .iter()
+            .filter(|artifact| artifact.fresh)
+            .map(|artifact| artifact.dep_file.display().to_string())
+            .collect();
+        if !fresh.is_empty() {
+            return Err(format!(
+                "Cargo marked units fresh (cached) although --fresh was requested: {}",
+                fresh.join(", ")
+            ));
+        }
     }
     let mut observed = BTreeSet::new();
     for dep_file in &owned_dep_files {
@@ -463,10 +510,68 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             Some(&observed_units),
         )?);
     }
+    register_probe_build_facts(&root, &packages, &build_scripts, &target_dir);
     issues.extend(super::run_for_oracle(&root)?);
     issues.sort();
     issues.dedup();
     Ok(issues)
+}
+
+#[derive(Default)]
+struct MergedProbeBuildFacts {
+    envs: BTreeMap<String, Option<String>>,
+    out_dirs: Vec<PathBuf>,
+}
+
+/// Registers Cargo's authoritative build-script env and OUT_DIR facts for oracle probes. Conflicting
+/// values for the same key across commands are dropped so the probe still fails closed.
+fn register_probe_build_facts(root: &Path, packages: &[PackageInfo], build_scripts: &[CargoBuildScript], target_dir: &Path) {
+    let by_name: HashMap<&str, &str> = packages
+        .iter()
+        .map(|package| (package.name.as_str(), package.crate_rel.as_str()))
+        .collect();
+    let mut merged: HashMap<String, MergedProbeBuildFacts> = HashMap::new();
+    for script in build_scripts {
+        let Some(name) = super::observed_units::package_name_from_id(&script.package_id) else {
+            continue;
+        };
+        let Some(crate_rel) = by_name.get(name.as_str()) else {
+            continue;
+        };
+        let entry = merged.entry((*crate_rel).to_string()).or_default();
+        for (key, value) in &script.env {
+            match entry.envs.get_mut(key) {
+                Some(existing) if existing.as_deref() != Some(value.as_str()) => *existing = None,
+                Some(_) => {}
+                None => {
+                    entry.envs.insert(key.clone(), Some(value.clone()));
+                }
+            }
+        }
+        if let Some(out_dir) = &script.out_dir {
+            let out_dir = fs::canonicalize(out_dir).unwrap_or_else(|_| out_dir.clone());
+            if out_dir.starts_with(target_dir) && !entry.out_dirs.contains(&out_dir) {
+                entry.out_dirs.push(out_dir);
+            }
+        }
+    }
+    let facts = merged
+        .into_iter()
+        .map(|(crate_rel, merged)| {
+            (
+                crate_rel,
+                super::build_facts::AuthoritativeBuildFacts {
+                    envs: merged
+                        .envs
+                        .into_iter()
+                        .filter_map(|(key, value)| value.map(|value| (key, value)))
+                        .collect(),
+                    out_dirs: merged.out_dirs,
+                },
+            )
+        })
+        .collect();
+    super::build_facts::register_authoritative_build_facts(root, facts);
 }
 
 #[cfg(test)]

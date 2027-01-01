@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::proc_macro_deps::{active_package_sources, dependency_package_source, manifest_dir_path_dependencies};
 use super::super::proc_macro_invocation::collect_export_names;
-use super::super::proc_macro_scan::risky_synthesis_in_sources;
+use super::super::proc_macro_scan::{SynthesisFindings, synthesis_findings_in_sources};
 use super::super::rust_source::tokenize;
 use super::super::toml_lite::{self, TomlTable, TomlValue};
 
@@ -36,6 +36,7 @@ pub(super) struct ExternalCrateAudit {
     pub(super) package_name: String,
     pub(super) exports: HashSet<String>,
     pub(super) risky: bool,
+    pub(super) findings: SynthesisFindings,
 }
 
 fn external_has_build_script(dir: &Path, manifest: &TomlTable) -> Result<bool, String> {
@@ -102,6 +103,7 @@ pub(super) fn scan_external_crate(
             package_name: String::new(),
             exports: HashSet::new(),
             risky: false,
+            findings: SynthesisFindings::default(),
         });
     }
     let manifest_text = fs::read_to_string(canonical.join("Cargo.toml"))
@@ -152,17 +154,17 @@ pub(super) fn scan_external_crate(
             collect_export_names(&tokens, &mut exports);
         }
     }
-    let mut risky = risky_synthesis_in_sources(parent, &active)?;
+    let mut findings = synthesis_findings_in_sources(parent, &active)?;
     for dependency in manifest_dir_path_dependencies(&canonical)? {
         let audit = scan_external_crate(&dependency.dir, visited, depth + 1)?;
-        if audit.risky {
-            risky = true;
-        }
+        findings.merge(&audit.findings);
     }
+    let risky = findings.is_risky();
     Ok(ExternalCrateAudit {
         is_proc_macro,
         package_name,
         exports,
         risky,
+        findings,
     })
 }

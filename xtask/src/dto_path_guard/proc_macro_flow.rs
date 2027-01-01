@@ -45,8 +45,8 @@ use super::super::proc_macro_taint::{
 };
 use super::super::proc_macro_text::{SynthesisSummary, UNKNOWN_FORMAT, is_risky_text};
 use super::super::proc_macro_tokens::{
-    bracket_mentions_path_or_cfg_attr, interpolated_attr_bracket_is_risky, is_risky_ident_name, rhs_constructor_item,
-    rhs_dangerous_ident_assignment,
+    bracket_mentions_path_or_cfg_attr, interpolated_attr_bracket_is_risky, is_risky_ident_name, resolve_delimiter_expression,
+    rhs_constructor_item, rhs_dangerous_ident_assignment,
 };
 
 fn interpolation_risky(name: &str, scoped: &HashMap<String, String>, summary: &SynthesisSummary) -> bool {
@@ -151,11 +151,27 @@ fn handle_mutator(
     }
     let args_safe = content_parts
         .iter()
-        .all(|part| argument_provably_safe(part, context, &scope.values, &summary.safe_attr_vars, &summary.quote_aliases));
+        .all(|part| argument_provably_safe(part, context, &scope.values, &summary.safe_attr_vars, &summary.macro_aliases));
     let args_tainted = tokens_mention_any(arguments, &summary.tainted)
-        || rhs_has_unknown_call_in(arguments, &summary.quote_aliases)
+        || rhs_has_unknown_call_in(arguments, &summary.macro_aliases)
         || rhs_mentions_unknown(arguments, &scope.values);
     let targets = mutation_targets(chain, scope);
+    let mut inserted_parsed: Option<bool> = None;
+    for part in &content_parts {
+        if let Some(status) = parsed_stream_binding_status(part, context, &scope.values, &scope.parsed_streams) {
+            inserted_parsed = Some(inserted_parsed.unwrap_or(true) && status);
+        }
+    }
+    if let Some(status) = inserted_parsed {
+        for key in &targets {
+            let previous = scope.parsed_streams.get(key).copied();
+            let next = match previous {
+                Some(previous) => previous && status,
+                None => status,
+            };
+            scope.parsed_streams.insert(key.clone(), next);
+        }
+    }
     let receiver_safe = targets.iter().any(|key| summary.safe_attr_vars.contains(key));
     if receiver_safe && (removal_or_reorder_only(method) || (args_safe && !args_tainted)) {
         return;
@@ -193,10 +209,10 @@ fn chain_deref_mutation(
     summary: &mut SynthesisSummary,
 ) {
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
-    let rhs_unknown = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
+    let rhs_unknown = expression_risky_text(rhs, context, &scope.values, &summary.macro_aliases)
+        || rhs_has_unknown_call_in(rhs, &summary.macro_aliases)
         || rhs_mentions_unknown(rhs, &scope.values);
-    let rhs_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.quote_aliases);
+    let rhs_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.macro_aliases);
     for key in targets {
         if !rhs_safe {
             summary.safe_attr_vars.remove(key);
@@ -310,9 +326,10 @@ fn handle_condition_let(
     };
     let rhs = info.rhs;
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
-    let rhs_risky = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
+    let rhs_risky = expression_risky_text(rhs, context, &scope.values, &summary.macro_aliases)
+        || rhs_has_unknown_call_in(rhs, &summary.macro_aliases)
         || rhs_mentions_unknown(rhs, &scope.values);
+    let rhs_parsed = parsed_stream_binding_status(rhs, context, &scope.values, &scope.parsed_streams);
     let mut targets = Vec::new();
     collect_mutable_reference_targets(rhs, &mut targets);
     collect_mutable_iterator_targets(rhs, &mut targets);
@@ -352,6 +369,11 @@ fn handle_condition_let(
             summary.tainted.remove(binding);
             scope.values.insert(binding.clone(), UNKNOWN_BUILDER.to_string());
         }
+        if let Some(status) = rhs_parsed {
+            scope.parsed_streams.insert(binding.clone(), status);
+        } else {
+            scope.parsed_streams.remove(binding);
+        }
         for target in &targets {
             scope.aliases.insert(binding.clone(), target.clone());
         }
@@ -369,9 +391,10 @@ pub(super) fn handle_for_loop(
         return;
     };
     let rhs_tainted = tokens_mention_any(&iter, &summary.tainted);
-    let rhs_risky = expression_risky_text(&iter, context, &scope.values)
-        || rhs_has_unknown_call_in(&iter, &summary.quote_aliases)
+    let rhs_risky = expression_risky_text(&iter, context, &scope.values, &summary.macro_aliases)
+        || rhs_has_unknown_call_in(&iter, &summary.macro_aliases)
         || rhs_mentions_unknown(&iter, &scope.values);
+    let iter_parsed = parsed_stream_binding_status(&iter, context, &scope.values, &scope.parsed_streams);
     let root_safe = targets.is_empty()
         && !rhs_tainted
         && !rhs_risky
@@ -405,6 +428,11 @@ pub(super) fn handle_for_loop(
         } else {
             summary.tainted.remove(binding);
             scope.values.insert(binding.clone(), UNKNOWN_BUILDER.to_string());
+        }
+        if let Some(status) = iter_parsed {
+            scope.parsed_streams.insert(binding.clone(), status);
+        } else {
+            scope.parsed_streams.remove(binding);
         }
         for target in &targets {
             scope.aliases.insert(binding.clone(), target.clone());
@@ -441,17 +469,28 @@ pub(super) fn scan_let(
     for binding in &bound {
         scope.declared.insert(binding.clone());
     }
+    let delimiter_binding = resolve_delimiter_expression(rhs, summary, scope);
+    for binding in &bound {
+        match &delimiter_binding {
+            Some(variant) => {
+                scope.delimiters.insert(binding.clone(), variant.clone());
+            }
+            None => {
+                scope.delimiters.remove(binding);
+            }
+        }
+    }
     let constructor = rhs_constructor_item(rhs, summary, scope);
     let dangerous_rhs = rhs_dangerous_ident_assignment(rhs, context, &scope.values, summary)
         || tokens_mention_any(rhs, &summary.dangerous_idents);
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
-    let rhs_text_risky = expression_risky_text(rhs, context, &scope.values);
+    let rhs_text_risky = expression_risky_text(rhs, context, &scope.values, &summary.macro_aliases);
     let rhs_risky = rhs_text_risky
-        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
+        || rhs_has_unknown_call_in(rhs, &summary.macro_aliases)
         || rhs_mentions_unknown(rhs, &scope.values)
         || dangerous_rhs;
-    let quote_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.quote_aliases)
-        || quote_macro_binding_safe(rhs, &summary.safe_attr_vars, &summary.quote_aliases);
+    let quote_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.macro_aliases)
+        || quote_macro_binding_safe(rhs, &summary.safe_attr_vars, &summary.macro_aliases);
     let safe_rhs = !dangerous_rhs && !rhs_tainted && quote_safe && !rhs_text_risky;
     let pattern_tokens = let_pattern_tokens(tokens, index);
     if safe_rhs {
@@ -519,10 +558,18 @@ pub(super) fn scan_let(
         summary.safe_attr_vars.remove(&binding);
         summary.dangerous_idents.remove(&binding);
         scope.composites.remove(&binding);
-        if slot.risky {
+        let slot_risky = slot.risky;
+        if slot_risky {
             summary.tainted.insert(binding.clone());
         } else {
             summary.tainted.remove(&binding);
+        }
+        if plain_binding {
+            apply_parsed_binding(scope, std::slice::from_ref(&binding), parsed_status);
+        } else if slot_risky && parsed_status == Some(false) {
+            scope.parsed_streams.insert(binding.clone(), false);
+        } else {
+            scope.parsed_streams.remove(&binding);
         }
         let value = binding_value_from_slot(&slot);
         scope.values.insert(binding.clone(), value);
@@ -535,7 +582,6 @@ pub(super) fn scan_let(
             }
         }
     }
-    apply_parsed_binding(scope, &bound, parsed_status);
     if let Some(composite) = &composite
         && plain_binding
         && let Some(binding) = bound.first()

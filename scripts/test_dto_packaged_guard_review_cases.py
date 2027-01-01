@@ -19,7 +19,15 @@ workspace_manifest = root / "xtask/Cargo.toml"
 target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
 build_env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
 subprocess.run(
-    ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
+    [
+        "bash",
+        str(root / "scripts/guard_cargo.sh"),
+        "build",
+        "--quiet",
+        "--locked",
+        "--manifest-path",
+        str(workspace_manifest),
+    ],
     env=build_env,
     cwd=root,
     check=True,
@@ -40,7 +48,7 @@ def run_guard(command, repo, *extra):
 
 def assert_fails(result, diagnostic, context):
     output = result.stdout + result.stderr
-    assert result.returncode != 0, f"{context}: expected failure, got rc=0\n{output}"
+    assert result.returncode == 1, f"{context}: expected exact rc=1 failure, got rc={result.returncode}\n{output}"
     assert diagnostic in output, f"{context}: missing {diagnostic!r}\n{output}"
 
 

@@ -263,7 +263,7 @@ for kind_name, manifest_text, path, witness in [
 
 PROFILE_INCLUDE_LIB = (
     "#[cfg(not(debug_assertions))]\n"
-    'pub const D: &str = include_str!("../../../outside.txt");\n'
+    'pub const D: &str = include_str!("../../../outside.rs");\n'
     "pub fn lib() {}\n"
 )
 oracle_repo(
@@ -271,17 +271,16 @@ oracle_repo(
     PROFILE_INCLUDE_LIB,
     manifest(),
     {".cargo/config.toml": "[profile.dev]\ndebug-assertions = false\n"},
-    0,
-    witness="outside.txt",
-    check_build_depinfo=True,
+    1,
+    witness="outside.rs",
 )
 oracle_repo(
     "root profile debug assertions data include",
     PROFILE_INCLUDE_LIB,
     manifest(),
     {"Cargo.toml": '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n[profile.dev]\ndebug-assertions = false\n'},
-    0,
-    witness="outside.txt",
+    1,
+    witness="outside.rs",
 )
 oracle_repo(
     "test profile debug assertions oracle uses dev profile for cargo check",
@@ -386,7 +385,7 @@ OUT_DIR_ESCAPE_BUILD = (
 def check_out_dir_guard_fails_closed(repo):
     guard = run_xtask(xtask, "check-dto-packaged-paths", repo)
     output = guard.stdout + guard.stderr
-    assert guard.returncode != 0, f"OUT_DIR fixture guard unexpectedly passed\n{output}"
+    assert guard.returncode == 1, f"OUT_DIR fixture guard rc={guard.returncode}, expected exact rc=1\n{output}"
     assert "requires build-script OUT_DIR; run check-dto-cargo-oracle" in output, f"OUT_DIR guard message missing\n{output}"
 
 
@@ -418,7 +417,7 @@ try:
     (repo / "outside.txt").unlink()
     audit = run_xtask(xtask, "check-dto-build-depinfo", repo, repo / "target/debug/deps")
     audit_out = audit.stdout + audit.stderr
-    assert audit.returncode != 0, f"missing dependency audit unexpectedly passed\n{audit_out}"
+    assert audit.returncode == 1, f"missing dependency audit rc={audit.returncode}, expected exact rc=1\n{audit_out}"
     assert "is missing; rebuild before auditing" in audit_out, f"missing dependency message missing\n{audit_out}"
 finally:
     directory.cleanup()

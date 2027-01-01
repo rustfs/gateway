@@ -19,16 +19,111 @@
 //! rustc probes, cfg widening, path classification, or packaging audits. Upstream: `cargo metadata`
 //! and git. Downstream: `dto_path_guard.rs`, `build_depinfo.rs`, and `packaging.rs`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
 use super::paths::{dependency_allowed, path_to_slash};
 
 const NON_AUDITED_MEMBERS: &[&str] = &["xtask", "xtask-launcher", "compat/sut"];
+
+/// Per-consumer dependency edge captured from Cargo metadata (features, rename, optionality, target).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DependencySpec {
+    pub(super) root: String,
+    pub(super) name: String,
+    pub(super) features: Vec<String>,
+    pub(super) uses_default_features: bool,
+    pub(super) optional: bool,
+    pub(super) target: Option<String>,
+    pub(super) kind: Option<String>,
+}
+
+/// Package metadata beyond `PackageInfo`'s minimal boundary fields, cached per repository root.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PackageExtras {
+    pub(super) authors: String,
+    pub(super) description: String,
+    pub(super) homepage: String,
+    pub(super) repository: String,
+    pub(super) license: String,
+    pub(super) license_file: String,
+    pub(super) rust_version: String,
+    pub(super) feature_map: BTreeMap<String, Vec<String>>,
+    pub(super) dependencies: Vec<DependencySpec>,
+    pub(super) targets: Vec<TargetExtras>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct TargetExtras {
+    pub(super) src_rel: String,
+    pub(super) name: String,
+    pub(super) kinds: Vec<String>,
+}
+
+type ExtrasCache = Mutex<HashMap<(PathBuf, String), PackageExtras>>;
+
+fn extras_cache() -> &'static ExtrasCache {
+    static CACHE: OnceLock<ExtrasCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_root(root: &Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+pub(super) fn package_extras(root: &Path, crate_rel: &str) -> PackageExtras {
+    extras_cache()
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(&(cache_root(root), crate_rel.to_string())).cloned())
+        .unwrap_or_default()
+}
+
+/// Resolve the feature set Cargo enables in `dependency` for `spec` (default-features + features,
+/// expanded through the dependency's own feature table).
+pub(super) fn dependency_feature_set(dependency: &PackageInfo, extras: &PackageExtras, spec: &DependencySpec) -> Vec<String> {
+    let mut initial = spec.features.clone();
+    if spec.uses_default_features {
+        initial.push("default".to_string());
+    }
+    let mut enabled: HashSet<String> = initial.iter().cloned().collect();
+    loop {
+        let mut changed = false;
+        for name in enabled.clone() {
+            if let Some(entries) = extras.feature_map.get(&name) {
+                for entry in entries {
+                    if !entry.contains(':')
+                        && !entry.contains('/')
+                        && extras.feature_map.contains_key(entry)
+                        && enabled.insert(entry.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut resolved: Vec<String> = enabled
+        .into_iter()
+        .filter(|name| extras.feature_map.contains_key(name))
+        .collect();
+    for name in initial {
+        if (name.contains('/') || name.contains(':')) && !resolved.contains(&name) {
+            resolved.push(name);
+        }
+    }
+    let _ = dependency;
+    resolved.sort();
+    resolved
+}
 
 #[derive(Clone)]
 pub(super) struct PackageInfo {
@@ -95,7 +190,9 @@ fn resolve_cargo_features(feature_map: &serde_json::Map<String, Value>, initial:
 
 pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
     let root_canon = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
-    let output = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    super::cargo_env::sanitize_cargo_env(&mut command);
+    let output = command
         .current_dir(root)
         .args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
@@ -109,6 +206,7 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
         return Err("cargo metadata reported no packages".to_string());
     };
     let mut result = Vec::new();
+    let mut extras_by_crate: Vec<(String, PackageExtras)> = Vec::new();
     for package in packages {
         let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) else {
             continue;
@@ -141,14 +239,14 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
         let name = package.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let version = package.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_string();
         let edition = package.get("edition").and_then(Value::as_str).unwrap_or("2024").to_string();
-        let feature_map = package
+        let feature_map_json = package
             .get("features")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let mut features: Vec<String> = feature_map.keys().cloned().collect();
+        let mut features: Vec<String> = feature_map_json.keys().cloned().collect();
         features.sort();
-        let default_features = resolve_cargo_features(&feature_map, &["default".to_string()]);
+        let default_features = resolve_cargo_features(&feature_map_json, &["default".to_string()]);
         let mut targets = Vec::new();
         if let Some(target_values) = package.get("targets").and_then(Value::as_array) {
             for target in target_values {
@@ -212,11 +310,12 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     example_target,
                     name: target_name.to_string(),
                     kinds: kinds.iter().map(|kind| (*kind).to_string()).collect(),
-                    required_features: resolve_cargo_features(&feature_map, &required),
+                    required_features: resolve_cargo_features(&feature_map_json, &required),
                 });
             }
         }
         let mut dependency_roots = Vec::new();
+        let mut dependency_specs = Vec::new();
         if let Some(dependencies) = package.get("dependencies").and_then(Value::as_array) {
             for dependency in dependencies {
                 let Some(dep_name) = dependency.get("name").and_then(Value::as_str) else {
@@ -230,9 +329,58 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
                     .and_then(Value::as_str)
                     .unwrap_or(dep_name)
                     .replace('-', "_");
-                dependency_roots.push((root, dep_name.to_string()));
+                dependency_roots.push((root.clone(), dep_name.to_string()));
+                dependency_specs.push(DependencySpec {
+                    root,
+                    name: dep_name.to_string(),
+                    features: dependency
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default(),
+                    uses_default_features: dependency
+                        .get("uses_default_features")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    optional: dependency.get("optional").and_then(Value::as_bool).unwrap_or(false),
+                    target: dependency.get("target").and_then(Value::as_str).map(str::to_string),
+                    kind: dependency.get("kind").and_then(Value::as_str).map(str::to_string),
+                });
             }
         }
+        let mut feature_map = BTreeMap::new();
+        for (feature_name, entries) in &feature_map_json {
+            feature_map.insert(
+                feature_name.clone(),
+                entries
+                    .as_array()
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default(),
+            );
+        }
+        let targets_extras: Vec<TargetExtras> = targets
+            .iter()
+            .map(|target| TargetExtras {
+                src_rel: target.src_rel.clone(),
+                name: target.name.clone(),
+                kinds: target.kinds.clone(),
+            })
+            .collect();
+        extras_by_crate.push((
+            crate_rel.to_string(),
+            PackageExtras {
+                authors: metadata_string(package, "authors_joined"),
+                description: metadata_string(package, "description"),
+                homepage: metadata_string(package, "homepage"),
+                repository: metadata_string(package, "repository"),
+                license: metadata_string(package, "license"),
+                license_file: metadata_string(package, "license_file"),
+                rust_version: metadata_string(package, "rust_version"),
+                feature_map,
+                dependencies: dependency_specs,
+                targets: targets_extras,
+            },
+        ));
         result.push(PackageInfo {
             crate_rel: crate_rel.to_string(),
             name,
@@ -244,7 +392,23 @@ pub(super) fn load_packages(root: &Path) -> Result<Vec<PackageInfo>, String> {
             dependency_roots,
         });
     }
+    if let Ok(mut entries) = extras_cache().lock() {
+        for (crate_rel, extras) in extras_by_crate {
+            entries.insert((root_canon.clone(), crate_rel), extras);
+        }
+    }
     Ok(result)
+}
+
+fn metadata_string(package: &Value, key: &str) -> String {
+    if key == "authors_joined" {
+        return package
+            .get("authors")
+            .and_then(Value::as_array)
+            .map(|authors| authors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(": "))
+            .unwrap_or_default();
+    }
+    package.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
 pub(super) fn tracked_files(root: &Path) -> Result<TrackedFiles, String> {

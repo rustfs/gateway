@@ -84,7 +84,9 @@ fn profile_resolver_honors_implicit_inheritance_and_override_precedence() {
     assert_eq!(resolver.package_debug_assertions("test", "fixture-consumer", true), Some(true));
     assert!(resolver.effective_debug_assertions("test", "fixture-consumer", true));
     assert!(!resolver.effective_debug_assertions("test", "unrelated", true));
-    assert!(!resolver.effective_debug_assertions("dev", "other-consumer", true));
+    // Cargo package-override specs match package names exactly; underscores are not normalized.
+    assert!(resolver.effective_debug_assertions("dev", "other-consumer", true));
+    assert!(!resolver.effective_debug_assertions("dev", "other_consumer", true));
     fs::remove_dir_all(&root).expect("remove profile root");
 }
 
@@ -157,12 +159,25 @@ fn excluded_crate_manifests_resolve_fingerprint_facts_and_build_cfgs() {
     fs::write(fingerprint.join("test-bench-b.json"), "{}").expect("write bench fingerprint");
     assert_eq!(unit_target_kind(&dep_file), UnitTargetKind::Bench);
 
+    fs::write(root.join("crates/helper/build.rs"), "fn main() {}\n").expect("write helper build script");
+    for hash in ["0123456789abcdef", "fedcba9876543210"] {
+        let fingerprint_dir = root.join("target/debug/.fingerprint").join(format!("fixture-helper-{hash}"));
+        fs::create_dir_all(&fingerprint_dir).expect("create build script fingerprint");
+        fs::write(
+            fingerprint_dir.join("run-build-script-build-script-build.json"),
+            "{\"local\":[{\"Precalculated\":\"0s (build.rs)\"}]}",
+        )
+        .expect("write run-build-script fingerprint");
+    }
     let build_a = root.join("target/debug/build/fixture-helper-0123456789abcdef");
     let build_b = root.join("target/debug/build/fixture-helper-fedcba9876543210");
+    let build_fake = root.join("target/debug/build/fixture-helper-aaaaaaaaaaaaaaaa");
     fs::create_dir_all(&build_a).expect("create build a");
     fs::create_dir_all(&build_b).expect("create build b");
+    fs::create_dir_all(&build_fake).expect("create fake build");
     fs::write(build_a.join("output"), "cargo:rustc-cfg=gen_cfg\n").expect("write output a");
     fs::write(build_b.join("output"), "cargo:rustc-cfg=feature=\"on\"\n").expect("write output b");
+    fs::write(build_fake.join("output"), "cargo:rustc-cfg=spoof_cfg\n").expect("write unauthenticated output");
     let cfgs = build_script_cfgs(&root, &deps, &[]);
     let worlds = cfgs.get("crates/helper").expect("excluded crate build worlds");
     assert_eq!(worlds.len(), 2, "{worlds:?}");

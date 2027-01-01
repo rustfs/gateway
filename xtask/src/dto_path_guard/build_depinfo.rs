@@ -26,18 +26,22 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use super::build_includes::{IncludeTargets, collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
-use super::depinfo_facts::{
-    ExtraCfgs, SortedExtraCfgs, UnitFacts, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind,
+use super::depinfo_facts::{ExtraCfgs, SortedExtraCfgs, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind};
+use super::depinfo_integrity::{
+    SortedCfgWorld, StaticIncludeCheck, expected_dep_info_issues, has_static_escape_candidate, sorted_worlds,
+    static_code_include_missing_issues,
 };
+pub(super) use super::depinfo_integrity::{build_script_out_dir_allowed, candidate_profiles, fallback_test_unit, finish_audit};
 use super::depinfo_scan::{
     DepInfoFormat, crate_sources_for, generated_sources_inert, is_uplifted_example_duplicate, parse_dep_info_detailed,
     rust_like_sources,
 };
-use super::depinfo_scan::{anchored_out_dir, collect_build_script_dep_files, collect_profile_dep_files};
+use super::depinfo_scan::{collect_build_script_dep_files, collect_profile_dep_files};
 use super::observed_units::ObservedUnits;
 use super::package_scan::load_packages;
 use super::paths::{
@@ -45,10 +49,8 @@ use super::paths::{
     normalize_components, path_to_slash, target_matches, test_support_allowed,
 };
 use super::proc_macro_deps::manifest_package_name;
-use super::profile_cfgs::{CfgWorld, ProfileResolver, build_script_cfgs};
+use super::profile_cfgs::{ProfileResolver, build_script_cfgs};
 use super::rustc_flags::resolve_debug_assertions;
-
-type SortedCfgWorld = (Vec<String>, Vec<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(super) struct WorldIncludeKey {
@@ -103,37 +105,6 @@ impl MergedIncludes {
             })
         })
     }
-}
-
-pub(super) fn candidate_profiles(dir_profile: &str, kind: UnitTargetKind) -> Vec<String> {
-    match dir_profile {
-        "debug" => match kind {
-            UnitTargetKind::Bench => vec!["bench".to_string(), "release".to_string(), "dev".to_string()],
-            _ => vec!["test".to_string(), "dev".to_string()],
-        },
-        "release" => match kind {
-            UnitTargetKind::Test => vec!["test".to_string(), "bench".to_string(), "release".to_string()],
-            UnitTargetKind::Bench => vec!["bench".to_string(), "release".to_string()],
-            _ => vec!["release".to_string()],
-        },
-        other => vec![other.to_string()],
-    }
-}
-
-fn sorted_worlds(worlds: &[CfgWorld]) -> Vec<SortedCfgWorld> {
-    let mut sorted: Vec<SortedCfgWorld> = worlds
-        .iter()
-        .map(|(flags, values)| {
-            let mut sorted_flags: Vec<String> = flags.iter().cloned().collect();
-            sorted_flags.sort();
-            let mut sorted_values: Vec<String> = values.iter().cloned().collect();
-            sorted_values.sort();
-            (sorted_flags, sorted_values)
-        })
-        .collect();
-    sorted.sort();
-    sorted.dedup();
-    sorted
 }
 
 pub(super) fn command(args: &[String]) -> ExitCode {
@@ -207,6 +178,7 @@ pub(super) fn run_filtered_with(
     let sources = rust_like_sources(&root, &tracked);
     let generated_inert = generated_sources_inert(&root, &tracked, &sources);
     let mut include_cache: HashMap<WorldIncludeKey, IncludeTargets> = HashMap::new();
+    let mut static_scan_cache: HashMap<(WorldIncludeKey, Vec<String>), Rc<IncludeTargets>> = HashMap::new();
     let mut dep_files = Vec::new();
     for entry in
         fs::read_dir(&deps_dir).map_err(|error| format!("cannot read Cargo deps directory {}: {error}", deps_dir.display()))?
@@ -237,6 +209,13 @@ pub(super) fn run_filtered_with(
     }
     let mut issues = Vec::new();
     let mut seen = HashSet::new();
+    if deps_dir.file_name().and_then(|name| name.to_str()) == Some("deps")
+        && let Some(profile_root) = deps_dir.parent()
+    {
+        for issue in expected_dep_info_issues(profile_root, &deps_dir) {
+            push_issue(&mut issues, &mut seen, issue);
+        }
+    }
     let mut audited_units = 0usize;
     for dep_file in dep_files {
         let name = dep_file
@@ -293,6 +272,11 @@ pub(super) fn run_filtered_with(
                     .or_else(|| manifest_package_name(&root, &crate_rel))
                     .unwrap_or_default()
             });
+        let package_version = packages
+            .iter()
+            .find(|package| package.crate_rel == crate_rel)
+            .map(|package| package.version.clone())
+            .unwrap_or_else(|| super::depinfo_integrity::manifest_package_version(&root, &crate_rel));
         let proc_macro_crate = packages.iter().any(|package| {
             package.crate_rel == crate_rel
                 && package
@@ -329,9 +313,20 @@ pub(super) fn run_filtered_with(
                     modes.push(true);
                 }
                 for build_unit in modes {
-                    let profile_debug =
-                        profiles.effective_debug_assertions_for_unit(profile, &package_name, workspace_member, build_unit);
-                    let profile_opt = profiles.effective_opt_level(profile, build_unit);
+                    let profile_debug = profiles.effective_debug_assertions_for_unit_with_version(
+                        profile,
+                        &package_name,
+                        &package_version,
+                        workspace_member,
+                        build_unit,
+                    );
+                    let profile_opt = profiles.effective_opt_level_for_unit(
+                        profile,
+                        &package_name,
+                        &package_version,
+                        workspace_member,
+                        build_unit,
+                    );
                     let debug_assertions = resolve_debug_assertions(profile_debug, &profile_opt, rust_explicit, rust_opt);
                     if !debug_values.contains(&debug_assertions) {
                         debug_values.push(debug_assertions);
@@ -353,6 +348,7 @@ pub(super) fn run_filtered_with(
                 values: unit.extra_values.clone(),
                 debug_assertions: Some(unit.debug_assertions),
                 target_features: unit.target_features.clone(),
+                target_cpu: unit.target_cpu.clone(),
             }),
             None => unit_facts.and_then(|unit| unit.extra.as_ref()).map(ExtraCfgs::sorted),
         };
@@ -392,6 +388,7 @@ pub(super) fn run_filtered_with(
             Some(worlds) if !worlds.is_empty() => worlds.iter().cloned().map(Some).collect(),
             _ => vec![None],
         };
+        let crate_sources = crate_sources_for(&sources, &crate_rel, generated_inert);
         let mut world_keys = Vec::new();
         for debug_assertions in &debug_values {
             for world in &world_options {
@@ -404,7 +401,6 @@ pub(super) fn run_filtered_with(
                     build_script_world: world.clone(),
                 };
                 if !include_cache.contains_key(&world_key) {
-                    let crate_sources = crate_sources_for(&sources, &crate_rel, generated_inert);
                     let targets = compute_unit_world(&root, &baseline_cfg, &world_key, &crate_sources)?;
                     include_cache.insert(world_key.clone(), targets);
                 }
@@ -430,6 +426,44 @@ pub(super) fn run_filtered_with(
                 format!("{name}: {unit_root_lexical}: dependency {raw} is missing; rebuild before auditing"),
             );
             continue;
+        }
+        let present_actual: HashSet<PathBuf> = resolved_dependencies
+            .iter()
+            .flatten()
+            .filter_map(|dependency| dependency.actual.clone())
+            .collect();
+        if has_static_escape_candidate(&root, &crate_rel, allow_excluded, test_context, &includes.worlds, &include_cache) {
+            let present_sources: Vec<String> = crate_sources
+                .iter()
+                .filter(|relative| fs::canonicalize(root.join(relative)).is_ok_and(|actual| present_actual.contains(&actual)))
+                .cloned()
+                .collect();
+            let mut static_worlds: Vec<Rc<IncludeTargets>> = Vec::with_capacity(includes.worlds.len());
+            for key in &includes.worlds {
+                let cache_key = (key.clone(), present_sources.clone());
+                let targets = match static_scan_cache.get(&cache_key) {
+                    Some(cached) => Rc::clone(cached),
+                    None => {
+                        let unit_cfg = unit_world_cfg(&root, &baseline_cfg, key)?;
+                        let computed = Rc::new(collect_include_targets_for_target(&root, present_sources.iter(), &unit_cfg)?);
+                        static_scan_cache.insert(cache_key, Rc::clone(&computed));
+                        computed
+                    }
+                };
+                static_worlds.push(targets);
+            }
+            for issue in static_code_include_missing_issues(&StaticIncludeCheck {
+                label: &name,
+                unit_root: unit_root_lexical,
+                root: &root,
+                crate_rel: &crate_rel,
+                allow_excluded,
+                test_context,
+                worlds: &static_worlds,
+                present_actual: &present_actual,
+            }) {
+                push_issue(&mut issues, &mut seen, issue);
+            }
         }
         if let Ok(dep_modified) = fs::metadata(&dep_file).and_then(|metadata| metadata.modified())
             && let Some(stale) = resolved_dependencies.iter().flatten().find(|dependency| {
@@ -568,54 +602,6 @@ pub(super) fn run_filtered_with(
     finish_audit(audited_units, issues, &deps_dir)
 }
 
-pub(super) fn fallback_test_unit(
-    unit_kind: UnitTargetKind,
-    unit_facts: Option<&UnitFacts>,
-    build_script_worlds: Option<&Vec<CfgWorld>>,
-) -> bool {
-    let rust_test = unit_facts
-        .and_then(|unit| unit.extra.as_ref())
-        .is_some_and(|extra| extra.flags.contains("test"));
-    let build_script_test = unit_kind != UnitTargetKind::BuildScript
-        && build_script_worlds.is_some_and(|worlds| worlds.iter().any(|(flags, _)| flags.contains("test")));
-    unit_kind.is_test() || rust_test || build_script_test
-}
-
-pub(super) fn finish_audit(audited_units: usize, issues: Vec<String>, deps_dir: &Path) -> Result<Vec<String>, String> {
-    if audited_units == 0 && issues.is_empty() {
-        return Err(format!(
-            "no workspace crate source units found in {}; build the workspace before running this audit",
-            deps_dir.display()
-        ));
-    }
-    Ok(issues)
-}
-
-pub(super) fn build_script_out_dir_allowed(
-    actual: &Path,
-    package_name: &str,
-    layout_root: &Path,
-    profile_name: Option<&str>,
-    allowed_out_dirs: Option<&HashSet<PathBuf>>,
-) -> bool {
-    let Some(allowed) = allowed_out_dirs else {
-        return false;
-    };
-    if package_name.is_empty() {
-        return false;
-    }
-    let Ok(relative) = actual.strip_prefix(layout_root) else {
-        return false;
-    };
-    let Some(relative) = path_to_slash(relative) else {
-        return false;
-    };
-    if anchored_out_dir(&relative, package_name, profile_name).is_none() {
-        return false;
-    }
-    allowed.iter().any(|directory| actual.starts_with(directory))
-}
-
 fn sorted_strings<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut sorted: Vec<String> = values.cloned().collect();
     sorted.sort();
@@ -628,7 +614,15 @@ fn compute_unit_world(
     key: &WorldIncludeKey,
     crate_sources: &[String],
 ) -> Result<IncludeTargets, String> {
+    let unit_cfg = unit_world_cfg(root, baseline_cfg, key)?;
+    collect_include_targets_for_target(root, crate_sources.iter(), &unit_cfg)
+}
+
+fn unit_world_cfg(root: &Path, baseline_cfg: &TargetCfg, key: &WorldIncludeKey) -> Result<TargetCfg, String> {
     let mut unit_cfg = baseline_cfg.clone();
+    if let Some(cpu) = key.extra.as_ref().and_then(|extra| extra.target_cpu.as_deref()) {
+        unit_cfg.apply_target_cpu(cpu, root)?;
+    }
     unit_cfg.set_debug_assertions(key.debug_assertions);
     unit_cfg.set_crate_features(
         &key.crate_rel,
@@ -652,7 +646,7 @@ fn compute_unit_world(
     if key.proc_macro {
         unit_cfg.extend_crate_extra_cfgs(&key.crate_rel, &HashSet::from(["proc_macro".to_string()]), &HashSet::new());
     }
-    collect_include_targets_for_target(root, crate_sources.iter(), &unit_cfg)
+    Ok(unit_cfg)
 }
 
 fn derive_layout_root(deps_dir: &Path) -> PathBuf {

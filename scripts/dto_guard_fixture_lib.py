@@ -18,7 +18,15 @@ toolchain_manifest = (root / "rust-toolchain.toml").read_text()
 
 def build_xtask():
     subprocess.run(
-        ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
+        [
+            "bash",
+            str(root / "scripts/guard_cargo.sh"),
+            "build",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            str(workspace_manifest),
+        ],
         env=build_env,
         cwd=root,
         check=True,
@@ -42,10 +50,11 @@ def assert_excluded_package(repo, package_name):
     assert package_name not in names, f"fixture {package_name} is not excluded: {sorted(names)}"
 
 
-def run_xtask(xtask, command, repo, *extra, timeout=180):
+def run_xtask(xtask, command, repo, *extra, timeout=180, env_extra=None):
+    env = build_env if not env_extra else {**build_env, **env_extra}
     return subprocess.run(
         [str(xtask), command, str(repo), *extra],
-        env=build_env,
+        env=env,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -158,13 +167,32 @@ def run_guard(xtask, command, repo, *extra):
     return run_xtask(xtask, command, repo, *extra, timeout=180)
 
 
+def assert_guard_returncode(name, returncode, expected, output=""):
+    """Exact verdict contract: success is rc 0, a guard finding is rc 1 (never 2/101)."""
+    if expected is None:
+        assert returncode == 0, f"{name}: guard failed (rc={returncode})\n{output}"
+    else:
+        assert returncode == 1, (
+            f"{name}: guard rc={returncode}, expected exact rc=1 (a crash or usage error is not a verdict)"
+            f"\n{output}"
+        )
+
+
 def _assert_guard_result(name, result, expected):
     output = result.stdout + result.stderr
-    if expected is None:
-        assert result.returncode == 0, f"{name}: guard failed\n{output}"
-    else:
-        assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
+    assert_guard_returncode(name, result.returncode, expected, output)
+    if expected is not None:
         assert expected in output, f"{name}: missing {expected!r} in\n{output}"
+
+
+def assert_oracle_returncode(name, returncode, expect_rc, output="", exact_rc=True):
+    """Exact oracle verdict contract; non-exact mode exists only for legacy callers."""
+    if exact_rc:
+        assert returncode == expect_rc, f"{name}: oracle rc={returncode}, expected {expect_rc}\n{output}"
+    else:
+        assert (returncode != 0) == (expect_rc != 0), (
+            f"{name}: oracle rc={returncode}, expected {expect_rc}\n{output}"
+        )
 
 
 def rf_manifest(edition="2021", deps="", extra_targets="", required=False, features="never_enabled = []\n"):
@@ -279,8 +307,9 @@ def oracle_check_with_repo(
     args=(),
     target_subdir=None,
     witness=None,
-    exact_rc=False,
+    exact_rc=True,
     timeout=240,
+    env_extra=None,
     proc_lib=None,
     helper_lib=None,
     proc_deps="",
@@ -299,16 +328,11 @@ def oracle_check_with_repo(
     try:
         target = repo / target_subdir if target_subdir else None
         run_args = tuple(args) + ((str(target),) if target else ())
-        result = run_xtask(xtask, "check-dto-cargo-oracle", repo, *run_args, timeout=timeout)
+        result = run_xtask(
+            xtask, "check-dto-cargo-oracle", repo, *run_args, timeout=timeout, env_extra=env_extra
+        )
         output = result.stdout + result.stderr
-        if exact_rc:
-            assert result.returncode == expect_rc, (
-                f"{name}: oracle rc={result.returncode}, expected {expect_rc}\n{output}"
-            )
-        else:
-            assert (result.returncode != 0) == (expect_rc != 0), (
-                f"{name}: oracle rc={result.returncode}, expected {expect_rc}\n{output}"
-            )
+        assert_oracle_returncode(name, result.returncode, expect_rc, output, exact_rc=exact_rc)
         if witness is not None:
             dep_texts = "\n".join(path.read_text(errors="replace") for path in (repo / "target").rglob("*.d"))
             assert witness in dep_texts, f"{name}: dep-info did not witness {witness!r}\n{output}"
@@ -423,10 +447,8 @@ def check_case_fixture(
         for command, args in commands:
             result = run_guard(xtask, command, repo, *args)
             output = result.stdout + result.stderr
-            if expected is None:
-                assert result.returncode == 0, f"{name}: {command} failed\n{output}"
-            else:
-                assert result.returncode != 0, f"{name}: {command} should fail\n{output}"
+            assert_guard_returncode(f"{name}: {command}", result.returncode, expected, output)
+            if expected is not None:
                 assert expected in output, f"{name}: missing {expected!r}\n{output}"
 
 
@@ -528,7 +550,9 @@ def check_fails_fixture(
         deps = build_offline_repo_once(repo, base, build_args)
         result = run_guard(xtask, "check-dto-build-depinfo", repo, deps)
         output = result.stdout + result.stderr
-        assert result.returncode != 0, f"{name}: expected failure, got rc=0\n{output}"
+        assert result.returncode == 1, (
+            f"{name}: expected exact rc=1 failure, got rc={result.returncode}\n{output}"
+        )
         assert diagnostic in output, f"{name}: missing {diagnostic!r}\n{output}"
 
 

@@ -237,6 +237,72 @@ pub(super) fn strip_rust_literals_and_comments(value: &str) -> String {
 
 pub(super) const UNKNOWN_FORMAT: &str = "\u{0}unknown-format\u{0}";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuoteMacroKind {
+    Quote,
+    Spanned,
+}
+
+/// Lexically scoped macro/import aliases tracked while scanning one module or block.
+#[derive(Clone, Default)]
+pub(super) struct MacroAliases {
+    pub(super) quote: HashSet<String>,
+    pub(super) quote_spanned: HashSet<String>,
+    pub(super) format_ident: HashSet<String>,
+    pub(super) parse_sink: HashSet<String>,
+    pub(super) delimiters: HashMap<String, String>,
+    pub(super) shadowed: HashSet<String>,
+}
+
+impl MacroAliases {
+    pub(super) fn clear_binding(&mut self, binding: &str) {
+        self.quote.remove(binding);
+        self.quote_spanned.remove(binding);
+        self.format_ident.remove(binding);
+        self.parse_sink.remove(binding);
+        self.delimiters.remove(binding);
+    }
+
+    pub(super) fn is_quote_like(&self, name: &str) -> bool {
+        self.quote.contains(name) || self.quote_spanned.contains(name)
+    }
+
+    pub(super) fn is_parse_sink(&self, name: &str) -> bool {
+        self.parse_sink.contains(name)
+    }
+
+    pub(super) fn quote_kind(&self, segments: &[String]) -> Option<QuoteMacroKind> {
+        let last = segments.last()?;
+        if last == "quote" {
+            return Some(QuoteMacroKind::Quote);
+        }
+        if last == "quote_spanned" {
+            return Some(QuoteMacroKind::Spanned);
+        }
+        let alias = match segments {
+            [single] => Some(single.as_str()),
+            [prefix, single] if prefix == "self" => Some(single.as_str()),
+            _ => None,
+        }?;
+        if self.quote_spanned.contains(alias) {
+            return Some(QuoteMacroKind::Spanned);
+        }
+        if self.quote.contains(alias) {
+            return Some(QuoteMacroKind::Quote);
+        }
+        None
+    }
+
+    pub(super) fn is_format_ident_path(&self, segments: &[String]) -> bool {
+        match segments {
+            [single] => single == "format_ident" || self.format_ident.contains(single),
+            [prefix, single] if prefix == "self" => self.format_ident.contains(single),
+            [_, last, ..] => last == "format_ident",
+            [] => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SynthesisSummary {
     pub(super) risky: bool,
@@ -250,8 +316,7 @@ pub(super) struct SynthesisSummary {
     pub(super) tainted: HashSet<String>,
     pub(super) safe_attr_vars: HashSet<String>,
     pub(super) dangerous_idents: HashSet<String>,
-    pub(super) quote_aliases: HashSet<String>,
-    pub(super) quote_shadowed: HashSet<String>,
+    pub(super) macro_aliases: MacroAliases,
 }
 
 pub(super) fn is_risky_text(value: &str) -> bool {
@@ -316,8 +381,12 @@ impl SynthesisSummary {
         self.check_token_api();
     }
 
+    pub(super) fn token_api_risky(&self) -> bool {
+        (self.punct_hash && self.bracket_group) || (self.ident_danger && (self.punct_hash || self.punct_bang))
+    }
+
     fn check_token_api(&mut self) {
-        if (self.punct_hash && self.bracket_group) || (self.ident_danger && (self.punct_hash || self.punct_bang)) {
+        if self.token_api_risky() {
             self.risky = true;
         }
     }

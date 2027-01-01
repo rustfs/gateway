@@ -253,7 +253,7 @@ jobs:
         run: bash scripts/ci_install_host_tools.sh
       - name: Workspace tests 1/3
         run: |
-          scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD" && cargo run --quiet --locked --package xtask -- check-dto-packaged-paths "$PWD"'
+          scripts/ci_budget.sh 480 "workspace tests 1/3" bash -c 'cargo test --workspace --exclude rustfs-gateway-conformance --exclude rustfs-gateway --exclude rustfs-gateway-goldens --exclude rustfs-gateway-difftest --exclude rustfs-gateway-types --exclude rustfs-gateway-sig --features rustfs-gateway-stream/tokio-io && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
 
   workspace-tests-2:
     name: Workspace tests 2
@@ -272,7 +272,7 @@ jobs:
         run: bash scripts/ci_install_host_tools.sh
       - name: Workspace tests 2/3
         run: |
-          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c 'cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
+          scripts/ci_budget.sh 480 "workspace tests 2/3" bash -c 'cargo test --package rustfs-gateway-conformance && cargo check --package rustfs-gateway && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
           scripts/ci_budget.sh 60 "handlers facade fixture" scripts/test_handlers_facade_fixture.sh
 
   workspace-tests-3:
@@ -293,8 +293,27 @@ jobs:
       - name: Workspace tests 3/3
         run: |
           scripts/ci_budget.sh 120 "difftest runners build" cargo build --quiet --package rustfs-gateway-difftest --bins
-          scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c 'cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && cargo run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && cargo run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
+          scripts/ci_budget.sh 480 "workspace tests 3/3" bash -c 'cargo test --package rustfs-gateway-goldens --package rustfs-gateway-difftest --package rustfs-gateway-types --features rustfs-gateway-types/compat-s3s && cargo test --package rustfs-gateway --package rustfs-gateway-sig && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-build-depinfo "$PWD" "$PWD/target/debug/deps" && bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-invariants "$PWD"'
           scripts/ci_budget.sh 200 "difftest runners" bash -c 'target/debug/decode-diff --corpus corpus --budget-seconds 180 && target/debug/encode-diff --builtin --budget-seconds 180'
+
+  dto-packaged-paths:
+    name: DTO packaged paths guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Read the Gateway Rust toolchain
+        id: gateway-rust
+        run: bash scripts/read-rust-toolchain.sh --github-output
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # pinned action revision
+        with:
+          toolchain: ${{ steps.gateway-rust.outputs.channel }}
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Install host tools
+        run: bash scripts/ci_install_host_tools.sh
+      - name: DTO packaged paths guard
+        run: |
+          scripts/ci_budget.sh 480 "dto packaged paths guard" bash scripts/guard_cargo.sh run --quiet --locked --package xtask -- check-dto-packaged-paths "$PWD"
 
   external-payload-tests:
     name: External payload tests
@@ -433,7 +452,7 @@ jobs:
   # run even after a dependency fails, otherwise a skipped required check could hide the failure.
   test:
     name: Test
-    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
+    needs: [workspace-tests, workspace-tests-2, workspace-tests-3, dto-packaged-paths, transport-parity, transport-parity-2, persistence-goldens, signing-suite, gateway-tsan, docs, examples, external-payload-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 1
@@ -443,6 +462,7 @@ jobs:
           WORKSPACE_RESULT: ${{ needs.workspace-tests.result }}
           WORKSPACE_2_RESULT: ${{ needs.workspace-tests-2.result }}
           WORKSPACE_3_RESULT: ${{ needs.workspace-tests-3.result }}
+          DTO_PACKAGED_PATHS_RESULT: ${{ needs.dto-packaged-paths.result }}
           TRANSPORT_PARITY_RESULT: ${{ needs.transport-parity.result }}
           TRANSPORT_PARITY_2_RESULT: ${{ needs.transport-parity-2.result }}
           PERSISTENCE_GOLDENS_RESULT: ${{ needs.persistence-goldens.result }}
@@ -455,6 +475,7 @@ jobs:
           test "$WORKSPACE_RESULT" = success
           test "$WORKSPACE_2_RESULT" = success
           test "$WORKSPACE_3_RESULT" = success
+          test "$DTO_PACKAGED_PATHS_RESULT" = success
           test "$TRANSPORT_PARITY_RESULT" = success
           test "$TRANSPORT_PARITY_2_RESULT" = success
           test "$PERSISTENCE_GOLDENS_RESULT" = success

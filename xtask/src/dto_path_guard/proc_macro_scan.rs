@@ -47,7 +47,8 @@ use super::proc_macro_taint::{
 };
 use super::proc_macro_text::SynthesisSummary;
 use super::proc_macro_tokens::{
-    bracket_mentions_path_or_cfg_attr, collect_token_source_aliases, is_risky_ident_name, note_token_api_call,
+    bracket_mentions_path_or_cfg_attr, collect_token_source_aliases, delimiter_variant_from_use_path, is_delimiter_glob,
+    is_risky_ident_name, note_token_api_call, record_delimiter_const,
 };
 use super::rust_source::tokenize;
 use super::token_util::{parse_use_entries, use_clause_at};
@@ -57,7 +58,34 @@ mod flow;
 
 type ClosureRestore = (ScopeSnapshot, HashSet<String>);
 
-fn record_quote_use_aliases(tokens: &[TokenTree], index: usize, summary: &mut SynthesisSummary) {
+enum UseBindingKind {
+    Quote,
+    QuoteSpanned,
+    FormatIdent,
+    ParseSink,
+    DelimiterVariant(&'static str),
+    Other,
+}
+
+fn use_binding_kind(path: &[String]) -> UseBindingKind {
+    if let Some(variant) = delimiter_variant_from_use_path(path) {
+        return UseBindingKind::DelimiterVariant(variant);
+    }
+    match path {
+        [origin, name] if origin == "quote" && name == "quote" => UseBindingKind::Quote,
+        [origin, name] if origin == "quote" && name == "quote_spanned" => UseBindingKind::QuoteSpanned,
+        [origin, name] if origin == "quote" && name == "format_ident" => UseBindingKind::FormatIdent,
+        [origin, name] if origin == "syn" && matches!(name.as_str(), "parse_str" | "parse2" | "parse_macro_input" | "parse") => {
+            UseBindingKind::ParseSink
+        }
+        [root, module, name] if matches!(root.as_str(), "std" | "core" | "alloc") && module == "str" && name == "FromStr" => {
+            UseBindingKind::ParseSink
+        }
+        _ => UseBindingKind::Other,
+    }
+}
+
+fn record_macro_use_aliases(tokens: &[TokenTree], index: usize, summary: &mut SynthesisSummary) {
     let Some((clause, _)) = use_clause_at(tokens, index) else {
         return;
     };
@@ -66,15 +94,58 @@ fn record_quote_use_aliases(tokens: &[TokenTree], index: usize, summary: &mut Sy
     let mut globs = Vec::new();
     parse_use_entries(&clause, &mut cursor, &[], &mut entries, &mut globs);
     for (path, binding) in entries {
-        if path.len() == 2 && path[0] == "quote" && path[1] == "quote" {
-            if !summary.quote_shadowed.contains(&binding) {
-                summary.quote_aliases.insert(binding);
+        if summary.macro_aliases.shadowed.contains(&binding) {
+            continue;
+        }
+        match use_binding_kind(&path) {
+            UseBindingKind::Quote => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.quote.insert(binding);
             }
-        } else {
-            summary.quote_aliases.remove(&binding);
-            summary.quote_shadowed.insert(binding);
+            UseBindingKind::QuoteSpanned => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.quote_spanned.insert(binding);
+            }
+            UseBindingKind::FormatIdent => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.format_ident.insert(binding);
+            }
+            UseBindingKind::ParseSink => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.parse_sink.insert(binding);
+            }
+            UseBindingKind::DelimiterVariant(variant) => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.delimiters.insert(binding, variant.to_string());
+            }
+            UseBindingKind::Other => {
+                summary.macro_aliases.clear_binding(&binding);
+                summary.macro_aliases.shadowed.insert(binding);
+            }
         }
     }
+    for glob in globs {
+        if is_delimiter_glob(&glob) {
+            for variant in ["Bracket", "Brace", "Parenthesis", "None"] {
+                if !summary.macro_aliases.shadowed.contains(variant) {
+                    summary
+                        .macro_aliases
+                        .delimiters
+                        .insert(variant.to_string(), variant.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn inline_module_name(tokens: &[TokenTree], index: usize) -> Option<String> {
+    if index >= 2
+        && let TokenTree::Ident(name) = &tokens[index - 1]
+        && matches!(&tokens[index - 2], TokenTree::Ident(keyword) if super::cfg_scan::ident_name(keyword) == "mod")
+    {
+        return Some(super::cfg_scan::ident_name(name));
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)] // Source scanning threads lexical scope and context flags explicitly.
@@ -214,7 +285,10 @@ fn scan_risky_slice(
                         flow::scan_let(tokens, index, context, &mut scope, summary);
                     }
                     if name == "use" {
-                        record_quote_use_aliases(tokens, index, summary);
+                        record_macro_use_aliases(tokens, index, summary);
+                    }
+                    if matches!(name.as_str(), "const" | "static") {
+                        record_delimiter_const(tokens, index, summary, &scope);
                     }
                     if name != "let" && chain_root(tokens, index) {
                         apply_builder_update(ufcs_string_update(tokens, index, context, &scope.values), &mut scope);
@@ -228,10 +302,10 @@ fn scan_risky_slice(
                     while end < tokens.len() && !matches!(&tokens[end], TokenTree::Punct(punct) if punct.as_char() == ';') {
                         end += 1;
                     }
-                    if return_expression_is_risky(&tokens[index + 1..end], context, &scope.values) {
+                    if return_expression_is_risky(&tokens[index + 1..end], context, &scope.values, &summary.macro_aliases) {
                         summary.risky = true;
                     }
-                } else if is_parse_sink_name(&name)
+                } else if (is_parse_sink_name(&name) || summary.macro_aliases.is_parse_sink(&name))
                     && let Some((_, _, arguments)) = parse_path_call_at(tokens, index)
                 {
                     for part in split_commas(&arguments) {
@@ -240,14 +314,27 @@ fn scan_risky_slice(
                         }
                     }
                 }
+                if (name == "parse_macro_input" || summary.macro_aliases.is_parse_sink(&name))
+                    && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                    && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
+                {
+                    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+                    if sink_expression_is_risky(&arguments, context, &scope.values) {
+                        summary.risky = true;
+                    }
+                }
                 note_token_stream_assembly(tokens, index, context, &scope.values, &scope.parsed_streams, summary);
                 note_token_api_call(tokens, index, context, &scope, summary);
                 if let Some((macro_name, body)) = super::token_util::macro_rules_body_at(tokens, index) {
                     let macro_name = super::cfg_scan::ident_name(macro_name);
-                    summary.quote_aliases.remove(&macro_name);
-                    summary.quote_shadowed.insert(macro_name);
+                    summary.macro_aliases.clear_binding(&macro_name);
+                    summary.macro_aliases.shadowed.insert(macro_name);
+                    let saved_aliases = summary.macro_aliases.clone();
+                    let saved_module = summary.source_module.clone();
                     let inner: Vec<TokenTree> = body.stream().into_iter().collect();
                     let _ = scan_risky_slice(&inner, true, false, diagnostic, true, depth + 1, context, &scope, summary);
+                    summary.macro_aliases = saved_aliases;
+                    summary.source_module = saved_module;
                     index += 4;
                     continue;
                 }
@@ -273,6 +360,8 @@ fn scan_risky_slice(
                     if !diagnostic && !macro_is_diagnostic {
                         apply_builder_update(write_macro_update(&name, &write_arguments, context, &scope.values), &mut scope);
                     }
+                    let saved_aliases = summary.macro_aliases.clone();
+                    let saved_module = summary.source_module.clone();
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
                     let _ = scan_risky_slice(
                         &inner,
@@ -285,6 +374,8 @@ fn scan_risky_slice(
                         &scope,
                         summary,
                     );
+                    summary.macro_aliases = saved_aliases;
+                    summary.source_module = saved_module;
                     index += 3;
                     continue;
                 }
@@ -308,6 +399,16 @@ fn scan_risky_slice(
                     && brace_is_block(tokens, index, body_taint.is_some())
                     && !is_control_flow_block(tokens, index);
                 let snapshot = snapshot_scope(summary, &scope);
+                if !inside_macro
+                    && group.delimiter() == Delimiter::Brace
+                    && let Some(module_name) = inline_module_name(tokens, index)
+                {
+                    summary.source_module = if snapshot.source_module.is_empty() {
+                        module_name
+                    } else {
+                        format!("{}::{module_name}", snapshot.source_module)
+                    };
+                }
                 let mut child_initial = scope.clone();
                 let mut declared_params = HashSet::new();
                 if let Some(parameters) = &body_taint {
@@ -356,13 +457,48 @@ fn scan_risky_slice(
     while let Some((snapshot, names)) = closure_restores.pop() {
         restore_names(&mut scope, summary, &snapshot, &names);
     }
-    if tail_risk && !diagnostic && tail_risky(tokens, context, &scope.values) {
+    if tail_risk && !diagnostic && tail_risky(tokens, context, &scope.values, &scope.parsed_streams, &summary.macro_aliases) {
         summary.risky = true;
     }
     scope
 }
 
-pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]) -> Result<bool, String> {
+#[derive(Default)]
+pub(super) struct SynthesisFindings {
+    pub(super) risky: bool,
+    pub(super) punct_hash: bool,
+    pub(super) punct_bang: bool,
+    pub(super) bracket_group: bool,
+    pub(super) ident_danger: bool,
+}
+
+impl SynthesisFindings {
+    fn merge_summary(&mut self, summary: &SynthesisSummary) {
+        self.risky |= summary.risky;
+        self.punct_hash |= summary.punct_hash;
+        self.punct_bang |= summary.punct_bang;
+        self.bracket_group |= summary.bracket_group;
+        self.ident_danger |= summary.ident_danger;
+    }
+
+    pub(super) fn merge(&mut self, other: &SynthesisFindings) {
+        self.risky |= other.risky;
+        self.punct_hash |= other.punct_hash;
+        self.punct_bang |= other.punct_bang;
+        self.bracket_group |= other.bracket_group;
+        self.ident_danger |= other.ident_danger;
+    }
+
+    fn token_api_risky(&self) -> bool {
+        (self.punct_hash && self.bracket_group) || (self.ident_danger && (self.punct_hash || self.punct_bang))
+    }
+
+    pub(super) fn is_risky(&self) -> bool {
+        self.risky || self.token_api_risky()
+    }
+}
+
+pub(super) fn synthesis_findings_in_sources(root: &Path, files: &[(String, String)]) -> Result<SynthesisFindings, String> {
     let mut parsed = Vec::new();
     for (relative, source) in files {
         let tokens = tokenize(source).map_err(|error| format!("{relative}: cannot tokenize proc-macro source: {error}"))?;
@@ -405,6 +541,7 @@ pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]
         }
     }
     let aliases = collect_token_source_aliases(&parsed);
+    let mut findings = SynthesisFindings::default();
     for (index, (relative, tokens)) in parsed.iter().enumerate() {
         let context = ScanContext {
             root: Some(root),
@@ -418,9 +555,14 @@ pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]
             ..SynthesisSummary::default()
         };
         let _ = scan_risky_slice(tokens, false, false, false, false, 0, &context, &ScopeState::default(), &mut summary);
-        if summary.risky {
-            return Ok(true);
+        findings.merge_summary(&summary);
+        if findings.is_risky() {
+            return Ok(findings);
         }
     }
-    Ok(false)
+    Ok(findings)
+}
+
+pub(super) fn risky_synthesis_in_sources(root: &Path, files: &[(String, String)]) -> Result<bool, String> {
+    Ok(synthesis_findings_in_sources(root, files)?.is_risky())
 }

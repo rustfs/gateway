@@ -23,7 +23,7 @@ use std::fs;
 use std::path::Path;
 
 use super::package_scan::PackageInfo;
-use super::rustc_flags::parse_rustc_arguments;
+use super::rustc_flags::{parse_rustc_arguments, shell_split};
 use super::token_util::parse_cfg_argument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +147,7 @@ pub(super) struct ExtraCfgs {
     pub(super) debug_assertions: Option<bool>,
     pub(super) opt_level: Option<String>,
     pub(super) target_features: BTreeMap<String, bool>,
+    pub(super) target_cpu: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -155,6 +156,7 @@ pub(super) struct SortedExtraCfgs {
     pub(super) values: Vec<String>,
     pub(super) debug_assertions: Option<bool>,
     pub(super) target_features: BTreeMap<String, bool>,
+    pub(super) target_cpu: Option<String>,
 }
 
 impl ExtraCfgs {
@@ -164,6 +166,7 @@ impl ExtraCfgs {
             values: self.values.iter().cloned().collect(),
             debug_assertions: self.debug_assertions,
             target_features: self.target_features.clone(),
+            target_cpu: self.target_cpu.clone(),
         }
     }
 }
@@ -189,21 +192,31 @@ struct ObservedUnit {
 }
 
 fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<ExtraCfgs> {
+    // Cargo stores fingerprint rustflags as an argv token array; never join and re-split it,
+    // because a `--cfg` value such as `foo="a b"` is a single token that contains a space.
     let raw_flags: Vec<String> = match value {
         Some(serde_json::Value::Array(items)) => items
             .iter()
             .filter_map(serde_json::Value::as_str)
             .map(str::to_string)
             .collect(),
-        Some(serde_json::Value::String(text)) => vec![text.clone()],
+        Some(serde_json::Value::String(text)) => {
+            if text.contains('\u{1f}') {
+                text.split('\u{1f}')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                shell_split(text)
+            }
+        }
         _ => Vec::new(),
     };
-    let joined = raw_flags.join(" ");
-    let args: Vec<String> = joined.split_whitespace().map(str::to_string).collect();
-    let facts = parse_rustc_arguments(&args);
+    let facts = parse_rustc_arguments(&raw_flags);
     let mut extra = ExtraCfgs {
         opt_level: facts.opt_level,
         target_features: facts.target_features,
+        target_cpu: facts.target_cpu,
         ..ExtraCfgs::default()
     };
     for cfg in &facts.cfgs {

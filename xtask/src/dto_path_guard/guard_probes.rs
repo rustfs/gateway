@@ -266,6 +266,34 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
             }
         }
     }
+    let dependency_shadows: std::collections::HashSet<String> = dependency_exports.values().flatten().cloned().collect();
+    let mut coverage_features: std::collections::HashSet<String> = job.package.features.iter().cloned().collect();
+    coverage_features.extend(job.target.required_features.iter().cloned());
+    let source_role = job.target.src_rel.split('/').nth(2).unwrap_or("");
+    let coverage_test_build =
+        job.target.test_target || job.target.example_target || matches!(source_role, "tests" | "benches" | "examples");
+    let coverage_query = super::probe_coverage::CoverageQuery {
+        root: &guard.root,
+        root_canon: &guard.root_canon,
+        crate_rel: &job.package.crate_rel,
+        source_rel: &job.target.src_rel,
+        source: job.source,
+        dependency_shadows: &dependency_shadows,
+        test_build: coverage_test_build,
+        features: &coverage_features,
+    };
+    let coverage_issues = super::probe_coverage::unwitnessed_targets(&coverage_query, &guard.observed);
+    match coverage_issues {
+        Ok(targets) => {
+            for target in targets {
+                guard.issue(format!(
+                    "{}: static target {target} is not witnessed by any probe world (probe coverage gap)",
+                    job.target.src_rel
+                ));
+            }
+        }
+        Err(detail) => guard.issue(format!("{}: probe coverage analysis failed: {detail}", job.target.src_rel)),
+    }
     if job.plan.narrow_probe {
         let narrow_feature_sets: Vec<Vec<String>> = job
             .plan
@@ -339,6 +367,12 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         .filter(|target| target.kinds.iter().any(|kind| kind == "bin"))
         .map(|target| target.name.clone())
         .collect();
+    let extra_test_cfg = request.extra_cfgs.iter().any(|cfg| {
+        let trimmed = cfg.trim();
+        trimmed == "test" || trimmed == "test=\"true\"" || trimmed == "test=\"1\""
+    });
+    let effective_test_cfg = request.test_cfg || extra_test_cfg;
+    let standalone_source = matches!(request.tag, "unreachable" | "generated");
     let context = ProbeContext {
         source_rel: &request.target.src_rel,
         crate_rel: &package.crate_rel,
@@ -348,8 +382,10 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         package_name: &package.name,
         package_version: &package.version,
         extra_cfgs: request.extra_cfgs,
-        test_cfg: request.test_cfg,
-        allow_excluded: request.test_cfg || target_allows_excluded(request.target.test_target, request.target.example_target),
+        test_cfg: effective_test_cfg,
+        allow_excluded: effective_test_cfg
+            || standalone_source
+            || target_allows_excluded(request.target.test_target, request.target.example_target),
         package_bin_names: &package_bin_names,
         dependency_macro_exports: request.dependency_macro_exports,
     };

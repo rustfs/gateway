@@ -115,7 +115,9 @@ def check(name, consumer_lib, expected, manifest=None, extra=None, proc_lib=None
         if expected is None:
             assert result.returncode == 0, f"{name}: guard failed\n{output}"
         else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
+            assert result.returncode == 1, (
+                f"{name}: guard rc={result.returncode}, expected exact rc=1 (a crash or usage error is not a verdict)\n{output}"
+            )
             assert expected in output, f"{name}: missing {expected!r} in\n{output}"
 
 

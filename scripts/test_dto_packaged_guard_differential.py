@@ -72,8 +72,8 @@ def run_case(
         dep_texts = "\n".join(dep_info_texts(repo))
         if witness:
             assert witness in dep_texts, f"{name}: Cargo dep-info did not load witness {witness}; oracle fixture invalid\n{oracle_out}"
-            assert oracle.returncode != 0, f"{name}: Cargo oracle unexpectedly passed\n{oracle_out}"
-            assert guard.returncode != 0, f"{name}: guard unexpectedly passed\n{guard_out}"
+            assert oracle.returncode == 1, f"{name}: Cargo oracle rc={oracle.returncode}, expected exact rc=1\n{oracle_out}"
+            assert guard.returncode == 1, f"{name}: guard rc={guard.returncode}, expected exact rc=1\n{guard_out}"
         else:
             assert witness is None and "outside.rs" not in dep_texts, f"{name}: control unexpectedly loaded witness\n{dep_texts[:2000]}"
             assert oracle.returncode == 0, f"{name}: Cargo oracle failed on benign control\n{oracle_out}"

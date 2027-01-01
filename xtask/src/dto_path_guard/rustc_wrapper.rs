@@ -39,6 +39,7 @@ struct ParsedInvocation {
     cfgs: Vec<String>,
     debug_assertions: Option<bool>,
     target_features: BTreeMap<String, bool>,
+    target_cpu: Option<String>,
     extra_filename: Option<String>,
     out_dir_arg: Option<String>,
     source_file: Option<String>,
@@ -110,8 +111,14 @@ fn parse_invocation(args: &[String]) -> ParsedInvocation {
     }
     parsed.debug_assertions = Some(codegen.effective_debug_assertions());
     parsed.target_features = codegen.target_features;
+    parsed.target_cpu = codegen.target_cpu;
     parsed.extra_filename = codegen.extra_filename;
     parsed
+}
+
+#[cfg(test)]
+pub(super) fn parse_invocation_target_cpu(args: &[String]) -> Option<String> {
+    parse_invocation(args).target_cpu
 }
 
 pub(super) fn split_cfg(cfg: &str) -> (Option<String>, Option<String>, Option<String>) {
@@ -160,6 +167,11 @@ fn write_record(observe_dir: &Path, parsed: &ParsedInvocation, args: &[String], 
         .as_ref()
         .and_then(|_| constructed_dep_file(parsed, out_dir_arg.as_deref()))
         .and_then(|path| canonical_string(&path));
+    // Records without a real dep file (for example Cargo's `--print=file-name` target probe)
+    // are not attributable to any unit and would be rejected by the loader; do not emit them.
+    let Some(dep_file) = dep_file else {
+        return;
+    };
     let test_unit = parsed.test_flag || parsed.cfgs.iter().any(|cfg| cfg.trim() == "test");
     let proc_macro = parsed.crate_types.iter().any(|kind| kind == "proc-macro");
     let record = serde_json::json!({
@@ -171,6 +183,7 @@ fn write_record(observe_dir: &Path, parsed: &ParsedInvocation, args: &[String], 
         "crate_types": parsed.crate_types.clone(),
         "debug_assertions": parsed.debug_assertions,
         "target_features": parsed.target_features.clone(),
+        "target_cpu": parsed.target_cpu.clone(),
         "test_unit": test_unit,
         "proc_macro": proc_macro,
         "out_dir": out_dir_env.or(out_dir_arg),

@@ -301,7 +301,8 @@ fn harness_probe_emits_dep_info_with_unresolved_imports() {
     .expect("write test target source");
     let features: Vec<String> = Vec::new();
     let extra_cfgs: Vec<String> = Vec::new();
-    let dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
+    let mut dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
+    dependency_macro_exports.insert("missing_crate".to_string(), Vec::new());
     let overrides = HashMap::new();
     let context = ProbeContext {
         source_rel: "crates/consumer/tests/t.rs",

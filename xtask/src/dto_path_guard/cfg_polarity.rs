@@ -20,7 +20,9 @@
 //! parsed cfg expressions from `cfg_scan`. Downstream: `cfg_scan` overlay decisions.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 use super::cfg_scan::CfgExpr;
 
@@ -303,6 +305,16 @@ pub(super) fn expression_definite_truth_with_context(
     }
 }
 
+/// Definite value of `expression` against a concrete target cfg (used to match Cargo
+/// `[target.'cfg(...)']` selectors).
+pub(super) fn expression_definite_truth_with_target(expression: &CfgExpr, target: &TargetCfg) -> Option<bool> {
+    match evaluate_target(expression, false, target, None) {
+        Definite::True => Some(true),
+        Definite::False => Some(false),
+        Definite::Unknown => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GateState {
     Dead,
@@ -342,6 +354,25 @@ pub(super) struct TargetCfg {
     crate_values: HashMap<String, HashSet<String>>,
     features: HashMap<String, Option<HashSet<String>>>,
     concrete_default_false: bool,
+    target: Option<String>,
+    target_cpu: Option<String>,
+}
+
+fn print_cfg_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn print_cfg_key(root: &Path, target: Option<&str>, target_cpu: Option<&str>) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        root.to_string_lossy(),
+        target.unwrap_or(""),
+        target_cpu.unwrap_or(""),
+        std::env::var("RUSTUP_TOOLCHAIN").unwrap_or_default(),
+        std::env::var("RUSTC").unwrap_or_default(),
+    )
 }
 
 const KNOWN_BOOLEAN_FLAGS: [&str; 4] = ["unix", "windows", "debug_assertions", "proc_macro"];
@@ -391,10 +422,32 @@ impl TargetCfg {
     }
 
     pub(super) fn from_rustc_target(target: Option<&str>) -> Result<Self, String> {
-        let mut command = Command::new("rustc");
+        Self::from_rustc_target_with_root(target, Path::new("."))
+    }
+
+    pub(super) fn from_rustc_target_with_root(target: Option<&str>, root: &Path) -> Result<Self, String> {
+        Self::from_rustc_target_with_root_and_cpu(target, None, root)
+    }
+
+    pub(super) fn from_rustc_target_with_root_and_cpu(
+        target: Option<&str>,
+        target_cpu: Option<&str>,
+        root: &Path,
+    ) -> Result<Self, String> {
+        let key = print_cfg_key(root, target, target_cpu);
+        if let Ok(entries) = print_cfg_cache().lock()
+            && let Some(stdout) = entries.get(&key)
+        {
+            return Ok(Self::from_printed_cfg(stdout, target, target_cpu));
+        }
+        let mut command = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+        super::cargo_env::pin_rust_toolchain(&mut command, root);
         command.arg("--print").arg("cfg");
         if let Some(target) = target {
             command.arg("--target").arg(target);
+        }
+        if let Some(cpu) = target_cpu.filter(|cpu| !cpu.is_empty()) {
+            command.arg("-C").arg(format!("target-cpu={cpu}"));
         }
         let output = command
             .output()
@@ -403,7 +456,45 @@ impl TargetCfg {
             return Err(format!("rustc --print cfg failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
         }
         let stdout = String::from_utf8(output.stdout).map_err(|error| format!("rustc --print cfg is not UTF-8: {error}"))?;
-        Ok(Self::parse(&stdout))
+        if let Ok(mut entries) = print_cfg_cache().lock() {
+            entries.insert(key, stdout.clone());
+        }
+        Ok(Self::from_printed_cfg(&stdout, target, target_cpu))
+    }
+
+    fn from_printed_cfg(stdout: &str, target: Option<&str>, target_cpu: Option<&str>) -> Self {
+        let mut cfg = Self::parse(stdout);
+        cfg.target = target.map(str::to_string);
+        cfg.target_cpu = target_cpu.filter(|cpu| !cpu.is_empty()).map(str::to_string);
+        cfg
+    }
+
+    /// Rebuilds the baseline `target_feature` world from `rustc --print cfg -C target-cpu=...`,
+    /// replacing the host/default feature set while leaving explicit target-feature toggles to be
+    /// applied afterwards with `apply_target_features`.
+    pub(super) fn apply_target_cpu(&mut self, cpu: &str, root: &Path) -> Result<(), String> {
+        if cpu.is_empty() || self.target_cpu.as_deref() == Some(cpu) || !self.initialized {
+            return Ok(());
+        }
+        let cpu_cfg = Self::from_rustc_target_with_root_and_cpu(self.target.as_deref(), Some(cpu), root)?;
+        self.apply_target_cpu_cfg(&cpu_cfg, cpu);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply_target_cpu_from_cfg(&mut self, cpu_cfg: &Self, cpu: &str) {
+        self.apply_target_cpu_cfg(cpu_cfg, cpu);
+    }
+
+    fn apply_target_cpu_cfg(&mut self, cpu_cfg: &Self, cpu: &str) {
+        self.values.retain(|value| !value.starts_with("target_feature="));
+        for value in &cpu_cfg.values {
+            if value.starts_with("target_feature=") {
+                self.values.insert(value.clone());
+            }
+        }
+        self.value_keys.insert("target_feature".to_string());
+        self.target_cpu = Some(cpu.to_string());
     }
 
     pub(super) fn set_crate_features(&mut self, crate_rel: &str, features: Option<HashSet<String>>) {

@@ -28,7 +28,7 @@ use proc_macro2::{Delimiter, TokenTree};
 use super::proc_macro_strings::{
     ScanContext, evaluate_string_expr, parse_call, parse_path_call, split_commas, split_commas_nonempty,
 };
-use super::proc_macro_text::value_is_risky_text;
+use super::proc_macro_text::{MacroAliases, QuoteMacroKind, value_is_risky_text};
 use super::token_util::strip_trailing_semicolon;
 
 pub(super) fn is_empty_collection(tokens: &[TokenTree]) -> bool {
@@ -87,20 +87,43 @@ pub(super) fn quote_group_content_safe(tokens: &[TokenTree]) -> bool {
     true
 }
 
-fn quote_macro_is_trusted(segments: &[String], quote_aliases: &HashSet<String>) -> bool {
-    segments.last().is_some_and(|name| name == "quote")
-        || (segments.len() == 1 && quote_aliases.contains(&segments[0]))
-        || (segments.len() == 2 && segments[0] == "self" && quote_aliases.contains(&segments[1]))
+/// `quote_spanned!` takes a leading span expression separated from the quoted template by `=>`.
+fn quote_spanned_template(arguments: &[TokenTree]) -> Option<&[TokenTree]> {
+    for index in 0..arguments.len().saturating_sub(1) {
+        if matches!(&arguments[index], TokenTree::Punct(punct) if punct.as_char() == '=')
+            && matches!(&arguments[index + 1], TokenTree::Punct(punct) if punct.as_char() == '>')
+        {
+            return Some(&arguments[index + 2..]);
+        }
+    }
+    None
 }
 
-fn safe_quote_expr(tokens: &[TokenTree], quote_aliases: &HashSet<String>) -> bool {
+fn quote_template(kind: QuoteMacroKind, arguments: &[TokenTree]) -> Option<&[TokenTree]> {
+    match kind {
+        QuoteMacroKind::Quote => Some(arguments),
+        QuoteMacroKind::Spanned => quote_spanned_template(arguments),
+    }
+}
+
+fn quote_macro_is_trusted(segments: &[String], quote_aliases: &MacroAliases) -> Option<QuoteMacroKind> {
+    quote_aliases.quote_kind(segments)
+}
+
+fn safe_quote_expr(tokens: &[TokenTree], quote_aliases: &MacroAliases) -> bool {
     let Some((segments, arguments)) = parse_call(tokens) else {
         return false;
     };
-    quote_macro_is_trusted(&segments, quote_aliases) && quote_group_content_safe(&arguments)
+    let Some(kind) = quote_macro_is_trusted(&segments, quote_aliases) else {
+        return false;
+    };
+    let Some(template) = quote_template(kind, &arguments) else {
+        return false;
+    };
+    quote_group_content_safe(template)
 }
 
-fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
+fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &MacroAliases) -> bool {
     let Some(TokenTree::Ident(keyword)) = tokens.first() else {
         return false;
     };
@@ -219,11 +242,11 @@ fn method_call_parts(tokens: &[TokenTree]) -> Option<(&[TokenTree], String, Vec<
     ))
 }
 
-fn safe_quote_element(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
+fn safe_quote_element(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &MacroAliases) -> bool {
     safe_quote_expr(tokens, quote_aliases) || safe_quote_sequence(tokens, safe_names, quote_aliases)
 }
 
-fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
+fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &MacroAliases) -> bool {
     if tokens.is_empty() {
         return false;
     }
@@ -311,7 +334,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>, quote
 pub(super) fn safe_quote_repetition_rhs(
     tokens: &[TokenTree],
     safe_names: &HashSet<String>,
-    quote_aliases: &HashSet<String>,
+    quote_aliases: &MacroAliases,
 ) -> bool {
     if safe_quote_sequence(tokens, safe_names, quote_aliases) {
         return true;
@@ -371,15 +394,17 @@ fn quote_binding_tokens_safe(tokens: &[TokenTree], safe_names: &HashSet<String>)
 
 /// True when a `quote!` macro RHS expands only literal tokens and interpolations of variables
 /// already proven to be safe quote collections.
-pub(super) fn quote_macro_binding_safe(
-    tokens: &[TokenTree],
-    safe_names: &HashSet<String>,
-    quote_aliases: &HashSet<String>,
-) -> bool {
+pub(super) fn quote_macro_binding_safe(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &MacroAliases) -> bool {
     let Some((segments, arguments)) = parse_call(tokens) else {
         return false;
     };
-    quote_macro_is_trusted(&segments, quote_aliases) && quote_binding_tokens_safe(&arguments, safe_names)
+    let Some(kind) = quote_macro_is_trusted(&segments, quote_aliases) else {
+        return false;
+    };
+    let Some(template) = quote_template(kind, &arguments) else {
+        return false;
+    };
+    quote_binding_tokens_safe(template, safe_names)
 }
 
 /// True when a mutator argument is either a safe quote/empty collection or a folded safe literal.
@@ -388,7 +413,7 @@ pub(super) fn argument_provably_safe(
     context: &ScanContext<'_>,
     locals: &HashMap<String, String>,
     safe_names: &HashSet<String>,
-    quote_aliases: &HashSet<String>,
+    quote_aliases: &MacroAliases,
 ) -> bool {
     if safe_quote_repetition_rhs(tokens, safe_names, quote_aliases) {
         return true;

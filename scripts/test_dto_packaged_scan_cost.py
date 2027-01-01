@@ -14,7 +14,15 @@ workspace_manifest = root / "xtask/Cargo.toml"
 target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
 build_env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
 subprocess.run(
-    ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
+    [
+        "bash",
+        str(root / "scripts/guard_cargo.sh"),
+        "build",
+        "--quiet",
+        "--locked",
+        "--manifest-path",
+        str(workspace_manifest),
+    ],
     env=build_env,
     check=True,
 )
@@ -72,7 +80,8 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             assert result.returncode == 0, output
             assert output == "", f"valid fixture emitted unexpected output: {output}"
         else:
-            assert result.returncode != 0 and diagnostic in output, output
+            assert result.returncode == 1, f"guard rc={result.returncode}, expected exact rc=1\n{output}"
+            assert diagnostic in output, output
         return output
 
     def run_invariants():
@@ -91,7 +100,8 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
             assert result.returncode == 0, output
             assert output == "", f"valid invariants emitted unexpected output: {output}"
         else:
-            assert result.returncode != 0 and diagnostic in output, output
+            assert result.returncode == 1, f"invariants rc={result.returncode}, expected exact rc=1\n{output}"
+            assert diagnostic in output, output
 
     def check_shell(diagnostic=None) -> None:
         result = subprocess.run(
@@ -105,7 +115,8 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
         if diagnostic is None:
             assert result.returncode == 0, output
         else:
-            assert result.returncode != 0 and diagnostic in output, output
+            assert result.returncode == 1, f"shell guard rc={result.returncode}, expected exact rc=1\n{output}"
+            assert diagnostic in output, output
 
     def reset_source() -> None:
         source.write_text(valid)
@@ -677,12 +688,12 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     assert data_build.returncode == 0, data_build.stdout + data_build.stderr
     data_audit = run_build_depinfo()
     data_out = data_audit.stdout + data_audit.stderr
-    assert data_audit.returncode != 0 and "loads outside.txt" in data_out, data_out
+    assert data_audit.returncode == 1 and "loads outside.txt" in data_out, data_out
     assert "outside crate directory crates/consumer" in data_out, data_out
     empty_deps = base / "empty-deps"
     empty_deps.mkdir()
     missing_units = run_build_depinfo(empty_deps)
-    assert missing_units.returncode != 0 and "no Cargo dep-info files found" in (missing_units.stdout + missing_units.stderr)
+    assert missing_units.returncode == 1 and "no Cargo dep-info files found" in (missing_units.stdout + missing_units.stderr)
 
     proc_source.write_text(
         "use proc_macro::TokenStream;\n"
@@ -709,7 +720,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     assert malicious_build.returncode == 0, malicious_build.stdout + malicious_build.stderr
     malicious_audit = run_build_depinfo()
     malicious_output = malicious_audit.stdout + malicious_audit.stderr
-    assert malicious_audit.returncode != 0, malicious_output
+    assert malicious_audit.returncode == 1, malicious_output
     assert "crates/consumer/src/lib.rs: loads outside.rs" in malicious_output, malicious_output
     assert "outside crate directory crates/consumer" in malicious_output, malicious_output
 
@@ -738,7 +749,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     assert tests_build.returncode == 0, tests_build.stdout + tests_build.stderr
     tests_audit = run_build_depinfo()
     tests_output = tests_audit.stdout + tests_audit.stderr
-    assert tests_audit.returncode != 0, tests_output
+    assert tests_audit.returncode == 1, tests_output
     assert "crates/consumer/src/lib.rs: loads crates/consumer/tests/clean.rs" in tests_output, tests_output
     assert "outside crate directory crates/consumer" in tests_output, tests_output
 
@@ -768,7 +779,7 @@ with tempfile.TemporaryDirectory(prefix="gateway-dto-guard-") as directory:
     assert absolute_build.returncode == 0, absolute_build.stdout + absolute_build.stderr
     absolute_audit = run_build_depinfo()
     absolute_output = absolute_audit.stdout + absolute_audit.stderr
-    assert absolute_audit.returncode != 0, absolute_output
+    assert absolute_audit.returncode == 1, absolute_output
     assert "absolute dependency path" in absolute_output, absolute_output
     assert "helper.rs" in absolute_output, absolute_output
 

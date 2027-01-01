@@ -33,7 +33,7 @@ def check_packaged_fails(name, consumer_lib, diagnostic, extra=None, build_args=
         build_repo_once(repo, base, build_args)
         result = run_guard("check-dto-packaged-paths", repo)
         output = result.stdout + result.stderr
-        assert result.returncode != 0, f"{name}: expected failure, got rc=0\n{output}"
+        assert result.returncode == 1, f"{name}: expected exact rc=1 failure, got rc={result.returncode}\n{output}"
         assert diagnostic in output, f"{name}: missing {diagnostic!r}\n{output}"
 
 

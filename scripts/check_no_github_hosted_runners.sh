@@ -43,7 +43,7 @@ ruby -ryaml - "${workflow_files[@]}" <<'RUBY'
 ALLOWED = %w[sm-standard-2 sm-standard-4 dind-sm-standard-2].freeze
 HOSTED_JOBS = {
   "ci.yml" => %w[
-    static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3
+    static clippy docs examples workspace-tests workspace-tests-2 workspace-tests-3 dto-packaged-paths
     external-payload-tests persistence-goldens signing-suite test
   ],
   "known-diffs-review.yml" => %w[review],

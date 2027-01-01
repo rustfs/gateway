@@ -312,7 +312,9 @@ pub(super) fn collect_scope_bindings(
             };
             let facts = deps.facts(&dep_root);
             for name in facts.builtin_reexports.keys() {
-                scope.include_names.insert(name.clone());
+                if !name.contains("::") {
+                    scope.include_names.insert(name.clone());
+                }
             }
             for name in &facts.shadow_macros {
                 scope.include_names.insert(name.clone());
