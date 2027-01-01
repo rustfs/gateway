@@ -489,6 +489,9 @@ fn build_zip_stream_body(prepared: Archive) -> Body {
 """
         self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
         self.assertEqual(facts("Probe", text), ("none", "not-read", "buffered"))
+        for receiver in ("other.", "other . ", "other\n    ."):
+            changed = text.replace("zip_response(record).await", f"{receiver}zip_response(record).await")
+            self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
         for replacement in ("other(prepared)", "other.build_zip_stream_body(prepared)"):
             changed = text.replace("build_zip_stream_body(prepared)", replacement)
             self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
@@ -496,6 +499,8 @@ fn build_zip_stream_body(prepared: Archive) -> Body {
         self.assertEqual(facts("Read", buffered), ("none", "not-read", "buffered"))
         dropped = text.replace("Body::from_stream(stream)", "drop(stream); Body::empty()")
         self.assertEqual(facts("Read", dropped), ("none", "not-read", "buffered"))
+        unused = text.replace("Body::from_stream(stream)", "let unused = Body::from_stream(stream); Body::empty()")
+        self.assertEqual(facts("Read", unused), ("none", "not-read", "buffered"))
         branched = text.replace("Body::from_stream(stream)", "if ready { return Body::empty(); } Body::from_stream(stream)")
         with self.assertRaisesRegex(inventory.InventoryError, "unsupported body builder"):
             facts("Read", branched)

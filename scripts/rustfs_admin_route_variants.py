@@ -321,6 +321,11 @@ def request_readers(text, block, relative, close, fail):
         yield bodies[0]
 
 
+def free_calls(text):
+    """Keep path-qualified function calls, excluding methods even across a line break."""
+    return set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", re.sub(r"\.\s+", ".", text)))
+
+
 def returned_body_builder(wrapper):
     """Follow the single local binding passed to the ZIP response's body slot."""
     response = re.search(r"\bOk\(\s*AdminResponse::with_headers\(\s*StatusCode::OK,\s*(\w+),\s*\w+\s*\)\s*\)\s*$", wrapper)
@@ -367,7 +372,7 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
         # One level of same-file free functions: the work a handler delegates in its own file.
         # Methods are excluded on purpose: every handler has a `call`, and pulling in the other
         # handlers' `call` bodies would give each handler its neighbours' facts.
-        called = set(re.findall(r"\b([a-z_][a-z0-9_]*)\(", block))
+        called = free_calls(block)
         helpers = list(request_readers(text, block, relative, matching_close, fail))
         for free in re.finditer(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-z_][a-z0-9_]*)\b", text, re.M):
             if free.group(1) not in called:
@@ -405,13 +410,11 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
                         fail(f"{relative}: unsupported body builder {builder}")
                     body = tail
                 helpers.append(body)
-        # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":
             helpers.append(storage_update_body(text, block, matching_close, fail))
         helpers.append(site_replication_body_reader(source, relative, reached, matching_close, fail))
-        lent = shared_seals(source, set(re.findall(r"(?<![.\w])(?:\w+::)*([a-z_][a-z0-9_]*)\(", reached)), admin,
-                            matching_close, seals)
+        lent = shared_seals(source, free_calls(reached), admin, matching_close, seals)
         helpers.extend(f"/* sealed by a shared helper: {marker} */" for marker in lent)
         stream_types = set(re.findall(rf"impl\s+{PATH}(?:Stream|ByteStream)\s+for\s+(\w+)", text))
         return relative, block + "\n".join(helpers), stream_types
