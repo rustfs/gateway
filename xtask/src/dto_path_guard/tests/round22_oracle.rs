@@ -260,8 +260,10 @@ fn observed_records_conflict_duplicate_and_unmatched_are_rejected() {
     let observe = root.join("observe");
     fs::create_dir_all(&observe).expect("create observe");
     let canonical = fs::canonicalize(&artifact.dep_file).expect("canonical dep");
+    let digest = super::super::rustc_wrapper::dep_info_digest(b"x:\n");
     let good = serde_json::json!({
         "dep_file": canonical.to_string_lossy(),
+        "dep_digest": digest,
         "package_name": "fixture-consumer",
         "cfgs": ["feature=\"on\"", "bs_cfg"],
         "debug_assertions": true,
@@ -298,6 +300,7 @@ fn observed_records_conflict_duplicate_and_unmatched_are_rejected() {
 
     let forged = serde_json::json!({
         "dep_file": canonical.to_string_lossy(),
+        "dep_digest": digest,
         "package_name": "fixture-consumer",
         "cfgs": ["feature=\"on\"", "bs_cfg"],
         "debug_assertions": true,
@@ -325,6 +328,7 @@ fn observed_records_conflict_duplicate_and_unmatched_are_rejected() {
 
     let forged_cfgs = serde_json::json!({
         "dep_file": canonical.to_string_lossy(),
+        "dep_digest": digest,
         "package_name": "fixture-consumer",
         "cfgs": ["feature=\"on\"", "bs_cfg", "extra_cfg"],
         "debug_assertions": true,

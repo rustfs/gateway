@@ -29,7 +29,7 @@ use super::depinfo_facts::{FeatureFacts, dep_file_hash, package_feature_facts};
 use super::package_scan::PackageInfo;
 use super::paths::path_to_slash;
 use super::rustc_flags::resolve_debug_assertions;
-use super::rustc_wrapper::split_cfg;
+use super::rustc_wrapper::{dep_info_digest, split_cfg};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ObservedUnit {
@@ -90,6 +90,7 @@ pub(super) struct CargoBuildScript {
 #[derive(Clone, Debug)]
 struct WrapperRecord {
     dep_file: String,
+    dep_digest: Option<String>,
     package_name: Option<String>,
     features: Vec<String>,
     extra_flags: Vec<String>,
@@ -188,6 +189,10 @@ fn load_wrapper_records(observe_dir: &Path) -> Result<Vec<WrapperRecord>, String
         let dep_file = slash_path(&canonical);
         records.push(WrapperRecord {
             dep_file,
+            dep_digest: value
+                .get("dep_digest")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
             package_name: value
                 .get("package_name")
                 .and_then(serde_json::Value::as_str)
@@ -338,6 +343,15 @@ pub(super) fn build_observed_units(
         let dep_file = record.dep_file.as_str();
         if !owned.contains(dep_file) {
             return Err(format!("observed unit record for {dep_file} does not match any Cargo-reported artifact"));
+        }
+        let digest = record
+            .dep_digest
+            .as_deref()
+            .ok_or_else(|| format!("observed unit record for {dep_file} has no dep-info digest"))?;
+        let bytes = fs::read(dep_file)
+            .map_err(|error| format!("observed unit dep-info {dep_file} is missing after rustc invocation: {error}"))?;
+        if dep_info_digest(&bytes) != digest {
+            return Err(format!("observed unit dep-info {dep_file} changed after the rustc invocation"));
         }
         if !group.contains(dep_file) {
             continue;
@@ -499,6 +513,7 @@ mod tests {
         let canonical = fs::canonicalize(&dep_file).expect("canonical dep");
         let record = serde_json::json!({
             "dep_file": canonical.to_string_lossy(),
+            "dep_digest": super::dep_info_digest(b"x:\n"),
             "package_name": "fixture-consumer",
             "cfgs": ["feature=\"on\""],
             "debug_assertions": true,

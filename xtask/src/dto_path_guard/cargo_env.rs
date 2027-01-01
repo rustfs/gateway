@@ -30,32 +30,40 @@ use std::sync::{Mutex, OnceLock};
 
 use super::package_scan::package_extras;
 
-const SANITIZED_PREFIXES: [&str; 5] = [
-    "CARGO_BUILD_",
-    "CARGO_TARGET_",
-    "CARGO_PROFILE_",
-    "CARGO_UNSTABLE_",
-    "CARGO_ENCODED_",
-];
+const SANITIZED_PREFIXES: [&str; 4] = ["CARGO_BUILD_", "CARGO_TARGET_", "CARGO_UNSTABLE_", "CARGO_ENCODED_"];
 
-const SANITIZED_EXACT: [&str; 6] = [
+const SANITIZED_EXACT: [&str; 5] = [
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
     "CARGO_INCREMENTAL",
     "CARGO_BUILD_RUSTC",
-    "CARGO_BUILD_RUSTFLAGS",
 ];
 
+const MODELED_EXACT: [&str; 4] = [
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_TARGET",
+    "CARGO_BUILD_RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+];
+
+fn modeled_cargo_env(key: &str) -> bool {
+    MODELED_EXACT.contains(&key)
+        || key.starts_with("CARGO_PROFILE_")
+        || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS"))
+}
+
 /// Remove ambient Cargo knobs that change compilation but are not modeled by the guard. Keeps
-/// `CARGO_TARGET_DIR`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `CARGO`, and `CARGO_ENCODED_RUSTFLAGS`
-/// (the latter is read explicitly where modeled).
+/// the modeled profile/target/rustflags environment (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET`,
+/// `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+/// `CARGO_PROFILE_*`), plus `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, and `CARGO`; every other build,
+/// target, wrapper, unstable, or encoded knob is removed before spawning Cargo or rustc.
 pub(super) fn sanitize_cargo_env(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let Some(key) = key.to_str() else {
             continue;
         };
-        if key == "CARGO_TARGET_DIR" {
+        if modeled_cargo_env(key) {
             continue;
         }
         if SANITIZED_EXACT.contains(&key) || SANITIZED_PREFIXES.iter().any(|prefix| key.starts_with(prefix)) {
@@ -261,4 +269,34 @@ pub(super) fn package_env_vars(
         vars.push((format!("CARGO_FEATURE_{}", env_key_suffix(feature)), "1".to_string()));
     }
     vars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::modeled_cargo_env;
+
+    #[test]
+    fn modeled_cargo_env_keeps_profile_target_and_rustflags_knobs() {
+        for key in [
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_PROFILE_DEV_OPT_LEVEL",
+            "CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG_ASSERTIONS",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+        ] {
+            assert!(modeled_cargo_env(key), "{key} should be modeled");
+        }
+        for key in [
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
+            "CARGO_UNSTABLE_BUILD_STD",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+            "RUSTC_WRAPPER",
+        ] {
+            assert!(!modeled_cargo_env(key), "{key} should be sanitized");
+        }
+    }
 }

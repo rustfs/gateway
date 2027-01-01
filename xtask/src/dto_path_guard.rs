@@ -32,6 +32,7 @@ mod build_script_eval;
 mod build_script_parse;
 mod cargo_config;
 mod cargo_env;
+mod cargo_graph;
 mod cargo_oracle;
 mod cfg;
 mod cfg_conflicts;
@@ -43,6 +44,7 @@ mod depinfo_facts;
 mod depinfo_integrity;
 mod depinfo_scan;
 mod excluded_audit;
+mod expansion_oracle;
 mod feature_solver;
 mod guard_probes;
 mod include_aliases;
@@ -145,6 +147,18 @@ pub(crate) fn cargo_oracle_command(args: &[String]) -> ExitCode {
     cargo_oracle::command(args)
 }
 
+pub(crate) fn all_guard_command(args: &[String]) -> ExitCode {
+    cargo_oracle::all_command(args)
+}
+
+pub(crate) fn graph_oracle_command(args: &[String]) -> ExitCode {
+    cargo_graph::command(args)
+}
+
+pub(crate) fn expansion_oracle_command(args: &[String]) -> ExitCode {
+    expansion_oracle::command(args)
+}
+
 pub(crate) fn invariants_command(args: &[String]) -> ExitCode {
     let [root] = args else {
         eprintln!("usage: cargo xtask check-dto-packaged-invariants <repository-root>");
@@ -153,7 +167,7 @@ pub(crate) fn invariants_command(args: &[String]) -> ExitCode {
     finish("check-dto-packaged-invariants", run_invariants(Path::new(root)))
 }
 
-fn run_invariants(root: &Path) -> Result<Vec<String>, String> {
+pub(super) fn run_invariants(root: &Path) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let packages = load_packages(&root)?;
     let tracked = tracked_files(&root)?;

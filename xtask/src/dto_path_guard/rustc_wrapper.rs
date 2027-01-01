@@ -156,6 +156,19 @@ fn canonical_string(path: &Path) -> Option<String> {
     Some(canonical.to_string_lossy().replace('\\', "/"))
 }
 
+/// Digest of compiler-emitted dep-info content captured immediately after rustc exits.
+pub(super) fn dep_info_digest(bytes: &[u8]) -> String {
+    let mut first: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut second: u64 = 0x8422_2325_cbf2_9ce4;
+    for byte in bytes {
+        first ^= u64::from(*byte);
+        first = first.wrapping_mul(0x0000_0100_0000_01b3);
+        second = second.rotate_left(7) ^ u64::from(*byte);
+        second = second.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    format!("{first:016x}{second:016x}{:x}", bytes.len())
+}
+
 fn write_record(observe_dir: &Path, parsed: &ParsedInvocation, args: &[String], exit_code: i32) {
     let env_value = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
     let package_name = env_value("CARGO_PKG_NAME");
@@ -174,8 +187,10 @@ fn write_record(observe_dir: &Path, parsed: &ParsedInvocation, args: &[String], 
     };
     let test_unit = parsed.test_flag || parsed.cfgs.iter().any(|cfg| cfg.trim() == "test");
     let proc_macro = parsed.crate_types.iter().any(|kind| kind == "proc-macro");
+    let dep_digest = fs::read(Path::new(&dep_file)).ok().map(|bytes| dep_info_digest(&bytes));
     let record = serde_json::json!({
         "dep_file": dep_file,
+        "dep_digest": dep_digest,
         "crate_name": parsed.crate_name.clone(),
         "package_name": package_name,
         "manifest_dir": manifest_dir,

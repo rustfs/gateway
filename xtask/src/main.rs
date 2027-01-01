@@ -77,6 +77,9 @@ fn dispatch(first: Option<String>, rest: Vec<String>) -> ExitCode {
         Some("check-dto-packaged-paths") => dto_path_guard::command(&rest),
         Some("check-dto-build-depinfo") => dto_path_guard::build_depinfo_command(&rest),
         Some("check-dto-cargo-oracle") => dto_path_guard::cargo_oracle_command(&rest),
+        Some("check-dto-all") => dto_path_guard::all_guard_command(&rest),
+        Some("check-dto-graph-oracle") => dto_path_guard::graph_oracle_command(&rest),
+        Some("check-dto-expansion-oracle") => dto_path_guard::expansion_oracle_command(&rest),
         Some("__rustc_wrapper") => dto_path_guard::rustc_wrapper_command(&rest),
         Some("check-dto-packaged-invariants") => dto_path_guard::invariants_command(&rest),
         Some("ir") => ir::command(&rest),
@@ -167,8 +170,14 @@ commands:
                             reject DTO package-boundary escapes observed by rustc dep-info probes
   check-dto-build-depinfo <repository-root> <cargo-deps-directory>
                             audit Cargo build dep-info for proc-macro and real-config escapes
-  check-dto-cargo-oracle [--all-features] <repository-root> [<cargo-target-dir>]
+  check-dto-cargo-oracle [--all-features] [--fresh] [--graph] <repository-root> [<cargo-target-dir>]
                             run Cargo across workspace targets and audit all emitted dep-info
+  check-dto-all [--all-features] [--fresh] [--graph] <repository-root>
+                            one isolated Cargo observation + dep-info/static/graph/invariants audits
+  check-dto-graph-oracle <repository-root>
+                            cross-check resolved Cargo metadata and unit graph
+  check-dto-expansion-oracle [--all-features] [--fresh] <repository-root> [<cargo-target-dir>]
+                            real -Zunpretty=expanded macro-expansion oracle (manual/differential)
   check-dto-packaged-invariants <repository-root>
                             reject mount, tracked-symlink, and generated dto package drift
   ir validate [--expect-fail <dir>]

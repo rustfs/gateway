@@ -33,37 +33,122 @@ use super::paths::path_to_slash;
 use super::probe::parse_dep_info;
 use super::rustc_wrapper::OBSERVE_ENV;
 
-pub(super) fn command(args: &[String]) -> ExitCode {
-    let mut all_features = false;
-    let mut require_fresh = false;
+#[derive(Clone, Copy, Default)]
+pub(super) struct OracleOptions {
+    pub(super) all_features: bool,
+    pub(super) require_fresh: bool,
+    pub(super) graph: bool,
+    pub(super) invariants: bool,
+}
+
+struct TargetScratch {
+    path: PathBuf,
+}
+
+impl TargetScratch {
+    fn new() -> Result<Self, String> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("rustfs-dto-oracle-target-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|error| format!("cannot create isolated oracle target directory: {error}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TargetScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn parse_oracle_args(args: &[String], all_command: bool) -> Result<(PathBuf, Option<PathBuf>, OracleOptions), String> {
+    let mut options = OracleOptions {
+        graph: all_command,
+        invariants: all_command,
+        ..OracleOptions::default()
+    };
     let mut positional = Vec::new();
     for arg in args {
-        if arg == "--all-features" {
-            all_features = true;
-        } else if arg == "--fresh" {
-            require_fresh = true;
-        } else if arg.starts_with('-') {
-            eprintln!("check-dto-cargo-oracle: unknown option {arg}");
-            return ExitCode::from(2);
-        } else {
-            positional.push(arg.clone());
+        match arg.as_str() {
+            "--all-features" => options.all_features = true,
+            "--fresh" => options.require_fresh = true,
+            "--graph" => options.graph = true,
+            "--no-graph" => options.graph = false,
+            "--no-invariants" => options.invariants = false,
+            value if value.starts_with('-') => return Err(format!("unknown option {value}")),
+            value => positional.push(value.to_string()),
         }
     }
     let (root, target_dir) = match positional.as_slice() {
         [root] => (PathBuf::from(root), None),
         [root, target_dir] => (PathBuf::from(root), Some(PathBuf::from(target_dir))),
         _ => {
-            eprintln!(
-                "usage: cargo xtask check-dto-cargo-oracle [--all-features] [--fresh] <repository-root> [<cargo-target-dir>]"
-            );
+            return Err(format!(
+                "usage: cargo xtask check-dto-{} [--all-features] [--fresh] [--graph|--no-graph] <repository-root> [<cargo-target-dir>]",
+                if all_command { "all" } else { "cargo-oracle" }
+            ));
+        }
+    };
+    Ok((root, target_dir, options))
+}
+
+pub(super) fn command(args: &[String]) -> ExitCode {
+    let (root, target_dir, options) = match parse_oracle_args(args, false) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("check-dto-cargo-oracle: {error}");
             return ExitCode::from(2);
         }
     };
+    let fresh_scratch = if target_dir.is_none() && options.require_fresh {
+        match TargetScratch::new() {
+            Ok(scratch) => Some(scratch),
+            Err(error) => {
+                eprintln!("check-dto-cargo-oracle: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
     let default_target = root.join("target");
-    super::finish(
-        "check-dto-cargo-oracle",
-        run(&root, target_dir.as_deref().unwrap_or(&default_target), all_features, require_fresh),
-    )
+    let target = target_dir
+        .as_deref()
+        .or_else(|| fresh_scratch.as_ref().map(|scratch| scratch.path.as_path()))
+        .unwrap_or(&default_target);
+    super::finish("check-dto-cargo-oracle", run(&root, target, options))
+}
+
+pub(super) fn all_command(args: &[String]) -> ExitCode {
+    let (root, target_dir, mut options) = match parse_oracle_args(args, true) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("check-dto-all: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if target_dir.is_none() {
+        options.require_fresh = true;
+    }
+    let fresh_scratch = if target_dir.is_none() {
+        match TargetScratch::new() {
+            Ok(scratch) => Some(scratch),
+            Err(error) => {
+                eprintln!("check-dto-all: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let default_target = root.join("target");
+    let target = target_dir
+        .as_deref()
+        .or_else(|| fresh_scratch.as_ref().map(|scratch| scratch.path.as_path()))
+        .unwrap_or(&default_target);
+    super::finish("check-dto-all", run(&root, target, options))
 }
 
 fn target_cargo_args(package: &PackageInfo, target: &TargetInfo) -> Vec<String> {
@@ -197,16 +282,13 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String], observe_dir: &Path
     let mut command_args = args.to_vec();
     command_args.push("--message-format=json-render-diagnostics".to_string());
     let mut command = Command::new(cargo);
+    super::cargo_env::sanitize_cargo_env(&mut command);
+    super::cargo_env::pin_rust_toolchain(&mut command, root);
     command
         .args(&command_args)
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target_dir)
         .env("CARGO_NET_OFFLINE", "true");
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
-        && let Some(toolchain) = pinned_toolchain(root)
-    {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
-    }
     let wrapper =
         std::env::current_exe().map_err(|error| format!("cannot resolve xtask executable for RUSTC_WRAPPER: {error}"))?;
     command
@@ -375,7 +457,7 @@ fn dependency_matches(dep: &str, root: &Path, root_canon: &Path, src_rel: &str) 
         .is_some_and(|relative| relative == src_rel)
 }
 
-fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) -> Result<Vec<String>, String> {
+fn run(root: &Path, target_dir: &Path, options: OracleOptions) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     if let Some(error) = super::cargo_config::compiler_override_error(&root) {
         return Err(error);
@@ -393,8 +475,11 @@ fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) 
         "--all-targets".to_string(),
         "--offline".to_string(),
     ];
-    if all_features {
+    if options.all_features {
         base.push("--all-features".to_string());
+    }
+    if root.join("Cargo.lock").is_file() {
+        base.push("--locked".to_string());
     }
     commands.push(base);
     for package in &packages {
@@ -403,8 +488,11 @@ fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) 
                 continue;
             }
             let mut args = target_cargo_args(package, target);
-            if all_features && !args.iter().any(|arg| arg == "--all-features") {
+            if options.all_features && !args.iter().any(|arg| arg == "--all-features") {
                 args.push("--all-features".to_string());
+            }
+            if root.join("Cargo.lock").is_file() && !args.iter().any(|arg| arg == "--locked") {
+                args.push("--locked".to_string());
             }
             if !commands.iter().any(|existing| existing == &args) {
                 commands.push(args);
@@ -432,7 +520,7 @@ fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) 
     if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
     }
-    if require_fresh {
+    if options.require_fresh {
         let fresh: Vec<String> = artifacts
             .iter()
             .filter(|artifact| artifact.fresh)
@@ -512,6 +600,12 @@ fn run(root: &Path, target_dir: &Path, all_features: bool, require_fresh: bool) 
     }
     register_probe_build_facts(&root, &packages, &build_scripts, &target_dir);
     issues.extend(super::run_for_oracle(&root)?);
+    if options.graph {
+        issues.extend(super::cargo_graph::verify(&root, &artifacts)?);
+    }
+    if options.invariants {
+        issues.extend(super::run_invariants(&root)?);
+    }
     issues.sort();
     issues.dedup();
     Ok(issues)
@@ -576,8 +670,28 @@ fn register_probe_build_facts(root: &Path, packages: &[PackageInfo], build_scrip
 
 #[cfg(test)]
 mod tests {
-    use super::dependency_matches;
-    use std::path::Path;
+    use super::{dependency_matches, parse_oracle_args};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn oracle_argument_defaults_distinguish_all_from_cargo_oracle() {
+        let args: Vec<String> = ["/repo", "/tmp/target"].into_iter().map(str::to_string).collect();
+        let (root, target, oracle) = parse_oracle_args(&args, false).expect("cargo oracle args");
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert_eq!(target, Some(PathBuf::from("/tmp/target")));
+        assert!(!oracle.graph && !oracle.invariants && !oracle.all_features && !oracle.require_fresh);
+        let (_, _, all) = parse_oracle_args(&args, true).expect("all args");
+        assert!(all.graph && all.invariants);
+        let flags: Vec<String> = ["--fresh", "--all-features", "--no-graph", "--no-invariants", "/repo"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (_, target, tuned) = parse_oracle_args(&flags, true).expect("tuned all args");
+        assert_eq!(target, None);
+        assert!(tuned.require_fresh && tuned.all_features && !tuned.graph && !tuned.invariants);
+        assert!(parse_oracle_args(&["--bogus".to_string(), "/repo".to_string()], false).is_err());
+        assert!(parse_oracle_args(&[], false).is_err());
+    }
 
     #[test]
     fn dependency_matching_accepts_relative_and_absolute_paths() {

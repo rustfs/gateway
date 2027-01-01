@@ -756,6 +756,7 @@ mod round22_proc;
 mod round23_oracle;
 mod round23_probe;
 mod round23_proc;
+mod round24_nextgen;
 mod round3;
 mod round4;
 mod round5;

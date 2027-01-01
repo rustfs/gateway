@@ -128,7 +128,7 @@ fixed now so that the same check does not get written twice under two names.
 | `check_ci_annotation_integrity.sh` | No author-controlled webhook text reaches the CI log unencoded, where the runner would read a leading `::` as a workflow command; the pull-request body is exported through `toJSON(...)`, both consumers refuse a body that is not one JSON line, and the guard proves both directions against a control that renders the same fixtures the vulnerable way | rustfs/gateway#224 |
 | `check_template_contract.sh` | Four issue templates, their enabled contact configuration and the PR template retain structured headings, stable gate anchors and byte-matched AGENTS checklist items | P0-05 |
 | `check_adr_contract.sh` | ADR names, continuous numbering, metadata, five-section shape, supersession backlinks and the hand-maintained README index form one structured record | P0-06 |
-| `check_generated_dto_packaged.sh` | ADR-0005 DTO package boundary. The mount symlink and `cargo package --list` tree are audited; `cargo xtask check-dto-packaged-paths` runs isolated rustc dep-info probes over every Cargo target, unmounted tracked source, and generated mount source with a probe exit-status + JSON diagnostic gate, full `include!`-closure rewriting, cfg/target worlds, and static-vs-probe witness coverage; `cargo xtask check-dto-build-depinfo` audits real Cargo build/test/example/build-script dep-info with expected-unit integrity, authenticated build-script/fingerprint/profile/rustflags facts, and missing dependency checks; `cargo xtask check-dto-packaged-invariants` audits the mount symlink, tracked symlinks, and package list; `cargo xtask check-dto-cargo-oracle` is a dedicated full-matrix compiler oracle gate that is not part of the default CI and adds authoritative per-command Cargo JSON build-script facts, `--fresh`, and observed-unit cross-checks; `scripts/check_dto_guard_class_coverage.py` enforces the executed-fixture class ledger, module ownership and mounting, ≤800-line limits including the parent module and `tests.rs`, real-command suite wiring, uncommented test registrations, and fixture-helper self-tests. PR CI runs build-dep-info and invariants in the workspace-test jobs and packaged-paths in its dedicated `dto-packaged-paths` job through `scripts/guard_cargo.sh`; the differential and round fixture suites and the class ledger run in the scheduled maintenance DTO compiler self-test. See [DTO package-boundary guard](#dto-package-boundary-guard). | P1-06 |
+| `check_generated_dto_packaged.sh` | ADR-0005 DTO package boundary. The mount symlink and `cargo package --list` tree are audited; `cargo xtask check-dto-packaged-paths` runs isolated rustc dep-info probes over every Cargo target, unmounted tracked source, and generated mount source with a probe exit-status + JSON diagnostic gate, full `include!`-closure rewriting, cfg/target worlds, and static-vs-probe witness coverage; `cargo xtask check-dto-build-depinfo` audits real Cargo build/test/example/build-script dep-info with expected-unit integrity, authenticated build-script/fingerprint/profile/rustflags facts, and missing dependency checks; `cargo xtask check-dto-packaged-invariants` audits the mount symlink, tracked symlinks, and package list; `cargo xtask check-dto-cargo-oracle` is a dedicated full-matrix compiler oracle gate that is not part of the default CI and adds authoritative per-command Cargo JSON build-script facts, `--fresh`, and observed-unit cross-checks; `cargo xtask check-dto-all` is the single-observation primary gate (isolated fresh Cargo compile plus dep-info/static/graph/invariants audits); `cargo xtask check-dto-graph-oracle` cross-checks resolved Cargo metadata and the unit graph; `cargo xtask check-dto-expansion-oracle` is a manual `-Zunpretty=expanded` oracle; `scripts/check_dto_guard_class_coverage.py` enforces the executed-fixture class ledger, module ownership and mounting, ≤800-line limits including the parent module and `tests.rs`, real-command suite wiring, uncommented test registrations, and fixture-helper self-tests. PR CI runs build-dep-info and invariants in the workspace-test jobs and packaged-paths in its dedicated `dto-packaged-paths` job through `scripts/guard_cargo.sh`; the differential and round fixture suites and the class ledger run in the scheduled maintenance DTO compiler self-test. See [DTO package-boundary guard](#dto-package-boundary-guard). | P1-06 |
 | `check_no_dto_non_exhaustive.sh` | No generated dto struct carries `#[non_exhaustive]`; it forbids `..Default::default()` (E0639), which is the very syntax that keeps a new field minor (ADR-0004 P1) | P1-06 |
 | `check_no_exhaustive_destructuring.sh` | No hand-written code destructures a dto without a trailing `..`; that is the one pattern a new field breaks (ADR-0004 P3) | P1-06 |
 | `check_dto_fields.sh` | DTO public field count only grows (the `non_exhaustive` and destructuring halves are now implemented separately, see above) | P0-08 |
@@ -296,11 +296,38 @@ The detailed contract behind the `check_generated_dto_packaged.sh` registry row:
   binds Cargo `compiler-artifact` and `build-script-executed` facts (package, profile, features,
   target kind, build-script cfgs/env/OUT_DIR) to the Cargo command that produced them, uses
   fingerprint facts for fresh cached units, and rejects `RUSTC_WRAPPER` records with missing/null/
-  empty `dep_file` or conflicting facts. `--fresh` rejects any unit Cargo marked fresh;
-  `--all-features` and an explicit target directory are supported. It is a dedicated full-matrix
-  compiler oracle gate that is not part of the default CI budget because it compiles every
-  workspace target; run it manually or periodically (its differential and round fixture scripts
-  run in the scheduled maintenance DTO compiler self-test, not on pull requests).
+  empty `dep_file`, conflicting facts, or a dep-info file whose content digest no longer matches
+  the digest captured immediately after rustc exited. Cargo runs with sanitized compiler/wrapper
+  environment and the pinned toolchain, and passes `--locked` when `Cargo.lock` exists. `--fresh`
+  rejects any unit Cargo marked fresh and, when no target directory is given, uses an isolated
+  temporary target directory; `--all-features`, `--graph`, and an explicit target directory are
+  supported. It is a dedicated full-matrix compiler oracle gate that is not part of the default CI
+  budget because it compiles every workspace target; run it manually or periodically (its
+  differential and round fixture scripts run in the scheduled maintenance DTO compiler self-test,
+  not on pull requests).
+- **Unified observation (`check-dto-all`).** The primary next-generation gate: one isolated,
+  fresh Cargo observation per invocation (temporary target directory by default with `--fresh`
+  enforced there, sanitized environment, `--locked` when the lockfile exists) whose emitted dep-info,
+  wrapper facts, build-script facts, and artifacts are reused by the build-dep-info audit,
+  static/probe cross-check, resolved-graph audit, and packaged-invariants audit instead of running
+  separate Cargo compilations per gate. `--no-graph` / `--no-invariants` tune the auxiliary
+  audits; `--all-features` and an explicit target directory remain available.
+- **Graph oracle (`check-dto-graph-oracle`).** Runs `cargo metadata --offline --locked
+  --all-features` and `cargo check --unit-graph -Z unstable-options --workspace --all-targets
+  --all-features` behind `RUSTC_BOOTSTRAP=1` and compares the authoritative resolved graph with
+  the guard's package scan: workspace package versions and targets, resolved feature sets,
+  observed artifact features and target kinds, unit coverage of every scanned target
+  (name/source path/kind), build-script custom-build units, default features, and declared extern
+  dependencies. It requires a lockfile and fails closed on metadata/unit-graph parse errors. The
+  same audit runs inside `check-dto-all` and `check-dto-cargo-oracle --graph`.
+- **Expansion oracle (`check-dto-expansion-oracle`).** Runs the pinned compiler with
+  `cargo rustc ... -- -Zunpretty=expanded` behind `RUSTC_BOOTSTRAP=1` for every expandable
+  workspace target (skipping build scripts), scans the real expanded token stream for escaping
+  `#[path]`/`cfg_attr(..., path = ...)` attributes, code `include!` arguments, and Rust-like data
+  include targets (external non-Rust `include_str!`/`include_bytes!` data files keep the main
+  guard's data-only exemption), and snapshots dep-info after each command so Rust-like files
+  loaded from outside the crate and its allowed dependency mounts are reported. `--fresh` rejects
+  cached artifacts; manual and differential oracle, not a default CI gate.
 - **Cargo config and build guard.** Repository `.cargo/config`/`config.toml` compiler overrides
   (`build.rustc`, `rustc-wrapper`, `rustc-workspace-wrapper`, compiler `[env]` entries),
   `build.target-dir`, and non-host `build.target` fail closed in the oracle, build-dep-info, and
@@ -327,6 +354,18 @@ The detailed contract behind the `check_generated_dto_packaged.sh` registry row:
   target-cfg module, build-script dead/live/dynamic cfg, target-restricted/build config rustflags,
   dependency reexport/nested-macro/`$crate`/feature cases, `--cfg test`, and example polarity;
   weird-filename dep-info parsing is also exercised.
+  `scripts/test_dto_guard_nextgen_cases.py` exercises the next-generation commands end to end
+  (`check-dto-all` isolated fresh target and escape verdicts, graph oracle lockfile requirement and
+  resolved-graph acceptance, fresh cargo-oracle temporary target, and expansion-oracle benign and
+  synthesized-path verdicts).
+  `scripts/test_dto_guard_workspace_fuzz.py [--seed-list ...] [--shrink] [--promote-dir DIR]` is
+  a workspace-level real-Cargo differential fuzzer over 14 scenario classes (safe, includes,
+  macro/module shadows, feature and target-cfg shadows, build-script dead/live/dynamic cfgs,
+  dependency reexport chains, include-spliced dependency uses, benign/synthesized proc macros,
+  example/test targets); it computes the expected verdict from default and
+  `--no-default-features` Cargo dep-info witnesses, requires exact guard rc equality, and
+  shrinks decorators and promotes minimal fixtures on mismatch. Manual/nightly harness, not part
+  of the default PR gate.
 
 ## Scalar fuzz entry points
 

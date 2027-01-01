@@ -52,7 +52,7 @@ classes = {
         "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "required feature shadow excluded test passes"),
     },
     "compiler-oracle": {
-        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "depinfo_integrity", "cargo_oracle", "toml_lite", "rustc_wrapper", "probe_deps", "probe_rewrite", "probe_rewrite_scope", "rustc_flags", "cargo_config", "observed_units", "dep_reexports", "probe_closure", "probe_coverage", "probe_diag"],
+        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "depinfo_integrity", "cargo_oracle", "cargo_graph", "expansion_oracle", "toml_lite", "rustc_wrapper", "probe_deps", "probe_rewrite", "probe_rewrite_scope", "rustc_flags", "cargo_config", "observed_units", "dep_reexports", "probe_closure", "probe_coverage", "probe_diag"],
         "positive": ("scripts/test_dto_packaged_guard_differential.py", "check-dto-cargo-oracle"),
         "negative": ("scripts/test_dto_packaged_guard_differential.py", "benign diagnostic proc macro control"),
     },
@@ -66,6 +66,7 @@ REQUIRED_SUITE_SCRIPTS = (
     "test_dto_packaged_guard_round19_cases.py",
     "test_dto_packaged_guard_round20_cases.py",
     "test_dto_packaged_guard_round21_cases.py",
+    "test_dto_guard_nextgen_cases.py",
     "test_dto_packaged_guard_differential.py",
     "test_dto_guard_fixture_selftest.py",
     "check_dto_guard_class_coverage.py",
@@ -670,6 +671,13 @@ def main():
     main_rs = strip_rust_comments((root / "xtask/src/main.rs").read_text())
     if not re.search(r'Some\("check-dto-cargo-oracle"\)\s*=>\s*dto_path_guard::cargo_oracle_command', main_rs):
         raise SystemExit("check-dto-cargo-oracle is not dispatched from xtask/src/main.rs")
+    for command, dispatch in (
+        ("check-dto-all", "dto_path_guard::all_guard_command"),
+        ("check-dto-graph-oracle", "dto_path_guard::graph_oracle_command"),
+        ("check-dto-expansion-oracle", "dto_path_guard::expansion_oracle_command"),
+    ):
+        if not re.search(rf'Some\("{command}"\)\s*=>\s*{dispatch}', main_rs):
+            raise SystemExit(f"{command} is not dispatched from xtask/src/main.rs")
 
     readme_lines = strip_markdown_html_comments((root / "scripts/README.md").read_text()).splitlines()
     registry_row = next(
@@ -685,10 +693,13 @@ def main():
         or "dedicated full-matrix compiler oracle gate" not in registry_row
         or "not part of the default CI" not in registry_row
         or "scripts/check_dto_guard_class_coverage.py" not in registry_row
+        or "check-dto-all" not in registry_row
+        or "check-dto-graph-oracle" not in registry_row
+        or "check-dto-expansion-oracle" not in registry_row
     ):
         raise SystemExit(
-            "check-dto-cargo-oracle is not documented as a dedicated non-gating full-matrix gate "
-            "in the check_generated_dto_packaged.sh README registry row"
+            "check-dto-cargo-oracle and next-generation oracle commands are not documented as "
+            "dedicated non-gating gates in the check_generated_dto_packaged.sh README registry row"
         )
     print("OK: DTO guard class ledger, size limits, and compiler-oracle wiring verified")
 
