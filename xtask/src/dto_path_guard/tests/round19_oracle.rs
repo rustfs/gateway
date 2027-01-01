@@ -329,6 +329,7 @@ fn probe_stub_out_dir_creates_generated_files_and_strict_probe_fails_closed() {
     let features: Vec<String> = Vec::new();
     let extra_cfgs: Vec<String> = Vec::new();
     let overrides = HashMap::new();
+    let dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
     let context = ProbeContext {
         source_rel: "crates/consumer/src/lib.rs",
         crate_rel: "crates/consumer",
@@ -339,6 +340,8 @@ fn probe_stub_out_dir_creates_generated_files_and_strict_probe_fails_closed() {
         package_version: "0.1.0",
         extra_cfgs: &extra_cfgs,
         test_cfg: false,
+        allow_excluded: false,
+        dependency_macro_exports: &dependency_macro_exports,
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,
@@ -352,6 +355,7 @@ fn probe_stub_out_dir_creates_generated_files_and_strict_probe_fails_closed() {
         source,
         ProbeMode {
             test_cfg: false,
+            test_harness: false,
             shadow_include: false,
             debug_assertions: true,
             stub_out_dir: true,
@@ -380,6 +384,7 @@ fn probe_stub_out_dir_creates_generated_files_and_strict_probe_fails_closed() {
         source,
         ProbeMode {
             test_cfg: false,
+            test_harness: false,
             shadow_include: false,
             debug_assertions: true,
             stub_out_dir: false,

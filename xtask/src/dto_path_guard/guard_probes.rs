@@ -19,15 +19,17 @@
 //! NOT responsible for: crate probes planning, package enumeration, or packaging invariants.
 //! Upstream: `dto_path_guard.rs` package/target plans. Downstream: `dto_path_guard.rs`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use super::Audit;
 use super::cfg::CrateProbePlan;
+use super::include_aliases::{GateMode as IncludeGateMode, INCLUDE_MACROS, collect_macro_export_names};
+use super::module_scope::{aggregate_macro_exports, normalize_package};
 use super::package_scan::{PackageInfo, TargetInfo};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
-    normalize_dependency_path, path_to_slash, sorted_target_matches,
+    normalize_dependency_path, path_to_slash, sorted_target_matches, test_support_allowed,
 };
 use super::probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
 
@@ -37,17 +39,183 @@ pub(super) struct TargetJob<'a> {
     pub(super) source: &'a str,
     pub(super) plan: &'a CrateProbePlan,
     pub(super) tag: &'a str,
+    pub(super) package_macro_exports: &'a HashMap<String, Vec<String>>,
+}
+
+pub(super) fn collect_package_macro_exports(
+    root: &Path,
+    packages: &[PackageInfo],
+    source_paths: &[String],
+) -> HashMap<String, Vec<String>> {
+    let mut needed: HashSet<String> = HashSet::new();
+    for package in packages {
+        for (_, dependency) in &package.dependency_roots {
+            needed.insert(normalize_package(dependency));
+        }
+    }
+    let mut exports = HashMap::new();
+    for package in packages {
+        let package_key = normalize_package(&package.name);
+        let Some(lib_target) = package
+            .targets
+            .iter()
+            .find(|target| !target.test_target && target.crate_type == "lib")
+        else {
+            continue;
+        };
+        let lib_key = normalize_package(&lib_target.name);
+        if !needed.contains(&package_key) && !needed.contains(&lib_key) {
+            continue;
+        }
+        let prefix = format!("{}/", package.crate_rel);
+        let mut files = Vec::new();
+        let mut raw_exports: HashMap<String, HashSet<String>> = HashMap::new();
+        for relative in source_paths {
+            if !relative.starts_with(&prefix) || !relative.ends_with(".rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
+                continue;
+            };
+            if source.contains("macro_export")
+                && let Ok(tokens) = super::rust_source::tokenize(&source)
+            {
+                let mut names = HashSet::new();
+                collect_macro_export_names(&tokens, &mut names, IncludeGateMode::ProbeWidened);
+                if !names.is_empty() {
+                    raw_exports.insert(relative.clone(), names);
+                }
+            }
+            files.push((relative.clone(), source));
+        }
+        let aggregate = aggregate_macro_exports(&files, &raw_exports);
+        let Some(names) = aggregate.get(&lib_target.src_rel) else {
+            continue;
+        };
+        let mut include_names: Vec<String> = names
+            .iter()
+            .filter(|name| INCLUDE_MACROS.contains(&name.as_str()))
+            .cloned()
+            .collect();
+        include_names.sort();
+        if include_names.is_empty() {
+            continue;
+        }
+        exports.insert(package_key, include_names.clone());
+        exports.entry(lib_key).or_insert(include_names);
+    }
+    exports
+}
+
+fn dependency_macro_exports(
+    package: &PackageInfo,
+    package_exports: &HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    let mut exports = HashMap::new();
+    for (root, dependency) in &package.dependency_roots {
+        let dependency_key = normalize_package(dependency);
+        let Some(names) = package_exports.get(&dependency_key) else {
+            continue;
+        };
+        exports.insert(normalize_package(root), names.clone());
+        exports.entry(dependency_key).or_insert_with(|| names.clone());
+    }
+    exports
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TargetProbeKind {
+    Standard,
+    TestHarnessOnly,
+    Example,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ProbePassMode {
+    pub(super) test_cfg: bool,
+    pub(super) test_harness: bool,
+    pub(super) crate_type_override: Option<&'static str>,
+}
+
+pub(super) fn classify_target_probe(kinds: &[String], test_target: bool, example_target: bool) -> TargetProbeKind {
+    if example_target || kinds.iter().any(|kind| kind == "example") {
+        TargetProbeKind::Example
+    } else if test_target || kinds.iter().any(|kind| kind == "test" || kind == "bench") {
+        TargetProbeKind::TestHarnessOnly
+    } else {
+        TargetProbeKind::Standard
+    }
+}
+
+impl TargetProbeKind {
+    pub(super) fn primary_pass(self) -> ProbePassMode {
+        match self {
+            Self::Standard => ProbePassMode {
+                test_cfg: true,
+                test_harness: false,
+                crate_type_override: None,
+            },
+            Self::TestHarnessOnly | Self::Example => ProbePassMode {
+                test_cfg: true,
+                test_harness: true,
+                crate_type_override: None,
+            },
+        }
+    }
+
+    pub(super) fn normal_pass(self) -> Option<ProbePassMode> {
+        match self {
+            Self::TestHarnessOnly => None,
+            Self::Standard => Some(ProbePassMode {
+                test_cfg: false,
+                test_harness: false,
+                crate_type_override: None,
+            }),
+            Self::Example => Some(ProbePassMode {
+                test_cfg: false,
+                test_harness: false,
+                crate_type_override: Some("bin"),
+            }),
+        }
+    }
+
+    pub(super) fn forces_normal_pass(self) -> bool {
+        matches!(self, Self::Example)
+    }
+}
+
+pub(super) fn target_allows_excluded(test_target: bool, example_target: bool) -> bool {
+    test_target || example_target
+}
+
+pub(super) fn with_required_features(features: &[String], required: &[String]) -> Vec<String> {
+    let mut combined = features.to_vec();
+    for feature in required {
+        if !combined.contains(feature) {
+            combined.push(feature.clone());
+        }
+    }
+    combined
 }
 
 pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: &TargetJob<'_>, stub_out_dir: bool) {
     guard.observed.clear();
+    let target_kind = classify_target_probe(&job.target.kinds, job.target.test_target, job.target.example_target);
+    let feature_sets: Vec<Vec<String>> = job
+        .plan
+        .feature_sets
+        .iter()
+        .map(|features| with_required_features(features, &job.target.required_features))
+        .collect();
+    let dependency_exports = dependency_macro_exports(job.package, job.package_macro_exports);
+    let primary_mode = target_kind.primary_pass();
     for overrides in job
         .plan
-        .overrides_for(true)
+        .overrides_for(primary_mode.test_cfg)
         .iter()
-        .chain(job.plan.conservative_for(true).iter())
+        .chain(job.plan.conservative_for(primary_mode.test_cfg).iter())
     {
-        for features in &job.plan.feature_sets {
+        for features in &feature_sets {
             for extra_cfgs in &job.plan.extra_cfg_sets {
                 for debug_assertions in &job.plan.debug_variants {
                     let test_request = ProbeRequest {
@@ -55,11 +223,14 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
                         source: job.source,
                         features,
                         extra_cfgs,
-                        test_cfg: true,
+                        test_cfg: primary_mode.test_cfg,
+                        test_harness: primary_mode.test_harness,
+                        crate_type_override: primary_mode.crate_type_override,
                         debug_assertions: *debug_assertions,
                         overrides,
                         tag: job.tag,
                         stub_out_dir,
+                        dependency_macro_exports: &dependency_exports,
                     };
                     run_probe_pass(guard, scratch, index, job.package, &test_request);
                 }
@@ -70,14 +241,17 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
         .observed
         .iter()
         .any(|path| is_excluded_crate_subpath(path, &job.package.crate_rel));
-    if job.plan.needs_normal || omitted_excluded {
+    let normal_mode = target_kind
+        .normal_pass()
+        .filter(|_| target_kind.forces_normal_pass() || job.plan.needs_normal || omitted_excluded);
+    if let Some(normal_mode) = normal_mode {
         for overrides in job
             .plan
-            .overrides_for(false)
+            .overrides_for(normal_mode.test_cfg)
             .iter()
-            .chain(job.plan.conservative_for(false).iter())
+            .chain(job.plan.conservative_for(normal_mode.test_cfg).iter())
         {
-            for features in &job.plan.feature_sets {
+            for features in &feature_sets {
                 for extra_cfgs in &job.plan.extra_cfg_sets {
                     for debug_assertions in &job.plan.debug_variants {
                         let normal_request = ProbeRequest {
@@ -85,11 +259,14 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
                             source: job.source,
                             features,
                             extra_cfgs,
-                            test_cfg: false,
+                            test_cfg: normal_mode.test_cfg,
+                            test_harness: normal_mode.test_harness,
+                            crate_type_override: normal_mode.crate_type_override,
                             debug_assertions: *debug_assertions,
                             overrides,
                             tag: job.tag,
                             stub_out_dir,
+                            dependency_macro_exports: &dependency_exports,
                         };
                         run_probe_pass(guard, scratch, index, job.package, &normal_request);
                     }
@@ -98,20 +275,26 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
         }
     }
     if job.plan.narrow_probe {
-        let narrow_feature_sets = job.plan.narrow_feature_worlds(&job.target.required_features);
+        let narrow_feature_sets: Vec<Vec<String>> = job
+            .plan
+            .narrow_feature_worlds(&job.target.required_features)
+            .into_iter()
+            .map(|features| with_required_features(&features, &job.target.required_features))
+            .collect();
         let narrow_overrides = &job.plan.narrow_overrides;
+        let mut polarities = vec![primary_mode];
+        if let Some(normal_mode) = normal_mode {
+            polarities.push(normal_mode);
+        }
         for narrow_features in &narrow_feature_sets {
-            for test_build in [true, false] {
-                if !test_build && !(job.plan.needs_normal || omitted_excluded) {
-                    continue;
-                }
+            for mode in &polarities {
                 let covered = job
                     .plan
-                    .overrides_for(test_build)
+                    .overrides_for(mode.test_cfg)
                     .iter()
-                    .chain(job.plan.conservative_for(test_build).iter())
+                    .chain(job.plan.conservative_for(mode.test_cfg).iter())
                     .any(|overrides| overrides == narrow_overrides)
-                    && job.plan.feature_sets.contains(narrow_features);
+                    && feature_sets.contains(narrow_features);
                 if covered {
                     continue;
                 }
@@ -122,11 +305,14 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
                             source: job.source,
                             features: narrow_features,
                             extra_cfgs,
-                            test_cfg: test_build,
+                            test_cfg: mode.test_cfg,
+                            test_harness: mode.test_harness,
+                            crate_type_override: mode.crate_type_override,
                             debug_assertions: *debug_assertions,
                             overrides: narrow_overrides,
                             tag: job.tag,
                             stub_out_dir,
+                            dependency_macro_exports: &dependency_exports,
                         };
                         run_probe_pass(guard, scratch, index, job.package, &request);
                     }
@@ -142,25 +328,31 @@ struct ProbeRequest<'a> {
     features: &'a [String],
     extra_cfgs: &'a [String],
     test_cfg: bool,
+    test_harness: bool,
+    crate_type_override: Option<&'static str>,
     debug_assertions: bool,
     overrides: &'a HashMap<String, String>,
     tag: &'a str,
     stub_out_dir: bool,
+    dependency_macro_exports: &'a HashMap<String, Vec<String>>,
 }
 
 fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package: &PackageInfo, request: &ProbeRequest<'_>) {
     let current = *index;
     *index += 1;
+    let crate_type = request.crate_type_override.unwrap_or(&request.target.crate_type);
     let context = ProbeContext {
         source_rel: &request.target.src_rel,
         crate_rel: &package.crate_rel,
         edition: &package.edition,
-        crate_type: &request.target.crate_type,
+        crate_type,
         features: request.features,
         package_name: &package.name,
         package_version: &package.version,
         extra_cfgs: request.extra_cfgs,
         test_cfg: request.test_cfg,
+        allow_excluded: request.test_cfg || target_allows_excluded(request.target.test_target, request.target.example_target),
+        dependency_macro_exports: request.dependency_macro_exports,
     };
     let invocation = ProbeInvocation {
         scratch,
@@ -174,6 +366,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         request.source,
         ProbeMode {
             test_cfg: request.test_cfg,
+            test_harness: request.test_harness,
             shadow_include: false,
             debug_assertions: request.debug_assertions,
             stub_out_dir: request.stub_out_dir,
@@ -196,7 +389,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         &outcome.mirror,
         context.source_rel,
         &outcome.dependencies,
-        request.test_cfg,
+        context.test_cfg,
     ) {
         Ok(targets) => targets,
         Err(detail) => {
@@ -232,6 +425,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         request.source,
         ProbeMode {
             test_cfg: request.test_cfg,
+            test_harness: request.test_harness,
             shadow_include: true,
             debug_assertions: request.debug_assertions,
             stub_out_dir: request.stub_out_dir,
@@ -351,7 +545,8 @@ fn audit_dependency(guard: &mut Audit, mirror: &Path, context: &ProbeContext<'_>
         return;
     }
     if (lexical == context.source_rel && actual_rel == context.source_rel)
-        || dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.test_cfg)
+        || dependency_allowed(context.crate_rel, &lexical, &actual_rel, context.allow_excluded)
+        || (context.allow_excluded && test_support_allowed(&lexical, &actual_rel))
     {
         guard.loaded.insert(actual_rel);
     } else if direct_generated_non_dto(&lexical, &actual_rel) {

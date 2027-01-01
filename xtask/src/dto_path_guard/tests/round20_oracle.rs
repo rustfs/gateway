@@ -111,6 +111,7 @@ fn probe_stub_out_dir_fails_closed_on_crate_symlink_without_writing() {
     let features: Vec<String> = Vec::new();
     let extra_cfgs: Vec<String> = Vec::new();
     let overrides = HashMap::new();
+    let dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
     let context = ProbeContext {
         source_rel: "crates/consumer/src/lib.rs",
         crate_rel: "crates/consumer",
@@ -121,6 +122,8 @@ fn probe_stub_out_dir_fails_closed_on_crate_symlink_without_writing() {
         package_version: "0.1.0",
         extra_cfgs: &extra_cfgs,
         test_cfg: false,
+        allow_excluded: false,
+        dependency_macro_exports: &dependency_macro_exports,
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,
@@ -135,6 +138,7 @@ fn probe_stub_out_dir_fails_closed_on_crate_symlink_without_writing() {
             source,
             ProbeMode {
                 test_cfg: false,
+                test_harness: false,
                 shadow_include: false,
                 debug_assertions: true,
                 stub_out_dir: true,
@@ -164,6 +168,7 @@ fn probe_stub_out_dir_synthesizes_submodule_and_split_literals() {
     let features: Vec<String> = Vec::new();
     let extra_cfgs: Vec<String> = Vec::new();
     let overrides = HashMap::new();
+    let dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
     let context = ProbeContext {
         source_rel: "crates/consumer/src/lib.rs",
         crate_rel: "crates/consumer",
@@ -174,6 +179,8 @@ fn probe_stub_out_dir_synthesizes_submodule_and_split_literals() {
         package_version: "0.1.0",
         extra_cfgs: &extra_cfgs,
         test_cfg: false,
+        allow_excluded: false,
+        dependency_macro_exports: &dependency_macro_exports,
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,
@@ -187,6 +194,7 @@ fn probe_stub_out_dir_synthesizes_submodule_and_split_literals() {
         source,
         ProbeMode {
             test_cfg: false,
+            test_harness: false,
             shadow_include: false,
             debug_assertions: true,
             stub_out_dir: true,
@@ -216,6 +224,7 @@ fn probe_stub_out_dir_synthesizes_submodule_and_split_literals() {
         traversal,
         ProbeMode {
             test_cfg: false,
+            test_harness: false,
             shadow_include: false,
             debug_assertions: true,
             stub_out_dir: true,

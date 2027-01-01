@@ -212,6 +212,10 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
     for symlink in &tracked.symlinks {
         audit_tracked_symlink(&mut guard, symlink);
     }
+    let mut macro_export_sources = all_sources.clone();
+    macro_export_sources.extend(tracked.generated_sources.iter().cloned());
+    macro_export_sources.extend(tracked.support_sources.iter().cloned());
+    let package_macro_exports = guard_probes::collect_package_macro_exports(&guard.root, &packages, &macro_export_sources);
     let scratch = Scratch::new()?;
     let mut index = 0usize;
     let mut template_scan_sources = all_sources.clone();
@@ -259,9 +263,6 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
         let fallback_plan = CrateProbePlan::default_for(&package.features);
         let plan = plans.get(&package.crate_rel).unwrap_or(&fallback_plan);
         for target in &package.targets {
-            if target.test_target {
-                continue;
-            }
             let source_path = guard.root.join(&target.src_rel);
             let source = match fs::read_to_string(&source_path) {
                 Ok(source) => source,
@@ -277,6 +278,7 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
                 source: &source,
                 plan,
                 tag: "probe",
+                package_macro_exports: &package_macro_exports,
             };
             run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
         }
@@ -350,6 +352,7 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
             source: &source,
             plan,
             tag: "unreachable",
+            package_macro_exports: &package_macro_exports,
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
     }
@@ -437,6 +440,7 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
             source: &source,
             plan,
             tag: "generated",
+            package_macro_exports: &package_macro_exports,
         };
         run_target_probes(&mut guard, &scratch.path, &mut index, &job, stub_out_dir);
     }

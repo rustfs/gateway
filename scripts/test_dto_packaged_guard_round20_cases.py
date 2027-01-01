@@ -68,6 +68,14 @@ def proc_fn(body):
 
 TEST_TARGET = '[[test]]\nname = "t"\npath = "tests/t.rs"\n'
 
+# Library cfg(test) modules may live under the crate's tests/ subpath in test probes.
+check(
+    "lib cfg test module under tests subpath is allowed",
+    '#[cfg(test)]\n#[path = "../tests/support.rs"]\nmod support;\npub fn lib() {}\n',
+    None,
+    extra={"crates/consumer/tests/support.rs": "pub fn support() {}\n"},
+)
+
 # Proc-macro round-18 regressions.
 check(
     "write_str mutator does not leave stale safe value",
@@ -321,5 +329,41 @@ try:
     assert before == after, f"stub symlink fixture wrote into repo: {set(after) - set(before)}"
 finally:
     directory.cleanup()
+
+# Compiler-first target probes (round 21 innovation step 2).
+check(
+    "test target cfg-widened path attribute outside is caught by probe",
+    "pub fn lib() {}\n",
+    OUTSIDE,
+    manifest_text=manifest(extra_targets=TEST_TARGET),
+    extra={
+        "crates/consumer/tests/t.rs": (
+            '#[cfg(windows)]\n#[path = "../../../outside.rs"]\nmod pwn;\n#[test]\nfn it() {}\n'
+        ),
+    },
+)
+check(
+    "example target helper data include is exempt in normal polarity",
+    "pub fn lib() {}\n",
+    None,
+    manifest_text=manifest(
+        autotests="false",
+        extra_targets='[[example]]\nname = "ex"\npath = "tests/ex.rs"\n',
+    ),
+    extra={
+        "crates/consumer/tests/ex.rs": 'mod helper;\nfn main() { println!("{}", helper::D); }\n',
+        "crates/consumer/tests/helper.rs": '#[cfg(not(test))]\npub const D: &str = include_str!("../../../outside.txt");\n',
+    },
+)
+check(
+    "test target helper data include is exempt under harness",
+    "pub fn lib() {}\n",
+    None,
+    manifest_text=manifest(autotests="false", extra_targets=TEST_TARGET),
+    extra={
+        "crates/consumer/tests/t.rs": 'mod helper;\n#[test]\nfn it() { let _ = helper::D; }\n',
+        "crates/consumer/tests/helper.rs": 'pub const D: &str = include_str!("../../../outside.txt");\n',
+    },
+)
 
 print("round20 adversarial review fixtures passed")
