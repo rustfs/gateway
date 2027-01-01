@@ -380,8 +380,9 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
             if not re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
                 continue
             wrapper = text[brace + 1:end]
-            name = returned_body_builder(wrapper)
-            if name:
+            builder = returned_body_builder(wrapper)
+            if builder:
+                name = builder
                 target = rf"^fn {name}\b[^;{{}}]*->\s*Body\s*\{{"
             else:
                 # A response wrapper may only supply the admission handle and await the real body.
@@ -395,7 +396,15 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
                 fail(f"{relative}: ambiguous response helper {name}")
             if delegated:
                 start = delegated[0].end() - 1
-                helpers.append(text[start:matching_close(text, start, "{", "}")])
+                body = text[start + 1:matching_close(text, start, "{", "}")]
+                if builder:
+                    # A ReaderStream can be prepared and then discarded. Only the returned Body counts.
+                    tail = body.rsplit(";", 1)[-1].strip()
+                    constructor = r"Body::(?:empty\(\)|from(?:_stream)?\(\s*\w+\s*\))"
+                    if re.search(r"\breturn\b|[{}]", body) or not re.fullmatch(constructor, tail):
+                        fail(f"{relative}: unsupported body builder {builder}")
+                    body = tail
+                helpers.append(body)
         # A free-function call, path-qualified or not, never a method call: `x.name(` is not `name(`.
         reached = block + "\n".join(helpers)
         if type_name == "UpdateStorageUnitsHandler":

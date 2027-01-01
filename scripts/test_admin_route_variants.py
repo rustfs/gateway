@@ -483,6 +483,7 @@ async fn zip_response(record: Record) -> S3Result<AdminResponse> {
     Ok(AdminResponse::with_headers(StatusCode::OK, body, headers))
 }
 fn build_zip_stream_body(prepared: Archive) -> Body {
+    let stream = ReaderStream::with_capacity(prepared, ZIP_STREAM_BUFFER_SIZE);
     Body::from_stream(stream)
 }
 """
@@ -493,6 +494,11 @@ fn build_zip_stream_body(prepared: Archive) -> Body {
             self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
         buffered = text.replace("Body::from_stream(stream)", "Body::from(bytes)")
         self.assertEqual(facts("Read", buffered), ("none", "not-read", "buffered"))
+        dropped = text.replace("Body::from_stream(stream)", "drop(stream); Body::empty()")
+        self.assertEqual(facts("Read", dropped), ("none", "not-read", "buffered"))
+        branched = text.replace("Body::from_stream(stream)", "if ready { return Body::empty(); } Body::from_stream(stream)")
+        with self.assertRaisesRegex(inventory.InventoryError, "unsupported body builder"):
+            facts("Read", branched)
         discarded = text.replace("StatusCode::OK, body,", "StatusCode::OK, Body::empty(),")
         self.assertEqual(facts("Read", discarded), ("none", "not-read", "buffered"))
         shadowed = text.replace("    Ok(AdminResponse::with_headers",
