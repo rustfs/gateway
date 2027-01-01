@@ -253,7 +253,18 @@ fn decode_encoded_word(input: &[u8]) -> Result<(usize, String), MetadataReject> 
     let text_len = find(text_all, b"?=").ok_or(MetadataReject::MalformedEncodedWord)?;
     let text = text_all.get(..text_len).ok_or(MetadataReject::MalformedEncodedWord)?;
     let consumed = text_start.saturating_add(text_len).saturating_add(2);
-    if consumed > 75 || text.is_empty() {
+    let charset = input
+        .get(after_prefix..after_prefix.saturating_add(charset_len))
+        .ok_or(MetadataReject::MalformedEncodedWord)?;
+    // Older S3 clients and RustFS 1.0.x wrote a single UTF-8 Base64 word
+    // for long names. Bound that form by the 2 KiB user metadata budget.
+    // The response encoder still folds every word at 75 bytes.
+    let limit = if matches!(encoding, b'b' | b'B') && charset.eq_ignore_ascii_case(b"utf-8") {
+        2 * 1024
+    } else {
+        75
+    };
+    if consumed > limit || text.is_empty() {
         return Err(MetadataReject::MalformedEncodedWord);
     }
 
@@ -262,9 +273,6 @@ fn decode_encoded_word(input: &[u8]) -> Result<(usize, String), MetadataReject> 
         b'q' | b'Q' => decode_quoted(text)?,
         _ => return Err(MetadataReject::MalformedEncodedWord),
     };
-    let charset = input
-        .get(after_prefix..after_prefix.saturating_add(charset_len))
-        .ok_or(MetadataReject::MalformedEncodedWord)?;
     let decoded = decode_charset(charset, decoded)?;
     if decoded.chars().any(char::is_control) {
         return Err(MetadataReject::ControlCharacterAfterDecoding);
@@ -467,6 +475,46 @@ mod tests {
         }
         assert_eq!(super::decode_charset(b"ISO-8859-1", vec![0xe9])?, "\u{e9}");
         Ok(())
+    }
+
+    #[test]
+    fn legacy_utf8_base64_words_are_accepted_and_refolded() -> Result<(), MetadataReject> {
+        for size in [45, 46, 57, 1527] {
+            let value = "a".repeat(size);
+            let mut word = String::from("=?UTF-8?B?");
+            super::encode_base64(value.as_bytes(), &mut word);
+            word.push_str("?=");
+            super::validate_metadata_value(word.as_bytes())?;
+            assert_eq!(decode_metadata_value(&word)?, value);
+        }
+        let name = "Überprüfung der Qualitätsdokumentation für 2026.pdf";
+        let mut word = String::from("=?utf-8?b?");
+        super::encode_base64(name.as_bytes(), &mut word);
+        word.push_str("?=");
+        let decoded = decode_metadata_value(&word)?;
+        assert_eq!(decoded, name);
+        let encoded = encode_metadata_value(&decoded)?;
+        assert!(encoded.split(' ').all(|word| word.len() <= 75));
+        assert_eq!(decode_metadata_value(&encoded)?, name);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_word_compatibility_keeps_validation_and_limits() {
+        use MetadataReject::{ControlCharacterAfterDecoding, MalformedEncodedWord};
+        let valid = "QUFB".repeat(16);
+        for (input, expected) in [
+            (format!("=?UTF-8?B?{valid}AA==?="), ControlCharacterAfterDecoding),
+            (format!("=?UTF-8?B?{valid}/w==?="), MalformedEncodedWord),
+            (format!("=?UTF-8?B?{valid}!?="), MalformedEncodedWord),
+            (format!("=?UTF-8?B?{}?=", "QUFB".repeat(510)), MalformedEncodedWord),
+            (format!("=?UTF-8?Q?{valid}?="), MalformedEncodedWord),
+            (format!("=?US-ASCII?B?{valid}?="), MalformedEncodedWord),
+            (format!("=?UTF-8?B?{valid}"), MalformedEncodedWord),
+        ] {
+            assert_eq!(super::validate_metadata_value(input.as_bytes()), Err(expected));
+            assert_eq!(decode_metadata_value(&input), Err(expected));
+        }
     }
 
     #[test]
