@@ -128,14 +128,14 @@ impl AdminOperation for PostV5BucketsByBucketIntegrityJobs {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 606,
+    precedence: 607,
     selector: "PathTemplate(\"/rustfs/admin/v5/buckets/{+bucket}/integrityJobs\") ∧ Method(POST) ⇒ BucketParam(\"bucket\")",
     action: "admin:StartBatchJob",
     resource: ResourceShape::Bucket,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/integrity_v5/changes.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/integrity_v5/changes.rs",
         record::ADR_0027,
         record::ADR_0030,
         record::ISSUE,

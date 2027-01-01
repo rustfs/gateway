@@ -364,6 +364,13 @@ def handler_body(source, type_name, variant, admin, matching_close, split_args, 
                 continue
             end = matching_close(text, brace, "{", "}")
             helpers.append(text[free.start():end])
+            # ZIP responses delegate the body construction to a same-file function.
+            if re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):
+                for builder in re.findall(r"\blet\s+body\s*=\s*([a-z_][a-z0-9_]*)\(", text[brace + 1:end]):
+                    target = rf"^fn {builder}\b[^;{{}}]*->\s*Body\s*\{{"
+                    for definition in re.finditer(target, text, re.M):
+                        start = definition.end() - 1
+                        helpers.append(text[start:matching_close(text, start, "{", "}")])
             # A response wrapper may only supply the admission handle and await the real body.
             forward = re.fullmatch(r"\s*([a-z_][a-z0-9_]*)\([^()]*\)\.await\s*", text[brace + 1:end])
             if forward and re.search(r"->\s*S3Result<AdminResponse>\s*$", text[free.end():brace]):

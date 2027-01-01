@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(drift(&root, &files), Vec::<String>::new());
         let native_dir = std::path::Path::new(OUTPUT).join("native");
         let native = files.keys().filter(|path| path.starts_with(&native_dir)).count();
-        assert_eq!(native, 397);
+        assert_eq!(native, 398);
         for name in ["rows.rs", "ops.rs", "fold.rs"] {
             let lines = files[&native_dir.join(name)].lines().count();
             assert!(lines <= 800, "native/{name} has {lines} lines, exceeding the 800-line limit");
@@ -359,6 +359,7 @@ mod tests {
             "get_v5_buckets_by_bucket_engine.rs",
             "get_v5_access_keys.rs",
             "get_v5_access_keys_by_key.rs",
+            "post_v5_access_keys_revoke_sessions.rs",
             "post_v5_access_keys_search.rs",
             "post_v5_account_begin_mfa_challenge.rs",
             "patch_v5_buckets_by_bucket_quota.rs",

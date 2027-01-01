@@ -118,14 +118,14 @@ impl AdminOperation for PostV5ConfigRevisionsPurge {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 634,
+    precedence: 635,
     selector: "PathTemplate(\"/rustfs/admin/v5/configRevisions:purge\") ∧ Method(POST)",
     action: "admin:ConfigUpdate",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/config_admin/writes_v5/configuration.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/config_admin/writes_v5/configuration.rs",
         record::ISSUE,
     ],
 };

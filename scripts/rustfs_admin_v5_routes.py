@@ -128,6 +128,7 @@ ROUTES = {
     "PatchV5BucketsByBucketQuota": ("PATCH", "/rustfs/admin/v5/buckets/{bucket}/quota"),
     "PostV5BucketsByBucketQuotaClear": ("POST", "/rustfs/admin/v5/buckets/{bucket}/quota:clear"),
     "PostV5AccountBeginMfaChallenge": ("POST", "/rustfs/admin/v5/account:beginMfaChallenge"),
+    "PostV5AccessKeysRevokeSessions": ("POST", "/rustfs/admin/v5/accessKeys:revokeSessions"),
     "PostV5AccessKeysSearch": ("POST", "/rustfs/admin/v5/accessKeys:search"),
     "GetV5AccessKeys": ("GET", "/rustfs/admin/v5/accessKeys"),
     "GetV5AccessKeysByKey": ("GET", "/rustfs/admin/v5/accessKeys/{key}"),

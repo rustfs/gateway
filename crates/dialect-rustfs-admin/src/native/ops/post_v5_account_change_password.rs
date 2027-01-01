@@ -128,14 +128,14 @@ impl AdminOperation for PostV5AccountChangePassword {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 594,
+    precedence: 595,
     selector: "PathTemplate(\"/rustfs/admin/v5/account:changePassword\") ∧ Method(POST)",
     action: "rustfs:ChangeAccountPasswordV5 about caller",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/account.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/account.rs",
         record::ADR_0025,
         record::ADR_0028,
         record::ISSUE,

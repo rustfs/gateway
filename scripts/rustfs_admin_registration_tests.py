@@ -305,6 +305,10 @@ class ClientRegistrationTests(unittest.TestCase):
                                                 ("s3:GetBucketLocation",)),
         }
         previous = {key: value for key, value in v5.OPS.items() if key not in reads}
+        revoke = "post_v5_access_keys_revoke_sessions"
+        self.assertEqual(previous.get(revoke), ("PostV5AccessKeysRevokeSessions", ("admin:RemoveServiceAccount",), "Service", False))
+        with self.assertRaises(inventory.InventoryError):
+            v5.enabled({key: value for key, value in v5.OPS.items() if key != revoke}, inventory.fail)
         self.assertEqual(v5.enabled(previous, inventory.fail), frozenset(previous))
         for module, (name, suffix, scope, actions) in reads.items():
             with self.subTest(module=module):

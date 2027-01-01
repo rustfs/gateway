@@ -476,6 +476,24 @@ async fn with_admission(req: Request, permit: &Permit) -> S3Result<AdminResponse
         self.assertEqual(facts("Read", text.replace("with_admission(req,", "other.with_admission(req,")),
                          ("none", "not-read", "buffered"))
 
+    def test_zip_response_follows_its_local_body_builder(self):
+        text = read_with("zip_response(record).await") + """
+async fn zip_response(record: Record) -> S3Result<AdminResponse> {
+    let body = build_zip_stream_body(prepared);
+    Ok(AdminResponse::with_headers(StatusCode::OK, body, headers))
+}
+fn build_zip_stream_body(prepared: Archive) -> Body {
+    Body::from_stream(stream)
+}
+"""
+        self.assertEqual(facts("Read", text), ("none", "not-read", "streamed"))
+        self.assertEqual(facts("Probe", text), ("none", "not-read", "buffered"))
+        for replacement in ("other(prepared)", "other.build_zip_stream_body(prepared)"):
+            changed = text.replace("build_zip_stream_body(prepared)", replacement)
+            self.assertEqual(facts("Read", changed), ("none", "not-read", "buffered"))
+        buffered = text.replace("Body::from_stream(stream)", "Body::from(bytes)")
+        self.assertEqual(facts("Read", buffered), ("none", "not-read", "buffered"))
+
     def test_owned_body_from_bytes_stays_buffered(self):
         for spelling in ("Body::from(bytes)", "Body::empty()", "Body::from_streamed_len(n)"):
             with self.subTest(spelling=spelling):

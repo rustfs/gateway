@@ -312,13 +312,14 @@ fn v5_signed_json_requires_a_single_header_digest() {
         "rustfs:PostV5BucketsByBucketBackfillCancel",
         "rustfs:PostV5Uploads",
         "rustfs:PostV5OperationsByOperationCancel",
+        "rustfs:PostV5AccessKeysRevokeSessions",
         "rustfs:PostV5AccessKeysSearch",
         "rustfs:PostV5IamExports",
         "rustfs:PostV5AccountBeginMfaChallenge",
     ];
     let unique: std::collections::BTreeSet<&str> = ops.iter().copied().collect();
-    assert_eq!(unique.len(), 193);
-    assert_eq!(ops.len(), 193);
+    assert_eq!(unique.len(), 194);
+    assert_eq!(ops.len(), 194);
     for op in ops {
         assert_eq!(
             check(op, &[HEX], SigLocation::Header),

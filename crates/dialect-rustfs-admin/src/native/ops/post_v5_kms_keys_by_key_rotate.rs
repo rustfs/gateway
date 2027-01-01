@@ -121,14 +121,14 @@ impl AdminOperation for PostV5KmsKeysByKeyRotate {
 /// This operation's row in the dialect's overlay, as a reviewer reads it.
 pub const OVERLAY_ROW: OverlayRow = OverlayRow {
     name: NAME,
-    precedence: 674,
+    precedence: 675,
     selector: "PathTemplate(\"/rustfs/admin/v5/kmsKeys/{key}:rotate\") ∧ Method(POST)",
     action: "kms:RotateKey",
     resource: ResourceShape::Service,
     success_status: 200,
     anonymous: false,
     evidence: &[
-        "https://github.com/rustfs/rustfs/blob/86323f84737559534e740c2b9dc8c692e3fa5e18/rustfs/src/admin/handlers/kms_v5/rotate.rs",
+        "https://github.com/rustfs/rustfs/blob/0acf4121373ee6d4cb0db6ec647732d9704ddeec/rustfs/src/admin/handlers/kms_v5/rotate.rs",
         record::ADR_0027,
         record::ISSUE,
     ],
