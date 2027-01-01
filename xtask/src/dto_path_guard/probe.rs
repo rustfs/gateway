@@ -20,7 +20,7 @@
 //! cargo metadata, or package/file-list checks. Upstream: a crate target root from `cargo
 //! metadata`. Downstream: the DTO path guard.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,13 +28,15 @@ use std::process::Command;
 use syn::spanned::Spanned as _;
 use syn::{AttrStyle, File};
 
+use super::include_aliases::INCLUDE_MACROS;
 use super::paths::ALLOWED_MOUNTS;
-use super::token_util::{
-    is_double_colon_loose, macro_rules_body_at, normalize_ident, preceding_attributes, token_ident_is, token_ident_name,
-    token_is_punct,
-};
+use super::probe_deps::DependencyFacts;
+use super::probe_rewrite::{RewriteDeps, RewriteWorld};
+use super::token_util::normalize_ident;
 
+#[cfg(test)]
 const INCLUDE_STR_SHADOW_FILE: &str = "__dto_guard_include_str_shadow.rs";
+const INCLUDE_STR_SHADOW_PREFIX: &str = "__dto_guard_include_str_shadow";
 
 fn include_shadows(shadow_path: &str) -> String {
     let literal = format!("{shadow_path:?}");
@@ -64,6 +66,7 @@ pub(super) struct ProbeContext<'a> {
     pub(super) extra_cfgs: &'a [String],
     pub(super) test_cfg: bool,
     pub(super) allow_excluded: bool,
+    pub(super) package_bin_names: &'a [String],
     pub(super) dependency_macro_exports: &'a HashMap<String, Vec<String>>,
 }
 
@@ -143,6 +146,15 @@ fn run_probe_rustc(
         .env("CARGO_PKG_VERSION", context.package_version)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    for (key, value) in super::build_facts::package_envs(root, context.crate_rel) {
+        if matches!(key.as_str(), "OUT_DIR" | "CARGO_MANIFEST_DIR" | "CARGO_PKG_NAME" | "CARGO_PKG_VERSION") {
+            continue;
+        }
+        command.env(key, value);
+    }
+    for bin in context.package_bin_names {
+        command.env(format!("CARGO_BIN_EXE_{bin}"), mirror.join("target/debug").join(bin));
+    }
     if let Some(stub_out_dir) = stub_out_dir {
         command.env("OUT_DIR", stub_out_dir);
     }
@@ -165,6 +177,71 @@ fn missing_out_dir_paths(stderr: &str) -> Vec<&str> {
     paths
 }
 
+fn unresolved_env_variable(stderr: &str) -> Option<String> {
+    for line in stderr.lines() {
+        if !line.contains("not defined at compile time") {
+            continue;
+        }
+        if let Some((_, rest)) = line.split_once("environment variable `")
+            && let Some((variable, _)) = rest.split_once('`')
+        {
+            return Some(variable.to_string());
+        }
+    }
+    None
+}
+
+fn probe_dependency_facts(root: &Path, context: &ProbeContext<'_>) -> RewriteDeps {
+    let catalog = super::probe_deps::lookup(root);
+    let mut facts = HashMap::new();
+    for key in context.dependency_macro_exports.keys() {
+        let normalized = normalize_ident(key.strip_prefix("r#").unwrap_or(key));
+        let value = if let Some(catalog) = &catalog {
+            catalog.facts_for(context.crate_rel, key).cloned().unwrap_or_default()
+        } else {
+            let mut fallback = DependencyFacts::default();
+            for name in context.dependency_macro_exports.get(key).into_iter().flatten() {
+                fallback.exported_names.insert(name.clone());
+                if INCLUDE_MACROS.contains(&name.as_str()) {
+                    fallback.shadow_macros.insert(name.clone());
+                }
+            }
+            fallback
+        };
+        facts.insert(normalized, value);
+    }
+    RewriteDeps { facts }
+}
+
+fn include_shadow_file_name(root: &Path, source_rel: &str, index: usize, tag: &str) -> String {
+    let components: Vec<&str> = source_rel.split('/').collect();
+    let (real_dir, source_file) = match components.split_last() {
+        Some((file, parent)) => {
+            let mut dir = root.to_path_buf();
+            for component in parent {
+                dir.push(component);
+            }
+            (dir, *file)
+        }
+        None => (root.to_path_buf(), ""),
+    };
+    let safe_tag: String = tag
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+        .take(24)
+        .collect();
+    let mut candidate = format!("{INCLUDE_STR_SHADOW_PREFIX}_{index}_{safe_tag}.rs");
+    let mut suffix = 0usize;
+    while candidate == source_file || fs::symlink_metadata(real_dir.join(&candidate)).is_ok() {
+        suffix += 1;
+        candidate = format!("{INCLUDE_STR_SHADOW_PREFIX}_{index}_{safe_tag}_{suffix}.rs");
+        if suffix > 1024 {
+            break;
+        }
+    }
+    candidate
+}
+
 pub(super) fn probe(
     root: &Path,
     context: &ProbeContext<'_>,
@@ -177,13 +254,23 @@ pub(super) fn probe(
         .join(format!("mirror-{}-{}", invocation.index, invocation.tag));
     fs::create_dir_all(&mirror).map_err(|error| format!("cannot create probe mirror: {error}"))?;
     let effective_source = invocation.overrides.get(context.source_rel).map_or(source, String::as_str);
+    let rewrite_deps = probe_dependency_facts(root, context);
+    let rewrite_world = RewriteWorld {
+        features: context.features,
+        extra_cfgs: context.extra_cfgs,
+        test_cfg: mode.test_cfg || mode.test_harness,
+        debug_assertions: mode.debug_assertions,
+    };
+    let shadow_name = include_shadow_file_name(root, context.source_rel, invocation.index, invocation.tag);
     prepare_mirror(
         root,
         &mirror,
         context.source_rel,
         effective_source,
         mode.shadow_include,
-        context.dependency_macro_exports,
+        &shadow_name,
+        &rewrite_world,
+        &rewrite_deps,
     )?;
     materialize_overrides(root, &mirror, context.source_rel, invocation.overrides)?;
     relax_mounts(&mirror, context.crate_rel, invocation.overrides)?;
@@ -211,6 +298,12 @@ pub(super) fn probe(
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !mode.stub_out_dir && stderr.contains("OUT_DIR") {
             return Err(out_dir_probe_message(context.source_rel));
+        }
+        if let Some(variable) = unresolved_env_variable(&stderr) {
+            return Err(format!(
+                "rustc probe for {} requires build-script environment variable {variable} that no literal build.rs cargo:rustc-env provides; run check-dto-cargo-oracle for build-script values",
+                context.source_rel
+            ));
         }
         if dep_file.is_file() {
             break output;
@@ -283,13 +376,16 @@ fn concise_rustc_error(stderr: &str) -> String {
     lines.join("; ")
 }
 
+#[allow(clippy::too_many_arguments)] // Probe mirror setup threads source, shadow, and rewrite inputs explicitly.
 fn prepare_mirror(
     root: &Path,
     mirror: &Path,
     source_rel: &str,
     source: &str,
     shadow_include: bool,
-    dependency_exports: &HashMap<String, Vec<String>>,
+    shadow_name: &str,
+    rewrite_world: &RewriteWorld<'_>,
+    rewrite_deps: &RewriteDeps,
 ) -> Result<(), String> {
     let components: Vec<&str> = source_rel.split('/').collect();
     if components.is_empty() || components.iter().any(|part| part.is_empty() || *part == "." || *part == "..") {
@@ -301,11 +397,11 @@ fn prepare_mirror(
         let is_last = index + 1 == components.len();
         if is_last {
             link_siblings(&real_dir, &mirror_dir, component)?;
-            let shadow_file = mirror_dir.join(INCLUDE_STR_SHADOW_FILE);
-            fs::write(&shadow_file, "").map_err(|error| format!("cannot write include_str shadow for {source_rel}: {error}"))?;
+            let shadow_file = mirror_dir.join(shadow_name);
+            write_mirror_shadow(&shadow_file, source_rel)?;
             let shadow_path = shadow_file.to_string_lossy().into_owned();
             let injected =
-                inject_include_shadows_with_path(source, source_rel, shadow_include, &shadow_path, dependency_exports)?;
+                inject_include_shadows_with_path(source, source_rel, shadow_include, &shadow_path, rewrite_world, rewrite_deps)?;
             fs::write(mirror_dir.join(component), injected)
                 .map_err(|error| format!("cannot write probe source for {source_rel}: {error}"))?;
             return Ok(());
@@ -318,6 +414,24 @@ fn prepare_mirror(
         real_dir = next_real;
     }
     Ok(())
+}
+
+fn write_mirror_shadow(shadow_file: &Path, source_rel: &str) -> Result<(), String> {
+    match fs::symlink_metadata(shadow_file) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+            fs::remove_file(shadow_file)
+                .map_err(|error| format!("cannot replace mirror shadow entry for {source_rel}: {error}"))?;
+        }
+        Ok(_) => {
+            return Err(format!(
+                "probe mirror shadow path {} for {source_rel} is not a regular file; refusing to overwrite it",
+                shadow_file.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect mirror shadow path for {source_rel}: {error}")),
+    }
+    fs::write(shadow_file, "").map_err(|error| format!("cannot write include_str shadow for {source_rel}: {error}"))
 }
 
 fn link_siblings(real_dir: &Path, mirror_dir: &Path, skip: &str) -> Result<(), String> {
@@ -469,7 +583,14 @@ fn symlink_entry(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(super) fn inject_include_shadows(source: &str, source_rel: &str, shadow_include: bool) -> Result<String, String> {
-    inject_include_shadows_with_path(source, source_rel, shadow_include, INCLUDE_STR_SHADOW_FILE, &HashMap::new())
+    let world = RewriteWorld {
+        features: &[],
+        extra_cfgs: &[],
+        test_cfg: false,
+        debug_assertions: true,
+    };
+    let deps = RewriteDeps::default();
+    inject_include_shadows_with_path(source, source_rel, shadow_include, INCLUDE_STR_SHADOW_FILE, &world, &deps)
 }
 
 fn inject_include_shadows_with_path(
@@ -477,10 +598,11 @@ fn inject_include_shadows_with_path(
     source_rel: &str,
     shadow_include: bool,
     shadow_path: &str,
-    dependency_exports: &HashMap<String, Vec<String>>,
+    rewrite_world: &RewriteWorld<'_>,
+    rewrite_deps: &RewriteDeps,
 ) -> Result<String, String> {
-    let (sanitized, prelude) = rewrite_extern_crates(source, dependency_exports);
-    let source = sanitized.as_deref().unwrap_or(source);
+    let rewritten = super::probe_rewrite::rewrite_source(source_rel, source, rewrite_world, rewrite_deps)?;
+    let source = rewritten.source.as_deref().unwrap_or(source);
     let file = super::rust_source::parse_masked_file(source)
         .map_err(|error| format!("{source_rel}: cannot parse Rust source: {error}"))?;
     let offset = leading_inner_attribute_end(&file, source);
@@ -489,244 +611,8 @@ fn inject_include_shadows_with_path(
     } else {
         include_shadows(shadow_path)
     };
-    shadows.push_str(&prelude);
+    shadows.push_str(&rewritten.prelude);
     Ok(format!("{}{}\n{}", &source[..offset], shadows, &source[offset..]))
-}
-
-fn normalize_crate_ident(name: &str) -> String {
-    normalize_ident(name.strip_prefix("r#").unwrap_or(name))
-}
-
-fn extern_crate_at(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
-    token_ident_is(tokens.get(index), "extern") && token_ident_is(tokens.get(index + 1), "crate")
-}
-
-fn extern_crate_is_builtin(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index + 2), Some(proc_macro2::TokenTree::Ident(ident))
-        if matches!(ident.to_string().as_str(), "self" | "std" | "core" | "alloc" | "proc_macro"))
-}
-
-fn preceding_macro_use(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
-    preceding_attributes(tokens, index, false).into_iter().any(|group| {
-        let inner: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
-        inner.iter().any(|token| token_ident_is(Some(token), "macro_use"))
-    })
-}
-
-fn collect_extern_shadow_scopes(
-    tokens: &[proc_macro2::TokenTree],
-    dependency_exports: &HashMap<String, Vec<String>>,
-    aliases: &mut HashMap<String, Vec<String>>,
-    plain_shadows: &mut BTreeMap<String, String>,
-) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if macro_rules_body_at(tokens, index).is_some() {
-            index += 4;
-            continue;
-        }
-        if extern_crate_at(tokens, index)
-            && !extern_crate_is_builtin(tokens, index)
-            && let Some(root) = token_ident_name(tokens.get(index + 2))
-            && let Some(exports) = dependency_exports.get(&normalize_crate_ident(&root))
-            && !exports.is_empty()
-        {
-            let alias = if token_ident_is(tokens.get(index + 3), "as") {
-                token_ident_name(tokens.get(index + 4))
-            } else {
-                None
-            };
-            if preceding_macro_use(tokens, index) {
-                for name in exports {
-                    plain_shadows.entry(name.clone()).or_insert_with(|| name.clone());
-                }
-            }
-            let alias_key = normalize_crate_ident(alias.as_deref().unwrap_or(&root));
-            let entry = aliases.entry(alias_key).or_default();
-            for name in exports {
-                if !entry.contains(name) {
-                    entry.push(name.clone());
-                }
-            }
-        }
-        if let Some(proc_macro2::TokenTree::Group(group)) = tokens.get(index) {
-            let contents: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
-            collect_extern_shadow_scopes(&contents, dependency_exports, aliases, plain_shadows);
-        }
-        index += 1;
-    }
-}
-
-fn unique_shadow_macro(name: &str) -> String {
-    format!("__dto_guard_extern_{name}")
-}
-
-fn shadow_macro_definition(name: &str, kind: &str) -> String {
-    match kind {
-        "include_str" => format!("#[allow(unused_macros)]\nmacro_rules! {name} {{ ($($t:tt)*) => {{ \"\" }}; }}\n"),
-        "include_bytes" => format!("#[allow(unused_macros)]\nmacro_rules! {name} {{ ($($t:tt)*) => {{ b\"\" }}; }}\n"),
-        _ => format!("#[allow(unused_macros)]\nmacro_rules! {name} {{ ($($t:tt)*) => {{}}; }}\n"),
-    }
-}
-
-fn matching_qualified_alias_macro(
-    tokens: &[proc_macro2::TokenTree],
-    index: usize,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Option<(usize, String, String)> {
-    let mut cursor = index;
-    if is_double_colon_loose(tokens, cursor) {
-        if index > 0
-            && (matches!(tokens.get(index - 1), Some(proc_macro2::TokenTree::Ident(_)))
-                || token_is_punct(tokens.get(index - 1), ':'))
-        {
-            return None;
-        }
-        cursor += 2;
-    } else if index >= 2 && is_double_colon_loose(tokens, index - 2) {
-        return None;
-    }
-    let alias = token_ident_name(tokens.get(cursor))?;
-    let exports = aliases.get(&normalize_crate_ident(&alias))?;
-    if !is_double_colon_loose(tokens, cursor + 1) {
-        return None;
-    }
-    let name = token_ident_name(tokens.get(cursor + 3))?;
-    if !exports.contains(&name) || !token_is_punct(tokens.get(cursor + 4), '!') {
-        return None;
-    }
-    Some((cursor + 4, unique_shadow_macro(&name), name))
-}
-
-fn matching_alias_use(
-    tokens: &[proc_macro2::TokenTree],
-    index: usize,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Option<(usize, String, String)> {
-    let mut cursor = index + 1;
-    if is_double_colon_loose(tokens, cursor) {
-        cursor += 2;
-    }
-    let alias = token_ident_name(tokens.get(cursor))?;
-    let exports = aliases.get(&normalize_crate_ident(&alias))?;
-    if !is_double_colon_loose(tokens, cursor + 1) {
-        return None;
-    }
-    let name = token_ident_name(tokens.get(cursor + 3))?;
-    if !exports.contains(&name) {
-        return None;
-    }
-    let mut cursor = cursor + 4;
-    let imported = if token_ident_is(tokens.get(cursor), "as") {
-        let alias = token_ident_name(tokens.get(cursor + 1))?;
-        cursor += 2;
-        alias
-    } else {
-        name.clone()
-    };
-    if !token_is_punct(tokens.get(cursor), ';') {
-        return None;
-    }
-    Some((cursor + 1, imported, name))
-}
-
-fn strip_extern_attribute_prefix(output: &mut Vec<proc_macro2::TokenTree>) {
-    while let Some(last) = output.last() {
-        match last {
-            proc_macro2::TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Bracket => {
-                if output.len() >= 2
-                    && matches!(&output[output.len() - 2], proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '#')
-                {
-                    output.truncate(output.len() - 2);
-                    continue;
-                }
-                break;
-            }
-            proc_macro2::TokenTree::Ident(ident) if ident == "pub" => {
-                output.pop();
-                if matches!(output.last(), Some(proc_macro2::TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Parenthesis)
-                {
-                    output.pop();
-                }
-                continue;
-            }
-            _ => break,
-        }
-    }
-}
-
-fn rewrite_extern_tokens(
-    tokens: &[proc_macro2::TokenTree],
-    aliases: &HashMap<String, Vec<String>>,
-    plain_shadows: &mut BTreeMap<String, String>,
-    output: &mut Vec<proc_macro2::TokenTree>,
-) {
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if macro_rules_body_at(tokens, index).is_some() {
-            output.extend(tokens[index..index + 4].iter().cloned());
-            index += 4;
-            continue;
-        }
-        if extern_crate_at(tokens, index) && !extern_crate_is_builtin(tokens, index) {
-            strip_extern_attribute_prefix(output);
-            index += 2;
-            while index < tokens.len() && !token_is_punct(tokens.get(index), ';') {
-                index += 1;
-            }
-            if index < tokens.len() {
-                index += 1;
-            }
-            continue;
-        }
-        if token_ident_is(tokens.get(index), "use")
-            && let Some((next_index, imported, kind)) = matching_alias_use(tokens, index, aliases)
-        {
-            strip_extern_attribute_prefix(output);
-            plain_shadows.entry(imported).or_insert(kind);
-            index = next_index;
-            continue;
-        }
-        if let Some((next_index, unique, kind)) = matching_qualified_alias_macro(tokens, index, aliases) {
-            let span = tokens[index].span();
-            plain_shadows.entry(unique.clone()).or_insert(kind);
-            output.push(proc_macro2::TokenTree::Ident(proc_macro2::Ident::new(&unique, span)));
-            index = next_index;
-            continue;
-        }
-        match &tokens[index] {
-            proc_macro2::TokenTree::Group(group) => {
-                let mut inner = Vec::new();
-                let contents: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
-                rewrite_extern_tokens(&contents, aliases, plain_shadows, &mut inner);
-                output.push(proc_macro2::TokenTree::Group(proc_macro2::Group::new(
-                    group.delimiter(),
-                    proc_macro2::TokenStream::from_iter(inner),
-                )));
-            }
-            token => output.push(token.clone()),
-        }
-        index += 1;
-    }
-}
-
-fn rewrite_extern_crates(source: &str, dependency_exports: &HashMap<String, Vec<String>>) -> (Option<String>, String) {
-    if !source.contains("extern") || !source.contains("crate") {
-        return (None, String::new());
-    }
-    let Some(tokens) = super::rust_source::tokenize(source).ok() else {
-        return (None, String::new());
-    };
-    let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
-    let mut plain_shadows: BTreeMap<String, String> = BTreeMap::new();
-    collect_extern_shadow_scopes(&tokens, dependency_exports, &mut aliases, &mut plain_shadows);
-    let mut output = Vec::new();
-    rewrite_extern_tokens(&tokens, &aliases, &mut plain_shadows, &mut output);
-    let mut prelude = String::new();
-    for (name, kind) in &plain_shadows {
-        prelude.push_str(&shadow_macro_definition(name, kind));
-    }
-    (Some(proc_macro2::TokenStream::from_iter(output).to_string()), prelude)
 }
 
 fn leading_inner_attribute_end(file: &File, source: &str) -> usize {

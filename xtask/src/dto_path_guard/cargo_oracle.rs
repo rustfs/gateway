@@ -27,10 +27,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use super::build_depinfo;
+use super::observed_units::{CargoArtifact, CargoBuildScript, WrapperScope, build_observed_units};
 use super::package_scan::{PackageInfo, TargetInfo, load_packages};
 use super::paths::path_to_slash;
 use super::probe::parse_dep_info;
-use super::rustc_wrapper::{OBSERVE_ENV, load_observed_units};
+use super::rustc_wrapper::OBSERVE_ENV;
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let mut all_features = false;
@@ -165,12 +166,28 @@ impl Drop for ObserveScratch {
     }
 }
 
-fn run_cargo(
-    root: &Path,
-    target_dir: &Path,
-    args: &[String],
-    observe_dir: &Path,
-) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), String> {
+struct CargoRunFacts {
+    owned: HashSet<PathBuf>,
+    out_dirs: HashSet<PathBuf>,
+    artifacts: Vec<CargoArtifact>,
+    build_scripts: Vec<CargoBuildScript>,
+}
+
+fn message_strings(message: &serde_json::Value, key: &str) -> Vec<String> {
+    message
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn run_cargo(root: &Path, target_dir: &Path, args: &[String], observe_dir: &Path) -> Result<CargoRunFacts, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command_args = args.to_vec();
     command_args.push("--message-format=json-render-diagnostics".to_string());
@@ -199,8 +216,12 @@ fn run_cargo(
         let tail: Vec<&str> = stderr.lines().rev().take(25).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(format!("cargo {} failed in {}:\n{}", args.join(" "), root.display(), tail.join("\n")));
     }
-    let mut owned = HashSet::new();
-    let mut out_dirs = HashSet::new();
+    let mut facts = CargoRunFacts {
+        owned: HashSet::new(),
+        out_dirs: HashSet::new(),
+        artifacts: Vec::new(),
+        build_scripts: Vec::new(),
+    };
     let stdout = String::from_utf8_lossy(&output.stdout);
     for line in stdout.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -208,21 +229,65 @@ fn run_cargo(
         };
         match message.get("reason").and_then(serde_json::Value::as_str) {
             Some("compiler-artifact") => {
+                let mut artifact_dep = None;
                 if let Some(filenames) = message.get("filenames").and_then(serde_json::Value::as_array) {
                     for filename in filenames.iter().filter_map(serde_json::Value::as_str) {
                         if let Some(dep_file) = artifact_dep_file(Path::new(filename))
                             && let Ok(canonical) = fs::canonicalize(dep_file)
                         {
-                            owned.insert(canonical);
+                            if artifact_dep.is_none() {
+                                artifact_dep = Some(canonical.clone());
+                            }
+                            facts.owned.insert(canonical);
                         }
                     }
                 }
+                if let Some(dep_file) = artifact_dep
+                    && let Some(manifest_path) = message.get("manifest_path").and_then(serde_json::Value::as_str)
+                {
+                    let target = message.get("target");
+                    let profile = message.get("profile");
+                    let mut target_kinds = target.map(|target| message_strings(target, "kind")).unwrap_or_default();
+                    if target_kinds.is_empty()
+                        && let Some(target) = target
+                    {
+                        target_kinds = message_strings(target, "crate_types");
+                    }
+                    let test_profile = profile
+                        .and_then(|profile| profile.get("test"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let debug_assertions = profile
+                        .and_then(|profile| profile.get("debug_assertions"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let opt_level = profile
+                        .and_then(|profile| profile.get("opt_level"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    facts.artifacts.push(CargoArtifact {
+                        dep_file,
+                        manifest_path: manifest_path.to_string(),
+                        target_kinds,
+                        test_profile,
+                        debug_assertions,
+                        opt_level,
+                        features: message_strings(&message, "features"),
+                    });
+                }
             }
             Some("build-script-executed") => {
+                if let Some(package_id) = message.get("package_id").and_then(serde_json::Value::as_str) {
+                    facts.build_scripts.push(CargoBuildScript {
+                        package_id: package_id.to_string(),
+                        cfgs: message_strings(&message, "cfgs"),
+                    });
+                }
                 if let Some(out_dir) = message.get("out_dir").and_then(serde_json::Value::as_str) {
                     let out_path = Path::new(out_dir);
                     if let Ok(canonical) = fs::canonicalize(out_path) {
-                        out_dirs.insert(canonical);
+                        facts.out_dirs.insert(canonical);
                     }
                     if let Some(unit_dir) = out_path.parent()
                         && let Ok(entries) = fs::read_dir(unit_dir)
@@ -235,7 +300,7 @@ fn run_cargo(
                                 .is_some_and(|name| name.starts_with("build_script_") && name.ends_with(".d"))
                                 && let Ok(canonical) = fs::canonicalize(path)
                             {
-                                owned.insert(canonical);
+                                facts.owned.insert(canonical);
                             }
                         }
                     }
@@ -244,14 +309,14 @@ fn run_cargo(
             _ => {}
         }
     }
-    if owned.is_empty() {
+    if facts.owned.is_empty() {
         return Err(format!(
             "Cargo reported no dep-info artifacts for `cargo {}` in {}",
             args.join(" "),
             root.display()
         ));
     }
-    Ok((owned, out_dirs))
+    Ok(facts)
 }
 
 fn profile_root_for_dep(dep_file: &Path) -> Option<PathBuf> {
@@ -284,6 +349,9 @@ fn dependency_matches(dep: &str, root: &Path, root_canon: &Path, src_rel: &str) 
 
 fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
+    if let Some(error) = super::cargo_config::compiler_override_error(&root) {
+        return Err(error);
+    }
     let root_canon = root.clone();
     fs::create_dir_all(target_dir)
         .map_err(|error| format!("cannot create Cargo target directory {}: {error}", target_dir.display()))?;
@@ -318,12 +386,15 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
     let observe_dir = ObserveScratch::new()?;
     let mut owned_dep_files: HashSet<PathBuf> = HashSet::new();
     let mut executed_out_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut artifacts: Vec<CargoArtifact> = Vec::new();
+    let mut build_scripts: Vec<CargoBuildScript> = Vec::new();
     for args in &commands {
-        let (dep_files, out_dirs) = run_cargo(&root, &target_dir, args, &observe_dir.path)?;
-        owned_dep_files.extend(dep_files);
-        executed_out_dirs.extend(out_dirs);
+        let facts = run_cargo(&root, &target_dir, args, &observe_dir.path)?;
+        owned_dep_files.extend(facts.owned);
+        executed_out_dirs.extend(facts.out_dirs);
+        artifacts.extend(facts.artifacts);
+        build_scripts.extend(facts.build_scripts);
     }
-    let observed_units = load_observed_units(&observe_dir.path, &root)?;
     if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
     }
@@ -365,6 +436,23 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
         if !deps_dir.is_dir() {
             return Err(format!("Cargo profile has no deps directory: {}", deps_dir.display()));
         }
+        let group_artifacts: Vec<CargoArtifact> = artifacts
+            .iter()
+            .filter(|artifact| dep_files.contains(&artifact.dep_file))
+            .cloned()
+            .collect();
+        let observed_units = build_observed_units(
+            &root,
+            &deps_dir,
+            &packages,
+            &group_artifacts,
+            &build_scripts,
+            &WrapperScope {
+                observe_dir: &observe_dir.path,
+                owned_dep_files: &owned_dep_files,
+                group_dep_files: &dep_files,
+            },
+        )?;
         issues.extend(build_depinfo::run_filtered_with(
             &root,
             &deps_dir,

@@ -19,19 +19,18 @@
 //! NOT responsible for: crate probes planning, package enumeration, or packaging invariants.
 //! Upstream: `dto_path_guard.rs` package/target plans. Downstream: `dto_path_guard.rs`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::Audit;
 use super::cfg::CrateProbePlan;
-use super::include_aliases::{GateMode as IncludeGateMode, INCLUDE_MACROS, collect_macro_export_names};
-use super::module_scope::{aggregate_macro_exports, normalize_package};
 use super::package_scan::{PackageInfo, TargetInfo};
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
     normalize_dependency_path, path_to_slash, sorted_target_matches, test_support_allowed,
 };
 use super::probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
+use super::probe_deps::{DependencyCatalog, install};
 
 pub(super) struct TargetJob<'a> {
     pub(super) package: &'a PackageInfo,
@@ -39,23 +38,24 @@ pub(super) struct TargetJob<'a> {
     pub(super) source: &'a str,
     pub(super) plan: &'a CrateProbePlan,
     pub(super) tag: &'a str,
-    pub(super) package_macro_exports: &'a HashMap<String, Vec<String>>,
+    pub(super) package_macro_exports: &'a DependencyCatalog,
 }
 
+pub(super) fn collect_dependency_catalog(root: &Path, packages: &[PackageInfo], source_paths: &[String]) -> DependencyCatalog {
+    let catalog = DependencyCatalog::build(root, packages, source_paths);
+    install(root, catalog.clone());
+    catalog
+}
+
+#[allow(dead_code)] // Kept for unit-level callers that inspect include shadow exports by package.
 pub(super) fn collect_package_macro_exports(
     root: &Path,
     packages: &[PackageInfo],
     source_paths: &[String],
 ) -> HashMap<String, Vec<String>> {
-    let mut needed: HashSet<String> = HashSet::new();
-    for package in packages {
-        for (_, dependency) in &package.dependency_roots {
-            needed.insert(normalize_package(dependency));
-        }
-    }
+    let catalog = collect_dependency_catalog(root, packages, source_paths);
     let mut exports = HashMap::new();
     for package in packages {
-        let package_key = normalize_package(&package.name);
         let Some(lib_target) = package
             .targets
             .iter()
@@ -63,64 +63,23 @@ pub(super) fn collect_package_macro_exports(
         else {
             continue;
         };
-        let lib_key = normalize_package(&lib_target.name);
-        if !needed.contains(&package_key) && !needed.contains(&lib_key) {
-            continue;
-        }
-        let prefix = format!("{}/", package.crate_rel);
-        let mut files = Vec::new();
-        let mut raw_exports: HashMap<String, HashSet<String>> = HashMap::new();
-        for relative in source_paths {
-            if !relative.starts_with(&prefix) || !relative.ends_with(".rs") {
-                continue;
-            }
-            let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
-                continue;
-            };
-            if source.contains("macro_export")
-                && let Ok(tokens) = super::rust_source::tokenize(&source)
-            {
-                let mut names = HashSet::new();
-                collect_macro_export_names(&tokens, &mut names, IncludeGateMode::ProbeWidened);
-                if !names.is_empty() {
-                    raw_exports.insert(relative.clone(), names);
-                }
-            }
-            files.push((relative.clone(), source));
-        }
-        let aggregate = aggregate_macro_exports(&files, &raw_exports);
-        let Some(names) = aggregate.get(&lib_target.src_rel) else {
+        let package_key = super::module_scope::normalize_package(&package.name);
+        let lib_key = super::module_scope::normalize_package(&lib_target.name);
+        let Some(facts) = catalog.facts_for(&package.crate_rel, &package_key) else {
             continue;
         };
-        let mut include_names: Vec<String> = names
-            .iter()
-            .filter(|name| INCLUDE_MACROS.contains(&name.as_str()))
-            .cloned()
-            .collect();
-        include_names.sort();
-        if include_names.is_empty() {
+        if facts.shadow_macros.is_empty() {
             continue;
         }
-        exports.insert(package_key, include_names.clone());
-        exports.entry(lib_key).or_insert(include_names);
+        let names: Vec<String> = facts.shadow_macros.iter().cloned().collect();
+        exports.insert(package_key, names.clone());
+        exports.entry(lib_key).or_insert(names);
     }
     exports
 }
 
-fn dependency_macro_exports(
-    package: &PackageInfo,
-    package_exports: &HashMap<String, Vec<String>>,
-) -> HashMap<String, Vec<String>> {
-    let mut exports = HashMap::new();
-    for (root, dependency) in &package.dependency_roots {
-        let dependency_key = normalize_package(dependency);
-        let Some(names) = package_exports.get(&dependency_key) else {
-            continue;
-        };
-        exports.insert(normalize_package(root), names.clone());
-        exports.entry(dependency_key).or_insert_with(|| names.clone());
-    }
-    exports
+fn dependency_macro_exports(package: &PackageInfo, package_exports: &DependencyCatalog) -> HashMap<String, Vec<String>> {
+    package_exports.dependency_exports(package)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +87,7 @@ pub(super) enum TargetProbeKind {
     Standard,
     TestHarnessOnly,
     Example,
+    BuildScript,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +107,14 @@ pub(super) fn classify_target_probe(kinds: &[String], test_target: bool, example
     }
 }
 
+pub(super) fn classify_target_probe_for_job(kinds: &[String], test_target: bool, example_target: bool) -> TargetProbeKind {
+    if kinds.iter().any(|kind| kind == "custom-build") {
+        TargetProbeKind::BuildScript
+    } else {
+        classify_target_probe(kinds, test_target, example_target)
+    }
+}
+
 impl TargetProbeKind {
     pub(super) fn primary_pass(self) -> ProbePassMode {
         match self {
@@ -160,12 +128,17 @@ impl TargetProbeKind {
                 test_harness: true,
                 crate_type_override: None,
             },
+            Self::BuildScript => ProbePassMode {
+                test_cfg: false,
+                test_harness: false,
+                crate_type_override: None,
+            },
         }
     }
 
     pub(super) fn normal_pass(self) -> Option<ProbePassMode> {
         match self {
-            Self::TestHarnessOnly => None,
+            Self::TestHarnessOnly | Self::BuildScript => None,
             Self::Standard => Some(ProbePassMode {
                 test_cfg: false,
                 test_harness: false,
@@ -200,7 +173,26 @@ pub(super) fn with_required_features(features: &[String], required: &[String]) -
 
 pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut usize, job: &TargetJob<'_>, stub_out_dir: bool) {
     guard.observed.clear();
-    let target_kind = classify_target_probe(&job.target.kinds, job.target.test_target, job.target.example_target);
+    let target_kind = classify_target_probe_for_job(&job.target.kinds, job.target.test_target, job.target.example_target);
+    let skip_fixed_cfgs = job.target.kinds.iter().any(|kind| kind == "custom-build");
+    let extra_cfg_sets: Vec<Vec<String>> = job
+        .plan
+        .extra_cfg_sets
+        .iter()
+        .map(|set| {
+            let mut merged = set.clone();
+            if skip_fixed_cfgs {
+                merged.retain(|cfg| !job.plan.fixed_cfgs.contains(cfg));
+            } else {
+                for cfg in &job.plan.fixed_cfgs {
+                    if !merged.contains(cfg) {
+                        merged.push(cfg.clone());
+                    }
+                }
+            }
+            merged
+        })
+        .collect();
     let feature_sets: Vec<Vec<String>> = job
         .plan
         .feature_sets
@@ -216,7 +208,7 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
         .chain(job.plan.conservative_for(primary_mode.test_cfg).iter())
     {
         for features in &feature_sets {
-            for extra_cfgs in &job.plan.extra_cfg_sets {
+            for extra_cfgs in &extra_cfg_sets {
                 for debug_assertions in &job.plan.debug_variants {
                     let test_request = ProbeRequest {
                         target: job.target,
@@ -252,7 +244,7 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
             .chain(job.plan.conservative_for(normal_mode.test_cfg).iter())
         {
             for features in &feature_sets {
-                for extra_cfgs in &job.plan.extra_cfg_sets {
+                for extra_cfgs in &extra_cfg_sets {
                     for debug_assertions in &job.plan.debug_variants {
                         let normal_request = ProbeRequest {
                             target: job.target,
@@ -298,7 +290,7 @@ pub(super) fn run_target_probes(guard: &mut Audit, scratch: &Path, index: &mut u
                 if covered {
                     continue;
                 }
-                for extra_cfgs in &job.plan.extra_cfg_sets {
+                for extra_cfgs in &extra_cfg_sets {
                     for debug_assertions in &job.plan.debug_variants {
                         let request = ProbeRequest {
                             target: job.target,
@@ -341,6 +333,12 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
     let current = *index;
     *index += 1;
     let crate_type = request.crate_type_override.unwrap_or(&request.target.crate_type);
+    let package_bin_names: Vec<String> = package
+        .targets
+        .iter()
+        .filter(|target| target.kinds.iter().any(|kind| kind == "bin"))
+        .map(|target| target.name.clone())
+        .collect();
     let context = ProbeContext {
         source_rel: &request.target.src_rel,
         crate_rel: &package.crate_rel,
@@ -352,6 +350,7 @@ fn run_probe_pass(guard: &mut Audit, scratch: &Path, index: &mut usize, package:
         extra_cfgs: request.extra_cfgs,
         test_cfg: request.test_cfg,
         allow_excluded: request.test_cfg || target_allows_excluded(request.target.test_target, request.target.example_target),
+        package_bin_names: &package_bin_names,
         dependency_macro_exports: request.dependency_macro_exports,
     };
     let invocation = ProbeInvocation {

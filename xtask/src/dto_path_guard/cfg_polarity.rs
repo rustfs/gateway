@@ -430,6 +430,21 @@ impl TargetCfg {
         self.concrete_default_false = true;
     }
 
+    pub(super) fn apply_target_features(&mut self, toggles: &std::collections::BTreeMap<String, bool>) {
+        if toggles.is_empty() {
+            return;
+        }
+        self.value_keys.insert("target_feature".to_string());
+        for (feature, enabled) in toggles {
+            let entry = format!("target_feature={feature}");
+            if *enabled {
+                self.values.insert(entry);
+            } else {
+                self.values.remove(&entry);
+            }
+        }
+    }
+
     pub(super) fn set_debug_assertions(&mut self, enabled: bool) {
         if enabled {
             self.flag_keys.insert("debug_assertions".to_string());

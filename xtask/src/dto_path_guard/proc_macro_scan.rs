@@ -35,7 +35,8 @@ use super::proc_macro_builders::{
 };
 use super::proc_macro_safety::{brace_is_block, closure_pipe_start, is_control_flow_block};
 use super::proc_macro_sink::{
-    is_diagnostic_macro, is_parse_sink_name, note_parse_sink, return_expression_is_risky, sink_expression_is_risky, tail_risky,
+    is_diagnostic_macro, is_parse_sink_name, note_parse_sink, note_parsed_fragment_collection, note_token_stream_assembly,
+    return_expression_is_risky, sink_expression_is_risky, tail_risky,
 };
 use super::proc_macro_strings::{
     PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, collect_const_strings, parse_path_call_at, receiver_ident, split_commas,
@@ -49,11 +50,32 @@ use super::proc_macro_tokens::{
     bracket_mentions_path_or_cfg_attr, collect_token_source_aliases, is_risky_ident_name, note_token_api_call,
 };
 use super::rust_source::tokenize;
+use super::token_util::{parse_use_entries, use_clause_at};
 
 #[path = "proc_macro_flow.rs"]
 mod flow;
 
 type ClosureRestore = (ScopeSnapshot, HashSet<String>);
+
+fn record_quote_use_aliases(tokens: &[TokenTree], index: usize, summary: &mut SynthesisSummary) {
+    let Some((clause, _)) = use_clause_at(tokens, index) else {
+        return;
+    };
+    let mut cursor = 0usize;
+    let mut entries = Vec::new();
+    let mut globs = Vec::new();
+    parse_use_entries(&clause, &mut cursor, &[], &mut entries, &mut globs);
+    for (path, binding) in entries {
+        if path.len() == 2 && path[0] == "quote" && path[1] == "quote" {
+            if !summary.quote_shadowed.contains(&binding) {
+                summary.quote_aliases.insert(binding);
+            }
+        } else {
+            summary.quote_aliases.remove(&binding);
+            summary.quote_shadowed.insert(binding);
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)] // Source scanning threads lexical scope and context flags explicitly.
 fn scan_risky_slice(
@@ -168,6 +190,7 @@ fn scan_risky_slice(
                             scope.aliases.remove(parameter);
                             scope.constructors.remove(parameter);
                             scope.composites.remove(parameter);
+                            scope.parsed_streams.remove(parameter);
                             summary.tainted.insert(parameter.clone());
                             summary.safe_attr_vars.remove(parameter);
                             summary.dangerous_idents.remove(parameter);
@@ -189,6 +212,9 @@ fn scan_risky_slice(
                     }
                     if name == "let" {
                         flow::scan_let(tokens, index, context, &mut scope, summary);
+                    }
+                    if name == "use" {
+                        record_quote_use_aliases(tokens, index, summary);
                     }
                     if name != "let" && chain_root(tokens, index) {
                         apply_builder_update(ufcs_string_update(tokens, index, context, &scope.values), &mut scope);
@@ -214,8 +240,12 @@ fn scan_risky_slice(
                         }
                     }
                 }
+                note_token_stream_assembly(tokens, index, context, &scope.values, &scope.parsed_streams, summary);
                 note_token_api_call(tokens, index, context, &scope, summary);
-                if let Some((_, body)) = super::token_util::macro_rules_body_at(tokens, index) {
+                if let Some((macro_name, body)) = super::token_util::macro_rules_body_at(tokens, index) {
+                    let macro_name = super::cfg_scan::ident_name(macro_name);
+                    summary.quote_aliases.remove(&macro_name);
+                    summary.quote_shadowed.insert(macro_name);
                     let inner: Vec<TokenTree> = body.stream().into_iter().collect();
                     let _ = scan_risky_slice(&inner, true, false, diagnostic, true, depth + 1, context, &scope, summary);
                     index += 4;
@@ -224,6 +254,10 @@ fn scan_risky_slice(
                 if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                     && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
                 {
+                    if name == "vec" && group.delimiter() == Delimiter::Bracket {
+                        let contents: Vec<TokenTree> = group.stream().into_iter().collect();
+                        note_parsed_fragment_collection(&contents, context, &scope.values, &scope.parsed_streams, summary);
+                    }
                     if inside_macro && matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
                         summary.risky = true;
                     }
@@ -261,6 +295,9 @@ fn scan_risky_slice(
                     && (in_repetition
                         || (index > 0 && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '#')));
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if !inside_macro && group.delimiter() == Delimiter::Bracket {
+                    note_parsed_fragment_collection(&inner, context, &scope.values, &scope.parsed_streams, summary);
+                }
                 let body_taint = if group.delimiter() == Delimiter::Brace && !pending_fn_taints.is_empty() {
                     Some(pending_fn_taints.remove(0))
                 } else {
@@ -279,6 +316,7 @@ fn scan_risky_slice(
                         child_initial.aliases.remove(parameter);
                         child_initial.constructors.remove(parameter);
                         child_initial.composites.remove(parameter);
+                        child_initial.parsed_streams.remove(parameter);
                         summary.tainted.insert(parameter.clone());
                         summary.safe_attr_vars.remove(parameter);
                         summary.dangerous_idents.remove(parameter);

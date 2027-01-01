@@ -176,10 +176,12 @@ rf_check(
     OUTSIDE,
     extra={"crates/consumer/tests/common.rs": "#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n"},
 )
+# Round 19 P1-4: a host-true target-cfg-gated shadow macro is absent on non-host
+# targets, where the builtin include! loads the outside file, so fail closed.
 rf_check(
-    "cfg unix macro_export in module passes",
+    "cfg unix macro_export in module fails closed for non-host targets",
     'mod common;\ninclude!("../../../outside.rs");\n',
-    None,
+    OUTSIDE,
     extra={
         "crates/consumer/tests/common.rs": "#[cfg(unix)]\n#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n"
     },

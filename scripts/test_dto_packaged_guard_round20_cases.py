@@ -21,7 +21,7 @@ xtask = build_xtask()
 
 
 check = partial(check_with_repo, xtask, prefix="gateway-dto-r20-", timeout=240)
-oracle_check = partial(oracle_check_with_repo, xtask, prefix="gateway-dto-r20-oracle-")
+oracle_check = partial(oracle_check_with_repo, xtask, prefix="gateway-dto-r20-oracle-", exact_rc=True)
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
 
@@ -261,7 +261,13 @@ try:
         timeout=240,
     )
     assert result.returncode == 0, f"observed debug-assertions oracle failed\n{result.stdout}{result.stderr}"
-    second = run_xtask(xtask, "check-dto-cargo-oracle", repo, timeout=240)
+    second = subprocess.run(
+        [str(xtask), "check-dto-cargo-oracle", str(repo)],
+        env=observed_env,
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
     assert second.returncode == 0, f"cached-unit oracle fallback failed\n{second.stdout}{second.stderr}"
 finally:
     directory.cleanup()

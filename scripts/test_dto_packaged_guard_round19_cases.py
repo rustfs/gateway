@@ -20,7 +20,7 @@ xtask = build_xtask()
 
 
 check = partial(check_with_repo, xtask, prefix="gateway-dto-r19-")
-oracle_check = partial(oracle_check_with_repo, xtask, prefix="gateway-dto-r19-oracle-")
+oracle_check = partial(oracle_check_with_repo, xtask, prefix="gateway-dto-r19-oracle-", exact_rc=True)
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
 

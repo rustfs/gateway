@@ -18,11 +18,12 @@
 //! facts per unit hash. NOT responsible for: dep-info parsing, dependency policy, or include scans.
 //! Upstream: Cargo fingerprint directories. Downstream: `build_depinfo.rs`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use super::package_scan::PackageInfo;
+use super::rustc_flags::parse_rustc_arguments;
 use super::token_util::parse_cfg_argument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,18 +140,37 @@ pub(super) fn unit_target_kind(dep_file: &Path) -> UnitTargetKind {
     best.unwrap_or(UnitTargetKind::Other)
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(super) struct ExtraCfgs {
     pub(super) flags: BTreeSet<String>,
     pub(super) values: BTreeSet<String>,
     pub(super) debug_assertions: Option<bool>,
+    pub(super) opt_level: Option<String>,
+    pub(super) target_features: BTreeMap<String, bool>,
 }
 
-pub(super) type CrateExtraCfgs = (HashSet<String>, HashSet<String>, Option<bool>);
-pub(super) type SortedExtraCfgs = (Vec<String>, Vec<String>, Option<bool>);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(super) struct SortedExtraCfgs {
+    pub(super) flags: Vec<String>,
+    pub(super) values: Vec<String>,
+    pub(super) debug_assertions: Option<bool>,
+    pub(super) target_features: BTreeMap<String, bool>,
+}
+
+impl ExtraCfgs {
+    pub(super) fn sorted(&self) -> SortedExtraCfgs {
+        SortedExtraCfgs {
+            flags: self.flags.iter().cloned().collect(),
+            values: self.values.iter().cloned().collect(),
+            debug_assertions: self.debug_assertions,
+            target_features: self.target_features.clone(),
+        }
+    }
+}
+
 pub(super) struct FeatureFacts {
     pub(super) by_crate: HashMap<String, Option<HashSet<String>>>,
-    pub(super) by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>>,
+    pub(super) by_crate_cfgs: HashMap<String, Option<ExtraCfgs>>,
     pub(super) by_hash: HashMap<String, UnitFacts>,
 }
 
@@ -158,12 +178,14 @@ pub(super) struct FeatureFacts {
 pub(super) struct UnitFacts {
     pub(super) features: Option<BTreeSet<String>>,
     pub(super) extra: Option<ExtraCfgs>,
+    pub(super) build_override_profile: bool,
 }
 
 #[derive(Default)]
 struct ObservedUnit {
     feature_sets: BTreeSet<BTreeSet<String>>,
     extra_sets: BTreeSet<ExtraCfgs>,
+    profile_hash: Option<u64>,
 }
 
 fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<ExtraCfgs> {
@@ -177,53 +199,33 @@ fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<Extra
         _ => Vec::new(),
     };
     let joined = raw_flags.join(" ");
-    let args: Vec<&str> = joined.split_whitespace().collect();
-    let mut extra = ExtraCfgs::default();
-    let mut index = 0usize;
-    while index < args.len() {
-        let argument = args[index];
-        if argument == "--cfg" {
-            if let Some(next) = args.get(index + 1) {
-                parse_cfg_argument(next, &mut extra.flags, &mut extra.values);
-                index += 2;
-                continue;
-            }
-        } else if let Some(rest) = argument.strip_prefix("--cfg=") {
-            parse_cfg_argument(rest, &mut extra.flags, &mut extra.values);
-        } else if let Some(rest) = argument.strip_prefix("-Cdebug-assertions=") {
-            extra.debug_assertions = match rest {
-                "on" | "true" | "yes" | "y" | "1" => Some(true),
-                "off" | "false" | "no" | "n" | "0" => Some(false),
-                _ => None,
-            };
-        } else if argument == "-C"
-            && let Some(next) = args.get(index + 1)
-            && let Some(rest) = next.strip_prefix("debug-assertions=")
-        {
-            extra.debug_assertions = match rest {
-                "on" | "true" | "yes" | "y" | "1" => Some(true),
-                "off" | "false" | "no" | "n" | "0" => Some(false),
-                _ => None,
-            };
-            index += 1;
-        }
-        index += 1;
+    let args: Vec<String> = joined.split_whitespace().map(str::to_string).collect();
+    let facts = parse_rustc_arguments(&args);
+    let mut extra = ExtraCfgs {
+        opt_level: facts.opt_level,
+        target_features: facts.target_features,
+        ..ExtraCfgs::default()
+    };
+    for cfg in &facts.cfgs {
+        parse_cfg_argument(cfg, &mut extra.flags, &mut extra.values);
+    }
+    if let Some(explicit) = facts.debug_assertions {
+        extra.debug_assertions = Some(explicit);
     }
     Some(extra)
 }
 
-fn feature_sets_by_crate_hash(
-    root: &Path,
-    deps_dir: &Path,
-    packages: &[PackageInfo],
-) -> HashMap<String, HashMap<String, ObservedUnit>> {
+type ObservedCrateMap = HashMap<String, HashMap<String, ObservedUnit>>;
+
+fn feature_sets_by_crate_hash(root: &Path, deps_dir: &Path, packages: &[PackageInfo]) -> (ObservedCrateMap, HashSet<u64>) {
     let package_crates = package_crate_map(root, packages);
-    let mut observed: HashMap<String, HashMap<String, ObservedUnit>> = HashMap::new();
+    let mut observed: ObservedCrateMap = HashMap::new();
+    let mut build_script_profiles: HashSet<u64> = HashSet::new();
     let Some(fingerprint_dir) = deps_dir.parent().map(|profile| profile.join(".fingerprint")) else {
-        return observed;
+        return (observed, build_script_profiles);
     };
     let Ok(entries) = fs::read_dir(&fingerprint_dir) else {
-        return observed;
+        return (observed, build_script_profiles);
     };
     for entry in entries.flatten() {
         let dir_name = entry.file_name().to_string_lossy().into_owned();
@@ -244,12 +246,19 @@ fn feature_sets_by_crate_hash(
             if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
                 continue;
             }
+            let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string();
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
+            let profile_hash = value.get("profile").and_then(serde_json::Value::as_u64);
+            if file_name.starts_with("build-script-")
+                && let Some(profile_hash) = profile_hash
+            {
+                build_script_profiles.insert(profile_hash);
+            }
             let features = match value.get("features") {
                 Some(serde_json::Value::Array(items)) => items
                     .iter()
@@ -270,6 +279,9 @@ fn feature_sets_by_crate_hash(
                 .or_default()
                 .entry(hash.to_string())
                 .or_default();
+            if profile_hash.is_some() {
+                unit.profile_hash = profile_hash;
+            }
             if let Some(features) = features {
                 unit.feature_sets.insert(features);
             }
@@ -278,13 +290,13 @@ fn feature_sets_by_crate_hash(
             }
         }
     }
-    observed
+    (observed, build_script_profiles)
 }
 
 pub(super) fn package_feature_facts(root: &Path, deps_dir: &Path, packages: &[PackageInfo]) -> FeatureFacts {
-    let observed = feature_sets_by_crate_hash(root, deps_dir, packages);
+    let (observed, build_script_profiles) = feature_sets_by_crate_hash(root, deps_dir, packages);
     let mut by_crate: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-    let mut by_crate_cfgs: HashMap<String, Option<CrateExtraCfgs>> = HashMap::new();
+    let mut by_crate_cfgs: HashMap<String, Option<ExtraCfgs>> = HashMap::new();
     let mut by_hash: HashMap<String, UnitFacts> = HashMap::new();
     for (crate_rel, hashes) in observed {
         let mut all_feature_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
@@ -302,13 +314,20 @@ pub(super) fn package_feature_facts(root: &Path, deps_dir: &Path, packages: &[Pa
             } else {
                 None
             };
-            let entry = UnitFacts { features, extra };
+            let entry = UnitFacts {
+                features,
+                extra,
+                build_override_profile: unit
+                    .profile_hash
+                    .is_some_and(|profile| build_script_profiles.contains(&profile)),
+            };
             if by_hash.insert(hash.clone(), entry).is_some() {
                 by_hash.insert(
                     hash.clone(),
                     UnitFacts {
                         features: None,
                         extra: None,
+                        build_override_profile: false,
                     },
                 );
             }
@@ -322,13 +341,7 @@ pub(super) fn package_feature_facts(root: &Path, deps_dir: &Path, packages: &[Pa
             None
         };
         let cfgs = if all_extra_sets.len() == 1 {
-            all_extra_sets.into_iter().next().map(|extra| {
-                (
-                    extra.flags.into_iter().collect::<HashSet<String>>(),
-                    extra.values.into_iter().collect::<HashSet<String>>(),
-                    extra.debug_assertions,
-                )
-            })
+            all_extra_sets.into_iter().next()
         } else {
             None
         };

@@ -33,15 +33,15 @@ use super::super::proc_macro_safety::{
     argument_provably_safe, mutable_borrow_method, mutator_method, positional_first_argument, quote_macro_binding_safe,
     read_only_method, removal_or_reorder_only, safe_quote_repetition_rhs,
 };
-use super::super::proc_macro_sink::expression_risky_text;
+use super::super::proc_macro_sink::{expression_risky_text, parsed_stream_binding_status};
 use super::super::proc_macro_strings::{PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, split_commas};
 use super::super::proc_macro_taint::values::{
     bind_pattern_slots, composite_from_expression, expression_root_ident, let_pattern_tokens, slot_for_expression,
 };
 use super::super::proc_macro_taint::{
     ScopeState, ValueSlot, collect_mutable_iterator_targets, collect_mutable_reference_targets, for_loop_info,
-    let_condition_info, let_pattern_bindings, let_rhs_range, rhs_alias_target, rhs_has_mutable_reference, rhs_has_unknown_call,
-    rhs_mentions_unknown, rhs_reference_aliases, tokens_mention_any,
+    let_condition_info, let_pattern_bindings, let_rhs_range, rhs_alias_target, rhs_has_mutable_reference,
+    rhs_has_unknown_call_in, rhs_mentions_unknown, rhs_reference_aliases, tokens_mention_any,
 };
 use super::super::proc_macro_text::{SynthesisSummary, UNKNOWN_FORMAT, is_risky_text};
 use super::super::proc_macro_tokens::{
@@ -151,9 +151,9 @@ fn handle_mutator(
     }
     let args_safe = content_parts
         .iter()
-        .all(|part| argument_provably_safe(part, context, &scope.values, &summary.safe_attr_vars));
+        .all(|part| argument_provably_safe(part, context, &scope.values, &summary.safe_attr_vars, &summary.quote_aliases));
     let args_tainted = tokens_mention_any(arguments, &summary.tainted)
-        || rhs_has_unknown_call(arguments)
+        || rhs_has_unknown_call_in(arguments, &summary.quote_aliases)
         || rhs_mentions_unknown(arguments, &scope.values);
     let targets = mutation_targets(chain, scope);
     let receiver_safe = targets.iter().any(|key| summary.safe_attr_vars.contains(key));
@@ -194,9 +194,9 @@ fn chain_deref_mutation(
 ) {
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
     let rhs_unknown = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call(rhs)
+        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
         || rhs_mentions_unknown(rhs, &scope.values);
-    let rhs_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars);
+    let rhs_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.quote_aliases);
     for key in targets {
         if !rhs_safe {
             summary.safe_attr_vars.remove(key);
@@ -239,6 +239,17 @@ pub(super) fn handle_chain(
         return;
     }
     let targets = mutation_targets(&chain, scope);
+    let parsed_rhs = parsed_stream_binding_status(rhs, context, &scope.values, &scope.parsed_streams);
+    for key in &targets {
+        match parsed_rhs {
+            Some(benign) => {
+                scope.parsed_streams.insert(key.clone(), benign);
+            }
+            None => {
+                scope.parsed_streams.remove(key);
+            }
+        }
+    }
     chain_deref_mutation(&targets, rhs, context, scope, summary);
     if !chain.has_suffix {
         let dangerous_rhs = rhs_dangerous_ident_assignment(rhs, context, &scope.values, summary)
@@ -265,6 +276,19 @@ fn pattern_is_plain_binding(tokens: &[TokenTree]) -> bool {
     matches!(tokens.get(index), Some(TokenTree::Ident(_))) && index + 1 == tokens.len()
 }
 
+fn apply_parsed_binding(scope: &mut ScopeState, bound: &[String], status: Option<bool>) {
+    for binding in bound {
+        match status {
+            Some(benign) => {
+                scope.parsed_streams.insert(binding.clone(), benign);
+            }
+            None => {
+                scope.parsed_streams.remove(binding);
+            }
+        }
+    }
+}
+
 fn binding_value_from_slot(slot: &ValueSlot) -> String {
     match &slot.value {
         Some(value) if !value.contains(UNKNOWN_BUILDER) && !value.contains(PARAM_TOKEN) && !value.contains(UNKNOWN_FORMAT) => {
@@ -287,7 +311,7 @@ fn handle_condition_let(
     let rhs = info.rhs;
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
     let rhs_risky = expression_risky_text(rhs, context, &scope.values)
-        || rhs_has_unknown_call(rhs)
+        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
         || rhs_mentions_unknown(rhs, &scope.values);
     let mut targets = Vec::new();
     collect_mutable_reference_targets(rhs, &mut targets);
@@ -346,7 +370,7 @@ pub(super) fn handle_for_loop(
     };
     let rhs_tainted = tokens_mention_any(&iter, &summary.tainted);
     let rhs_risky = expression_risky_text(&iter, context, &scope.values)
-        || rhs_has_unknown_call(&iter)
+        || rhs_has_unknown_call_in(&iter, &summary.quote_aliases)
         || rhs_mentions_unknown(&iter, &scope.values);
     let root_safe = targets.is_empty()
         && !rhs_tainted
@@ -401,6 +425,7 @@ pub(super) fn scan_let(
     };
     let (start, end) = rhs_range;
     let rhs = &tokens[start..end];
+    let parsed_status = parsed_stream_binding_status(rhs, context, &scope.values, &scope.parsed_streams);
     let composite = composite_from_expression(rhs, &scope.composites, context, &scope.values, &summary.tainted);
     let parsed = parse_let_binding(tokens, index, context, &scope.values);
     let mut bound = Vec::new();
@@ -421,9 +446,12 @@ pub(super) fn scan_let(
         || tokens_mention_any(rhs, &summary.dangerous_idents);
     let rhs_tainted = tokens_mention_any(rhs, &summary.tainted);
     let rhs_text_risky = expression_risky_text(rhs, context, &scope.values);
-    let rhs_risky = rhs_text_risky || rhs_has_unknown_call(rhs) || rhs_mentions_unknown(rhs, &scope.values) || dangerous_rhs;
-    let quote_safe =
-        safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars) || quote_macro_binding_safe(rhs, &summary.safe_attr_vars);
+    let rhs_risky = rhs_text_risky
+        || rhs_has_unknown_call_in(rhs, &summary.quote_aliases)
+        || rhs_mentions_unknown(rhs, &scope.values)
+        || dangerous_rhs;
+    let quote_safe = safe_quote_repetition_rhs(rhs, &summary.safe_attr_vars, &summary.quote_aliases)
+        || quote_macro_binding_safe(rhs, &summary.safe_attr_vars, &summary.quote_aliases);
     let safe_rhs = !dangerous_rhs && !rhs_tainted && quote_safe && !rhs_text_risky;
     let pattern_tokens = let_pattern_tokens(tokens, index);
     if safe_rhs {
@@ -443,6 +471,7 @@ pub(super) fn scan_let(
                 }
             }
         }
+        apply_parsed_binding(scope, &bound, parsed_status);
         return;
     }
     if let Some((binding, value)) = parsed_binding {
@@ -466,6 +495,7 @@ pub(super) fn scan_let(
             }
         }
         scope.values.insert(binding, value);
+        apply_parsed_binding(scope, &bound, parsed_status);
         return;
     }
     let mut fallback = slot_for_expression(rhs, context, &scope.values, &summary.tainted);
@@ -505,6 +535,7 @@ pub(super) fn scan_let(
             }
         }
     }
+    apply_parsed_binding(scope, &bound, parsed_status);
     if let Some(composite) = &composite
         && plain_binding
         && let Some(binding) = bound.first()

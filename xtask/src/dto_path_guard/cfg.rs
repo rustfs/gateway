@@ -46,6 +46,7 @@ pub(super) struct CrateProbePlan {
     pub(super) needs_normal: bool,
     pub(super) feature_sets: Vec<Vec<String>>,
     pub(super) extra_cfg_sets: Vec<Vec<String>>,
+    pub(super) fixed_cfgs: Vec<String>,
     pub(super) debug_variants: Vec<bool>,
     normal_overrides: Vec<HashMap<String, String>>,
     test_overrides: Vec<HashMap<String, String>>,
@@ -66,6 +67,7 @@ impl CrateProbePlan {
             needs_normal: false,
             feature_sets: vec![features.to_vec()],
             extra_cfg_sets: vec![Vec::new()],
+            fixed_cfgs: Vec::new(),
             debug_variants: vec![true],
             normal_overrides: vec![HashMap::new()],
             test_overrides: vec![HashMap::new()],
@@ -157,9 +159,11 @@ pub(super) fn crate_probe_plan(
             global_pairs.push((relative.clone(), source));
         }
     }
+    let fixed_cfgs = super::build_facts::package_cfgs(root, crate_rel);
     plan_for_sources_with(
         features,
         default_features,
+        &fixed_cfgs,
         &sources,
         false,
         external_template_shadows,
@@ -193,6 +197,7 @@ fn plan_for_sources_with_with_defaults(
     plan_for_sources_with(
         features,
         default_features,
+        &[],
         sources,
         false,
         &HashSet::new(),
@@ -205,13 +210,14 @@ fn plan_for_sources_with_with_defaults(
 
 #[cfg(test)]
 pub(super) fn plan_for_sources_forced(features: &[String], sources: &[(String, String)]) -> CrateProbePlan {
-    plan_for_sources_with(features, &[], sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
+    plan_for_sources_with(features, &[], &[], sources, true, &HashSet::new(), &[], &Default::default(), &[], None)
 }
 
 #[allow(clippy::too_many_arguments)] // Crate plan threads sources and workspace-level facts explicitly.
 fn plan_for_sources_with(
     features: &[String],
     default_features: &[String],
+    fixed_cfgs: &[String],
     sources: &[(String, String)],
     forced: bool,
     external_template_shadows: &HashSet<String>,
@@ -228,7 +234,8 @@ fn plan_for_sources_with(
     let mut any_opaque = false;
     let mut mentions_debug_assertions = false;
     let mut errors = Vec::new();
-    let narrow_probe = sources.iter().any(|(_, source)| has_shadow_macro_source(source));
+    let mut narrow_probe = sources.iter().any(|(_, source)| has_shadow_macro_source(source));
+    let mut target_shadow_probe = false;
     let mut normal_default = HashMap::new();
     let mut test_default = HashMap::new();
     let mut normal_extras: Vec<(String, Vec<Option<String>>)> = Vec::new();
@@ -357,8 +364,17 @@ fn plan_for_sources_with(
                 }
             }
         }
-        if source_text != *source {
-            narrow_overrides.insert(relative.clone(), source_text.clone());
+        let mut narrow_text = (source_text != *source).then(|| source_text.clone());
+        match super::probe_shadow::disable_target_gated_include_shadows(&source_text) {
+            Ok(Some(transformed)) => {
+                narrow_text = Some(transformed);
+                target_shadow_probe = true;
+            }
+            Ok(None) => {}
+            Err(error) => errors.push(format!("{relative}: {error}")),
+        }
+        if let Some(text) = narrow_text {
+            narrow_overrides.insert(relative.clone(), text);
         }
         if (hints.dollar || hints.cfg) && contains_metavariable_attribute(&tokens) {
             macro_cfg_risk = true;
@@ -498,6 +514,7 @@ fn plan_for_sources_with(
     } else {
         (Vec::new(), Vec::new())
     };
+    narrow_probe |= target_shadow_probe;
     if narrow_probe {
         needs_normal = true;
     }
@@ -535,7 +552,7 @@ fn plan_for_sources_with(
     } else {
         vec![true]
     };
-    let (feature_sets, extra_cfg_sets) = if macro_cfg_risk {
+    let (feature_sets, mut extra_cfg_sets) = if macro_cfg_risk {
         needs_normal = true;
         let extra_cfg_sets = if cfg_atoms.is_empty() {
             vec![Vec::new()]
@@ -549,10 +566,20 @@ fn plan_for_sources_with(
     } else {
         (vec![features.to_vec()], vec![Vec::new()])
     };
+    if !fixed_cfgs.is_empty() {
+        for set in &mut extra_cfg_sets {
+            for cfg in fixed_cfgs {
+                if !set.contains(cfg) {
+                    set.push(cfg.clone());
+                }
+            }
+        }
+    }
     CrateProbePlan {
         needs_normal,
         feature_sets,
         extra_cfg_sets,
+        fixed_cfgs: fixed_cfgs.to_vec(),
         debug_variants,
         normal_overrides,
         test_overrides,

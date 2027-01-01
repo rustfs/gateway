@@ -88,10 +88,10 @@ def rustc_world_escapes(repo, declared_features, default_features):
                 )
                 dep_file = out_dir / "fuzz_probe.d"
                 if not dep_file.is_file():
-                    # cfg combinations that reference only declared features should always emit dep-info.
-                    if "unexpected" in result.stderr:
-                        continue
-                    continue
+                    raise AssertionError(
+                        f"rustc did not emit dep-info for feature mask {mask} test={test_cfg} "
+                        f"debug={debug_assertions}: {result.stderr[-500:]}"
+                    )
                 if "outside.rs" in dep_file.read_text(errors="replace"):
                     return True, (mask, test_cfg, debug_assertions, result.stderr[-300:])
     return False, None
@@ -158,6 +158,74 @@ def weird_filename_cases():
             directory.cleanup()
 
 
+def extra_semantic_cases():
+    cases = [
+        (
+            "dependency std include reexport",
+            'fixture_helper::include!("../../../outside.rs");\npub fn lib() {}\n',
+            manifest(deps='fixture-helper = { path = "../helper" }\n'),
+            None,
+            "pub use std::include as include;\n",
+            True,
+        ),
+        (
+            "custom build cfg disables shadow",
+            '#[cfg(not(bs_cfg))]\n#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n'
+            'include!("../../../outside.rs");\npub fn lib() {}\n',
+            manifest(),
+            "fn main() { println!(\"cargo:rustc-cfg=bs_cfg\"); }\n",
+            None,
+            True,
+        ),
+        (
+            "host true target cfg shadow",
+            '#[cfg(unix)]\n#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\n'
+            'include!("../../../outside.rs");\npub fn lib() {}\n',
+            manifest(),
+            None,
+            None,
+            True,
+        ),
+        (
+            "dependency windows cfg export",
+            '#[macro_use]\nextern crate fixture_helper;\ninclude!("../../../outside.rs");\npub fn lib() {}\n',
+            manifest(deps='fixture-helper = { path = "../helper" }\n'),
+            None,
+            '#[cfg(windows)]\n#[macro_export]\nmacro_rules! include { ($($t:tt)*) => {}; }\npub fn helper() {}\n',
+            True,
+        ),
+        (
+            "build script cfg test branch is dead",
+            "pub fn lib() {}\n",
+            manifest(),
+            '#[cfg(test)]\ninclude!("../../outside.rs");\nfn main() {}\n',
+            None,
+            False,
+        ),
+        (
+            "build script custom cfg activates shadow",
+            '#[cfg(mycfg)]\nmacro_rules! include { ($($t:tt)*) => {}; }\ninclude!("../../../outside.rs");\npub fn lib() {}\n',
+            manifest(),
+            "fn main() { println!(\"cargo:rustc-cfg=mycfg\"); }\n",
+            None,
+            False,
+        ),
+    ]
+    for name, lib, manifest_text, build_rs, helper_lib, expected_failure in cases:
+        extra = {}
+        if build_rs is not None:
+            extra["crates/consumer/build.rs"] = build_rs
+        directory, repo = with_repo(lib, manifest_text=manifest_text, extra=extra, helper_lib=helper_lib, prefix="gateway-dto-fuzz-extra-")
+        try:
+            result = run_xtask(xtask, "check-dto-packaged-paths", repo, timeout=180)
+            actual_failure = result.returncode != 0
+            assert actual_failure == expected_failure, (
+                f"{name}: expected_failure={expected_failure} actual={actual_failure}\n{result.stdout}{result.stderr}"
+            )
+        finally:
+            directory.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, default=8)
@@ -167,8 +235,9 @@ def main():
     for seed in range(args.start, args.start + args.seeds):
         fuzz_seed(seed, cases)
     weird_filename_cases()
+    extra_semantic_cases()
     failures = sum(1 for _, failure in cases if failure)
-    print(f"OK: DTO guard differential fuzz passed ({len(cases)} seeds, {failures} escape cases, weird filenames)")
+    print(f"OK: DTO guard differential fuzz passed ({len(cases)} seeds, {failures} escape cases, weird filenames, extra semantics)")
 
 
 if __name__ == "__main__":

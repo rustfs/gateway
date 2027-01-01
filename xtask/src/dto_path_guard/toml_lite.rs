@@ -26,7 +26,7 @@ pub(super) enum TomlValue {
     Bool(bool),
     Array(Vec<TomlValue>),
     Table(TomlTable),
-    Other,
+    Other(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -412,7 +412,7 @@ impl Parser {
                     "true" => Ok(TomlValue::Bool(true)),
                     "false" => Ok(TomlValue::Bool(false)),
                     "" => Err(self.error("missing value")),
-                    _ => Ok(TomlValue::Other),
+                    _ => Ok(TomlValue::Other(scalar)),
                 }
             }
             None => Err(self.error("missing value")),

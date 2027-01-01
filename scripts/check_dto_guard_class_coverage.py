@@ -28,7 +28,7 @@ classes = {
         "negative": ("scripts/test_dto_packaged_guard_round19_cases.py", "benign exact path attribute inside crate"),
     },
     "cfg-features": {
-        "modules": ["cfg", "cfg_conflicts", "cfg_polarity", "cfg_risk", "cfg_scan", "feature_solver", "profile_cfgs", "module_scope", "macro_exports"],
+        "modules": ["cfg", "cfg_conflicts", "cfg_polarity", "cfg_risk", "cfg_scan", "feature_solver", "profile_cfgs", "module_scope", "macro_exports", "probe_gates", "probe_shadow", "build_facts"],
         "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "optional feature cfg_attr path shadow alternative"),
         "negative": ("scripts/test_dto_packaged_guard_round16_cases.py", "cfg_attr path alternatives both shadowed"),
     },
@@ -48,7 +48,7 @@ classes = {
         "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "required feature shadow excluded test passes"),
     },
     "compiler-oracle": {
-        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle", "toml_lite", "rustc_wrapper"],
+        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle", "toml_lite", "rustc_wrapper", "probe_deps", "probe_rewrite", "probe_rewrite_scope", "rustc_flags", "cargo_config", "observed_units"],
         "positive": ("scripts/test_dto_packaged_guard_differential.py", "check-dto-cargo-oracle"),
         "negative": ("scripts/test_dto_packaged_guard_differential.py", "benign diagnostic proc macro control"),
     },

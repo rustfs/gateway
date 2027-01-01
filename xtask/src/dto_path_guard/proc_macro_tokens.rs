@@ -213,7 +213,40 @@ pub(super) fn collect_token_source_aliases(parsed: &[(String, Vec<TokenTree>)]) 
     }
 }
 
+fn strip_constructor_trailing_semicolons(mut tokens: &[TokenTree]) -> &[TokenTree] {
+    while matches!(tokens.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == ';') {
+        tokens = &tokens[..tokens.len() - 1];
+    }
+    tokens
+}
+
 pub(super) fn rhs_constructor_item(tokens: &[TokenTree], summary: &SynthesisSummary, scope: &ScopeState) -> Option<String> {
+    let tokens = strip_constructor_trailing_semicolons(tokens);
+    if tokens.is_empty() {
+        return None;
+    }
+    if let Some(as_index) = tokens
+        .iter()
+        .position(|token| matches!(token, TokenTree::Ident(ident) if ident_name(ident) == "as"))
+        && as_index > 0
+        && as_index + 1 < tokens.len()
+    {
+        return rhs_constructor_item(&tokens[..as_index], summary, scope);
+    }
+    if let [TokenTree::Group(group)] = tokens
+        && matches!(group.delimiter(), proc_macro2::Delimiter::Brace | proc_macro2::Delimiter::Parenthesis)
+    {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        return rhs_constructor_item(&inner, summary, scope);
+    }
+    if tokens.len() == 2
+        && matches!(&tokens[0], TokenTree::Ident(ident) if matches!(ident_name(ident).as_str(), "unsafe" | "async" | "move" | "const"))
+        && matches!(&tokens[1], TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace)
+        && let TokenTree::Group(group) = &tokens[1]
+    {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        return rhs_constructor_item(&inner, summary, scope);
+    }
     let mut cursor = 0usize;
     while is_double_colon(tokens, cursor) {
         cursor += 2;

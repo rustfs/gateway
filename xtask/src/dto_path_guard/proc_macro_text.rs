@@ -250,6 +250,8 @@ pub(super) struct SynthesisSummary {
     pub(super) tainted: HashSet<String>,
     pub(super) safe_attr_vars: HashSet<String>,
     pub(super) dangerous_idents: HashSet<String>,
+    pub(super) quote_aliases: HashSet<String>,
+    pub(super) quote_shadowed: HashSet<String>,
 }
 
 pub(super) fn is_risky_text(value: &str) -> bool {

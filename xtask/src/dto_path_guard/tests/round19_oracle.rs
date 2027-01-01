@@ -333,6 +333,7 @@ fn probe_stub_out_dir_creates_generated_files_and_strict_probe_fails_closed() {
         test_cfg: false,
         allow_excluded: false,
         dependency_macro_exports: &dependency_macro_exports,
+        package_bin_names: &[],
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,

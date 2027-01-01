@@ -27,6 +27,7 @@ use std::path::Path;
 
 use super::package_scan::PackageInfo;
 use super::token_util::parse_cfg_argument;
+use super::toml_lite::{TomlTable, TomlValue};
 
 pub(super) type CfgWorld = (HashSet<String>, HashSet<String>);
 
@@ -38,25 +39,42 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn parse_profile_toml(text: &str) -> Option<super::toml_lite::TomlTable> {
+fn parse_profile_toml(text: &str) -> Option<TomlTable> {
     super::toml_lite::parse(text).ok()
+}
+
+fn opt_level_value(table: &TomlTable) -> Option<String> {
+    match table.get("opt-level") {
+        Some(TomlValue::String(value)) => Some(value.clone()),
+        Some(TomlValue::Other(value)) if !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()) => Some(value.clone()),
+        _ => None,
+    }
 }
 
 #[derive(Default, Clone)]
 struct ProfileEntry {
     inherits: Option<String>,
     debug_assertions: Option<bool>,
+    opt_level: Option<String>,
+}
+
+#[derive(Default, Clone)]
+struct BuildOverrideEntry {
+    debug_assertions: Option<bool>,
+    opt_level: Option<String>,
 }
 
 #[derive(Default, Clone)]
 pub(super) struct ProfileResolver {
     profiles: BTreeMap<String, ProfileEntry>,
+    build_overrides: BTreeMap<String, BuildOverrideEntry>,
     package_overrides: BTreeMap<(String, String), bool>,
 }
 
 fn apply_profile_table(
     table: &super::toml_lite::TomlTable,
     profiles: &mut BTreeMap<String, ProfileEntry>,
+    build_overrides: &mut BTreeMap<String, BuildOverrideEntry>,
     package_overrides: &mut BTreeMap<(String, String), bool>,
 ) {
     let Some(profile_table) = table.get_table("profile") else {
@@ -72,6 +90,18 @@ fn apply_profile_table(
         }
         if let Some(debug_assertions) = profile.get_bool("debug-assertions") {
             entry.debug_assertions = Some(debug_assertions);
+        }
+        if let Some(opt_level) = opt_level_value(profile) {
+            entry.opt_level = Some(opt_level);
+        }
+        if let Some(build_override) = profile.get_table("build-override") {
+            let override_entry = build_overrides.entry(name.clone()).or_default();
+            if let Some(debug_assertions) = build_override.get_bool("debug-assertions") {
+                override_entry.debug_assertions = Some(debug_assertions);
+            }
+            if let Some(opt_level) = opt_level_value(build_override) {
+                override_entry.opt_level = Some(opt_level);
+            }
         }
         if let Some(package_table) = profile.get_table("package") {
             for (package_spec, package_value) in package_table.entries() {
@@ -92,13 +122,23 @@ impl ProfileResolver {
         if let Ok(text) = fs::read_to_string(root.join("Cargo.toml"))
             && let Some(table) = parse_profile_toml(&text)
         {
-            apply_profile_table(&table, &mut resolver.profiles, &mut resolver.package_overrides);
+            apply_profile_table(
+                &table,
+                &mut resolver.profiles,
+                &mut resolver.build_overrides,
+                &mut resolver.package_overrides,
+            );
         }
         for config in [root.join(".cargo/config.toml"), root.join(".cargo/config")] {
             if let Ok(text) = fs::read_to_string(config)
                 && let Some(table) = parse_profile_toml(&text)
             {
-                apply_profile_table(&table, &mut resolver.profiles, &mut resolver.package_overrides);
+                apply_profile_table(
+                    &table,
+                    &mut resolver.profiles,
+                    &mut resolver.build_overrides,
+                    &mut resolver.package_overrides,
+                );
             }
         }
         resolver
@@ -179,9 +219,95 @@ impl ProfileResolver {
         None
     }
 
+    pub(super) fn build_override_debug_assertions(&self, requested: &str) -> bool {
+        let mut current = requested.to_string();
+        let mut seen = HashSet::new();
+        let mut explicit = None;
+        let mut root_profile = requested.to_string();
+        while seen.insert(current.clone()) {
+            if explicit.is_none()
+                && let Some(debug_assertions) = self.build_overrides.get(&current).and_then(|entry| entry.debug_assertions)
+            {
+                explicit = Some(debug_assertions);
+            }
+            if explicit.is_none()
+                && let Some(debug_assertions) = self.profiles.get(&current).and_then(|entry| entry.debug_assertions)
+            {
+                explicit = Some(debug_assertions);
+            }
+            let Some(parent) = self.parent_of(&current) else {
+                break;
+            };
+            current = parent;
+            root_profile = current.clone();
+        }
+        explicit.unwrap_or(!matches!(root_profile.as_str(), "release" | "bench"))
+    }
+
+    fn opt_level(&self, requested: &str) -> String {
+        let mut current = requested.to_string();
+        let mut seen = HashSet::new();
+        let mut root_profile = requested.to_string();
+        while seen.insert(current.clone()) {
+            if let Some(opt_level) = self.profiles.get(&current).and_then(|entry| entry.opt_level.clone()) {
+                return opt_level;
+            }
+            let Some(parent) = self.parent_of(&current) else {
+                break;
+            };
+            current = parent;
+            root_profile = current.clone();
+        }
+        if matches!(root_profile.as_str(), "release" | "bench") {
+            "3".to_string()
+        } else {
+            "0".to_string()
+        }
+    }
+
+    fn build_override_opt_level(&self, requested: &str) -> String {
+        let mut current = requested.to_string();
+        let mut seen = HashSet::new();
+        while seen.insert(current.clone()) {
+            if let Some(opt_level) = self.build_overrides.get(&current).and_then(|entry| entry.opt_level.clone()) {
+                return opt_level;
+            }
+            let Some(parent) = self.parent_of(&current) else {
+                break;
+            };
+            current = parent;
+        }
+        "0".to_string()
+    }
+
+    pub(super) fn effective_opt_level(&self, requested: &str, build_unit: bool) -> String {
+        if build_unit {
+            self.build_override_opt_level(requested)
+        } else {
+            self.opt_level(requested)
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn effective_debug_assertions(&self, requested: &str, package_name: &str, workspace_member: bool) -> bool {
+        self.effective_debug_assertions_for_unit(requested, package_name, workspace_member, false)
+    }
+
+    pub(super) fn effective_debug_assertions_for_unit(
+        &self,
+        requested: &str,
+        package_name: &str,
+        workspace_member: bool,
+        build_unit: bool,
+    ) -> bool {
         self.package_debug_assertions(requested, package_name, workspace_member)
-            .unwrap_or_else(|| self.debug_assertions(requested))
+            .unwrap_or_else(|| {
+                if build_unit {
+                    self.build_override_debug_assertions(requested)
+                } else {
+                    self.debug_assertions(requested)
+                }
+            })
     }
 }
 

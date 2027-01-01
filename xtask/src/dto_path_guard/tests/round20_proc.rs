@@ -170,7 +170,7 @@ fn toml_lite_array_tables_and_valid_manifest_forms() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].as_table().and_then(|entry| entry.get_str("key")), Some("nested"));
     let stamp = second.get("stamp");
-    assert!(matches!(stamp, Some(TomlValue::Other)), "{stamp:?}");
+    assert!(matches!(stamp, Some(TomlValue::Other(_))), "{stamp:?}");
     assert_eq!(second.get_str("text"), Some("line one   line two\n"));
     assert_eq!(
         toml_lite::lookup(&table, &["test", "note"]).and_then(TomlValue::as_str),

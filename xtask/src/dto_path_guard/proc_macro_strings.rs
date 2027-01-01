@@ -100,7 +100,7 @@ pub(super) fn parse_path_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<
     let end = tokens.len().checked_sub(1)?;
     let mut segments = Vec::new();
     let mut cursor = 0usize;
-    if is_double_colon(tokens, cursor) {
+    while is_double_colon(tokens, cursor) {
         cursor += 2;
     }
     loop {
@@ -116,6 +116,10 @@ pub(super) fn parse_path_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<
             return None;
         }
         cursor += 2;
+        skip_angle_generics(tokens, &mut cursor);
+        while is_double_colon(tokens, cursor) {
+            cursor += 2;
+        }
     }
     Some((segments, group.stream().into_iter().collect()))
 }
@@ -141,6 +145,9 @@ pub(super) fn parse_path_call_at(tokens: &[TokenTree], index: usize) -> Option<(
         if is_double_colon(tokens, cursor) {
             cursor += 2;
             skip_angle_generics(tokens, &mut cursor);
+            while is_double_colon(tokens, cursor) {
+                cursor += 2;
+            }
         }
     }
 }
@@ -242,7 +249,8 @@ pub(super) fn evaluate_method_call(
     }
     let value = evaluate_string_expr(receiver, context, locals, depth + 1)?;
     match method {
-        "to_string" | "to_owned" | "as_str" | "trim" | "trim_matches" | "trim_start" | "trim_end" | "clone" | "into" => {
+        "clone" | "into" => Some(value),
+        "to_string" | "to_owned" | "as_str" | "trim" | "trim_matches" | "trim_start" | "trim_end" => {
             if value.contains(PARAM_TOKEN) {
                 Some(UNKNOWN_BUILDER.to_string())
             } else {
@@ -344,7 +352,7 @@ pub(super) fn evaluate_string_expr(
     {
         return locals.get(&key).cloned();
     }
-    if matches!(tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '&') {
+    if matches!(tokens.first(), Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '&' | '*')) {
         return evaluate_string_expr(&tokens[1..], context, locals, depth + 1);
     }
     if matches!(tokens.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "if") {
@@ -361,7 +369,7 @@ pub(super) fn evaluate_string_expr(
         if owner == "String" && matches!(last, "new" | "default" | "with_capacity") {
             return Some(String::new());
         }
-        if owner == "String" && last == "from" {
+        if (owner == "String" || owner == "TokenStream") && last == "from" {
             let parts = split_commas(&arguments);
             return evaluate_string_expr(parts.first()?, context, locals, depth + 1);
         }

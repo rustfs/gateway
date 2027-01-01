@@ -30,12 +30,15 @@ use std::time::SystemTime;
 
 use super::build_includes::{IncludeTargets, collect_include_targets_for_target, is_include_target};
 use super::cfg_polarity::TargetCfg;
-use super::depinfo_facts::{SortedExtraCfgs, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind};
+use super::depinfo_facts::{
+    ExtraCfgs, SortedExtraCfgs, UnitFacts, UnitTargetKind, dep_file_hash, package_feature_facts, unit_target_kind,
+};
 use super::depinfo_scan::{
     DepInfoFormat, crate_sources_for, generated_sources_inert, is_uplifted_example_duplicate, parse_dep_info_detailed,
     rust_like_sources,
 };
 use super::depinfo_scan::{anchored_out_dir, collect_build_script_dep_files, collect_profile_dep_files};
+use super::observed_units::ObservedUnits;
 use super::package_scan::load_packages;
 use super::paths::{
     crate_dir_for, dependency_allowed, direct_generated_non_dto, is_excluded_crate_subpath, is_under, lexical_climbs_above_crate,
@@ -43,7 +46,7 @@ use super::paths::{
 };
 use super::proc_macro_deps::manifest_package_name;
 use super::profile_cfgs::{CfgWorld, ProfileResolver, build_script_cfgs};
-use super::rustc_wrapper::ObservedUnits;
+use super::rustc_flags::resolve_debug_assertions;
 
 type SortedCfgWorld = (Vec<String>, Vec<String>);
 
@@ -167,6 +170,9 @@ pub(super) fn run_filtered_with(
     if !deps_dir.is_dir() {
         return Err(format!("{} is not a directory", deps_dir.display()));
     }
+    if let Some(error) = super::cargo_config::compiler_override_error(&root) {
+        return Err(error);
+    }
     let packages = load_packages(&root)?;
     let tracked = super::tracked_files(&root)?;
     let facts = package_feature_facts(&root, &deps_dir, &packages);
@@ -186,11 +192,15 @@ pub(super) fn run_filtered_with(
         baseline_cfg.set_crate_features(crate_rel, features.clone());
     }
     for (crate_rel, cfgs) in &facts.by_crate_cfgs {
-        if let Some((flags, values, debug_assertions)) = cfgs {
-            baseline_cfg.set_crate_extra_cfgs(crate_rel, flags.clone(), values.clone());
-            if let Some(enabled) = debug_assertions {
-                baseline_debug = *enabled;
-                baseline_cfg.set_debug_assertions(*enabled);
+        if let Some(extra) = cfgs {
+            baseline_cfg.set_crate_extra_cfgs(
+                crate_rel,
+                extra.flags.iter().cloned().collect(),
+                extra.values.iter().cloned().collect(),
+            );
+            if let Some(enabled) = extra.debug_assertions {
+                baseline_debug = enabled;
+                baseline_cfg.set_debug_assertions(enabled);
             }
         }
     }
@@ -266,7 +276,11 @@ pub(super) fn run_filtered_with(
         };
         let unit_kind = unit_target_kind(&dep_file);
         let observed = observed_units.and_then(|units| units.for_dep_file(&dep_file));
-        let test_unit = observed.map_or(unit_kind.is_test(), |unit| unit.test_unit);
+        let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
+        let test_unit = match observed {
+            Some(unit) => unit.test_unit,
+            None => fallback_test_unit(unit_kind, unit_facts, build_script_cfgs.get(&crate_rel)),
+        };
         let workspace_member = packages.iter().any(|package| package.crate_rel == crate_rel);
         let package_name = observed
             .and_then(|unit| unit.package_name.clone())
@@ -290,23 +304,38 @@ pub(super) fn run_filtered_with(
             // A Cargo target cache can retain dep-info for a source removed in a later revision.
             continue;
         }
-        let unit_facts = dep_file_hash(&dep_file).and_then(|hash| facts.by_hash.get(hash));
+        let proc_macro_unit = match observed {
+            Some(unit) => unit.proc_macro,
+            None => proc_macro_crate && unit_kind == UnitTargetKind::Lib,
+        };
+        let unit_is_build_override = unit_facts.is_some_and(|unit| unit.build_override_profile);
         let candidate_profiles = match profile_override {
             Some(profile) => vec![profile.to_string()],
             None => candidate_profiles(dir_profile, unit_kind),
         };
-        let unit_extra_debug = unit_facts
-            .and_then(|unit| unit.extra.as_ref())
-            .and_then(|extra| extra.debug_assertions);
+        let rust_extra = unit_facts.and_then(|unit| unit.extra.as_ref());
+        let rust_explicit = rust_extra.and_then(|extra| extra.debug_assertions);
+        let rust_opt = rust_extra.and_then(|extra| extra.opt_level.as_deref());
         let mut debug_values: Vec<bool> = Vec::new();
-        if let Some(enabled) = observed.and_then(|unit| unit.debug_assertions) {
-            debug_values.push(enabled);
+        if let Some(unit) = observed {
+            debug_values.push(unit.debug_assertions);
         } else {
+            let build_script_unit = unit_kind == UnitTargetKind::BuildScript;
+            let both_modes = proc_macro_unit && !unit_is_build_override;
             for profile in &candidate_profiles {
-                let debug_assertions = unit_extra_debug
-                    .unwrap_or_else(|| profiles.effective_debug_assertions(profile, &package_name, workspace_member));
-                if !debug_values.contains(&debug_assertions) {
-                    debug_values.push(debug_assertions);
+                let mut modes = vec![build_script_unit || unit_is_build_override];
+                if both_modes {
+                    modes.push(false);
+                    modes.push(true);
+                }
+                for build_unit in modes {
+                    let profile_debug =
+                        profiles.effective_debug_assertions_for_unit(profile, &package_name, workspace_member, build_unit);
+                    let profile_opt = profiles.effective_opt_level(profile, build_unit);
+                    let debug_assertions = resolve_debug_assertions(profile_debug, &profile_opt, rust_explicit, rust_opt);
+                    if !debug_values.contains(&debug_assertions) {
+                        debug_values.push(debug_assertions);
+                    }
                 }
             }
         }
@@ -319,21 +348,15 @@ pub(super) fn run_filtered_with(
                 .map(|features| features.iter().cloned().collect::<HashSet<String>>()),
         };
         let unit_extra = match observed {
-            Some(unit) => Some((unit.extra_flags.clone(), unit.extra_values.clone(), unit.debug_assertions)),
-            None => unit_facts.and_then(|unit| unit.extra.as_ref()).map(|extra| {
-                let mut flags: Vec<String> = extra.flags.iter().cloned().collect();
-                flags.sort();
-                let mut values: Vec<String> = extra.values.iter().cloned().collect();
-                values.sort();
-                (flags, values, extra.debug_assertions)
+            Some(unit) => Some(SortedExtraCfgs {
+                flags: unit.extra_flags.clone(),
+                values: unit.extra_values.clone(),
+                debug_assertions: Some(unit.debug_assertions),
+                target_features: unit.target_features.clone(),
             }),
+            None => unit_facts.and_then(|unit| unit.extra.as_ref()).map(ExtraCfgs::sorted),
         };
         let ambiguous = facts.by_crate.get(&crate_rel) == Some(&None) || facts.by_crate_cfgs.get(&crate_rel) == Some(&None);
-        let proc_macro_unit = match observed {
-            Some(unit) => unit.proc_macro,
-            None => proc_macro_crate && unit_kind == UnitTargetKind::Lib,
-        };
-        let extra_debug_differs = unit_extra_debug.is_some_and(|enabled| enabled != baseline_debug);
         let has_build_script_outputs = observed.is_none() && build_script_cfgs.contains_key(&crate_rel);
         let crate_worlds = if observed.is_some() {
             Vec::new()
@@ -344,32 +367,26 @@ pub(super) fn run_filtered_with(
                 .unwrap_or_default()
         };
         let debug_differs = debug_values.len() != 1 || debug_values.first() != Some(&baseline_debug);
-        let needs_unit_key = observed.is_some()
-            || ambiguous
-            || proc_macro_unit
-            || debug_differs
-            || extra_debug_differs
-            || has_build_script_outputs;
-        let (key_features, key_extra, key_worlds) =
-            if needs_unit_key {
-                (
-                    unit_features.as_ref().map(|features| sorted_strings(features.iter())),
-                    unit_extra,
-                    has_build_script_outputs.then(|| crate_worlds.clone()),
-                )
-            } else {
-                let baseline_features = facts
-                    .by_crate
-                    .get(&crate_rel)
-                    .and_then(|features| features.as_ref())
-                    .map(|features| sorted_strings(features.iter()));
-                let baseline_extra = facts.by_crate_cfgs.get(&crate_rel).and_then(|entry| entry.as_ref()).map(
-                    |(flags, values, debug_assertions)| {
-                        (sorted_strings(flags.iter()), sorted_strings(values.iter()), *debug_assertions)
-                    },
-                );
-                (baseline_features, baseline_extra, None)
-            };
+        let needs_unit_key = observed.is_some() || ambiguous || proc_macro_unit || debug_differs || has_build_script_outputs;
+        let (key_features, key_extra, key_worlds) = if needs_unit_key {
+            (
+                unit_features.as_ref().map(|features| sorted_strings(features.iter())),
+                unit_extra,
+                has_build_script_outputs.then(|| crate_worlds.clone()),
+            )
+        } else {
+            let baseline_features = facts
+                .by_crate
+                .get(&crate_rel)
+                .and_then(|features| features.as_ref())
+                .map(|features| sorted_strings(features.iter()));
+            let baseline_extra = facts
+                .by_crate_cfgs
+                .get(&crate_rel)
+                .and_then(|entry| entry.as_ref())
+                .map(ExtraCfgs::sorted);
+            (baseline_features, baseline_extra, None)
+        };
         let unit_proc_macro = needs_unit_key && proc_macro_unit;
         let world_options: Vec<Option<SortedCfgWorld>> = match &key_worlds {
             Some(worlds) if !worlds.is_empty() => worlds.iter().cloned().map(Some).collect(),
@@ -551,6 +568,19 @@ pub(super) fn run_filtered_with(
     finish_audit(audited_units, issues, &deps_dir)
 }
 
+pub(super) fn fallback_test_unit(
+    unit_kind: UnitTargetKind,
+    unit_facts: Option<&UnitFacts>,
+    build_script_worlds: Option<&Vec<CfgWorld>>,
+) -> bool {
+    let rust_test = unit_facts
+        .and_then(|unit| unit.extra.as_ref())
+        .is_some_and(|extra| extra.flags.contains("test"));
+    let build_script_test = unit_kind != UnitTargetKind::BuildScript
+        && build_script_worlds.is_some_and(|worlds| worlds.iter().any(|(flags, _)| flags.contains("test")));
+    unit_kind.is_test() || rust_test || build_script_test
+}
+
 pub(super) fn finish_audit(audited_units: usize, issues: Vec<String>, deps_dir: &Path) -> Result<Vec<String>, String> {
     if audited_units == 0 && issues.is_empty() {
         return Err(format!(
@@ -606,8 +636,13 @@ fn compute_unit_world(
             .as_ref()
             .map(|features| features.iter().cloned().collect::<HashSet<String>>()),
     );
-    if let Some((flags, values, _)) = &key.extra {
-        unit_cfg.set_crate_extra_cfgs(&key.crate_rel, flags.iter().cloned().collect(), values.iter().cloned().collect());
+    if let Some(extra) = &key.extra {
+        unit_cfg.set_crate_extra_cfgs(
+            &key.crate_rel,
+            extra.flags.iter().cloned().collect(),
+            extra.values.iter().cloned().collect(),
+        );
+        unit_cfg.apply_target_features(&extra.target_features);
     }
     if let Some((flags, values)) = &key.build_script_world {
         let flags: HashSet<String> = flags.iter().cloned().collect();

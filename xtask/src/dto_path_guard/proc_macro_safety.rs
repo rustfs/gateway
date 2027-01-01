@@ -87,14 +87,20 @@ pub(super) fn quote_group_content_safe(tokens: &[TokenTree]) -> bool {
     true
 }
 
-fn safe_quote_expr(tokens: &[TokenTree]) -> bool {
+fn quote_macro_is_trusted(segments: &[String], quote_aliases: &HashSet<String>) -> bool {
+    segments.last().is_some_and(|name| name == "quote")
+        || (segments.len() == 1 && quote_aliases.contains(&segments[0]))
+        || (segments.len() == 2 && segments[0] == "self" && quote_aliases.contains(&segments[1]))
+}
+
+fn safe_quote_expr(tokens: &[TokenTree], quote_aliases: &HashSet<String>) -> bool {
     let Some((segments, arguments)) = parse_call(tokens) else {
         return false;
     };
-    segments.last().is_some_and(|name| name == "quote") && quote_group_content_safe(&arguments)
+    quote_macro_is_trusted(&segments, quote_aliases) && quote_group_content_safe(&arguments)
 }
 
-fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
+fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
     let Some(TokenTree::Ident(keyword)) = tokens.first() else {
         return false;
     };
@@ -113,7 +119,7 @@ fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>) ->
                 return false;
             };
             let then_inner: Vec<TokenTree> = then_group.stream().into_iter().collect();
-            if !safe_quote_repetition_rhs(strip_trailing_semicolon(&then_inner), safe_names) {
+            if !safe_quote_repetition_rhs(strip_trailing_semicolon(&then_inner), safe_names, quote_aliases) {
                 return false;
             }
             if !matches!(
@@ -125,10 +131,10 @@ fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>) ->
             match tokens.get(then_index + 2) {
                 Some(TokenTree::Group(else_group)) if else_group.delimiter() == Delimiter::Brace => {
                     let else_inner: Vec<TokenTree> = else_group.stream().into_iter().collect();
-                    safe_quote_repetition_rhs(strip_trailing_semicolon(&else_inner), safe_names)
+                    safe_quote_repetition_rhs(strip_trailing_semicolon(&else_inner), safe_names, quote_aliases)
                 }
                 Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "if" => {
-                    safe_quote_conditional(&tokens[then_index + 2..], safe_names)
+                    safe_quote_conditional(&tokens[then_index + 2..], safe_names, quote_aliases)
                 }
                 _ => false,
             }
@@ -154,7 +160,7 @@ fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>) ->
                     return false;
                 };
                 let expression = &arm[arrow_index + 2..];
-                if !safe_quote_repetition_rhs(strip_trailing_semicolon(expression), safe_names) {
+                if !safe_quote_repetition_rhs(strip_trailing_semicolon(expression), safe_names, quote_aliases) {
                     return false;
                 }
             }
@@ -213,11 +219,11 @@ fn method_call_parts(tokens: &[TokenTree]) -> Option<(&[TokenTree], String, Vec<
     ))
 }
 
-fn safe_quote_element(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
-    safe_quote_expr(tokens) || safe_quote_sequence(tokens, safe_names)
+fn safe_quote_element(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
+    safe_quote_expr(tokens, quote_aliases) || safe_quote_sequence(tokens, safe_names, quote_aliases)
 }
 
-fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
+fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>, quote_aliases: &HashSet<String>) -> bool {
     if tokens.is_empty() {
         return false;
     }
@@ -229,7 +235,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
         if matches!(rest.first(), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "mut") {
             rest = &rest[1..];
         }
-        return safe_quote_sequence(rest, safe_names);
+        return safe_quote_sequence(rest, safe_names, quote_aliases);
     }
     if let [TokenTree::Ident(ident)] = tokens {
         return safe_names.contains(&super::cfg_scan::ident_name(ident));
@@ -241,7 +247,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
         let mut any = false;
         for part in split_commas_nonempty(&inner) {
             any = true;
-            if !safe_quote_element(&part, safe_names) {
+            if !safe_quote_element(&part, safe_names, quote_aliases) {
                 return false;
             }
         }
@@ -253,7 +259,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
         let mut any = false;
         for part in split_commas_nonempty(&arguments) {
             any = true;
-            if !safe_quote_element(&part, safe_names) {
+            if !safe_quote_element(&part, safe_names, quote_aliases) {
                 return false;
             }
         }
@@ -270,10 +276,10 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
             "from_iter" | "from"
                 if matches!(parent, "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "BinaryHeap" | "LinkedList") =>
             {
-                return safe_quote_sequence(&arguments, safe_names);
+                return safe_quote_sequence(&arguments, safe_names, quote_aliases);
             }
             "once" | "repeat" if parent == "iter" => {
-                return safe_quote_element(&arguments, safe_names);
+                return safe_quote_element(&arguments, safe_names, quote_aliases);
             }
             "empty" if parent == "iter" => return true,
             _ => {}
@@ -282,10 +288,11 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
     if let Some((receiver, method, arguments)) = method_call_parts(tokens) {
         match method.as_str() {
             "collect" | "into_iter" | "iter" | "cloned" | "copied" | "rev" if arguments.is_empty() => {
-                return safe_quote_sequence(receiver, safe_names);
+                return safe_quote_sequence(receiver, safe_names, quote_aliases);
             }
             "chain" => {
-                return safe_quote_sequence(receiver, safe_names) && safe_quote_sequence(&arguments, safe_names);
+                return safe_quote_sequence(receiver, safe_names, quote_aliases)
+                    && safe_quote_sequence(&arguments, safe_names, quote_aliases);
             }
             _ => {}
         }
@@ -294,18 +301,22 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
         tokens.first(),
         Some(TokenTree::Ident(ident)) if matches!(super::cfg_scan::ident_name(ident).as_str(), "if" | "match")
     ) {
-        return safe_quote_conditional(tokens, safe_names);
+        return safe_quote_conditional(tokens, safe_names, quote_aliases);
     }
     false
 }
 
 /// A quote/empty-collection/conditional/iterator-chain RHS is safe only when every value it can
 /// hold is a safe `quote!` literal or a safe collection of them.
-pub(super) fn safe_quote_repetition_rhs(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
-    if safe_quote_sequence(tokens, safe_names) {
+pub(super) fn safe_quote_repetition_rhs(
+    tokens: &[TokenTree],
+    safe_names: &HashSet<String>,
+    quote_aliases: &HashSet<String>,
+) -> bool {
+    if safe_quote_sequence(tokens, safe_names, quote_aliases) {
         return true;
     }
-    safe_quote_expr(tokens)
+    safe_quote_expr(tokens, quote_aliases)
 }
 
 fn quote_binding_tokens_safe(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
@@ -360,11 +371,15 @@ fn quote_binding_tokens_safe(tokens: &[TokenTree], safe_names: &HashSet<String>)
 
 /// True when a `quote!` macro RHS expands only literal tokens and interpolations of variables
 /// already proven to be safe quote collections.
-pub(super) fn quote_macro_binding_safe(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
+pub(super) fn quote_macro_binding_safe(
+    tokens: &[TokenTree],
+    safe_names: &HashSet<String>,
+    quote_aliases: &HashSet<String>,
+) -> bool {
     let Some((segments, arguments)) = parse_call(tokens) else {
         return false;
     };
-    segments.last().is_some_and(|name| name == "quote") && quote_binding_tokens_safe(&arguments, safe_names)
+    quote_macro_is_trusted(&segments, quote_aliases) && quote_binding_tokens_safe(&arguments, safe_names)
 }
 
 /// True when a mutator argument is either a safe quote/empty collection or a folded safe literal.
@@ -373,8 +388,9 @@ pub(super) fn argument_provably_safe(
     context: &ScanContext<'_>,
     locals: &HashMap<String, String>,
     safe_names: &HashSet<String>,
+    quote_aliases: &HashSet<String>,
 ) -> bool {
-    if safe_quote_repetition_rhs(tokens, safe_names) {
+    if safe_quote_repetition_rhs(tokens, safe_names, quote_aliases) {
         return true;
     }
     evaluate_string_expr(tokens, context, locals, 0)

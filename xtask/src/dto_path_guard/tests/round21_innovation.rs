@@ -50,6 +50,7 @@ fn harness_context<'a>(crate_type: &'a str) -> ProbeContext<'a> {
         test_cfg: true,
         allow_excluded: true,
         dependency_macro_exports: &EMPTY_DEPENDENCY_EXPORTS,
+        package_bin_names: &[],
     }
 }
 
@@ -230,6 +231,65 @@ fn required_features_union_preserves_existing_feature_sets() {
 }
 
 #[test]
+fn probe_sets_cargo_bin_exe_for_package_bin_targets() {
+    let root = temp_root("bin-exe-probe");
+    let scratch = temp_root("bin-exe-probe-scratch");
+    fs::create_dir_all(root.join("crates/consumer/src")).expect("create src dir");
+    let source = "const _: &str = env!(\"CARGO_BIN_EXE_corpus-report\");\npub fn lib() {}\n";
+    fs::write(root.join("crates/consumer/src/lib.rs"), source).expect("write lib source");
+    let features: Vec<String> = Vec::new();
+    let extra_cfgs: Vec<String> = Vec::new();
+    let dependency_macro_exports: HashMap<String, Vec<String>> = HashMap::new();
+    let overrides = HashMap::new();
+    let mode = ProbeMode {
+        test_cfg: false,
+        test_harness: false,
+        shadow_include: false,
+        debug_assertions: true,
+        stub_out_dir: false,
+    };
+    let bins = vec!["corpus-report".to_string()];
+    let with_bin = ProbeContext {
+        source_rel: "crates/consumer/src/lib.rs",
+        crate_rel: "crates/consumer",
+        edition: "2021",
+        crate_type: "lib",
+        features: &features,
+        package_name: "fixture-consumer",
+        package_version: "0.1.0",
+        extra_cfgs: &extra_cfgs,
+        test_cfg: false,
+        allow_excluded: false,
+        package_bin_names: &bins,
+        dependency_macro_exports: &dependency_macro_exports,
+    };
+    let invocation = ProbeInvocation {
+        scratch: &scratch,
+        index: 0,
+        tag: "bin-env",
+        overrides: &overrides,
+    };
+    probe(&root, &with_bin, source, mode, &invocation).expect("probe defines CARGO_BIN_EXE for package bins");
+    let without_bin = ProbeContext {
+        package_bin_names: &[],
+        ..with_bin
+    };
+    let invocation = ProbeInvocation {
+        scratch: &scratch,
+        index: 1,
+        tag: "bin-env",
+        overrides: &overrides,
+    };
+    let error = match probe(&root, &without_bin, source, mode, &invocation) {
+        Ok(_) => panic!("missing CARGO_BIN_EXE must fail closed"),
+        Err(error) => error,
+    };
+    assert!(error.contains("CARGO_BIN_EXE_corpus-report"), "{error}");
+    fs::remove_dir_all(&root).expect("remove bin env root");
+    fs::remove_dir_all(&scratch).expect("remove bin env scratch");
+}
+
+#[test]
 fn harness_probe_emits_dep_info_with_unresolved_imports() {
     let root = temp_root("harness-probe");
     let scratch = temp_root("harness-probe-scratch");
@@ -255,6 +315,7 @@ fn harness_probe_emits_dep_info_with_unresolved_imports() {
         test_cfg: true,
         allow_excluded: true,
         dependency_macro_exports: &dependency_macro_exports,
+        package_bin_names: &[],
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,

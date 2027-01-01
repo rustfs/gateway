@@ -52,6 +52,7 @@ pub(super) struct ScopeState {
     pub(super) aliases: HashMap<String, String>,
     pub(super) constructors: HashMap<String, String>,
     pub(super) composites: HashMap<String, CompositeValue>,
+    pub(super) parsed_streams: HashMap<String, bool>,
     pub(super) declared: HashSet<String>,
 }
 
@@ -64,6 +65,7 @@ pub(super) struct ScopeSnapshot {
     pub(super) aliases: HashMap<String, String>,
     pub(super) constructors: HashMap<String, String>,
     pub(super) composites: HashMap<String, CompositeValue>,
+    pub(super) parsed_streams: HashMap<String, bool>,
 }
 
 pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> ScopeSnapshot {
@@ -75,6 +77,7 @@ pub(super) fn snapshot_scope(summary: &SynthesisSummary, scope: &ScopeState) -> 
         aliases: scope.aliases.clone(),
         constructors: scope.constructors.clone(),
         composites: scope.composites.clone(),
+        parsed_streams: scope.parsed_streams.clone(),
     }
 }
 
@@ -128,6 +131,25 @@ fn merged_composite_map(
     merged
 }
 
+fn merged_bool_map(
+    current: &HashMap<String, bool>,
+    before: &HashMap<String, bool>,
+    declared: &HashSet<String>,
+) -> HashMap<String, bool> {
+    let mut merged = current.clone();
+    for name in declared {
+        match before.get(name) {
+            Some(value) => {
+                merged.insert(name.clone(), *value);
+            }
+            None => {
+                merged.remove(name);
+            }
+        }
+    }
+    merged
+}
+
 /// Restores the captured state for `names` only, keeping mutations to all other bindings.
 pub(super) fn restore_names(
     scope: &mut ScopeState,
@@ -142,6 +164,7 @@ pub(super) fn restore_names(
     scope.aliases = merged_map(&scope.aliases, &snapshot.aliases, names);
     scope.constructors = merged_map(&scope.constructors, &snapshot.constructors, names);
     scope.composites = merged_composite_map(&scope.composites, &snapshot.composites, names);
+    scope.parsed_streams = merged_bool_map(&scope.parsed_streams, &snapshot.parsed_streams, names);
 }
 
 /// Merges a scanned child scope into its parent: declared names are restored to the parent state,
@@ -159,6 +182,7 @@ pub(super) fn merge_child_scope(
     parent.aliases = merged_map(&child.aliases, &snapshot.aliases, &child.declared);
     parent.constructors = merged_map(&child.constructors, &snapshot.constructors, &child.declared);
     parent.composites = merged_composite_map(&child.composites, &snapshot.composites, &child.declared);
+    parent.parsed_streams = merged_bool_map(&child.parsed_streams, &snapshot.parsed_streams, &child.declared);
 }
 
 fn split_top_level(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
@@ -345,6 +369,10 @@ pub(super) fn rhs_has_mutable_reference(tokens: &[TokenTree]) -> bool {
 }
 
 pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
+    rhs_has_unknown_call_in(tokens, &HashSet::new())
+}
+
+pub(super) fn rhs_has_unknown_call_in(tokens: &[TokenTree], quote_aliases: &HashSet<String>) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
@@ -352,9 +380,9 @@ pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
             if matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
                 && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
             {
-                if name != "quote" {
+                if name != "quote" && !quote_aliases.contains(&name) {
                     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if rhs_has_unknown_call(&inner) {
+                    if rhs_has_unknown_call_in(&inner, quote_aliases) {
                         return true;
                     }
                 }
@@ -396,7 +424,7 @@ pub(super) fn rhs_has_unknown_call(tokens: &[TokenTree]) -> bool {
             }
         }
         if let TokenTree::Group(group) = &tokens[index]
-            && rhs_has_unknown_call(&group.stream().into_iter().collect::<Vec<_>>())
+            && rhs_has_unknown_call_in(&group.stream().into_iter().collect::<Vec<_>>(), quote_aliases)
         {
             return true;
         }

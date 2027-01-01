@@ -26,7 +26,9 @@
 mod alias_paths;
 mod attribute_includes;
 mod build_depinfo;
+mod build_facts;
 mod build_includes;
+mod cargo_config;
 mod cargo_oracle;
 mod cfg;
 mod cfg_conflicts;
@@ -49,12 +51,18 @@ mod macro_rewrite;
 mod macro_template;
 mod module_macros;
 mod module_scope;
+mod observed_units;
 mod out_dir_stubs;
 mod package_scan;
 mod packaging;
 mod path_targets;
 mod paths;
 mod probe;
+mod probe_deps;
+mod probe_gates;
+mod probe_rewrite;
+mod probe_rewrite_scope;
+mod probe_shadow;
 mod probe_targets;
 mod proc_macro_allowlist;
 mod proc_macro_builders;
@@ -72,6 +80,7 @@ mod proc_macro_text;
 mod proc_macro_tokens;
 mod profile_cfgs;
 mod rust_source;
+mod rustc_flags;
 mod rustc_wrapper;
 mod source_scan;
 mod static_targets;
@@ -183,6 +192,7 @@ pub(super) fn run_for_oracle(root: &Path) -> Result<Vec<String>, String> {
 
 fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
+    let config_issues = cargo_config::compiler_override_issues(&root);
     let packages = load_packages(&root)?;
     let tracked = tracked_files(&root)?;
     let tracked_sources = tracked.sources;
@@ -205,10 +215,13 @@ fn run_with(root: &Path, stub_out_dir: bool) -> Result<Vec<String>, String> {
     for symlink in &tracked.symlinks {
         audit_tracked_symlink(&mut guard, symlink);
     }
+    for issue in config_issues {
+        guard.issue(format!("repository Cargo configuration overrides the compiler: {issue}"));
+    }
     let mut macro_export_sources = all_sources.clone();
     macro_export_sources.extend(tracked.generated_sources.iter().cloned());
     macro_export_sources.extend(tracked.support_sources.iter().cloned());
-    let package_macro_exports = guard_probes::collect_package_macro_exports(&guard.root, &packages, &macro_export_sources);
+    let package_macro_exports = guard_probes::collect_dependency_catalog(&guard.root, &packages, &macro_export_sources);
     let scratch = Scratch::new()?;
     let mut index = 0usize;
     let mut template_scan_sources = all_sources.clone();

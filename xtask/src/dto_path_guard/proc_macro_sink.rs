@@ -24,8 +24,9 @@ use std::collections::HashMap;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::proc_macro_strings::{PARAM_TOKEN, ScanContext, evaluate_string_expr};
+use super::proc_macro_strings::{PARAM_TOKEN, ScanContext, evaluate_string_expr, parse_path_call_at, split_commas};
 use super::proc_macro_text::{SynthesisSummary, UNKNOWN_FORMAT, value_is_risky_text};
+use super::proc_macro_tokens::is_risky_ident_name;
 
 pub(super) fn is_parse_sink_name(name: &str) -> bool {
     matches!(name, "parse_str" | "parse2" | "from_str")
@@ -210,4 +211,214 @@ pub(super) fn tail_risky(tokens: &[TokenTree], context: &ScanContext<'_>, scoped
                 .is_some_and(|value| value != PARAM_TOKEN && value_is_risky_text(&value))
         }
     }
+}
+
+/// A parsed token-stream fragment is provably benign only when its folded text has no risky
+/// markers and its token form contains no attribute punctuation or risky identifier that another
+/// fragment could combine into a path attribute or include macro.
+pub(super) fn parsed_piece_provably_benign(value: &str) -> bool {
+    if value_is_risky_text(value) {
+        return false;
+    }
+    let Ok(tokens) = super::rust_source::tokenize(value) else {
+        return false;
+    };
+    tokens_are_provably_benign(&tokens)
+}
+
+fn tokens_are_provably_benign(tokens: &[TokenTree]) -> bool {
+    for token in tokens {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == '#' => return false,
+            TokenTree::Ident(ident) if is_risky_ident_name(&super::cfg_scan::ident_name(ident)) => return false,
+            TokenTree::Group(group) => {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                if !tokens_are_provably_benign(&inner) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+struct PieceScan<'a, 'ctx> {
+    context: &'a ScanContext<'ctx>,
+    scoped: &'a HashMap<String, String>,
+    parsed: Option<&'a HashMap<String, bool>>,
+    found: bool,
+    all_benign: bool,
+}
+
+impl PieceScan<'_, '_> {
+    fn record(&mut self, benign: bool) {
+        self.found = true;
+        if !benign {
+            self.all_benign = false;
+        }
+    }
+
+    fn scan_parse_receiver(&mut self, tokens: &[TokenTree], parse_index: usize) {
+        let dot_index = parse_index - 1;
+        let start = receiver_start(tokens, dot_index);
+        let benign = if start < dot_index {
+            evaluate_string_expr(&tokens[start..dot_index], self.context, self.scoped, 0)
+                .is_some_and(|value| parsed_piece_provably_benign(&value))
+        } else {
+            false
+        };
+        self.record(benign);
+    }
+
+    fn scan_tokens(&mut self, tokens: &[TokenTree]) {
+        let mut index = 0usize;
+        while index < tokens.len() {
+            match &tokens[index] {
+                TokenTree::Ident(ident) => {
+                    let name = super::cfg_scan::ident_name(ident);
+                    let after_dot = index > 0 && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '.');
+                    let after_path = index >= 2
+                        && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == ':')
+                        && matches!(&tokens[index - 2], TokenTree::Punct(punct) if punct.as_char() == ':');
+                    if after_dot && name == "parse" {
+                        self.scan_parse_receiver(tokens, index);
+                    } else if is_parse_sink_name(&name)
+                        && let Some((_, _, arguments)) = parse_path_call_at(tokens, index)
+                    {
+                        for part in split_commas(&arguments) {
+                            if part.is_empty() {
+                                continue;
+                            }
+                            let benign = evaluate_string_expr(&part, self.context, self.scoped, 0)
+                                .is_some_and(|value| parsed_piece_provably_benign(&value));
+                            self.record(benign);
+                        }
+                    }
+                    if name == "parse_quote"
+                        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+                        && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
+                    {
+                        self.record(false);
+                    }
+                    if !after_dot
+                        && !after_path
+                        && let Some(parsed) = self.parsed
+                        && let Some(benign) = parsed.get(&name)
+                    {
+                        self.record(*benign);
+                    }
+                    if !after_dot && !after_path && self.scoped.get(&name).is_some_and(|value| value.contains(PARAM_TOKEN)) {
+                        self.record(false);
+                    }
+                }
+                TokenTree::Group(group) => {
+                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                    self.scan_tokens(&inner);
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+}
+
+fn assembled_pieces_status(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+    parsed: Option<&HashMap<String, bool>>,
+) -> Option<bool> {
+    let mut scan = PieceScan {
+        context,
+        scoped,
+        parsed,
+        found: false,
+        all_benign: true,
+    };
+    scan.scan_tokens(tokens);
+    scan.found.then_some(scan.all_benign)
+}
+
+fn merge_assembly_status(current: &mut Option<bool>, value: Option<bool>) {
+    if let Some(benign) = value {
+        *current = Some(current.unwrap_or(true) && benign);
+    }
+}
+
+/// Iterator/collection assemblers that concatenate parsed token-stream fragments are risky
+/// unless every assembled piece is provably benign.
+pub(super) fn note_token_stream_assembly(
+    tokens: &[TokenTree],
+    index: usize,
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+    parsed: &HashMap<String, bool>,
+    summary: &mut SynthesisSummary,
+) {
+    let Some(TokenTree::Ident(ident)) = tokens.get(index) else {
+        return;
+    };
+    let name = super::cfg_scan::ident_name(ident);
+    if !matches!(name.as_str(), "chain" | "flat_map" | "extend" | "collect" | "from_iter") {
+        return;
+    }
+    let mut cursor = index + 1;
+    if super::token_util::is_double_colon(tokens, cursor) {
+        cursor += 2;
+        super::token_util::skip_angle_generics(tokens, &mut cursor);
+        while super::token_util::is_double_colon(tokens, cursor) {
+            cursor += 2;
+        }
+    }
+    let Some(TokenTree::Group(group)) = tokens.get(cursor) else {
+        return;
+    };
+    if group.delimiter() != Delimiter::Parenthesis {
+        return;
+    }
+    let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
+    let mut status = None;
+    merge_assembly_status(&mut status, assembled_pieces_status(&arguments, context, scoped, Some(parsed)));
+    if index > 0 && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '.') {
+        let dot_index = index - 1;
+        let start = receiver_start(tokens, dot_index);
+        if start < dot_index {
+            merge_assembly_status(
+                &mut status,
+                assembled_pieces_status(&tokens[start..dot_index], context, scoped, Some(parsed)),
+            );
+        }
+    }
+    if status == Some(false) {
+        summary.risky = true;
+    }
+}
+
+/// Array or `vec!` literals holding parsed token-stream fragments are assembled token streams;
+/// flag them when any fragment is not provably benign.
+pub(super) fn note_parsed_fragment_collection(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+    parsed: &HashMap<String, bool>,
+    summary: &mut SynthesisSummary,
+) {
+    if assembled_pieces_status(tokens, context, scoped, Some(parsed)) == Some(false) {
+        summary.risky = true;
+    }
+}
+
+/// Classifies a `let` initializer that binds a parsed token-stream value (or a direct copy of
+/// one): `Some(true)` when every parsed piece is provably benign, `Some(false)` otherwise.
+pub(super) fn parsed_stream_binding_status(
+    tokens: &[TokenTree],
+    context: &ScanContext<'_>,
+    scoped: &HashMap<String, String>,
+    parsed: &HashMap<String, bool>,
+) -> Option<bool> {
+    if let Some(benign) = assembled_pieces_status(tokens, context, scoped, None) {
+        return Some(benign);
+    }
+    assembled_pieces_status(tokens, context, scoped, Some(parsed))
 }

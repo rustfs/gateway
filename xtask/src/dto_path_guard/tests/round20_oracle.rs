@@ -114,6 +114,7 @@ fn probe_stub_out_dir_fails_closed_on_crate_symlink_without_writing() {
         test_cfg: false,
         allow_excluded: false,
         dependency_macro_exports: &dependency_macro_exports,
+        package_bin_names: &[],
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,
@@ -171,6 +172,7 @@ fn probe_stub_out_dir_synthesizes_submodule_and_split_literals() {
         test_cfg: false,
         allow_excluded: false,
         dependency_macro_exports: &dependency_macro_exports,
+        package_bin_names: &[],
     };
     let invocation = ProbeInvocation {
         scratch: &scratch,
