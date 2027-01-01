@@ -124,7 +124,17 @@ impl S3Service {
         {
             None
         } else {
-            self.inner.view_policy.claimed_bodies.ceiling(claimed, signing_service)
+            // The two Console streams enforce the same ceilings while reading
+            // the body. Reject oversized declarations here, before admission.
+            self.inner
+                .view_policy
+                .claimed_bodies
+                .ceiling(claimed, signing_service)
+                .map(|legacy| match operation {
+                    "rustfs:ConsoleVectors" => 20 * 1024 * 1024,
+                    "rustfs:ConsoleKv" => 1024 * 1024 + 1024,
+                    _ => legacy,
+                })
         }
     }
 
