@@ -25,94 +25,15 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_polarity::{GateState, combine_gate_states};
-use super::include_aliases::{GateMode, attribute_gate_state};
+use super::cfg_polarity::GateState;
+use super::include_aliases::leading_probe_attribute_gate;
 use super::package_scan::PackageInfo;
 use super::path_targets::item_end;
 use super::proc_macro_deps::{active_package_sources, package_lib_root};
 use super::proc_macro_risk::ProcMacroRisks;
 use super::rust_source::tokenize;
-
-fn normalize_ident(name: &str) -> String {
-    name.replace('-', "_")
-}
-
-fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
-}
-
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(
-        tokens.get(index),
-        Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == proc_macro2::Spacing::Joint
-    ) && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-}
-
-pub(super) fn parse_use_entries(
-    tokens: &[TokenTree],
-    index: &mut usize,
-    prefix: &[String],
-    entries: &mut Vec<(Vec<String>, String)>,
-    globs: &mut Vec<Vec<String>>,
-) {
-    while is_double_colon(tokens, *index) {
-        *index += 2;
-    }
-    if let Some(TokenTree::Group(group)) = tokens.get(*index) {
-        if group.delimiter() == Delimiter::Brace {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            for part in split_commas(&inner) {
-                if part.is_empty() {
-                    continue;
-                }
-                let mut part_index = 0usize;
-                parse_use_entries(&part, &mut part_index, prefix, entries, globs);
-            }
-        }
-        *index += 1;
-        return;
-    }
-    if matches!(tokens.get(*index), Some(TokenTree::Punct(punct)) if punct.as_char() == '*') {
-        globs.push(prefix.to_vec());
-        *index += 1;
-        return;
-    }
-    let Some(TokenTree::Ident(ident)) = tokens.get(*index) else {
-        return;
-    };
-    let name = super::cfg_scan::ident_name(ident);
-    *index += 1;
-    let mut path = prefix.to_vec();
-    if name != "self" {
-        path.push(name.clone());
-    }
-    if is_double_colon(tokens, *index) {
-        *index += 2;
-        parse_use_entries(tokens, index, &path, entries, globs);
-        return;
-    }
-    let binding = if matches!(tokens.get(*index), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "as")
-        && let Some(TokenTree::Ident(alias)) = tokens.get(*index + 1)
-    {
-        *index += 2;
-        super::cfg_scan::ident_name(alias)
-    } else if name == "self" {
-        prefix.last().cloned().unwrap_or_default()
-    } else {
-        name
-    };
-    entries.push((path, binding));
-}
+pub(super) use super::token_util::parse_use_entries;
+use super::token_util::{normalize_ident, parent_dir, preceding_attributes, split_commas, use_clause_at};
 
 #[derive(Clone)]
 enum ReexportBinding {
@@ -138,21 +59,7 @@ fn collect_reexport_entries_slice(tokens: &[TokenTree], module_prefix: &str, ent
     let mut index = 0usize;
     while index < tokens.len() {
         if super::cfg_scan::attribute_start(tokens, index).is_some() {
-            let mut current = index;
-            let mut gate = GateState::Normal;
-            let mut inner_gate = GateState::Normal;
-            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
-                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
-                    if inner {
-                        inner_gate = combine_gate_states(inner_gate, state);
-                    } else {
-                        gate = combine_gate_states(gate, state);
-                    }
-                }
-                current = group_index + 1;
-            }
+            let (current, gate, inner_gate) = leading_probe_attribute_gate(tokens, index);
             if inner_gate == GateState::Dead {
                 return true;
             }
@@ -178,12 +85,7 @@ fn collect_reexport_entries_slice(tokens: &[TokenTree], module_prefix: &str, ent
                 index += 3;
                 continue;
             }
-            if name == "use" && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
-                let mut cursor = index + 1;
-                while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                    cursor += 1;
-                }
-                let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
+            if let Some((clause, next)) = use_clause_at(tokens, index) {
                 let mut parsed_entries = Vec::new();
                 let mut globs = Vec::new();
                 let mut clause_index = 0usize;
@@ -202,7 +104,7 @@ fn collect_reexport_entries_slice(tokens: &[TokenTree], module_prefix: &str, ent
                         binding: ReexportBinding::Glob,
                     });
                 }
-                index = cursor.saturating_add(1);
+                index = next;
                 continue;
             }
         }
@@ -215,10 +117,6 @@ fn collect_reexport_entries(tokens: &[TokenTree], module_prefix: &str) -> Vec<Re
     let mut entries = Vec::new();
     let _ = collect_reexport_entries_slice(tokens, module_prefix, &mut entries);
     entries
-}
-
-fn parent_dir(relative: &str) -> &str {
-    relative.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 fn active_module_dir(relative: &str, lib_root: &str) -> String {
@@ -255,27 +153,10 @@ fn path_values_from_attribute(attribute: &[TokenTree]) -> Vec<(String, bool)> {
 }
 
 fn preceding_path_values(tokens: &[TokenTree], mod_index: usize) -> Vec<(String, bool)> {
-    let mut cursor = mod_index;
-    if cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "pub")
-    {
-        cursor -= 2;
-    } else if cursor >= 1
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Ident(ident)) if super::cfg_scan::ident_name(ident) == "pub")
-    {
-        cursor -= 1;
-    }
     let mut values = Vec::new();
-    while cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-    {
-        if let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) {
-            let attribute: Vec<TokenTree> = group.stream().into_iter().collect();
-            values.extend(path_values_from_attribute(&attribute));
-        }
-        cursor -= 2;
+    for group in preceding_attributes(tokens, mod_index, true) {
+        let attribute: Vec<TokenTree> = group.stream().into_iter().collect();
+        values.extend(path_values_from_attribute(&attribute));
     }
     values
 }

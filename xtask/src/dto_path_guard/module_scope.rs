@@ -26,20 +26,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use proc_macro2::{Delimiter, TokenTree};
+use proc_macro2::TokenTree;
 
 use super::build_includes::{IncludeOwners, collect_file_includes_tokens};
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{
-    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_use_export_names, is_include_macro_alias, merge_alias_maps,
-    preceding_attribute_gate, shadow_local_macro,
+    GateMode as IncludeGateMode, ROOT_ALIAS_PREFIX, collect_macro_use_export_names, for_each_inline_module,
+    is_include_macro_alias, merge_alias_maps, preceding_attribute_gate, shadow_local_macro,
 };
 use super::macro_expand::{MacroDef, parse_macro_rules_definition};
 use super::package_scan::PackageInfo;
 use super::path_targets::canonical_or_lexical;
 use super::paths::{ALLOWED_MOUNTS, crate_dir_for, is_under};
 use super::rust_source::tokenize;
+use super::token_util::{module_role_dir, skip_visibility};
 
 fn excluded_unit_key(path: &str) -> String {
     if let Some(name) = path.strip_suffix(".rs").filter(|name| !name.contains('/')) {
@@ -228,13 +229,7 @@ pub(super) fn join_module_dir(base: &str, name: &str) -> String {
 }
 
 pub(super) fn item_out_of_line_mod_name(item: &[TokenTree]) -> Option<String> {
-    let mut index = 0usize;
-    if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        index += 1;
-        if matches!(item.get(index), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis) {
-            index += 1;
-        }
-    }
+    let mut index = skip_visibility(item, 0);
     if !matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "mod")) {
         return None;
     }
@@ -303,16 +298,6 @@ pub(super) struct AliasEnvironments {
 
 pub(super) fn module_alias_environments(files: &[(String, String)]) -> HashMap<String, HashMap<String, String>> {
     module_alias_analysis(files, None, None, None).inherited
-}
-
-fn module_role_dir(relative: &str) -> String {
-    if let Some(prefix) = relative.strip_suffix("/mod.rs") {
-        return prefix.to_string();
-    }
-    if let Some(stem) = relative.strip_suffix(".rs") {
-        return stem.to_string();
-    }
-    relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
 }
 
 pub(super) fn module_alias_analysis(
@@ -521,41 +506,23 @@ pub(super) fn collect_inline_module_macro_defs(
     prefix: &str,
     defs: &mut HashMap<String, MacroDef>,
 ) {
-    let mut index = 0usize;
-    while index + 2 < tokens.len() {
-        let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
-            (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
-        else {
-            index += 1;
-            continue;
-        };
-        if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
-            index += 1;
-            continue;
-        }
-        if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
-            index += 3;
-            continue;
-        }
-        let module_name = ident_name(name);
+    for_each_inline_module(tokens, mode, |module_name, body| {
         let qualified = if prefix.is_empty() {
             module_name.clone()
         } else {
             format!("{prefix}::{module_name}")
         };
-        let body: Vec<TokenTree> = group.stream().into_iter().collect();
         let mut body_index = 0usize;
         while body_index < body.len() {
-            if let Some((name, def)) = parse_macro_rules_definition(&body, body_index) {
+            if let Some((name, def)) = parse_macro_rules_definition(body, body_index) {
                 defs.insert(format!("{qualified}::{name}"), def);
                 body_index += 4;
                 continue;
             }
             body_index += 1;
         }
-        collect_inline_module_macro_defs(&body, mode, &qualified, defs);
-        index += 3;
-    }
+        collect_inline_module_macro_defs(body, mode, &qualified, defs);
+    });
 }
 
 pub(super) fn merge_generated_owner(
@@ -596,9 +563,7 @@ pub(super) fn record_owner(
     }
 }
 
-pub(super) fn normalize_package(name: &str) -> String {
-    name.replace('-', "_")
-}
+pub(super) use super::token_util::normalize_ident as normalize_package;
 
 pub(super) fn is_support_source(relative: &str) -> bool {
     is_under(relative, "fuzz/support")

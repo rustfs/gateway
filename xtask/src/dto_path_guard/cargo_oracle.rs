@@ -54,19 +54,10 @@ pub(super) fn command(args: &[String]) -> ExitCode {
         }
     };
     let default_target = root.join("target");
-    match run(&root, target_dir.as_deref().unwrap_or(&default_target), all_features) {
-        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
-        Ok(issues) => {
-            for issue in issues {
-                eprintln!("{issue}");
-            }
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("check-dto-cargo-oracle: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    super::finish(
+        "check-dto-cargo-oracle",
+        run(&root, target_dir.as_deref().unwrap_or(&default_target), all_features),
+    )
 }
 
 fn target_cargo_args(package: &PackageInfo, target: &TargetInfo) -> Vec<String> {

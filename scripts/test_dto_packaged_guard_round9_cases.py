@@ -11,34 +11,19 @@ raw include alias/shadow/data/include_str evaluation, support macro_rules alias 
 fact isolation, trusted template aliases and renamed dependencies, `[profile]` dotted/inline tables,
 support data ownership in build dep-info, and climb-out-of-crate includes.
 """
+from functools import partial
 
-import os
+from dto_guard_fixture_lib import PROC_SYNTH, build_env, build_xtask, root, run_guard as _run_guard
+
+
 import subprocess
 import tempfile
 from pathlib import Path
 
-root = Path(__file__).resolve().parent.parent
-workspace_manifest = root / "xtask/Cargo.toml"
-target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
-build_env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
-subprocess.run(
-    ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
-    env=build_env,
-    cwd=root,
-    check=True,
-)
-xtask = target_dir / "debug/xtask"
-assert xtask.is_file(), f"prebuild did not produce {xtask}"
+xtask = build_xtask()
 
 
-def run_guard(command, repo, *extra):
-    return subprocess.run(
-        [str(xtask), command, str(repo), *extra],
-        env=build_env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+run_guard = partial(_run_guard, xtask)
 
 
 RF = (
@@ -47,10 +32,6 @@ RF = (
     '[[test]]\nname = "t"\npath = "tests/t.rs"\nrequired-features = ["never_enabled"]\n'
 )
 
-PROC_SYNTH = (
-    "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {\n"
-    '    r#"#[path = "../../../outside.rs"] mod pwn;"#.parse().expect("ok")\n}\n'
-)
 PROC_PARSE_QUOTE = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn parse_quote(_input: TokenStream) -> TokenStream {\n"
     '    r#"#[path = "../../../outside.rs"] mod pwn;"#.parse().expect("ok")\n}\n'

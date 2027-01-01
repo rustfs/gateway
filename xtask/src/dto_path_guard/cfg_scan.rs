@@ -24,17 +24,12 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use super::cfg_polarity::{expression_active_at, expression_never_true};
 use super::cfg_risk::tokens_contain_dollar;
 
-pub(super) fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    index >= 2 && is_double_colon(tokens, index - 2)
-}
+pub(super) use super::token_util::{
+    is_double_colon_loose as is_double_colon, is_preceded_by_double_colon, split_commas, split_commas_nonempty,
+};
 
 pub(super) fn is_preceded_by_ident_path(tokens: &[TokenTree], index: usize) -> bool {
     index >= 3 && is_preceded_by_double_colon(tokens, index) && matches!(tokens.get(index - 3), Some(TokenTree::Ident(_)))
-}
-
-pub(super) fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
 
 #[derive(Clone)]
@@ -336,6 +331,22 @@ pub(super) fn attribute_start(tokens: &[TokenTree], index: usize) -> Option<(usi
         Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => Some((group_index, inner, start)),
         _ => None,
     }
+}
+
+pub(super) fn leading_inner_attributes(tokens: &[TokenTree]) -> (Vec<Vec<TokenTree>>, usize) {
+    let mut attributes = Vec::new();
+    let mut index = 0usize;
+    while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
+        if !inner {
+            break;
+        }
+        let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
+            break;
+        };
+        attributes.push(group.stream().into_iter().collect());
+        index = group_index + 1;
+    }
+    (attributes, index)
 }
 
 pub(super) fn meta_predicate_occurrence(start: usize, end: usize, predicate: Vec<TokenTree>, grouped: bool) -> CfgOccurrence {
@@ -696,10 +707,7 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
             return Some(CfgExpr::Other);
         }
         let mut arguments = Vec::new();
-        for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&group.stream().into_iter().collect::<Vec<_>>()) {
             arguments.push(parse_cfg_expr(&part)?);
         }
         return match name.as_str() {
@@ -710,20 +718,6 @@ pub(super) fn parse_cfg_expr(tokens: &[TokenTree]) -> Option<CfgExpr> {
         };
     }
     None
-}
-
-pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
 }
 
 pub(super) fn tokens_contain_ident(tokens: &[TokenTree], name: &str) -> bool {

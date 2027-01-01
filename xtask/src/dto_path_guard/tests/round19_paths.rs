@@ -25,12 +25,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::Audit;
-use super::super::build_includes::{IncludeTargets, collect_file_includes_scan, collect_include_targets_for_target};
+use super::super::build_includes::{IncludeTargets, collect_file_includes_scan};
 use super::super::cfg::plan_for_sources;
 #[cfg(test)]
 use super::super::cfg::plan_for_sources_with_defaults;
@@ -49,15 +46,7 @@ use super::super::rust_source::tokenize;
 use super::super::static_targets::{
     TargetMetadata, TargetPolarity, collect_include_targets_for_target_with_metadata, compute_mounted_files,
 };
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round19-paths-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round19 paths temp root");
-    root
-}
+use super::support::{collect_targets, temp_root};
 
 fn write_files(root: &std::path::Path, files: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
@@ -68,16 +57,6 @@ fn write_files(root: &std::path::Path, files: &[(&str, &str)]) -> Vec<(String, S
         pairs.push(((*relative).to_string(), (*content).to_string()));
     }
     pairs
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("collect");
-    let sources = write_files(&root, files);
-    let relative_sources: Vec<String> = sources.iter().map(|(relative, _)| relative.clone()).collect();
-    let targets = collect_include_targets_for_target(&root, relative_sources.iter(), &TargetCfg::default())
-        .expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove temp root");
-    targets
 }
 
 fn collect_targets_with_metadata(files: &[(&str, &str)], metadata: &TargetMetadata) -> IncludeTargets {

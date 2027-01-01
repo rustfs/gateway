@@ -23,67 +23,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
-use super::super::cfg_polarity::TargetCfg;
 use super::super::module_scope::aggregate_macro_exports;
-use super::super::package_scan::{PackageInfo, TargetInfo};
 use super::super::proc_macro_risk::{
     collect_proc_macro_risks, proc_macro_synthesis_error, proc_macro_synthesis_error_with_polarity, source_proc_macro_polarity,
 };
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round11-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round11 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets =
-        collect_include_targets_for_target(&root, sources.iter(), &TargetCfg::default()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round11 temp root");
-    targets
-}
-
-fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, dependencies: Vec<&str>) -> PackageInfo {
-    let dependency_roots = dependencies
-        .into_iter()
-        .map(|dependency| (dependency.replace('-', "_"), dependency.to_string()))
-        .collect();
-    PackageInfo {
-        crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        edition: "2021".to_string(),
-        features: Vec::new(),
-        default_features: Vec::new(),
-        targets: vec![TargetInfo {
-            src_rel: src_rel.to_string(),
-            crate_type: crate_type.to_string(),
-            test_target: false,
-            name: name.replace('-', "_"),
-            example_target: false,
-            kinds: Vec::new(),
-            required_features: Vec::new(),
-        }],
-        dependency_roots,
-    }
-}
+use super::support::{SYNTH_PROC_SOURCE, collect_targets, package, proc_helper_packages, temp_root};
 
 fn write_workspace(root: &Path, proc_source: &str, helper_source: &str) -> Vec<String> {
     for relative in ["crates/proc/src/lib.rs", "crates/helper/src/lib.rs"] {
@@ -155,11 +102,15 @@ fn aggregate_macro_exports_follow_test_module_reachability() {
 
 #[test]
 fn source_proc_macro_polarity_covers_excluded_targets() {
-    assert_eq!(source_proc_macro_polarity("crates/consumer/examples/e.rs"), Some(false));
-    assert_eq!(source_proc_macro_polarity("crates/consumer/tests/t.rs"), Some(true));
-    assert_eq!(source_proc_macro_polarity("crates/consumer/benches/b.rs"), Some(true));
-    assert_eq!(source_proc_macro_polarity("fuzz/support/shared.rs"), Some(true));
-    assert_eq!(source_proc_macro_polarity("crates/consumer/src/lib.rs"), None);
+    for (path, expected) in [
+        ("crates/consumer/examples/e.rs", Some(false)),
+        ("crates/consumer/tests/t.rs", Some(true)),
+        ("crates/consumer/benches/b.rs", Some(true)),
+        ("fuzz/support/shared.rs", Some(true)),
+        ("crates/consumer/src/lib.rs", None),
+    ] {
+        assert_eq!(source_proc_macro_polarity(path), expected);
+    }
 }
 
 #[test]
@@ -226,13 +177,8 @@ fn proc_macro_scan_covers_split_byte_template_and_inner_cfg_sources() {
 #[test]
 fn proc_macro_exports_propagate_globs_inline_modules_and_module_aliases() {
     let root = temp_root("proc-reexport");
-    let packages = vec![
-        package("crates/proc", "fixture-proc", "crates/proc/src/lib.rs", "proc-macro", Vec::new()),
-        package("crates/helper", "fixture-helper", "crates/helper/src/lib.rs", "lib", vec!["fixture-proc"]),
-    ];
-    let proc_source = "use proc_macro::TokenStream;\n\
-        const BODY: &str = r#\"#[path = \"../../../outside.rs\"] mod pwn;\"#;\n\
-        #[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream { BODY.parse().expect(\"ok\") }\n";
+    let packages = proc_helper_packages();
+    let proc_source = SYNTH_PROC_SOURCE;
     for (helper_source, invocation) in [
         ("pub use fixture_proc::*;\n", "fixture_helper::inject!();\n"),
         ("pub mod m { pub use fixture_proc::inject; }\n", "fixture_helper::m::inject!();\n"),
@@ -289,33 +235,24 @@ fn proc_macro_invocation_resolution_handles_crate_self_chains_and_polarity() {
 
 #[test]
 fn include_aliases_follow_crate_and_nested_module_renames() {
-    let targets = collect_targets(&[(
-        "crates/consumer/tests/t.rs",
+    for source in [
         "mod m { pub use std::include as myinclude; }\nuse crate::m as n;\nuse n::myinclude;\n\
          myinclude!(\"../../../outside.txt\");\n",
-    )]);
-    assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
-
-    let targets = collect_targets(&[(
-        "crates/consumer/tests/t.rs",
         "mod a { pub mod b { pub use std::include as inc; } }\nuse a::b as c;\nuse c::inc;\n\
          inc!(\"../../../outside.txt\");\n",
-    )]);
-    assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    ] {
+        let targets = collect_targets(&[("crates/consumer/tests/t.rs", source)]);
+        assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    }
 
-    let targets = collect_targets(&[(
-        "crates/consumer/src/lib.rs",
+    for source in [
         "mod m { pub use std::include_str as s; }\nuse crate::m as n;\nuse n::s;\n\
          pub const D: &str = s!(\"../../../data.txt\");\n",
-    )]);
-    assert!(targets.data.contains_key("data.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-    assert!(targets.code.is_empty(), "{:?}", targets.code.keys().collect::<Vec<_>>());
-
-    let targets = collect_targets(&[(
-        "crates/consumer/src/lib.rs",
         "mod a { pub mod b { pub use std::include_str as s; } }\nuse a::b as c;\nuse c::s;\n\
          pub const D: &str = s!(\"../../../data.txt\");\n",
-    )]);
-    assert!(targets.data.contains_key("data.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
-    assert!(targets.code.is_empty(), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    ] {
+        let targets = collect_targets(&[("crates/consumer/src/lib.rs", source)]);
+        assert!(targets.data.contains_key("data.txt"), "{:?}", targets.data.keys().collect::<Vec<_>>());
+        assert!(targets.code.is_empty(), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    }
 }

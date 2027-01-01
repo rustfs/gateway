@@ -29,6 +29,10 @@ use syn::spanned::Spanned as _;
 use syn::{AttrStyle, File};
 
 use super::paths::ALLOWED_MOUNTS;
+use super::token_util::{
+    is_double_colon_loose, macro_rules_body_at, normalize_ident, preceding_attributes, token_ident_is, token_ident_name,
+    token_is_punct,
+};
 
 const INCLUDE_STR_SHADOW_FILE: &str = "__dto_guard_include_str_shadow.rs";
 
@@ -490,36 +494,7 @@ fn inject_include_shadows_with_path(
 }
 
 fn normalize_crate_ident(name: &str) -> String {
-    name.strip_prefix("r#").unwrap_or(name).replace('-', "_")
-}
-
-fn token_ident_name(token: Option<&proc_macro2::TokenTree>) -> Option<String> {
-    match token {
-        Some(proc_macro2::TokenTree::Ident(ident)) => {
-            let raw = ident.to_string();
-            Some(raw.strip_prefix("r#").unwrap_or(&raw).to_string())
-        }
-        _ => None,
-    }
-}
-
-fn token_is_punct(token: Option<&proc_macro2::TokenTree>, ch: char) -> bool {
-    matches!(token, Some(proc_macro2::TokenTree::Punct(punct)) if punct.as_char() == ch)
-}
-
-fn token_ident_is(token: Option<&proc_macro2::TokenTree>, expected: &str) -> bool {
-    token_ident_name(token).as_deref() == Some(expected)
-}
-
-fn is_double_colon_tokens(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
-    token_is_punct(tokens.get(index), ':') && token_is_punct(tokens.get(index + 1), ':')
-}
-
-fn macro_rules_definition_at(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
-    token_ident_is(tokens.get(index), "macro_rules")
-        && token_is_punct(tokens.get(index + 1), '!')
-        && matches!(tokens.get(index + 2), Some(proc_macro2::TokenTree::Ident(_)))
-        && matches!(tokens.get(index + 3), Some(proc_macro2::TokenTree::Group(_)))
+    normalize_ident(name.strip_prefix("r#").unwrap_or(name))
 }
 
 fn extern_crate_at(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
@@ -531,21 +506,11 @@ fn extern_crate_is_builtin(tokens: &[proc_macro2::TokenTree], index: usize) -> b
         if matches!(ident.to_string().as_str(), "self" | "std" | "core" | "alloc" | "proc_macro"))
 }
 
-fn preceding_macro_use(tokens: &[proc_macro2::TokenTree], mut index: usize) -> bool {
-    let mut macro_use = false;
-    while index >= 2
-        && matches!(tokens.get(index - 1), Some(proc_macro2::TokenTree::Group(group)) if group.delimiter() == proc_macro2::Delimiter::Bracket)
-        && token_is_punct(tokens.get(index - 2), '#')
-    {
-        if let Some(proc_macro2::TokenTree::Group(group)) = tokens.get(index - 1) {
-            let inner: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
-            if inner.iter().any(|token| token_ident_is(Some(token), "macro_use")) {
-                macro_use = true;
-            }
-        }
-        index -= 2;
-    }
-    macro_use
+fn preceding_macro_use(tokens: &[proc_macro2::TokenTree], index: usize) -> bool {
+    preceding_attributes(tokens, index, false).into_iter().any(|group| {
+        let inner: Vec<proc_macro2::TokenTree> = group.stream().into_iter().collect();
+        inner.iter().any(|token| token_ident_is(Some(token), "macro_use"))
+    })
 }
 
 fn collect_extern_shadow_scopes(
@@ -556,7 +521,7 @@ fn collect_extern_shadow_scopes(
 ) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if macro_rules_definition_at(tokens, index) {
+        if macro_rules_body_at(tokens, index).is_some() {
             index += 4;
             continue;
         }
@@ -610,7 +575,7 @@ fn matching_qualified_alias_macro(
     aliases: &HashMap<String, Vec<String>>,
 ) -> Option<(usize, String, String)> {
     let mut cursor = index;
-    if is_double_colon_tokens(tokens, cursor) {
+    if is_double_colon_loose(tokens, cursor) {
         if index > 0
             && (matches!(tokens.get(index - 1), Some(proc_macro2::TokenTree::Ident(_)))
                 || token_is_punct(tokens.get(index - 1), ':'))
@@ -618,12 +583,12 @@ fn matching_qualified_alias_macro(
             return None;
         }
         cursor += 2;
-    } else if index >= 2 && is_double_colon_tokens(tokens, index - 2) {
+    } else if index >= 2 && is_double_colon_loose(tokens, index - 2) {
         return None;
     }
     let alias = token_ident_name(tokens.get(cursor))?;
     let exports = aliases.get(&normalize_crate_ident(&alias))?;
-    if !is_double_colon_tokens(tokens, cursor + 1) {
+    if !is_double_colon_loose(tokens, cursor + 1) {
         return None;
     }
     let name = token_ident_name(tokens.get(cursor + 3))?;
@@ -639,12 +604,12 @@ fn matching_alias_use(
     aliases: &HashMap<String, Vec<String>>,
 ) -> Option<(usize, String, String)> {
     let mut cursor = index + 1;
-    if is_double_colon_tokens(tokens, cursor) {
+    if is_double_colon_loose(tokens, cursor) {
         cursor += 2;
     }
     let alias = token_ident_name(tokens.get(cursor))?;
     let exports = aliases.get(&normalize_crate_ident(&alias))?;
-    if !is_double_colon_tokens(tokens, cursor + 1) {
+    if !is_double_colon_loose(tokens, cursor + 1) {
         return None;
     }
     let name = token_ident_name(tokens.get(cursor + 3))?;
@@ -698,7 +663,7 @@ fn rewrite_extern_tokens(
 ) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if macro_rules_definition_at(tokens, index) {
+        if macro_rules_body_at(tokens, index).is_some() {
             output.extend(tokens[index..index + 4].iter().cloned());
             index += 4;
             continue;

@@ -9,56 +9,18 @@ feature-world enumeration, optional/cfg(test) shadow probes, std/core include al
 polarity, include-base precision, and Cargo oracle/built-in profile/dep-info/OUT_DIR hardening.
 """
 
-from dto_guard_fixture_lib import assert_excluded_package, build_env, build_xtask, manifest, run_xtask, with_repo
+from functools import partial
+
+from dto_guard_fixture_lib import build_xtask, check_with_repo, manifest, oracle_check_with_repo, proc_fn
 
 xtask = build_xtask()
+
+
+check = partial(check_with_repo, xtask, prefix="gateway-dto-r18-", assert_excluded=True)
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
 WORKSPACE = '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n'
 EXCLUDED_WORKSPACE = '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types"]\nexclude = ["crates/helper"]\nresolver = "2"\n'
-
-
-def check(
-    name,
-    consumer_lib,
-    expected,
-    manifest_text=None,
-    extra=None,
-    proc_lib=None,
-    helper_lib=None,
-    proc_deps="",
-    helper_deps='fixture-proc = { path = "../proc" }\n',
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text or manifest(),
-        extra=extra,
-        proc_lib=proc_lib,
-        helper_lib=helper_lib,
-        prefix="gateway-dto-r18-",
-        proc_deps=proc_deps,
-        helper_deps=helper_deps,
-    )
-    try:
-        if 'exclude = ["crates/helper"]' in (repo / "Cargo.toml").read_text():
-            assert_excluded_package(repo, "fixture-helper")
-        result = run_xtask(xtask, "check-dto-packaged-paths", repo)
-        output = result.stdout + result.stderr
-        if expected is None:
-            assert result.returncode == 0, f"{name}: guard failed\n{output}"
-        else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
-            assert expected in output, f"{name}: missing {expected!r} in\n{output}"
-    finally:
-        directory.cleanup()
-
-
-def proc_fn(body):
-    return (
-        "use proc_macro::TokenStream;\n#[proc_macro]\n"
-        "pub fn inject(input: TokenStream) -> TokenStream {\n"
-        f"{body}\n}}\n"
-    )
 
 
 # Proc-macro taint, quote, closure, parameter, and helper fail-closed cases.
@@ -389,44 +351,11 @@ print("round18 static proc/path fixtures passed")
 # ---------------------------------------------------------------------------
 
 
-def oracle_repo(
-    name,
-    consumer_lib,
-    manifest_text,
-    extra,
-    expected_rc,
-    *,
-    args=(),
-    target_subdir=None,
-    witness=None,
-    proc_lib=None,
-    helper_lib=None,
-    proc_deps="",
-    helper_deps='fixture-proc = { path = "../proc" }\n',
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text,
-        extra=extra,
-        prefix="gateway-dto-r18-oracle-",
-        proc_lib=proc_lib,
-        helper_lib=helper_lib,
-        proc_deps=proc_deps,
-        helper_deps=helper_deps,
+def oracle_repo(name, consumer_lib, manifest_text, extra, expected_rc, **kwargs):
+    oracle_check_with_repo(
+        xtask, name, consumer_lib, manifest_text, extra, expected_rc,
+        prefix="gateway-dto-r18-oracle-", timeout=180, **kwargs,
     )
-    try:
-        target = repo / target_subdir if target_subdir else None
-        run_args = tuple(args) + ((str(target),) if target else ())
-        result = run_xtask(xtask, "check-dto-cargo-oracle", repo, *run_args, timeout=180)
-        output = result.stdout + result.stderr
-        assert (result.returncode != 0) == (expected_rc != 0), (
-            f"{name}: oracle rc={result.returncode}, expected {expected_rc}\n{output}"
-        )
-        if witness is not None:
-            dep_texts = "\n".join(path.read_text(errors="replace") for path in (repo / "target").rglob("*.d"))
-            assert witness in dep_texts, f"{name}: dep-info did not witness {witness!r}\n{output}"
-    finally:
-        directory.cleanup()
 
 
 OUT_DIR_VALID = (

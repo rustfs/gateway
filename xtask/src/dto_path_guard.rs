@@ -77,6 +77,7 @@ mod source_scan;
 mod static_targets;
 #[cfg(test)]
 mod tests;
+mod token_util;
 mod toml_lite;
 
 use std::collections::{HashMap, HashSet};
@@ -96,7 +97,11 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
         eprintln!("usage: cargo xtask check-dto-packaged-paths <repository-root>");
         return ExitCode::from(2);
     };
-    match run(Path::new(root)) {
+    finish("check-dto-packaged-paths", run(Path::new(root)))
+}
+
+fn finish(command: &str, result: Result<Vec<String>, String>) -> ExitCode {
+    match result {
         Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
         Ok(issues) => {
             for issue in issues {
@@ -105,7 +110,7 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            eprintln!("check-dto-packaged-paths: {error}");
+            eprintln!("{command}: {error}");
             ExitCode::FAILURE
         }
     }
@@ -128,19 +133,7 @@ pub(crate) fn invariants_command(args: &[String]) -> ExitCode {
         eprintln!("usage: cargo xtask check-dto-packaged-invariants <repository-root>");
         return ExitCode::from(2);
     };
-    match run_invariants(Path::new(root)) {
-        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
-        Ok(issues) => {
-            for issue in issues {
-                eprintln!("{issue}");
-            }
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("check-dto-packaged-invariants: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    finish("check-dto-packaged-invariants", run_invariants(Path::new(root)))
 }
 
 fn run_invariants(root: &Path) -> Result<Vec<String>, String> {

@@ -22,15 +22,14 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::guard_probes::{
     ProbePassMode, TargetProbeKind, classify_target_probe, target_allows_excluded, with_required_features,
 };
 use super::super::probe::{ProbeContext, ProbeInvocation, ProbeMode, probe, probe_rustc_args};
+use super::support::temp_root;
 
 static EMPTY_DEPENDENCY_EXPORTS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(HashMap::new);
 
@@ -52,15 +51,6 @@ fn harness_context<'a>(crate_type: &'a str) -> ProbeContext<'a> {
         allow_excluded: true,
         dependency_macro_exports: &EMPTY_DEPENDENCY_EXPORTS,
     }
-}
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round21-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round21 temp root");
-    root
 }
 
 fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
@@ -214,10 +204,14 @@ fn example_normal_pass_args_use_bin_crate_type_without_cfg_test() {
 
 #[test]
 fn allow_excluded_tracks_target_metadata_flags() {
-    assert!(target_allows_excluded(true, false));
-    assert!(target_allows_excluded(false, true));
-    assert!(target_allows_excluded(true, true));
-    assert!(!target_allows_excluded(false, false));
+    for (test_target, example_target, expected) in [
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+        (false, false, false),
+    ] {
+        assert_eq!(target_allows_excluded(test_target, example_target), expected);
+    }
 }
 
 #[test]

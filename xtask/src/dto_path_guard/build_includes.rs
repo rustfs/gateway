@@ -33,9 +33,9 @@ use super::cfg_scan::{attribute_start, ident_is, ident_name, is_preceded_by_doub
 use super::include_aliases::MACRO_ALIAS_PREFIX;
 use super::include_aliases::{
     GateMode as IncludeGateMode, LOCAL_SHADOW, attribute_emits_ident, attribute_gate_state, child_module_aliases,
-    collect_include_aliases_with_gate_at, defined_macro_name, gate_may_emit, gate_stops, inline_module_macro_names,
-    is_evaluating_macro, macro_use_module_macro_names, out_of_line_macro_use_module, resolve_include_macro_path_at,
-    shadow_all_include_macros, shadow_local_macro,
+    clear_scoped_aliases, collect_include_aliases_with_gate_at, defined_macro_name, gate_may_emit, gate_stops,
+    inline_module_macro_names, is_evaluating_macro, macro_use_module_macro_names, out_of_line_macro_use_module,
+    resolve_include_macro_path_at, shadow_local_macro, shadow_scoped_macro,
 };
 use super::include_syntax::{inline_module_path_dir, item_is_extern_crate, path_attribute_base, source_is_test_only};
 use super::macro_expand::{MacroDef, parse_macro_rules_definition, parse_macro_rules_item};
@@ -304,10 +304,7 @@ pub(super) fn collect_include_tokens(
                 },
             };
             if shadow_active && let Some(name) = defined_macro_name(&tokens[current..end]) {
-                shadow_local_macro(&mut aliases, &name);
-                if is_module_scope {
-                    shadow_local_macro(&mut module_aliases, &name);
-                }
+                shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                 if let Some((name, def)) = parse_macro_rules_item(&tokens[current..end]) {
                     Rc::make_mut(&mut macro_defs).insert(name, def);
                 }
@@ -318,10 +315,7 @@ pub(super) fn collect_include_tokens(
             if has_macro_use && shadow_active {
                 if let Some(names) = inline_module_macro_names(&tokens[current..end], mode) {
                     for name in names {
-                        shadow_local_macro(&mut aliases, &name);
-                        if is_module_scope {
-                            shadow_local_macro(&mut module_aliases, &name);
-                        }
+                        shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                     }
                 } else if let Some(module_name) = item_out_of_line_mod_name(&tokens[current..end])
                     && let Some(names) = path_attribute_targets(&attributes, &path_attribute_base(source_rel, module_dir))
@@ -330,10 +324,7 @@ pub(super) fn collect_include_tokens(
                         .or_else(|| macro_use_names_for_module(module_dir, &module_name, env.file_macro_names))
                 {
                     for name in names {
-                        shadow_local_macro(&mut aliases, &name);
-                        if is_module_scope {
-                            shadow_local_macro(&mut module_aliases, &name);
-                        }
+                        shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                     }
                     if let Some(defs_by_file) = env.file_macro_defs {
                         let mut candidates = path_attribute_targets(&attributes, &path_attribute_base(source_rel, module_dir));
@@ -350,12 +341,7 @@ pub(super) fn collect_include_tokens(
                         }
                     }
                 } else if !item_is_extern_crate(&tokens[current..end]) {
-                    aliases.clear();
-                    shadow_all_include_macros(&mut aliases);
-                    if is_module_scope {
-                        module_aliases.clear();
-                        shadow_all_include_macros(&mut module_aliases);
-                    }
+                    clear_scoped_aliases(&mut aliases, &mut module_aliases, is_module_scope);
                 }
             }
             index = end;
@@ -397,10 +383,7 @@ pub(super) fn collect_include_tokens(
                 if out_of_line_macro_use_module(tokens, index) {
                     if let Some(names) = macro_use_names_for_module(module_dir, &module_name, env.file_macro_names) {
                         for name in names {
-                            shadow_local_macro(&mut aliases, &name);
-                            if is_module_scope {
-                                shadow_local_macro(&mut module_aliases, &name);
-                            }
+                            shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                         }
                         if let Some(defs_by_file) = env.file_macro_defs {
                             for candidate in module_file_candidates(module_dir, &module_name) {
@@ -415,26 +398,15 @@ pub(super) fn collect_include_tokens(
                             }
                         }
                     } else {
-                        aliases.clear();
-                        shadow_all_include_macros(&mut aliases);
-                        if is_module_scope {
-                            module_aliases.clear();
-                            shadow_all_include_macros(&mut module_aliases);
-                        }
+                        clear_scoped_aliases(&mut aliases, &mut module_aliases, is_module_scope);
                     }
                 }
                 index += 3;
                 continue;
             }
-            if ident_is(ident, "macro_rules")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Ident(macro_name)) = tokens.get(index + 2)
-            {
+            if let Some(macro_name) = super::token_util::macro_rules_name_at(tokens, index) {
                 let name = ident_name(macro_name);
-                shadow_local_macro(&mut aliases, &name);
-                if is_module_scope {
-                    shadow_local_macro(&mut module_aliases, &name);
-                }
+                shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                 if let Some((defined_name, def)) = parse_macro_rules_definition(tokens, index) {
                     Rc::make_mut(&mut macro_defs).insert(defined_name, def);
                 }

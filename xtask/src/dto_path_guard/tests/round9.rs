@@ -25,11 +25,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::build_includes::{IncludeTargets, collect_file_includes_scan, collect_include_targets_for_target};
+use super::super::build_includes::{collect_file_includes_scan, collect_include_targets_for_target};
 use super::super::cfg_polarity::TargetCfg;
 use super::super::include_aliases::GateMode;
 use super::super::macro_guard::{collect_macro_guard_facts, macro_path_synthesis_error};
@@ -40,30 +37,7 @@ use super::super::proc_macro_risk::{collect_proc_macro_risks, proc_macro_synthes
 use super::super::profile_cfgs::profile_debug_assertions;
 use super::super::rust_source::tokenize;
 use super::super::source_scan::SourceHints;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round9-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round9 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets =
-        collect_include_targets_for_target(&root, sources.iter(), &TargetCfg::default()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round9 temp root");
-    targets
-}
+use super::support::{collect_targets, temp_root};
 
 #[test]
 fn repetition_fragments_backtrack_to_longest_valid_parse() {

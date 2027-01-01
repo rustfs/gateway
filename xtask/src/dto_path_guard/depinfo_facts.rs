@@ -23,6 +23,7 @@ use std::fs;
 use std::path::Path;
 
 use super::package_scan::PackageInfo;
+use super::token_util::parse_cfg_argument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UnitTargetKind {
@@ -165,15 +166,6 @@ struct ObservedUnit {
     extra_sets: BTreeSet<ExtraCfgs>,
 }
 
-fn parse_cfg_argument(argument: &str, extra: &mut ExtraCfgs) {
-    if let Some((name, value)) = argument.split_once('=') {
-        let value = value.trim().trim_matches('"');
-        extra.values.insert(format!("{}={value}", name.trim()));
-    } else if !argument.is_empty() {
-        extra.flags.insert(argument.trim().to_string());
-    }
-}
-
 fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<ExtraCfgs> {
     let raw_flags: Vec<String> = match value {
         Some(serde_json::Value::Array(items)) => items
@@ -192,12 +184,12 @@ fn parse_rustflags_extra_cfgs(value: Option<&serde_json::Value>) -> Option<Extra
         let argument = args[index];
         if argument == "--cfg" {
             if let Some(next) = args.get(index + 1) {
-                parse_cfg_argument(next, &mut extra);
+                parse_cfg_argument(next, &mut extra.flags, &mut extra.values);
                 index += 2;
                 continue;
             }
         } else if let Some(rest) = argument.strip_prefix("--cfg=") {
-            parse_cfg_argument(rest, &mut extra);
+            parse_cfg_argument(rest, &mut extra.flags, &mut extra.values);
         } else if let Some(rest) = argument.strip_prefix("-Cdebug-assertions=") {
             extra.debug_assertions = match rest {
                 "on" | "true" | "yes" | "y" | "1" => Some(true),

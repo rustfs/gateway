@@ -25,8 +25,11 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::proc_macro_strings::{ScanContext, evaluate_string_expr, parse_call, parse_path_call, split_commas};
+use super::proc_macro_strings::{
+    ScanContext, evaluate_string_expr, parse_call, parse_path_call, split_commas, split_commas_nonempty,
+};
 use super::proc_macro_text::value_is_risky_text;
+use super::token_util::strip_trailing_semicolon;
 
 pub(super) fn is_empty_collection(tokens: &[TokenTree]) -> bool {
     if let [TokenTree::Ident(ident), TokenTree::Punct(bang), TokenTree::Group(group)] = tokens
@@ -89,13 +92,6 @@ fn safe_quote_expr(tokens: &[TokenTree]) -> bool {
         return false;
     };
     segments.last().is_some_and(|name| name == "quote") && quote_group_content_safe(&arguments)
-}
-
-fn strip_trailing_semicolon(tokens: &[TokenTree]) -> &[TokenTree] {
-    match tokens.last() {
-        Some(TokenTree::Punct(punct)) if punct.as_char() == ';' => &tokens[..tokens.len() - 1],
-        _ => tokens,
-    }
 }
 
 fn safe_quote_conditional(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bool {
@@ -243,10 +239,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
     {
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
         let mut any = false;
-        for part in split_commas(&inner) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&inner) {
             any = true;
             if !safe_quote_element(&part, safe_names) {
                 return false;
@@ -258,10 +251,7 @@ fn safe_quote_sequence(tokens: &[TokenTree], safe_names: &HashSet<String>) -> bo
         && segments.last().is_some_and(|name| name == "vec")
     {
         let mut any = false;
-        for part in split_commas(&arguments) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&arguments) {
             any = true;
             if !safe_quote_element(&part, safe_names) {
                 return false;

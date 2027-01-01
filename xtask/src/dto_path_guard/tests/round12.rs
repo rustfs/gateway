@@ -25,83 +25,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
-use super::super::cfg_polarity::TargetCfg;
 use super::super::include_aliases::{GateMode, collect_macro_export_names_with_features};
 use super::super::module_scope::{aggregate_macro_exports_with_features, module_alias_analysis};
-use super::super::package_scan::{PackageInfo, TargetInfo};
 use super::super::proc_macro_risk::{
     collect_proc_macro_risks, proc_macro_synthesis_error, proc_macro_synthesis_error_with_polarity,
 };
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round12-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round12 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets =
-        collect_include_targets_for_target(&root, sources.iter(), &TargetCfg::default()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round12 temp root");
-    targets
-}
-
-fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, dependencies: Vec<&str>) -> PackageInfo {
-    let dependency_roots = dependencies
-        .into_iter()
-        .map(|dependency| (dependency.replace('-', "_"), dependency.to_string()))
-        .collect();
-    PackageInfo {
-        crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        edition: "2021".to_string(),
-        features: Vec::new(),
-        default_features: Vec::new(),
-        targets: vec![TargetInfo {
-            src_rel: src_rel.to_string(),
-            crate_type: crate_type.to_string(),
-            test_target: false,
-            name: name.replace('-', "_"),
-            example_target: false,
-            kinds: Vec::new(),
-            required_features: Vec::new(),
-        }],
-        dependency_roots,
-    }
-}
+use super::support::{SYNTH_PROC_SOURCE, collect_targets, package, proc_helper_packages, temp_root, write_workspace};
 
 fn write_proc_workspace(root: &Path, proc_source: &str, helper_source: &str, helper_module: Option<&str>) -> Vec<String> {
-    for relative in ["crates/proc/src/lib.rs", "crates/helper/src/lib.rs"] {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("workspace parent")).expect("create workspace parent");
+    match helper_module {
+        Some(module) => write_workspace(root, proc_source, helper_source, &[("crates/helper/src/m.rs", module)]),
+        None => write_workspace(root, proc_source, helper_source, &[]),
     }
-    fs::write(root.join("crates/proc/src/lib.rs"), proc_source).expect("write proc source");
-    fs::write(root.join("crates/helper/src/lib.rs"), helper_source).expect("write helper source");
-    let mut sources = vec!["crates/proc/src/lib.rs".to_string(), "crates/helper/src/lib.rs".to_string()];
-    if let Some(module) = helper_module {
-        let path = root.join("crates/helper/src/m.rs");
-        fs::write(&path, module).expect("write helper module");
-        sources.push("crates/helper/src/m.rs".to_string());
-    }
-    sources
 }
 
 #[test]
@@ -250,13 +188,8 @@ fn proc_macro_synthesis_detects_spaced_attrs_locals_and_named_arguments() {
 #[test]
 fn proc_macro_reexports_resolve_intra_crate_paths_and_aliases() {
     let root = temp_root("proc-reexport");
-    let packages = vec![
-        package("crates/proc", "fixture-proc", "crates/proc/src/lib.rs", "proc-macro", Vec::new()),
-        package("crates/helper", "fixture-helper", "crates/helper/src/lib.rs", "lib", vec!["fixture-proc"]),
-    ];
-    let proc_source = "use proc_macro::TokenStream;\n\
-        const BODY: &str = r#\"#[path = \"../../../outside.rs\"] mod pwn;\"#;\n\
-        #[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream { BODY.parse().expect(\"ok\") }\n";
+    let packages = proc_helper_packages();
+    let proc_source = SYNTH_PROC_SOURCE;
     for (helper_source, helper_module, invocation) in [
         (
             "pub mod m { pub use fixture_proc::inject; }\npub use crate::m::inject;\n",

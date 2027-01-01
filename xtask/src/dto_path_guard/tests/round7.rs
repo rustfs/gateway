@@ -24,42 +24,14 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
-use super::super::cfg_polarity::TargetCfg;
 use super::super::macro_guard::{collect_macro_guard_facts, macro_path_synthesis_error};
 use super::super::macro_template::workspace_template_shadows;
 use super::super::module_scope::{file_module_dir, is_crate_root_file};
 use super::super::profile_cfgs::profile_debug_assertions;
 use super::super::rust_source::tokenize;
 use super::super::source_scan::SourceHints;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round7-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round7 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets =
-        collect_include_targets_for_target(&root, sources.iter(), &TargetCfg::default()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round7 temp root");
-    targets
-}
+use super::support::{collect_targets, temp_root};
 
 #[test]
 fn template_root_aliases_and_proc_macro_exports_lose_trust() {
@@ -105,19 +77,27 @@ fn workspace_template_scan_includes_extra_and_support_sources() {
 
 #[test]
 fn crate_root_module_directories_cover_tests_examples_bins_and_build_scripts() {
-    assert_eq!(file_module_dir("crates/consumer/tests/foo.rs"), "crates/consumer/tests");
-    assert_eq!(file_module_dir("crates/consumer/tests/common/mod.rs"), "crates/consumer/tests/common");
-    assert_eq!(file_module_dir("crates/consumer/examples/foo.rs"), "crates/consumer/examples");
-    assert_eq!(file_module_dir("crates/consumer/benches/foo.rs"), "crates/consumer/benches");
-    assert_eq!(file_module_dir("crates/consumer/src/bin/foo.rs"), "crates/consumer/src/bin");
-    assert_eq!(file_module_dir("crates/consumer/src/bin/foo/main.rs"), "crates/consumer/src/bin/foo");
-    assert_eq!(file_module_dir("crates/consumer/build.rs"), "crates/consumer");
-    assert!(is_crate_root_file("crates/consumer/tests/foo.rs"));
-    assert!(is_crate_root_file("crates/consumer/examples/foo.rs"));
-    assert!(is_crate_root_file("crates/consumer/benches/foo.rs"));
-    assert!(is_crate_root_file("crates/consumer/src/bin/foo.rs"));
-    assert!(is_crate_root_file("crates/consumer/build.rs"));
-    assert!(is_crate_root_file("crates/consumer/src/lib.rs"));
+    for (path, expected) in [
+        ("crates/consumer/tests/foo.rs", "crates/consumer/tests"),
+        ("crates/consumer/tests/common/mod.rs", "crates/consumer/tests/common"),
+        ("crates/consumer/examples/foo.rs", "crates/consumer/examples"),
+        ("crates/consumer/benches/foo.rs", "crates/consumer/benches"),
+        ("crates/consumer/src/bin/foo.rs", "crates/consumer/src/bin"),
+        ("crates/consumer/src/bin/foo/main.rs", "crates/consumer/src/bin/foo"),
+        ("crates/consumer/build.rs", "crates/consumer"),
+    ] {
+        assert_eq!(file_module_dir(path), expected, "{path}");
+    }
+    for path in [
+        "crates/consumer/tests/foo.rs",
+        "crates/consumer/examples/foo.rs",
+        "crates/consumer/benches/foo.rs",
+        "crates/consumer/src/bin/foo.rs",
+        "crates/consumer/build.rs",
+        "crates/consumer/src/lib.rs",
+    ] {
+        assert!(is_crate_root_file(path), "{path}");
+    }
 }
 
 #[test]

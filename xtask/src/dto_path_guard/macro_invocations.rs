@@ -26,6 +26,7 @@ use proc_macro2::{Delimiter, TokenTree};
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{GateMode, collect_macro_use_export_names, item_has_macro_use};
 use super::macro_expand::MacroDef;
+use super::token_util::{macro_rules_body_at, use_clause_at};
 
 pub(super) fn collect_local_macro_aliases(tokens: &[TokenTree]) -> HashMap<String, String> {
     let mut aliases = HashMap::new();
@@ -36,17 +37,9 @@ pub(super) fn collect_local_macro_aliases(tokens: &[TokenTree]) -> HashMap<Strin
 fn collect_local_macro_aliases_in(tokens: &[TokenTree], aliases: &mut HashMap<String, String>) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "use")
-            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-        {
-            let mut cursor = index + 1;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                cursor += 1;
-            }
-            let clause = &tokens[index + 1..cursor];
-            collect_use_clause_aliases(clause, aliases);
-            index = cursor.saturating_add(1);
+        if let Some((clause, next)) = use_clause_at(tokens, index) {
+            collect_use_clause_aliases(&clause, aliases);
+            index = next;
             continue;
         }
         if let TokenTree::Group(group) = &tokens[index] {
@@ -130,11 +123,7 @@ fn collect_macro_invocations_inner(
 ) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if matches!(&tokens[index], TokenTree::Ident(ident) if ident_is(ident, "macro_rules"))
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-            && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
-        {
+        if macro_rules_body_at(tokens, index).is_some() {
             index += 4;
             continue;
         }

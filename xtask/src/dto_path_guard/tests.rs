@@ -301,7 +301,7 @@ fn macro_risk_features_cover_mixed_negated_combinations() {
     );
     let wide_features: Vec<String> = (0..10).map(|index| format!("f{index}")).collect();
     let wide: std::collections::HashSet<String> = wide_features.iter().cloned().collect();
-    let sets = super::cfg_risk::risk_feature_sets(&wide_features, &wide, &[]);
+    let sets = super::cfg_risk::risk_feature_sets_with_defaults(&wide_features, &[], &wide, &[]);
     assert!(
         sets.iter()
             .any(|set| !set.contains(&"f0".to_string()) && !set.contains(&"f1".to_string()) && set.contains(&"f2".to_string())),
@@ -757,3 +757,4 @@ mod round6;
 mod round7;
 mod round8;
 mod round9;
+mod support;

@@ -22,11 +22,9 @@
 //! `proc_macro_risk.rs`, and `proc_macro_allowlist.rs`. Downstream: `cargo test -p xtask`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use super::super::package_scan::{PackageInfo, TargetInfo};
+use super::super::package_scan::PackageInfo;
 use super::super::proc_macro_allowlist::crate_trust_digest;
 use super::super::proc_macro_deps::{
     dependency_package_source, manifest_dev_only_dependencies, manifest_path_dependencies_checked,
@@ -36,40 +34,7 @@ use super::super::proc_macro_risk::{
 };
 use super::super::rust_source::tokenize;
 use super::super::toml_lite::{self, TomlValue};
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round19-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round19 temp root");
-    root
-}
-
-fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, dependencies: Vec<&str>) -> PackageInfo {
-    let dependency_roots = dependencies
-        .into_iter()
-        .map(|dependency| (dependency.replace('-', "_"), dependency.to_string()))
-        .collect();
-    PackageInfo {
-        crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        edition: "2021".to_string(),
-        features: Vec::new(),
-        default_features: Vec::new(),
-        targets: vec![TargetInfo {
-            src_rel: src_rel.to_string(),
-            crate_type: crate_type.to_string(),
-            test_target: false,
-            example_target: false,
-            name: name.replace('-', "_"),
-            kinds: Vec::new(),
-            required_features: Vec::new(),
-        }],
-        dependency_roots,
-    }
-}
+use super::support::{package, temp_root};
 
 fn write_file(root: &Path, relative: &str, source: &str) {
     let path = root.join(relative);

@@ -11,54 +11,16 @@ cfg_attr inline bases, conditional std aliases, path-mounted module stems, and C
 dep-info edge cases.
 """
 
-from dto_guard_fixture_lib import assert_excluded_package, build_env, build_xtask, manifest, run_xtask, with_repo
+from functools import partial
+
+from dto_guard_fixture_lib import build_env, build_xtask, check_with_repo, manifest, oracle_check_with_repo, proc_fn, run_xtask, with_repo
 
 xtask = build_xtask()
+
+
+check = partial(check_with_repo, xtask, prefix="gateway-dto-r17-", assert_excluded=True)
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
-
-
-def check(
-    name,
-    consumer_lib,
-    expected,
-    manifest_text=None,
-    extra=None,
-    proc_lib=None,
-    helper_lib=None,
-    proc_deps="",
-    helper_deps='fixture-proc = { path = "../proc" }\n',
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text or manifest(),
-        extra=extra,
-        proc_lib=proc_lib,
-        helper_lib=helper_lib,
-        prefix="gateway-dto-r17-",
-        proc_deps=proc_deps,
-        helper_deps=helper_deps,
-    )
-    try:
-        if 'exclude = ["crates/helper"]' in (repo / "Cargo.toml").read_text():
-            assert_excluded_package(repo, "fixture-helper")
-        result = run_xtask(xtask, "check-dto-packaged-paths", repo)
-        output = result.stdout + result.stderr
-        if expected is None:
-            assert result.returncode == 0, f"{name}: guard failed\n{output}"
-        else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
-            assert expected in output, f"{name}: missing {expected!r} in\n{output}"
-    finally:
-        directory.cleanup()
-
-
-def proc_fn(body):
-    return (
-        "use proc_macro::TokenStream;\n#[proc_macro]\n"
-        "pub fn inject(input: TokenStream) -> TokenStream {\n"
-        f"{body}\n}}\n"
-    )
 
 
 # P1 proc-macro sink equivalences.
@@ -253,39 +215,11 @@ print("round17 adversarial review fixtures passed")
 import subprocess  # noqa: E402
 
 
-def oracle_repo(
-    name,
-    consumer_lib,
-    manifest_text,
-    extra,
-    expect_rc,
-    *,
-    args=(),
-    witness=None,
-    runner=None,
-    check_build_depinfo=False,
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text,
-        extra=extra,
-        prefix="gateway-dto-r17-oracle-",
+def oracle_repo(name, consumer_lib, manifest_text, extra, expect_rc, **kwargs):
+    oracle_check_with_repo(
+        xtask, name, consumer_lib, manifest_text, extra, expect_rc,
+        prefix="gateway-dto-r17-oracle-", exact_rc=True, timeout=180, **kwargs,
     )
-    try:
-        result = run_xtask(xtask, "check-dto-cargo-oracle", repo, *args, timeout=180)
-        output = result.stdout + result.stderr
-        assert result.returncode == expect_rc, f"{name}: oracle rc={result.returncode}, expected {expect_rc}\n{output}"
-        if witness is not None:
-            dep_texts = "\n".join(path.read_text(errors="replace") for path in (repo / "target").rglob("*.d"))
-            assert witness in dep_texts, f"{name}: dep-info did not witness {witness!r}\n{output}"
-        if runner is not None:
-            runner(repo)
-        if check_build_depinfo:
-            audit = run_xtask(xtask, "check-dto-build-depinfo", repo, repo / "target/debug/deps")
-            audit_out = audit.stdout + audit.stderr
-            assert audit.returncode == 0, f"{name}: build-depinfo failed\n{audit_out}"
-    finally:
-        directory.cleanup()
 
 
 BUILD_OUT_D = (

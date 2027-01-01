@@ -21,21 +21,13 @@
 //! Downstream: `cargo test -p xtask`.
 
 use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::build_includes::collect_include_targets;
 use super::super::cfg::plan_for_sources;
 use super::super::probe::inject_include_shadows;
 use super::super::rust_source::is_rust_source;
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let root = std::env::temp_dir().join(format!("dto-review-{label}-{}-{nonce}", std::process::id()));
-    fs::create_dir_all(&root).expect("create review temp root");
-    root
-}
+use super::support::temp_root;
 
 #[test]
 fn strips_rust_shebang_before_tokenizing_and_widens_cfg() {
@@ -307,11 +299,15 @@ fn inject_include_shadows_preserves_bom_shebang_and_inner_attribute_offsets() {
 
 #[test]
 fn is_rust_source_detects_block_items_and_nbsp_shebang_sources() {
-    assert!(is_rust_source("{ fn secret() -> i32 { 42 } secret() }"));
-    assert!(!is_rust_source("secret()"));
-    assert!(is_rust_source("#!\u{00a0}[a]\npub fn pwn() {}"));
-    assert!(!is_rust_source("data\n"));
-    assert!(!is_rust_source("[1, \"two\", three]\n"));
+    for (source, expected) in [
+        ("{ fn secret() -> i32 { 42 } secret() }", true),
+        ("secret()", false),
+        ("#!\u{00a0}[a]\npub fn pwn() {}", true),
+        ("data\n", false),
+        ("[1, \"two\", three]\n", false),
+    ] {
+        assert_eq!(is_rust_source(source), expected, "{source:?}");
+    }
 }
 
 #[test]

@@ -19,42 +19,10 @@
 //! whitespace parity. NOT responsible for: end-to-end rustc probes or git enumeration. Upstream:
 //! `build_includes.rs`, `cfg_polarity.rs`, and `rust_source.rs`. Downstream: `cargo test -p xtask`.
 
-use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
 use super::super::cfg_polarity::TargetCfg;
 use super::super::probe_targets::collect_code_include_targets;
 use super::super::rust_source::{is_rust_source, prefix_offset, strip_bom_and_shebang, tokenize};
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round2-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round2 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let target = TargetCfg::default();
-    collect_targets_with_target(files, &target)
-}
-
-fn collect_targets_with_target(files: &[(&str, &str)], target: &TargetCfg) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets = collect_include_targets_for_target(&root, sources.iter(), target).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round2 temp root");
-    targets
-}
+use super::support::{collect_targets, collect_targets_with_target};
 
 #[test]
 fn local_macro_shadows_suppress_builtin_include_targets() {
@@ -336,12 +304,16 @@ fn probe_include_targets_follow_widened_cfg_overlays() {
 
 #[test]
 fn generic_path_expression_with_nested_item_is_rust_source() {
-    assert!(is_rust_source("foo::<{ #[path = \"outside.rs\"] mod pwn; 0 }>"));
-    assert!(!is_rust_source("Foo::<u8>"));
-    assert!(is_rust_source("#[cfg(unix)] 1"));
-    assert!(!is_rust_source("\"data\\n\""));
-    assert!(!is_rust_source("foo::bar"));
-    assert!(!is_rust_source("[1, foo::bar]"));
+    for (source, expected) in [
+        ("foo::<{ #[path = \"outside.rs\"] mod pwn; 0 }>", true),
+        ("Foo::<u8>", false),
+        ("#[cfg(unix)] 1", true),
+        ("\"data\\n\"", false),
+        ("foo::bar", false),
+        ("[1, foo::bar]", false),
+    ] {
+        assert_eq!(is_rust_source(source), expected, "{source:?}");
+    }
 }
 
 #[test]

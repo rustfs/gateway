@@ -25,8 +25,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::build_depinfo::{build_script_out_dir_allowed, candidate_profiles, finish_audit};
 use super::super::depinfo_facts::UnitTargetKind;
@@ -38,15 +36,7 @@ use super::super::package_scan::TrackedFiles;
 use super::super::probe::{ProbeContext, ProbeInvocation, ProbeMode, parse_dep_info, probe};
 use super::super::profile_cfgs::ProfileResolver;
 use super::super::rust_source::{is_rust_source, tokenize};
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round20-oracle-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round20 oracle temp root");
-    root
-}
+use super::support::temp_root;
 
 fn tracked(generated: Vec<&str>) -> TrackedFiles {
     TrackedFiles {

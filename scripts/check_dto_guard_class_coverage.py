@@ -23,7 +23,7 @@ max_lines = 800
 
 classes = {
     "paths-modules": {
-        "modules": ["path_targets", "paths", "include_syntax", "include_eval", "alias_paths", "static_targets", "probe_targets", "package_scan", "packaging"],
+        "modules": ["path_targets", "paths", "include_syntax", "include_eval", "alias_paths", "static_targets", "probe_targets", "package_scan", "packaging", "token_util"],
         "positive": ("scripts/test_dto_packaged_guard_round16_cases.py", "escaping path attribute fails closed"),
         "negative": ("scripts/test_dto_packaged_guard_round19_cases.py", "benign exact path attribute inside crate"),
     },

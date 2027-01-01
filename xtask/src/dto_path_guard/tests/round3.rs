@@ -21,41 +21,10 @@
 //! `include_aliases.rs`, `cfg_polarity.rs`, and `path_targets.rs`. Downstream: `cargo test -p
 //! xtask`.
 
-use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
 use super::super::cfg_polarity::TargetCfg;
 use super::super::path_targets::evaluate_include_path;
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round3-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round3 temp root");
-    root
-}
-
-fn collect_targets_with_target(files: &[(&str, &str)], target: &TargetCfg) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets = collect_include_targets_for_target(&root, sources.iter(), target).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round3 temp root");
-    targets
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    collect_targets_with_target(files, &TargetCfg::default())
-}
+use super::support::{collect_targets, collect_targets_with_target};
 
 #[test]
 fn parent_macro_shadows_propagate_to_out_of_line_children() {

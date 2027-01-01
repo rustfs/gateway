@@ -19,12 +19,13 @@
 //! traversal, macro expansion, or include resolution. Upstream: token streams and module context.
 //! Downstream: `build_includes.rs`.
 
-use proc_macro2::{Delimiter, TokenTree};
+use proc_macro2::TokenTree;
 
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{GateMode as IncludeGateMode, cfg_tokens_state};
 use super::module_scope::file_module_dir;
+use super::token_util::preceding_attributes;
 
 pub(super) fn source_is_test_only(relative: &str) -> bool {
     relative
@@ -120,30 +121,10 @@ pub(super) fn inline_module_path_dir(tokens: &[TokenTree], mod_index: usize, mod
 }
 
 pub(super) fn has_cfg_attributes_before(tokens: &[TokenTree], item_index: usize) -> bool {
-    let mut cursor = item_index;
-    if cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub"))
-    {
-        cursor -= 2;
-    } else if cursor >= 1 && matches!(tokens.get(cursor - 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        cursor -= 1;
-    }
-    while cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-    {
-        if let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            if let Some(TokenTree::Ident(ident)) = inner.first()
-                && matches!(ident_name(ident).as_str(), "cfg" | "cfg_attr")
-            {
-                return true;
-            }
-        }
-        cursor -= 2;
-    }
-    false
+    preceding_attributes(tokens, item_index, true).into_iter().any(|group| {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        matches!(inner.first(), Some(TokenTree::Ident(ident)) if matches!(ident_name(ident).as_str(), "cfg" | "cfg_attr"))
+    })
 }
 
 pub(super) fn clause_binds_std_core(clause: &[TokenTree]) -> bool {

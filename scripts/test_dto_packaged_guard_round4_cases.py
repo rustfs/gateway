@@ -9,138 +9,17 @@ aliases/Unicode whitespace, gate-aware macro_use names, multi-token macro fragme
 macro alias and metavariable invocation checks, literal attributed modules, stringify bare hashes,
 and custom cfg / release debug assertions.
 """
+from functools import partial
 
-import os
-import subprocess
-import tempfile
-from pathlib import Path
-
-root = Path(__file__).resolve().parent.parent
-workspace_manifest = root / "xtask/Cargo.toml"
-target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
-build_env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
-subprocess.run(
-    ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
-    env=build_env,
-    cwd=root,
-    check=True,
-)
-xtask = target_dir / "debug/xtask"
-assert xtask.is_file(), f"prebuild did not produce {xtask}"
+from dto_guard_fixture_lib import build_xtask, check_fails_fixture, check_passes_fixture
 
 
-def run_guard(command, repo, *extra):
-    return subprocess.run(
-        [str(xtask), command, str(repo), *extra],
-        env=build_env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+xtask = build_xtask()
 
 
-def build_repo(base: Path, consumer_lib: str, proc_inject: str, extra=None, features=None):
-    repo = base / "proc-repo"
-    (repo / "crates/proc/src").mkdir(parents=True)
-    (repo / "crates/consumer/src").mkdir(parents=True)
-    (repo / "crates/types/src").mkdir(parents=True)
-    (repo / "generated/dto").mkdir(parents=True)
-    (repo / "outside.txt").write_text("hello data\n")
-    (repo / "outside.rs").write_text("pub fn outside() {}\n")
-    (repo / "generated/contract.rs").write_text("pub fn contract() {}\n")
-    (repo / "generated/dto/flat.rs").write_text("pub struct Flat;\n")
-    (repo / "crates/types/generated").symlink_to("../../generated/dto")
-    (repo / "crates/types/Cargo.toml").write_text(
-        '[package]\nname = "rustfs-gateway-types"\nversion = "0.1.0"\nedition = "2024"\n'
-        "publish = false\ndescription = \"DTO guard fixture\"\nlicense = \"Apache-2.0\"\n"
-    )
-    (repo / "crates/types/src/lib.rs").write_text(
-        '#[path = "../generated/flat.rs"]\nmod flat;\npub use flat::Flat;\n'
-    )
-    (repo / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types"]\nresolver = "2"\n'
-    )
-    (repo / "crates/proc/Cargo.toml").write_text(
-        '[package]\nname = "fixture-proc"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n'
-    )
-    feature_section = ""
-    if features:
-        lines = ["[features]"] + [f"{name} = []" for name in features]
-        feature_section = "\n".join(lines) + "\n"
-    (repo / "crates/consumer/Cargo.toml").write_text(
-        '[package]\nname = "fixture-consumer"\nversion = "0.1.0"\nedition = "2021"\n'
-        + feature_section
-        + '[dependencies]\nfixture-proc = { path = "../proc" }\n'
-    )
-    (repo / "crates/consumer/src/lib.rs").write_text(consumer_lib)
-    (repo / "crates/proc/src/lib.rs").write_text(
-        "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {\n"
-        f'    r#"{proc_inject}"#.parse().expect("valid proc macro tokens")\n}}\n'
-    )
-    if extra:
-        for relative, content in extra.items():
-            path = repo / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(content, bytes):
-                path.write_bytes(content)
-            else:
-                path.write_text(content)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    return repo
-
-
-def build_repo_once(repo: Path, base: Path, extra_args=None, env_extra=None):
-    target = base / "proc-target"
-    result = subprocess.run(
-        [
-            "cargo",
-            "build",
-            "--offline",
-            "--manifest-path",
-            str(repo / "Cargo.toml"),
-            "--target-dir",
-            str(target),
-            *(extra_args or []),
-        ],
-        env={**build_env, **(env_extra or {})},
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    profile = "release" if "--release" in (extra_args or []) else "debug"
-    return target / profile / "deps"
-
-
+check_fails = partial(check_fails_fixture, xtask, prefix="gateway-dto-r3-")
 INJECT_EMPTY = "const _: () = ();"
-
-
-def check_fails(name, consumer_lib, proc_inject, diagnostic, extra=None, build_args=None):
-    with tempfile.TemporaryDirectory(prefix="gateway-dto-r3-") as directory:
-        base = Path(directory)
-        repo = build_repo(base, consumer_lib, proc_inject, extra)
-        deps = build_repo_once(repo, base, build_args)
-        result = run_guard("check-dto-build-depinfo", repo, deps)
-        output = result.stdout + result.stderr
-        assert result.returncode != 0, f"{name}: expected failure, got rc=0\n{output}"
-        assert diagnostic in output, f"{name}: missing {diagnostic!r}\n{output}"
-
-
-def check_passes(name, consumer_lib, extra=None, build_args=None, depinfo=True, env_extra=None):
-    with tempfile.TemporaryDirectory(prefix="gateway-dto-r3-") as directory:
-        base = Path(directory)
-        repo = build_repo(base, consumer_lib, INJECT_EMPTY, extra, features=["extra", "other"])
-        deps = build_repo_once(repo, base, build_args, env_extra=env_extra)
-        for command, args in (
-            ("check-dto-packaged-paths", ()),
-            ("check-dto-build-depinfo", (deps,) if depinfo else ()),
-        ):
-            result = run_guard(command, repo, *args)
-            output = result.stdout + result.stderr
-            assert result.returncode == 0, f"{name}: {command} failed\n{output}"
-
+check_passes = partial(check_passes_fixture, xtask, prefix="gateway-dto-r3-", inject_empty=INJECT_EMPTY)
 
 
 # 1. cfg_attr dead macro_export / macro_use payload.

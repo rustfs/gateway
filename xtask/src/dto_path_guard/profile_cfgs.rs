@@ -26,16 +26,9 @@ use std::fs;
 use std::path::Path;
 
 use super::package_scan::PackageInfo;
+use super::token_util::parse_cfg_argument;
 
 pub(super) type CfgWorld = (HashSet<String>, HashSet<String>);
-
-fn parse_cfg_argument(argument: &str, flags: &mut HashSet<String>, values: &mut HashSet<String>) {
-    if let Some((name, value)) = argument.split_once('=') {
-        values.insert(format!("{}={}", name.trim(), value.trim().trim_matches('"')));
-    } else if !argument.is_empty() {
-        flags.insert(argument.trim().to_string());
-    }
-}
 
 fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {

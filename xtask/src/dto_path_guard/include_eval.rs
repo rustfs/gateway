@@ -30,20 +30,7 @@ use super::cfg_scan::{ident_name, is_double_colon};
 use super::include_aliases::{LOCAL_SHADOW, MACRO_ALIAS_PREFIX, ROOT_ALIAS_PREFIX, is_include_macro_alias};
 use super::macro_expand::MacroDef;
 use super::paths::{is_under, lexical_climbs_above_crate, normalize_components};
-
-fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
-}
+use super::token_util::{parent_dir, split_commas, split_commas_nonempty};
 
 #[derive(Clone, Copy)]
 pub(super) struct EvalContext<'a> {
@@ -104,10 +91,6 @@ pub(super) fn evaluate_include_path_in_base_with(
         return Some(raw_path);
     }
     Some(normalized.unwrap_or(raw_path))
-}
-
-fn parent_dir(source_rel: &str) -> &str {
-    source_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 enum StringMacro {
@@ -270,10 +253,7 @@ fn evaluate_string_tokens(
         StringMacro::Concat => {
             let mut value = String::new();
             let mut anchored = false;
-            for part in split_commas(&arguments) {
-                if part.is_empty() {
-                    continue;
-                }
+            for part in split_commas_nonempty(&arguments) {
                 let (part_value, part_anchored) = evaluate_string_tokens(&part, source_rel, context, depth)?;
                 value.push_str(&part_value);
                 anchored |= part_anchored;

@@ -56,16 +56,13 @@ pub(super) fn source_proc_macro_polarity(relative: &str) -> Option<bool> {
     None
 }
 
-fn normalize_ident(name: &str) -> String {
-    name.replace('-', "_")
-}
-
 use super::proc_macro_deps::{
     active_package_sources, dependency_package_source, discover_path_dependencies, manifest_dev_only_dependency_pairs,
     manifest_external_path_dependencies, manifest_path_dependencies_checked, package_lib_root,
 };
 use super::proc_macro_invocation::collect_export_names;
 use super::proc_macro_scan::risky_synthesis_in_sources;
+use super::token_util::normalize_ident;
 
 #[path = "proc_macro_audit.rs"]
 mod audit;

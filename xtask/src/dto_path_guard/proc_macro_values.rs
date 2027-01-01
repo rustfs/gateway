@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use proc_macro2::{Delimiter, TokenTree};
 
 use super::super::proc_macro_strings::{
-    PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, evaluate_string_expr, parse_method_call, split_commas,
+    PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, evaluate_string_expr, parse_method_call, split_commas, split_commas_nonempty,
 };
 use super::super::proc_macro_text::{UNKNOWN_FORMAT, value_is_risky_text};
 use super::{
@@ -194,10 +194,7 @@ pub(in crate::dto_path_guard) fn literal_composite(
     let group = struct_literal_group(tokens)?;
     let inner: Vec<TokenTree> = group.stream().into_iter().collect();
     let mut fields = Vec::new();
-    for part in split_commas(&inner) {
-        if part.is_empty() {
-            continue;
-        }
+    for part in split_commas_nonempty(&inner) {
         let (name, value_tokens) = match single_colon_index(&part) {
             Some(colon) => {
                 let name = field_name(&part[..colon])?;
@@ -305,10 +302,7 @@ fn bind_pattern_slots_into(
     if let Some((group, _prefix)) = struct_pattern_shape(pattern_tokens) {
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
         let mut any = false;
-        for part in split_commas(&inner) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&inner) {
             match single_colon_index(&part) {
                 Some(colon) => {
                     let Some(name) = field_name(&part[..colon]) else {

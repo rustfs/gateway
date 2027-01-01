@@ -25,12 +25,12 @@ use proc_macro2::{Delimiter, TokenTree};
 
 use super::cfg_polarity::GateState;
 use super::cfg_scan::{
-    ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path, split_commas,
+    ident_is, ident_name, is_double_colon, is_preceded_by_double_colon, is_preceded_by_ident_path, split_commas_nonempty,
 };
 use super::include_aliases::{
     GateMode, INCLUDE_MACROS, LOCAL_PATH_SHADOW, LOCAL_SHADOW, MACRO_ALIAS_PREFIX, ROOT_ALIAS_PREFIX, child_module_aliases,
-    collect_include_aliases_with_gate_at, collect_macro_use_export_names, is_include_macro_alias, preceding_attribute_gate,
-    shadow_local_macro,
+    collect_include_aliases_with_gate_at, collect_macro_use_export_names, for_each_inline_module, is_include_macro_alias,
+    preceding_attribute_gate, shadow_local_macro,
 };
 
 fn keeps_macro_binding(value: &str) -> bool {
@@ -145,23 +145,7 @@ pub(super) fn collect_inline_module_aliases(
     let max_rounds = tokens.len().saturating_add(2).min(32);
     for _ in 0..max_rounds {
         let before = visible.len().saturating_add(out.len());
-        let mut index = 0usize;
-        while index + 2 < tokens.len() {
-            let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
-                (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
-            else {
-                index += 1;
-                continue;
-            };
-            if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
-                index += 1;
-                continue;
-            }
-            if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
-                index += 3;
-                continue;
-            }
-            let module_name = ident_name(name);
+        for_each_inline_module(tokens, mode, |module_name, body| {
             let child_module_path = if module_path.is_empty() {
                 module_name.clone()
             } else {
@@ -171,9 +155,8 @@ pub(super) fn collect_inline_module_aliases(
             for (name, value) in &top_level_exports {
                 child.insert(format!("crate::{name}"), value.clone());
             }
-            let body: Vec<TokenTree> = group.stream().into_iter().collect();
-            collect_include_aliases_with_gate_at(&body, &mut child, mode, &child_module_path);
-            for macro_name in collect_macro_use_export_names(&body, mode) {
+            collect_include_aliases_with_gate_at(body, &mut child, mode, &child_module_path);
+            for macro_name in collect_macro_use_export_names(body, mode) {
                 shadow_local_macro(&mut child, &macro_name);
             }
             for (name, value) in &child {
@@ -197,8 +180,7 @@ pub(super) fn collect_inline_module_aliases(
                 visible.insert(canonical, exported_value.clone());
                 top_level_exports.insert(key, exported_value);
             }
-            index += 3;
-        }
+        });
         if visible.len().saturating_add(out.len()) == before {
             break;
         }
@@ -253,10 +235,7 @@ pub(super) fn parse_use_tree(
     }
     if let Some(TokenTree::Group(group)) = tokens.get(*index) {
         if group.delimiter() == Delimiter::Brace {
-            for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
-                if part.is_empty() {
-                    continue;
-                }
+            for part in split_commas_nonempty(&group.stream().into_iter().collect::<Vec<_>>()) {
                 let mut part_index = 0usize;
                 parse_use_tree(
                     &part,

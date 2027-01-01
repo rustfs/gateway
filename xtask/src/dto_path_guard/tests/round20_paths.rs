@@ -25,12 +25,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::Audit;
-use super::super::build_includes::{collect_file_includes_scan, collect_include_targets};
+use super::super::build_includes::collect_file_includes_scan;
 use super::super::cfg::plan_for_sources;
 use super::super::cfg_polarity::{TargetCfg, expression_always_true, expression_never_true, expression_world_truth};
 use super::super::cfg_scan::parse_cfg_expr;
@@ -42,15 +39,7 @@ use super::super::path_targets::{collect_path_attribute_targets, item_end};
 use super::super::proc_macro_risk::ProcMacroRisks;
 use super::super::rust_source::tokenize;
 use super::super::static_targets::{TargetMetadata, TargetPolarity, collect_include_targets_for_target_with_metadata};
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round20-paths-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round20 paths temp root");
-    root
-}
+use super::support::{collect_targets, temp_root};
 
 fn write_files(root: &std::path::Path, files: &[(&str, &str)]) {
     for (relative, content) in files {
@@ -58,15 +47,6 @@ fn write_files(root: &std::path::Path, files: &[(&str, &str)]) {
         fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
         fs::write(&path, content).expect("write fixture source");
     }
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> super::super::build_includes::IncludeTargets {
-    let root = temp_root("collect");
-    write_files(&root, files);
-    let relatives: Vec<String> = files.iter().map(|(relative, _)| (*relative).to_string()).collect();
-    let targets = collect_include_targets(&root, relatives.iter()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove temp root");
-    targets
 }
 
 fn scan_debug(source: &str, test_build: bool, debug_assertions: bool) -> super::super::build_includes::FileIncludes {

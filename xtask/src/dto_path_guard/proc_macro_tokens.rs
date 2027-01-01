@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use proc_macro2::TokenTree;
 
 use super::cfg_scan::ident_name;
+use super::token_util::{is_double_colon, skip_angle_generics};
 
 #[path = "proc_macro_token_aliases.rs"]
 mod aliases;
@@ -72,33 +73,6 @@ fn known_constructor_owner(name: &str) -> bool {
             | "TokenStream"
             | "Formatter"
     )
-}
-
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == proc_macro2::Spacing::Joint)
-        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-}
-
-fn skip_angle_generics(tokens: &[TokenTree], cursor: &mut usize) {
-    if !matches!(tokens.get(*cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
-        return;
-    }
-    let mut depth = 0usize;
-    while *cursor < tokens.len() {
-        if let TokenTree::Punct(punct) = &tokens[*cursor] {
-            if punct.as_char() == '<' {
-                depth += 1;
-            } else if punct.as_char() == '>' {
-                depth = depth.saturating_sub(1);
-                *cursor += 1;
-                if depth == 0 {
-                    return;
-                }
-                continue;
-            }
-        }
-        *cursor += 1;
-    }
 }
 
 fn call_at(tokens: &[TokenTree], index: usize) -> Option<(usize, Vec<String>, Vec<TokenTree>)> {

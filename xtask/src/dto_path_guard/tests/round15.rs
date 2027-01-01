@@ -25,71 +25,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::Audit;
 use super::super::excluded_audit::audit_excluded_sources;
 use super::super::include_aliases::{
     CRATE_ROOT_SHADOW, LOCAL_SHADOW, child_module_aliases, shadow_crate_root_macro, shadow_local_macro,
 };
-use super::super::package_scan::{PackageInfo, TargetInfo};
+use super::super::package_scan::TargetInfo;
 use super::super::proc_macro_risk::{
     ProcMacroRisks, collect_proc_macro_risks, proc_macro_synthesis_error, proc_macro_synthesis_error_with_context,
 };
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round15-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round15 temp root");
-    root
-}
-
-fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, dependencies: Vec<&str>) -> PackageInfo {
-    let dependency_roots = dependencies
-        .into_iter()
-        .map(|dependency| (dependency.replace('-', "_"), dependency.to_string()))
-        .collect();
-    PackageInfo {
-        crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        edition: "2021".to_string(),
-        features: Vec::new(),
-        default_features: Vec::new(),
-        targets: vec![TargetInfo {
-            src_rel: src_rel.to_string(),
-            crate_type: crate_type.to_string(),
-            test_target: false,
-            example_target: false,
-            name: name.replace('-', "_"),
-            kinds: Vec::new(),
-            required_features: Vec::new(),
-        }],
-        dependency_roots,
-    }
-}
-
-fn write_workspace(root: &Path, proc_source: &str, helper_source: &str, extra: &[(&str, &str)]) -> Vec<String> {
-    for relative in ["crates/proc/src/lib.rs", "crates/helper/src/lib.rs"] {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("workspace parent")).expect("create workspace parent");
-    }
-    fs::write(root.join("crates/proc/src/lib.rs"), proc_source).expect("write proc source");
-    fs::write(root.join("crates/helper/src/lib.rs"), helper_source).expect("write helper source");
-    let mut sources = vec!["crates/proc/src/lib.rs".to_string(), "crates/helper/src/lib.rs".to_string()];
-    for (relative, source) in extra {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("extra parent")).expect("create extra parent");
-        fs::write(path, source).expect("write extra source");
-        sources.push((*relative).to_string());
-    }
-    sources
-}
+use super::support::{SYNTH_PROC_SOURCE, package, proc_helper_packages, temp_root, write_workspace};
 
 #[test]
 fn proc_macro_builders_fold_initializers_arrays_binary_plus_and_blocks() {
@@ -219,13 +166,8 @@ fn proc_macro_include_targets_and_reexports_resolve_declared_locations() {
 #[test]
 fn proc_macro_reexports_prefer_paths_and_module_qualified_reexports() {
     let root = temp_root("proc-reexport");
-    let packages = vec![
-        package("crates/proc", "fixture-proc", "crates/proc/src/lib.rs", "proc-macro", Vec::new()),
-        package("crates/helper", "fixture-helper", "crates/helper/src/lib.rs", "lib", vec!["fixture-proc"]),
-    ];
-    let proc_source = "use proc_macro::TokenStream;\n\
-        const BODY: &str = r#\"#[path = \"../../../outside.rs\"] mod pwn;\"#;\n\
-        #[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream { BODY.parse().expect(\"ok\") }\n";
+    let packages = proc_helper_packages();
+    let proc_source = SYNTH_PROC_SOURCE;
     type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
     let cases: Vec<Case<'_>> = vec![
         (

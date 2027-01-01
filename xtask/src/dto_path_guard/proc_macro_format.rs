@@ -25,6 +25,7 @@ use proc_macro2::{Delimiter, TokenTree};
 
 use super::proc_macro_strings::{PARAM_TOKEN, ScanContext, UNKNOWN_BUILDER, evaluate_string_expr};
 use super::proc_macro_text::UNKNOWN_FORMAT;
+use super::token_util::strip_trailing_semicolon;
 
 pub(super) fn evaluate_format_parts(
     parts: &[Vec<TokenTree>],
@@ -74,17 +75,9 @@ pub(super) fn evaluate_if_expr(
     };
     let then_tokens: Vec<TokenTree> = then_group.stream().into_iter().collect();
     let else_tokens: Vec<TokenTree> = else_group.stream().into_iter().collect();
-    let then_value = evaluate_string_expr(&strip_trailing_semicolon(&then_tokens), context, locals, depth + 1)?;
-    let else_value = evaluate_string_expr(&strip_trailing_semicolon(&else_tokens), context, locals, depth + 1)?;
+    let then_value = evaluate_string_expr(strip_trailing_semicolon(&then_tokens), context, locals, depth + 1)?;
+    let else_value = evaluate_string_expr(strip_trailing_semicolon(&else_tokens), context, locals, depth + 1)?;
     (then_value == else_value).then_some(then_value)
-}
-
-fn strip_trailing_semicolon(tokens: &[TokenTree]) -> Vec<TokenTree> {
-    let mut out = tokens.to_vec();
-    if matches!(out.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == ';') {
-        out.pop();
-    }
-    out
 }
 
 pub(super) fn simulate_format(

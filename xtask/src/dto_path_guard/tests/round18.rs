@@ -21,23 +21,12 @@
 //! `profile_cfgs.rs`, `proc_macro_deps.rs`, and `probe.rs`. Downstream: `cargo test -p xtask`.
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cargo_oracle::pinned_toolchain;
 use super::super::probe::parse_dep_info;
 use super::super::proc_macro_deps::{manifest_dev_only_dependencies, manifest_path_dependencies};
 use super::super::profile_cfgs::{profile_debug_assertions_for, profile_debug_assertions_for_package};
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round18-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round18 temp root");
-    root
-}
+use super::support::temp_root;
 
 #[test]
 fn pinned_toolchain_reads_only_the_toolchain_table() {

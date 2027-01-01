@@ -25,67 +25,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cfg_polarity::TargetCfg;
 use super::super::include_aliases::{GateMode, collect_macro_export_names_with_context};
 use super::super::module_scope::{aggregate_macro_exports, aggregate_macro_exports_for_polarity, reachable_module_files};
-use super::super::package_scan::{PackageInfo, TargetInfo};
 use super::super::proc_macro_risk::{collect_proc_macro_risks, package_proc_macro_roots, proc_macro_synthesis_error};
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round13-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round13 temp root");
-    root
-}
-
-fn package(crate_rel: &str, name: &str, src_rel: &str, crate_type: &str, dependencies: Vec<&str>) -> PackageInfo {
-    let dependency_roots = dependencies
-        .into_iter()
-        .map(|dependency| (dependency.replace('-', "_"), dependency.to_string()))
-        .collect();
-    PackageInfo {
-        crate_rel: crate_rel.to_string(),
-        name: name.to_string(),
-        version: "0.1.0".to_string(),
-        edition: "2021".to_string(),
-        features: Vec::new(),
-        default_features: Vec::new(),
-        targets: vec![TargetInfo {
-            src_rel: src_rel.to_string(),
-            crate_type: crate_type.to_string(),
-            test_target: false,
-            name: name.replace('-', "_"),
-            example_target: false,
-            kinds: Vec::new(),
-            required_features: Vec::new(),
-        }],
-        dependency_roots,
-    }
-}
-
-fn write_workspace(root: &Path, proc_source: &str, helper_source: &str, extra: &[(&str, &str)]) -> Vec<String> {
-    for relative in ["crates/proc/src/lib.rs", "crates/helper/src/lib.rs"] {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("workspace parent")).expect("create workspace parent");
-    }
-    fs::write(root.join("crates/proc/src/lib.rs"), proc_source).expect("write proc source");
-    fs::write(root.join("crates/helper/src/lib.rs"), helper_source).expect("write helper source");
-    let mut sources = vec!["crates/proc/src/lib.rs".to_string(), "crates/helper/src/lib.rs".to_string()];
-    for (relative, source) in extra {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("extra parent")).expect("create extra parent");
-        fs::write(path, source).expect("write extra source");
-        sources.push((*relative).to_string());
-    }
-    sources
-}
+use super::support::{SYNTH_PROC_SOURCE, package, proc_helper_packages, temp_root, write_workspace};
 
 #[test]
 fn proc_macro_synthesis_handles_nested_comments_and_unresolved_format_placeholders() {
@@ -125,13 +71,8 @@ fn proc_macro_synthesis_handles_nested_comments_and_unresolved_format_placeholde
 #[test]
 fn proc_macro_crate_and_super_invocations_resolve_own_reexports() {
     let root = temp_root("proc-own");
-    let packages = vec![
-        package("crates/proc", "fixture-proc", "crates/proc/src/lib.rs", "proc-macro", Vec::new()),
-        package("crates/helper", "fixture-helper", "crates/helper/src/lib.rs", "lib", vec!["fixture-proc"]),
-    ];
-    let proc_source = "use proc_macro::TokenStream;\n\
-        const BODY: &str = r#\"#[path = \"../../../outside.rs\"] mod pwn;\"#;\n\
-        #[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream { BODY.parse().expect(\"ok\") }\n";
+    let packages = proc_helper_packages();
+    let proc_source = SYNTH_PROC_SOURCE;
     let helper_source = "pub use fixture_proc::inject;\nmod m;\n";
     let sources = write_workspace(&root, proc_source, helper_source, &[("crates/helper/src/m.rs", "pub fn check() {}\n")]);
     let risks = collect_proc_macro_risks(&root, &packages, &sources).expect("collect own risks");
@@ -150,13 +91,8 @@ fn proc_macro_crate_and_super_invocations_resolve_own_reexports() {
 #[test]
 fn proc_macro_reexports_resolve_nested_super_and_path_mounted_modules() {
     let root = temp_root("proc-reexport");
-    let packages = vec![
-        package("crates/proc", "fixture-proc", "crates/proc/src/lib.rs", "proc-macro", Vec::new()),
-        package("crates/helper", "fixture-helper", "crates/helper/src/lib.rs", "lib", vec!["fixture-proc"]),
-    ];
-    let proc_source = "use proc_macro::TokenStream;\n\
-        const BODY: &str = r#\"#[path = \"../../../outside.rs\"] mod pwn;\"#;\n\
-        #[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream { BODY.parse().expect(\"ok\") }\n";
+    let packages = proc_helper_packages();
+    let proc_source = SYNTH_PROC_SOURCE;
     let nested_super = "pub mod a { pub mod b { pub use super::m::inject; } pub mod m { pub use fixture_proc::inject; } }\n\
         pub use a::b::inject;\n";
     let sources = write_workspace(&root, proc_source, nested_super, &[]);

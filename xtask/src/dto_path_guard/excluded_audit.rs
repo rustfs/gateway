@@ -50,6 +50,7 @@ use super::paths::{
 use super::proc_macro_risk::{ProcMacroRisks, package_proc_macro_roots, proc_macro_synthesis_error_with_context};
 use super::rust_source::is_rust_source;
 use super::static_targets::compute_mounted_files_indexed;
+use super::token_util::module_role_dir;
 
 pub(super) fn audit_excluded_sources(
     guard: &mut Audit,
@@ -454,7 +455,7 @@ pub(super) fn audit_excluded_sources(
             || mounted_files.contains(&relative)
             || include_bases.included.contains(&relative)
             || include_bases.ambiguous.contains(&relative))
-        .then(|| parent_dir(&relative));
+        .then(|| super::token_util::parent_dir(&relative).to_string());
         let module_base = module_dir_override.clone().unwrap_or_else(|| module_role_dir(&relative));
         bases.insert(path_parent_dir(&relative).to_string());
         for target in collect_path_attribute_targets_with_context(&source, &relative, &bases, &module_base)? {
@@ -544,10 +545,6 @@ pub(super) fn audit_excluded_sources(
         }
     }
     Ok(())
-}
-
-fn parent_dir(source_rel: &str) -> String {
-    source_rel.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
 }
 
 fn collect_feature_mentions(tokens: &[proc_macro2::TokenTree], mentioned: &mut HashSet<String>) {
@@ -641,16 +638,6 @@ fn target_mentions_feature(
         }
     }
     false
-}
-
-fn module_role_dir(relative: &str) -> String {
-    if let Some(prefix) = relative.strip_suffix("/mod.rs") {
-        return prefix.to_string();
-    }
-    if let Some(stem) = relative.strip_suffix(".rs") {
-        return stem.to_string();
-    }
-    parent_dir(relative)
 }
 
 fn scope_for(relative: &str, fallback: &str) -> String {

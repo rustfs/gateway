@@ -34,6 +34,7 @@ use super::cfg_polarity::{
 };
 use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas, tokens_contain_ident};
 use super::include_syntax::{clause_binds_std_core, has_cfg_attributes_before};
+use super::token_util::{macro_rules_body_at, preceding_attributes, skip_visibility, use_clause_at};
 
 #[derive(Clone, Copy)]
 pub(super) enum GateMode<'a> {
@@ -242,28 +243,53 @@ pub(super) fn attribute_emits_ident(tokens: &[TokenTree], expected: &str, mode: 
         .any(|attribute| attribute_emits_ident(attribute, expected, mode))
 }
 
-pub(super) fn preceding_attribute_gate(tokens: &[TokenTree], item_index: usize, mode: GateMode<'_>) -> GateState {
-    let mut cursor = item_index;
-    if cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub"))
-    {
-        cursor -= 2;
-    } else if cursor >= 1 && matches!(tokens.get(cursor - 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        cursor -= 1;
+pub(super) fn leading_probe_attribute_gate(tokens: &[TokenTree], index: usize) -> (usize, GateState, GateState) {
+    let mut current = index;
+    let mut gate = GateState::Normal;
+    let mut inner_gate = GateState::Normal;
+    while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
+        if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
+            let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+            let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
+            if inner {
+                inner_gate = combine_gate_states(inner_gate, state);
+            } else {
+                gate = combine_gate_states(gate, state);
+            }
+        }
+        current = group_index + 1;
     }
-    let mut state = GateState::Normal;
-    while cursor >= 2
-        && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-        && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-    {
-        let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) else {
-            break;
+    (current, gate, inner_gate)
+}
+
+pub(super) fn for_each_inline_module(tokens: &[TokenTree], mode: GateMode<'_>, mut visit: impl FnMut(String, &[TokenTree])) {
+    let mut index = 0usize;
+    while index + 2 < tokens.len() {
+        let (Some(TokenTree::Ident(keyword)), Some(TokenTree::Ident(name)), Some(TokenTree::Group(group))) =
+            (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2))
+        else {
+            index += 1;
+            continue;
         };
+        if !ident_is(keyword, "mod") || group.delimiter() != Delimiter::Brace {
+            index += 1;
+            continue;
+        }
+        if preceding_attribute_gate(tokens, index, mode) == GateState::Dead {
+            index += 3;
+            continue;
+        }
+        let body: Vec<TokenTree> = group.stream().into_iter().collect();
+        visit(ident_name(name), &body);
+        index += 3;
+    }
+}
+
+pub(super) fn preceding_attribute_gate(tokens: &[TokenTree], item_index: usize, mode: GateMode<'_>) -> GateState {
+    let mut state = GateState::Normal;
+    for group in preceding_attributes(tokens, item_index, true) {
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-        let attribute_state = attribute_effective_state(&inner, mode);
-        state = combine_gate_states(state, attribute_state);
-        cursor -= 2;
+        state = combine_gate_states(state, attribute_effective_state(&inner, mode));
     }
     state
 }
@@ -311,6 +337,31 @@ pub(super) fn shadow_crate_root_macro(aliases: &mut HashMap<String, String>, nam
 pub(super) fn shadow_all_include_macros(aliases: &mut HashMap<String, String>) {
     for name in INCLUDE_MACROS.into_iter().chain(EVALUATING_MACROS) {
         shadow_local_macro(aliases, name);
+    }
+}
+
+pub(super) fn shadow_scoped_macro(
+    aliases: &mut HashMap<String, String>,
+    module_aliases: &mut HashMap<String, String>,
+    is_module_scope: bool,
+    name: &str,
+) {
+    shadow_local_macro(aliases, name);
+    if is_module_scope {
+        shadow_local_macro(module_aliases, name);
+    }
+}
+
+pub(super) fn clear_scoped_aliases(
+    aliases: &mut HashMap<String, String>,
+    module_aliases: &mut HashMap<String, String>,
+    is_module_scope: bool,
+) {
+    aliases.clear();
+    shadow_all_include_macros(aliases);
+    if is_module_scope {
+        module_aliases.clear();
+        shadow_all_include_macros(module_aliases);
     }
 }
 
@@ -391,21 +442,8 @@ pub(super) use super::macro_exports::collect_macro_export_names_with_context;
 pub(super) use super::macro_exports::collect_macro_export_names_with_features;
 
 pub(super) fn defined_macro_name(item: &[TokenTree]) -> Option<String> {
-    let mut index = 0usize;
-    if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        index += 1;
-        if matches!(item.get(index), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis) {
-            index += 1;
-        }
-    }
-    if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
-        && matches!(item.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-        && let Some(TokenTree::Ident(name)) = item.get(index + 2)
-        && matches!(item.get(index + 3), Some(TokenTree::Group(_)))
-    {
-        return Some(ident_name(name));
-    }
-    None
+    let index = skip_visibility(item, 0);
+    macro_rules_body_at(item, index).map(|(name, _)| ident_name(name))
 }
 
 fn collect_include_aliases_inner(
@@ -430,23 +468,15 @@ fn collect_include_aliases_inner(
     let mut clauses: Vec<(Vec<TokenTree>, bool)> = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "use")
-            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-        {
-            let mut cursor = index + 1;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                cursor += 1;
-            }
+        if let Some((clause, next)) = use_clause_at(tokens, index) {
             let gate = preceding_attribute_gate(tokens, index, mode);
             if gate != GateState::Dead {
-                let clause = tokens[index + 1..cursor].to_vec();
                 let conditional = force_conditional
                     || !matches!(gate, GateState::Normal)
                     || (has_cfg_attributes_before(tokens, index) && clause_binds_std_core(&clause));
                 clauses.push((clause, conditional));
             }
-            index = cursor.saturating_add(1);
+            index = next;
             continue;
         }
         index += 1;
@@ -607,20 +637,10 @@ fn collect_macro_use_extern_crate_names(tokens: &[TokenTree], mode: GateMode<'_>
             && matches!(tokens.get(index + 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "crate"))
             && let Some(TokenTree::Ident(root)) = tokens.get(index + 2)
         {
-            let mut cursor = index;
-            let mut has_macro_use = false;
-            while cursor >= 2
-                && matches!(tokens.get(cursor - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-                && matches!(tokens.get(cursor - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-            {
-                if let Some(TokenTree::Group(group)) = tokens.get(cursor - 1) {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if tokens_contain_ident(&inner, "macro_use") {
-                        has_macro_use = true;
-                    }
-                }
-                cursor -= 2;
-            }
+            let has_macro_use = preceding_attributes(tokens, index, false).into_iter().any(|group| {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                tokens_contain_ident(&inner, "macro_use")
+            });
             if has_macro_use && preceding_attribute_gate(tokens, index, mode) != GateState::Dead {
                 names.push(ident_name(root));
             }
@@ -676,13 +696,7 @@ pub(super) fn macro_use_module_macro_names(tokens: &[TokenTree], group_index: us
 }
 
 pub(super) fn inline_module_macro_names(item: &[TokenTree], mode: GateMode<'_>) -> Option<Vec<String>> {
-    let mut index = 0usize;
-    if matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        index += 1;
-        if matches!(item.get(index), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis) {
-            index += 1;
-        }
-    }
+    let mut index = skip_visibility(item, 0);
     if !matches!(item.get(index), Some(TokenTree::Ident(ident)) if ident_is(ident, "mod")) {
         return None;
     }
@@ -709,33 +723,10 @@ pub(super) fn out_of_line_macro_use_module(tokens: &[TokenTree], mod_index: usiz
 }
 
 pub(super) fn item_has_macro_use(tokens: &[TokenTree], mod_index: usize) -> bool {
-    let mut attr_end = mod_index;
-    if attr_end >= 2
-        && matches!(tokens.get(attr_end - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
-        && matches!(tokens.get(attr_end - 2), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub"))
-    {
-        attr_end -= 2;
-    } else if attr_end >= 1 && matches!(tokens.get(attr_end - 1), Some(TokenTree::Ident(ident)) if ident_is(ident, "pub")) {
-        attr_end -= 1;
-    }
-    let mut has_macro_use = false;
-    loop {
-        if attr_end >= 2
-            && matches!(tokens.get(attr_end - 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-            && matches!(tokens.get(attr_end - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == '#')
-        {
-            if let Some(TokenTree::Group(group)) = tokens.get(attr_end - 1) {
-                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                if tokens_contain_ident(&inner, "macro_use") {
-                    has_macro_use = true;
-                }
-            }
-            attr_end -= 2;
-            continue;
-        }
-        break;
-    }
-    has_macro_use
+    preceding_attributes(tokens, mod_index, true).into_iter().any(|group| {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        tokens_contain_ident(&inner, "macro_use")
+    })
 }
 
 pub(super) fn collect_macro_use_export_names(tokens: &[TokenTree], mode: GateMode<'_>) -> Vec<String> {
@@ -750,11 +741,7 @@ fn collect_macro_use_names_in(tokens: &[TokenTree], mode: GateMode<'_>, names: &
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
-            if ident_is(ident, "macro_rules")
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-                && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
-            {
+            if let Some((name, _)) = macro_rules_body_at(tokens, index) {
                 if preceding_attribute_gate(tokens, index, mode) != GateState::Dead {
                     names.insert(ident_name(name));
                 }

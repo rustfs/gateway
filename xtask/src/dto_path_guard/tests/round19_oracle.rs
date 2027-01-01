@@ -25,7 +25,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use proc_macro2::TokenStream;
@@ -40,15 +39,7 @@ use super::super::out_dir_stubs::out_dir_stub_paths;
 use super::super::probe::{ProbeContext, ProbeInvocation, ProbeMode, probe};
 use super::super::profile_cfgs::{ProfileResolver, build_script_cfgs};
 use super::super::rust_source::is_rust_source;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round19-oracle-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round19 oracle temp root");
-    root
-}
+use super::support::temp_root;
 
 #[test]
 fn pinned_toolchain_parses_every_valid_toml_form() {

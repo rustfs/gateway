@@ -12,74 +12,17 @@ path-dependency scanning, and Cargo oracle/dep-info/profile facts.
 """
 
 import subprocess
+from functools import partial
 
-from dto_guard_fixture_lib import build_env, build_xtask, manifest, run_xtask, with_repo
+from dto_guard_fixture_lib import build_env, build_xtask, check_with_repo, manifest, oracle_check_with_repo, proc_fn, run_xtask, with_repo
 
 xtask = build_xtask()
+
+
+check = partial(check_with_repo, xtask, prefix="gateway-dto-r19-")
+oracle_check = partial(oracle_check_with_repo, xtask, prefix="gateway-dto-r19-oracle-")
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro"
-
-
-def check(
-    name,
-    consumer_lib,
-    expected,
-    manifest_text=None,
-    extra=None,
-    proc_lib=None,
-    helper_lib=None,
-    proc_deps="",
-    helper_deps='fixture-proc = { path = "../proc" }\n',
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text or manifest(),
-        extra=extra,
-        proc_lib=proc_lib,
-        helper_lib=helper_lib,
-        prefix="gateway-dto-r19-",
-        proc_deps=proc_deps,
-        helper_deps=helper_deps,
-    )
-    try:
-        result = run_xtask(xtask, "check-dto-packaged-paths", repo)
-        output = result.stdout + result.stderr
-        if expected is None:
-            assert result.returncode == 0, f"{name}: guard failed\n{output}"
-        else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
-            assert expected in output, f"{name}: missing {expected!r} in\n{output}"
-    finally:
-        directory.cleanup()
-
-
-def oracle_check(name, consumer_lib, manifest_text, extra, expect_rc, *, check_build_depinfo=False, runner=None):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text,
-        extra=extra,
-        prefix="gateway-dto-r19-oracle-",
-    )
-    try:
-        result = run_xtask(xtask, "check-dto-cargo-oracle", repo, timeout=240)
-        output = result.stdout + result.stderr
-        assert result.returncode == expect_rc, f"{name}: oracle rc={result.returncode}, expected {expect_rc}\n{output}"
-        if runner is not None:
-            runner(repo)
-        if check_build_depinfo:
-            audit = run_xtask(xtask, "check-dto-build-depinfo", repo, repo / "target/debug/deps")
-            audit_out = audit.stdout + audit.stderr
-            assert audit.returncode == 0, f"{name}: build-depinfo failed\n{audit_out}"
-    finally:
-        directory.cleanup()
-
-
-def proc_fn(body):
-    return (
-        "use proc_macro::TokenStream;\n#[proc_macro]\n"
-        "pub fn inject(input: TokenStream) -> TokenStream {\n"
-        f"{body}\n}}\n"
-    )
 
 
 # Paths and include-base regressions.

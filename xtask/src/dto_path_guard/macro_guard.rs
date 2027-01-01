@@ -31,6 +31,7 @@ use super::macro_expand::{MacroDef, collect_macro_definitions};
 use super::macro_invocations::collect_macro_use_requests;
 use super::macro_template::{collect_template_shadowing, contains_token_split_attribute_marker};
 use super::source_scan::SourceHints;
+use super::token_util::{macro_rules_body_at, macro_rules_name_at};
 
 #[derive(Default)]
 pub(super) struct MacroGuardFacts {
@@ -146,12 +147,7 @@ pub(super) fn macro_path_synthesis_error(
 fn collect_metavariable_macro_names(tokens: &[TokenTree], names: &mut HashSet<String>) {
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-            && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
-        {
+        if let Some((name, body)) = macro_rules_body_at(tokens, index) {
             let body_tokens: Vec<TokenTree> = body.stream().into_iter().collect();
             if tokens_contain_metavariable_macro_invocation(&body_tokens) {
                 names.insert(ident_name(name));
@@ -224,11 +220,7 @@ fn scan_risky_macro_invocations(
     let mut local_macros = inherited_macros.clone();
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-        {
+        if let Some(name) = macro_rules_name_at(tokens, index) {
             local_macros.insert(ident_name(name));
         }
         if let TokenTree::Ident(ident) = &tokens[index]

@@ -26,7 +26,8 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
+use super::cfg_scan::{ident_is, ident_name};
+use super::token_util::{macro_rules_body_at, parse_use_entries_loose_self};
 
 const TEMPLATE_MACROS: [&str; 5] = ["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
 const TEMPLATE_ROOTS: [&str; 4] = ["quote", "syn", "std", "core"];
@@ -257,11 +258,7 @@ fn contains_token_split_marker_in(tokens: &[TokenTree], shadowed: &HashSet<Strin
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
             let name = ident_name(ident);
-            if name == "macro_rules"
-                && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-                && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
-            {
+            if let Some((_, body)) = macro_rules_body_at(tokens, index) {
                 if tokens_have_bare_hash(&body.stream().into_iter().collect::<Vec<_>>(), shadowed) {
                     return true;
                 }
@@ -407,62 +404,6 @@ pub(super) fn collect_template_shadowing(tokens: &[TokenTree], shadowed: &mut Ha
     }
 }
 
-fn parse_use_entries(
-    tokens: &[TokenTree],
-    index: &mut usize,
-    prefix: &[String],
-    entries: &mut Vec<(Vec<String>, String)>,
-    globs: &mut Vec<Vec<String>>,
-) {
-    while is_double_colon(tokens, *index) {
-        *index += 2;
-    }
-    if let Some(TokenTree::Group(group)) = tokens.get(*index) {
-        if group.delimiter() == Delimiter::Brace {
-            for part in split_commas(&group.stream().into_iter().collect::<Vec<_>>()) {
-                if part.is_empty() {
-                    continue;
-                }
-                let mut part_index = 0usize;
-                let part_prefix = prefix.to_vec();
-                parse_use_entries(&part, &mut part_index, &part_prefix, entries, globs);
-            }
-        }
-        *index += 1;
-        return;
-    }
-    if matches!(tokens.get(*index), Some(TokenTree::Punct(punct)) if punct.as_char() == '*') {
-        globs.push(prefix.to_vec());
-        *index += 1;
-        return;
-    }
-    let Some(TokenTree::Ident(ident)) = tokens.get(*index) else {
-        return;
-    };
-    let name = ident_name(ident);
-    *index += 1;
-    let mut path = prefix.to_vec();
-    if name != "self" {
-        path.push(name.clone());
-    }
-    if is_double_colon(tokens, *index) {
-        *index += 2;
-        parse_use_entries(tokens, index, &path, entries, globs);
-        return;
-    }
-    let binding = if matches!(tokens.get(*index), Some(TokenTree::Ident(ident)) if ident_name(ident) == "as")
-        && let Some(TokenTree::Ident(alias)) = tokens.get(*index + 1)
-    {
-        *index += 2;
-        ident_name(alias)
-    } else if name == "self" {
-        prefix.last().cloned().unwrap_or_else(|| "self".to_string())
-    } else {
-        name
-    };
-    entries.push((path, binding));
-}
-
 fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: &mut HashSet<String>) -> usize {
     let mut end = start + 1;
     let mut collected = Vec::new();
@@ -483,7 +424,7 @@ fn collect_use_template_shadowing(tokens: &[TokenTree], start: usize, shadowed: 
     let mut globs = Vec::new();
     let mut clause_index = 0usize;
     let prefix = Vec::new();
-    parse_use_entries(&collected, &mut clause_index, &prefix, &mut entries, &mut globs);
+    parse_use_entries_loose_self(&collected, &mut clause_index, &prefix, &mut entries, &mut globs);
     let has_glob = !globs.is_empty()
         || collected
             .iter()

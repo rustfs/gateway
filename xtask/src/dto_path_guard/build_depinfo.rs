@@ -138,19 +138,7 @@ pub(super) fn command(args: &[String]) -> ExitCode {
         eprintln!("usage: cargo xtask check-dto-build-depinfo <repository-root> <cargo-deps-directory>");
         return ExitCode::from(2);
     };
-    match run(Path::new(root), Path::new(deps_dir)) {
-        Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
-        Ok(issues) => {
-            for issue in issues {
-                eprintln!("{issue}");
-            }
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("check-dto-build-depinfo: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    super::finish("check-dto-build-depinfo", run(Path::new(root), Path::new(deps_dir)))
 }
 
 pub(super) fn run(root: &Path, deps_dir: &Path) -> Result<Vec<String>, String> {

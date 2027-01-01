@@ -472,24 +472,8 @@ pub(super) fn item_end(tokens: &[TokenTree], start: usize) -> usize {
 #[cfg(test)]
 pub(super) use super::include_eval::evaluate_include_path;
 pub(super) use super::include_eval::{EvalContext, evaluate_include_path_with};
-
-pub(super) fn parent_dir(source_rel: &str) -> &str {
-    source_rel.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
-}
+pub(super) use super::token_util::parent_dir;
+use super::token_util::split_commas;
 
 pub(super) struct IncludeBases {
     pub(super) bases: HashMap<String, BTreeSet<String>>,

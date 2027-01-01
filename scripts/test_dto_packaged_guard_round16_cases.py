@@ -10,9 +10,18 @@ semantic inline-module reexport path bases, top-level non-mod-rs `#[path]` bases
 path stems, escaping path attributes failing closed, and optional-feature cfg_attr path shadows.
 """
 
-from dto_guard_fixture_lib import build_xtask, manifest, run_xtask, with_repo
+from functools import partial
+
+from dto_guard_fixture_lib import build_xtask, check_with_repo, manifest, proc_fn
 
 xtask = build_xtask()
+
+
+check = partial(check_with_repo, xtask, prefix="gateway-dto-r16-")
+
+
+def proc_source(body):
+    return proc_fn(body, "_input")
 OUTSIDE = "outside crate directory crates/consumer"
 PROC_MSG = "invokes workspace proc macro `fixture_proc::inject`"
 PROC_REEXPORT = (
@@ -20,47 +29,6 @@ PROC_REEXPORT = (
     "pub fn inject(_input: TokenStream) -> TokenStream {\n"
     '    r#"#[path = \"../../../outside.rs\"] mod pwn;"#.parse().expect("ok")\n}\n'
 )
-
-
-def check(
-    name,
-    consumer_lib,
-    expected,
-    manifest_text=None,
-    extra=None,
-    proc_lib=None,
-    helper_lib=None,
-    proc_deps="",
-    helper_deps='fixture-proc = { path = "../proc" }\n',
-):
-    directory, repo = with_repo(
-        consumer_lib,
-        manifest_text=manifest_text or manifest(),
-        extra=extra,
-        proc_lib=proc_lib,
-        helper_lib=helper_lib,
-        prefix="gateway-dto-r16-",
-        proc_deps=proc_deps,
-        helper_deps=helper_deps,
-    )
-    try:
-        result = run_xtask(xtask, "check-dto-packaged-paths", repo)
-        output = result.stdout + result.stderr
-        if expected is None:
-            assert result.returncode == 0, f"{name}: guard failed\n{output}"
-        else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
-            assert expected in output, f"{name}: missing {expected!r} in\n{output}"
-    finally:
-        directory.cleanup()
-
-
-def proc_source(body):
-    return (
-        "use proc_macro::TokenStream;\n#[proc_macro]\n"
-        "pub fn inject(_input: TokenStream) -> TokenStream {\n"
-        f"{body}\n}}\n"
-    )
 
 
 # P1-1: token-API aliases and dynamic constructor arguments fail closed.

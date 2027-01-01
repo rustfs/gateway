@@ -32,6 +32,8 @@ use super::include_aliases::{GateMode, attribute_effective_state, attribute_emit
 use super::module_scope::{SourceIndex, file_module_dir, is_crate_root_file, join_module_dir, module_file_candidates};
 use super::path_targets::item_end;
 use super::paths::normalize_components;
+use super::token_util::macro_rules_body_at;
+use super::token_util::{module_role_dir, parent_dir};
 
 struct ModuleItem {
     name: String,
@@ -195,19 +197,11 @@ pub(super) fn collect_macro_export_names_with_context(
         GateMode::ProbePolarity { test_build } | GateMode::ProbePolarityDebug { test_build, .. } => Some(test_build),
         _ => None,
     };
-    let mut index = 0usize;
-    while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
-        if !inner {
-            break;
-        }
-        let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
-            break;
-        };
-        let attribute: Vec<TokenTree> = group.stream().into_iter().collect();
-        if !attribute_keeps_item(&attribute, mode, strict_test_build, features, target) {
+    let (leading_attributes, mut index) = super::cfg_scan::leading_inner_attributes(tokens);
+    for attribute in &leading_attributes {
+        if !attribute_keeps_item(attribute, mode, strict_test_build, features, target) {
             return;
         }
-        index = group_index + 1;
     }
     while index < tokens.len() {
         if attribute_start(tokens, index).is_some() {
@@ -237,12 +231,7 @@ pub(super) fn collect_macro_export_names_with_context(
             let has_export = attributes
                 .iter()
                 .any(|attribute| attribute_exports_macro(attribute, mode, strict_test_build, features, target));
-            if has_export
-                && matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
-                && matches!(tokens.get(current + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && let Some(TokenTree::Ident(name)) = tokens.get(current + 2)
-                && matches!(tokens.get(current + 3), Some(TokenTree::Group(_)))
-            {
+            if has_export && let Some((name, _)) = macro_rules_body_at(tokens, current) {
                 names.insert(ident_name(name));
                 index = current + 4;
                 continue;
@@ -257,23 +246,14 @@ pub(super) fn collect_macro_export_names_with_context(
                 index = module.next_index;
                 continue;
             }
-            if matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
-                && matches!(tokens.get(current + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(current + 2), Some(TokenTree::Ident(_)))
-                && matches!(tokens.get(current + 3), Some(TokenTree::Group(_)))
-            {
+            if macro_rules_body_at(tokens, current).is_some() {
                 index = current + 4;
                 continue;
             }
             index = current;
             continue;
         }
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-            && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
-        {
+        if macro_rules_body_at(tokens, index).is_some() {
             index += 4;
             continue;
         }
@@ -283,10 +263,6 @@ pub(super) fn collect_macro_export_names_with_context(
         }
         index += 1;
     }
-}
-
-fn parent_dir(relative: &str) -> &str {
-    relative.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 fn path_values_from_tokens(attribute: &[TokenTree]) -> Vec<String> {
@@ -307,18 +283,7 @@ fn leading_inner_path_values(
     features: Option<&HashSet<String>>,
     target: Option<&TargetCfg>,
 ) -> Vec<String> {
-    let mut attributes = Vec::new();
-    let mut index = 0usize;
-    while let Some((group_index, inner, _)) = attribute_start(tokens, index) {
-        if !inner {
-            break;
-        }
-        let Some(TokenTree::Group(group)) = tokens.get(group_index) else {
-            break;
-        };
-        attributes.push(group.stream().into_iter().collect());
-        index = group_index + 1;
-    }
+    let (attributes, _) = super::cfg_scan::leading_inner_attributes(tokens);
     path_attribute_values(&attributes, test_build, features, target)
 }
 
@@ -469,23 +434,14 @@ fn collect_module_candidates(
                 index = module.next_index;
                 continue;
             }
-            if matches!(tokens.get(current), Some(TokenTree::Ident(ident)) if ident_is(ident, "macro_rules"))
-                && matches!(tokens.get(current + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                && matches!(tokens.get(current + 2), Some(TokenTree::Ident(_)))
-                && matches!(tokens.get(current + 3), Some(TokenTree::Group(_)))
-            {
+            if macro_rules_body_at(tokens, current).is_some() {
                 index = current + 4;
                 continue;
             }
             index = current;
             continue;
         }
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-            && matches!(tokens.get(index + 3), Some(TokenTree::Group(_)))
-        {
+        if macro_rules_body_at(tokens, index).is_some() {
             index += 4;
             continue;
         }
@@ -534,16 +490,6 @@ fn collect_module_candidates(
         }
         index += 1;
     }
-}
-
-fn module_role_dir(relative: &str) -> String {
-    if let Some(prefix) = relative.strip_suffix("/mod.rs") {
-        return prefix.to_string();
-    }
-    if let Some(stem) = relative.strip_suffix(".rs") {
-        return stem.to_string();
-    }
-    relative.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()
 }
 
 pub(super) fn reachable_module_files(

@@ -24,61 +24,26 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::build_includes::{IncludeTargets, collect_file_includes_scan, collect_include_targets_for_target};
-use super::super::cfg_polarity::TargetCfg;
+use super::super::build_includes::collect_file_includes_scan;
 use super::super::include_aliases::GateMode;
 use super::super::module_scope::{macro_export_scope, module_alias_analysis};
 use super::super::package_scan::{PackageInfo, TargetInfo};
 use super::super::proc_macro_risk::{collect_proc_macro_risks, proc_macro_synthesis_error};
 use super::super::rust_source::tokenize;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-round10-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create round10 temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let targets =
-        collect_include_targets_for_target(&root, sources.iter(), &TargetCfg::default()).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove round10 temp root");
-    targets
-}
+use super::support::{collect_targets, temp_root};
 
 #[test]
 fn macro_export_scope_separates_library_and_integration_test_crates() {
-    assert_eq!(macro_export_scope("crates/consumer/src/lib.rs").as_deref(), Some("crates/consumer::lib"));
-    assert_eq!(
-        macro_export_scope("crates/consumer/src/helper.rs").as_deref(),
-        Some("crates/consumer::lib")
-    );
-    assert_eq!(
-        macro_export_scope("crates/consumer/tests/t.rs").as_deref(),
-        Some("crates/consumer::tests::t")
-    );
-    assert_eq!(
-        macro_export_scope("crates/consumer/tests/a.rs").as_deref(),
-        Some("crates/consumer::tests::a")
-    );
-    assert_eq!(
-        macro_export_scope("crates/consumer/examples/e.rs").as_deref(),
-        Some("crates/consumer::examples::e")
-    );
+    for (path, expected) in [
+        ("crates/consumer/src/lib.rs", "crates/consumer::lib"),
+        ("crates/consumer/src/helper.rs", "crates/consumer::lib"),
+        ("crates/consumer/tests/t.rs", "crates/consumer::tests::t"),
+        ("crates/consumer/tests/a.rs", "crates/consumer::tests::a"),
+        ("crates/consumer/examples/e.rs", "crates/consumer::examples::e"),
+    ] {
+        assert_eq!(macro_export_scope(path).as_deref(), Some(expected));
+    }
 
     let targets = collect_targets(&[
         ("crates/consumer/src/lib.rs", "#[macro_export]\nmacro_rules! include { () => {}; }\n"),
@@ -121,27 +86,18 @@ fn cfg_test_alias_and_example_polarity_scanned() {
 
 #[test]
 fn module_alias_reexports_super_siblings_and_renames() {
-    let targets = collect_targets(&[(
-        "crates/consumer/tests/t.rs",
+    for source in [
         "mod m { pub use std::include as myinclude; }\n\
          mod k { pub use super::m::myinclude; pub use crate::m::myinclude as two; }\n\
          use k::two;\ntwo!(\"../../../outside.txt\");\n",
-    )]);
-    assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
-
-    let targets = collect_targets(&[(
-        "crates/consumer/tests/t.rs",
         "mod m { pub use std::include as myinclude; }\n\
          use m as n;\nuse n::myinclude;\nmyinclude!(\"../../../outside.txt\");\n",
-    )]);
-    assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
-
-    let targets = collect_targets(&[(
-        "crates/consumer/tests/t.rs",
         "mod m { pub use std::include as myinclude; }\nmod k { pub use super::m::myinclude; }\n\
          crate::k::myinclude!(\"../../../outside.txt\");\n",
-    )]);
-    assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    ] {
+        let targets = collect_targets(&[("crates/consumer/tests/t.rs", source)]);
+        assert!(targets.code.contains_key("outside.txt"), "{:?}", targets.code.keys().collect::<Vec<_>>());
+    }
 
     let targets = collect_targets(&[(
         "crates/consumer/src/lib.rs",

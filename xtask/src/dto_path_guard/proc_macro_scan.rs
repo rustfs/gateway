@@ -27,8 +27,8 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_polarity::{GateState, combine_gate_states};
-use super::include_aliases::{GateMode, attribute_gate_state};
+use super::cfg_polarity::GateState;
+use super::include_aliases::leading_probe_attribute_gate;
 use super::path_targets::item_end;
 use super::proc_macro_builders::{
     apply_builder_update, chain_root, parenthesized_string_method_update, ufcs_string_update, write_macro_update,
@@ -78,21 +78,7 @@ fn scan_risky_slice(
     let mut index = 0usize;
     while index < tokens.len() {
         if !inside_macro && super::cfg_scan::attribute_start(tokens, index).is_some() {
-            let mut current = index;
-            let mut gate = GateState::Normal;
-            let mut inner_gate = GateState::Normal;
-            while let Some((group_index, inner, _)) = super::cfg_scan::attribute_start(tokens, current) {
-                if let Some(TokenTree::Group(group)) = tokens.get(group_index) {
-                    let inner_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                    let state = attribute_gate_state(&inner_tokens, GateMode::ProbePolarity { test_build: false });
-                    if inner {
-                        inner_gate = combine_gate_states(inner_gate, state);
-                    } else {
-                        gate = combine_gate_states(gate, state);
-                    }
-                }
-                current = group_index + 1;
-            }
+            let (current, gate, inner_gate) = leading_probe_attribute_gate(tokens, index);
             if inner_gate == GateState::Dead {
                 return scope;
             }
@@ -229,11 +215,7 @@ fn scan_risky_slice(
                     }
                 }
                 note_token_api_call(tokens, index, context, &scope, summary);
-                if name == "macro_rules"
-                    && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-                    && matches!(tokens.get(index + 2), Some(TokenTree::Ident(_)))
-                    && let Some(TokenTree::Group(body)) = tokens.get(index + 3)
-                {
+                if let Some((_, body)) = super::token_util::macro_rules_body_at(tokens, index) {
                     let inner: Vec<TokenTree> = body.stream().into_iter().collect();
                     let _ = scan_risky_slice(&inner, true, false, diagnostic, true, depth + 1, context, &scope, summary);
                     index += 4;

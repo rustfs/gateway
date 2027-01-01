@@ -24,9 +24,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::proc_macro_format::{evaluate_format_parts, evaluate_if_expr};
+use super::token_util::{is_double_colon, is_tuple_index, skip_angle_generics};
+pub(super) use super::token_util::{split_commas, split_commas_nonempty};
 
 pub(super) fn literal_text(literal: &proc_macro2::Literal) -> Option<String> {
     if let Ok(value) = syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(literal.clone()))) {
@@ -38,20 +40,6 @@ pub(super) fn literal_text(literal: &proc_macro2::Literal) -> Option<String> {
     syn::parse2::<syn::LitByteStr>(TokenStream::from(TokenTree::Literal(literal.clone())))
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes.value()).into_owned())
-}
-
-pub(super) fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
 }
 
 pub(super) struct ScanContext<'a> {
@@ -72,11 +60,6 @@ pub(super) const PARAM_TOKEN: &str = "\u{0}param-token\u{0}";
 pub(super) enum BuilderUpdate {
     Updated(String, String),
     Failed(String),
-}
-
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == Spacing::Joint)
-        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
 
 pub(super) fn parse_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<TokenTree>)> {
@@ -135,28 +118,6 @@ pub(super) fn parse_path_call(tokens: &[TokenTree]) -> Option<(Vec<String>, Vec<
         cursor += 2;
     }
     Some((segments, group.stream().into_iter().collect()))
-}
-
-fn skip_angle_generics(tokens: &[TokenTree], cursor: &mut usize) {
-    if !matches!(tokens.get(*cursor), Some(TokenTree::Punct(punct)) if punct.as_char() == '<') {
-        return;
-    }
-    let mut depth = 0usize;
-    while *cursor < tokens.len() {
-        if let TokenTree::Punct(punct) = &tokens[*cursor] {
-            if punct.as_char() == '<' {
-                depth += 1;
-            } else if punct.as_char() == '>' {
-                depth = depth.saturating_sub(1);
-                *cursor += 1;
-                if depth == 0 {
-                    return;
-                }
-                continue;
-            }
-        }
-        *cursor += 1;
-    }
 }
 
 pub(super) fn parse_path_call_at(tokens: &[TokenTree], index: usize) -> Option<(usize, Vec<String>, Vec<TokenTree>)> {
@@ -243,10 +204,7 @@ pub(super) fn evaluate_element_list(
     {
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
         let mut values = Vec::new();
-        for part in split_commas(&inner) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&inner) {
             values.push(evaluate_string_expr(&part, context, locals, depth + 1)?);
         }
         return Some(values);
@@ -255,10 +213,7 @@ pub(super) fn evaluate_element_list(
         && segments.last().is_some_and(|name| name == "vec")
     {
         let mut values = Vec::new();
-        for part in split_commas(&arguments) {
-            if part.is_empty() {
-                continue;
-            }
+        for part in split_commas_nonempty(&arguments) {
             values.push(evaluate_string_expr(&part, context, locals, depth + 1)?);
         }
         return Some(values);
@@ -336,11 +291,6 @@ pub(super) fn bracket_index_text(tokens: &[TokenTree]) -> String {
         }
     }
     out
-}
-
-fn is_tuple_index(literal: &proc_macro2::Literal) -> bool {
-    let text = literal.to_string();
-    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit())
 }
 
 pub(super) fn chain_key(tokens: &[TokenTree]) -> Option<String> {
@@ -478,10 +428,7 @@ pub(super) fn evaluate_string_expr(
     match name.as_str() {
         "concat" => {
             let mut value = String::new();
-            for part in split_commas(&arguments) {
-                if part.is_empty() {
-                    continue;
-                }
+            for part in split_commas_nonempty(&arguments) {
                 value.push_str(&evaluate_string_expr(&part, context, locals, depth + 1)?);
             }
             Some(value)

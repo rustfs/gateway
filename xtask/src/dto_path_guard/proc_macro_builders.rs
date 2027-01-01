@@ -30,6 +30,7 @@ use super::proc_macro_strings::{
     BuilderUpdate, ScanContext, UNKNOWN_BUILDER, bracket_index_text, evaluate_string_expr, receiver_ident, split_commas,
 };
 use super::proc_macro_taint::ScopeState;
+use super::token_util::is_tuple_index;
 
 pub(super) struct PostfixChain {
     pub(super) end: usize,
@@ -37,11 +38,6 @@ pub(super) struct PostfixChain {
     pub(super) base: String,
     pub(super) has_suffix: bool,
     pub(super) method: Option<(String, Vec<TokenTree>)>,
-}
-
-fn is_tuple_index(literal: &proc_macro2::Literal) -> bool {
-    let text = literal.to_string();
-    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit())
 }
 
 pub(super) fn postfix_chain(tokens: &[TokenTree], start: usize) -> Option<PostfixChain> {

@@ -21,12 +21,13 @@
 
 use std::collections::HashSet;
 
-use proc_macro2::{Delimiter, Spacing, TokenTree};
+use proc_macro2::{Delimiter, TokenTree};
 
 use super::cfg_polarity::{GateState, combine_gate_states};
 use super::include_aliases::{GateMode, attribute_emits_ident, attribute_gate_state};
 use super::path_targets::item_end;
 use super::proc_macro_risk::{InvocationState, ProcMacroRisks, risky_proc_macro_reference};
+use super::token_util::{is_double_colon, is_preceded_by_double_colon, split_commas};
 
 const PROC_MACRO_ATTRIBUTES: [&str; 3] = ["proc_macro", "proc_macro_attribute", "proc_macro_derive"];
 
@@ -302,29 +303,4 @@ pub(super) fn find_risky_invocation(
         index += 1;
     }
     None
-}
-
-fn split_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
-    let mut parts = Vec::new();
-    let mut current = Vec::new();
-    for token in tokens {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',') {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push(token.clone());
-        }
-    }
-    parts.push(current);
-    parts
-}
-
-fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    index >= 2
-        && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-        && matches!(tokens.get(index - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-}
-
-fn is_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == Spacing::Joint)
-        && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }

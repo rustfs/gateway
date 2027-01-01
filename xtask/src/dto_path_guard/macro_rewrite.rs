@@ -26,8 +26,9 @@ use proc_macro2::TokenTree;
 use super::cfg_scan::{ident_is, ident_name, is_double_colon, is_preceded_by_ident_path};
 use super::include_aliases::{
     GateMode, child_module_aliases, collect_include_aliases_with_gate, macro_use_module_macro_names,
-    out_of_line_macro_use_module, resolve_include_macro_path, shadow_local_macro,
+    out_of_line_macro_use_module, resolve_include_macro_path, shadow_scoped_macro,
 };
+use super::token_util::macro_rules_name_at;
 
 pub(super) fn collect_qualified_macro_edits_with_env(
     tokens: &[TokenTree],
@@ -53,16 +54,9 @@ fn collect_qualified_macro_edits_into(
     };
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "macro_rules")
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-        {
+        if let Some(name) = macro_rules_name_at(tokens, index) {
             let name = ident_name(name);
-            shadow_local_macro(&mut aliases, &name);
-            if is_module_scope {
-                shadow_local_macro(&mut module_aliases, &name);
-            }
+            shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
         }
         if let TokenTree::Ident(ident) = &tokens[index]
             && ident_is(ident, "mod")
@@ -100,10 +94,7 @@ fn collect_qualified_macro_edits_into(
                 && matches!(&tokens[index - 1], TokenTree::Ident(_));
             if module_body {
                 for name in macro_use_module_macro_names(tokens, index, GateMode::ProbeWidened) {
-                    shadow_local_macro(&mut aliases, &name);
-                    if is_module_scope {
-                        shadow_local_macro(&mut module_aliases, &name);
-                    }
+                    shadow_scoped_macro(&mut aliases, &mut module_aliases, is_module_scope, &name);
                 }
             }
             let child_aliases = if module_body {

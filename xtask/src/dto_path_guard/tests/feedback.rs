@@ -22,39 +22,10 @@
 //! `macro_guard.rs`, `cfg_risk.rs`, `cfg_scan.rs`, `include_aliases.rs`, `build_includes.rs`,
 //! `path_targets.rs`, and `rust_source.rs`. Downstream: `cargo test -p xtask`.
 
-use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use super::super::build_includes::{IncludeTargets, collect_include_targets_for_target};
 use super::super::cfg::plan_for_sources;
-use super::super::cfg_polarity::TargetCfg;
 use super::super::rust_source::{prefix_offset, strip_bom_and_shebang, tokenize};
 use super::super::source_scan::SourceHints;
-
-fn temp_root(label: &str) -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("dto-feedback-{label}-{}-{nonce}-{sequence}", std::process::id()));
-    fs::create_dir_all(&root).expect("create feedback temp root");
-    root
-}
-
-fn collect_targets(files: &[(&str, &str)]) -> IncludeTargets {
-    let root = temp_root("includes");
-    let mut sources = Vec::new();
-    for (relative, content) in files {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
-        fs::write(&path, content).expect("write fixture source");
-        sources.push((*relative).to_string());
-    }
-    let target = TargetCfg::default();
-    let targets = collect_include_targets_for_target(&root, sources.iter(), &target).expect("collect include targets");
-    fs::remove_dir_all(&root).expect("remove feedback temp root");
-    targets
-}
+use super::support::collect_targets;
 
 #[test]
 fn source_hints_consume_lifetimes_and_labels_before_strings() {

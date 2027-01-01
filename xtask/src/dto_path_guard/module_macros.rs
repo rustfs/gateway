@@ -24,9 +24,10 @@ use std::collections::HashMap;
 
 use proc_macro2::{Delimiter, TokenTree};
 
-use super::cfg_scan::{ident_is, ident_name, is_double_colon, split_commas};
+use super::cfg_scan::{ident_is, ident_name};
 use super::include_aliases::{GateMode, preceding_attribute_gate};
 use super::macro_expand::MacroDef;
+use super::token_util::{is_preceded_by_double_colon, parse_use_entries_loose, use_clause_at};
 
 pub(super) fn qualify_macro_key(module_path: &str, module_name: &str, name: &str) -> String {
     if module_path.is_empty() {
@@ -82,62 +83,6 @@ fn resolve_macro_path(path: &[String], module_path: &str, defs: &HashMap<String,
         .find(|candidate| defs.contains_key(candidate))
 }
 
-fn parse_use_entries(
-    tokens: &[TokenTree],
-    index: &mut usize,
-    prefix: &[String],
-    entries: &mut Vec<(Vec<String>, String)>,
-    globs: &mut Vec<Vec<String>>,
-) {
-    while is_double_colon(tokens, *index) {
-        *index += 2;
-    }
-    if let Some(TokenTree::Group(group)) = tokens.get(*index) {
-        if group.delimiter() == Delimiter::Brace {
-            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-            for part in split_commas(&inner) {
-                if part.is_empty() {
-                    continue;
-                }
-                let mut part_index = 0usize;
-                parse_use_entries(&part, &mut part_index, prefix, entries, globs);
-            }
-        }
-        *index += 1;
-        return;
-    }
-    if matches!(tokens.get(*index), Some(TokenTree::Punct(punct)) if punct.as_char() == '*') {
-        globs.push(prefix.to_vec());
-        *index += 1;
-        return;
-    }
-    let Some(TokenTree::Ident(ident)) = tokens.get(*index) else {
-        return;
-    };
-    let name = ident_name(ident);
-    *index += 1;
-    let mut path = prefix.to_vec();
-    if name != "self" {
-        path.push(name.clone());
-    }
-    if is_double_colon(tokens, *index) {
-        *index += 2;
-        parse_use_entries(tokens, index, &path, entries, globs);
-        return;
-    }
-    let binding = if matches!(tokens.get(*index), Some(TokenTree::Ident(ident)) if ident_is(ident, "as"))
-        && let Some(TokenTree::Ident(alias)) = tokens.get(*index + 1)
-    {
-        *index += 2;
-        ident_name(alias)
-    } else if name == "self" {
-        prefix.last().cloned().unwrap_or_default()
-    } else {
-        name
-    };
-    entries.push((path, binding));
-}
-
 fn collect_use_clauses_in_scope(
     tokens: &[TokenTree],
     module_path: &str,
@@ -147,17 +92,11 @@ fn collect_use_clauses_in_scope(
     let mut index = 0usize;
     while index < tokens.len() {
         if let TokenTree::Ident(ident) = &tokens[index] {
-            if ident_is(ident, "use") && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-            {
-                let mut cursor = index + 1;
-                while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                    cursor += 1;
-                }
-                let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
+            if let Some((clause, next)) = use_clause_at(tokens, index) {
                 let mut entries = Vec::new();
                 let mut globs = Vec::new();
                 let mut clause_index = 0usize;
-                parse_use_entries(&clause, &mut clause_index, &[], &mut entries, &mut globs);
+                parse_use_entries_loose(&clause, &mut clause_index, &[], &mut entries, &mut globs);
                 for (path, binding) in entries {
                     let Some(target) = resolve_macro_path(&path, module_path, defs) else {
                         continue;
@@ -208,7 +147,7 @@ fn collect_use_clauses_in_scope(
                         }
                     }
                 }
-                index = cursor.saturating_add(1);
+                index = next;
                 continue;
             }
             if ident_is(ident, "mod")
@@ -248,19 +187,11 @@ pub(super) fn collect_local_macro_path_aliases(tokens: &[TokenTree]) -> HashMap<
     let mut aliases = HashMap::new();
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_is(ident, "use")
-            && !matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '<')
-        {
-            let mut cursor = index + 1;
-            while cursor < tokens.len() && !matches!(&tokens[cursor], TokenTree::Punct(punct) if punct.as_char() == ';') {
-                cursor += 1;
-            }
-            let clause: Vec<TokenTree> = tokens[index + 1..cursor].to_vec();
+        if let Some((clause, next)) = use_clause_at(tokens, index) {
             let mut entries = Vec::new();
             let mut globs = Vec::new();
             let mut clause_index = 0usize;
-            parse_use_entries(&clause, &mut clause_index, &[], &mut entries, &mut globs);
+            parse_use_entries_loose(&clause, &mut clause_index, &[], &mut entries, &mut globs);
             for (path, binding) in entries {
                 if path.is_empty() {
                     continue;
@@ -271,7 +202,7 @@ pub(super) fn collect_local_macro_path_aliases(tokens: &[TokenTree]) -> HashMap<
                 }
                 aliases.insert(binding, normalized.join("::"));
             }
-            index = cursor.saturating_add(1);
+            index = next;
             continue;
         }
         index += 1;
@@ -303,12 +234,6 @@ pub(super) fn resolve_qualified_macro_key(
     }
     segments.reverse();
     resolve_macro_path(&segments, module_path, defs)
-}
-
-fn is_preceded_by_double_colon(tokens: &[TokenTree], index: usize) -> bool {
-    index >= 2
-        && matches!(tokens.get(index - 1), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
-        && matches!(tokens.get(index - 2), Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
 
 pub(super) fn load_out_of_line_defs(

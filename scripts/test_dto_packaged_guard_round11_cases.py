@@ -9,40 +9,19 @@ chained `use` resolutions, same-test-crate `macro_export` shadows, module-rename
 build-polarity checks for proc-macro invocations in examples and integration tests, and benign
 literal/marker controls.
 """
+from functools import partial
 
-import os
-import subprocess
-import tempfile
-from pathlib import Path
-
-root = Path(__file__).resolve().parent.parent
-workspace_manifest = root / "xtask/Cargo.toml"
-target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
-build_env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
-subprocess.run(
-    ["cargo", "build", "--quiet", "--locked", "--manifest-path", str(workspace_manifest)],
-    env=build_env,
-    cwd=root,
-    check=True,
-)
-xtask = target_dir / "debug/xtask"
-assert xtask.is_file(), f"prebuild did not produce {xtask}"
+from dto_guard_fixture_lib import PROC_SYNTH, build_xtask, check_packaged_plain, manifest, rf_check_fixture, rf_manifest as _rf_manifest
 
 
-def run_guard(command, repo, *extra):
-    return subprocess.run(
-        [str(xtask), command, str(repo), *extra],
-        env=build_env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+xtask = build_xtask()
 
 
-PROC_SYNTH = (
-    "use proc_macro::TokenStream;\n#[proc_macro]\npub fn inject(_input: TokenStream) -> TokenStream {\n"
-    '    r#"#[path = "../../../outside.rs"] mod pwn;"#.parse().expect("ok")\n}\n'
-)
+rf_manifest = partial(_rf_manifest, required=True)
+check = partial(check_packaged_plain, xtask, prefix="gateway-dto-r11-", default_proc_lib=PROC_SYNTH)
+rf_check = partial(rf_check_fixture, check, rf_manifest)
+
+
 PROC_SAFE = (
     "use proc_macro::TokenStream;\n#[proc_macro]\npub fn safe(input: TokenStream) -> TokenStream { input }\n"
 )
@@ -99,87 +78,6 @@ PROC_BENIGN_PATH = (
     "use proc_macro::TokenStream;\nconst MSG: &str = \"set path = value\";\n"
     "#[proc_macro]\npub fn passthrough(input: TokenStream) -> TokenStream { let _ = MSG; input }\n"
 )
-
-
-def manifest(edition="2021", deps="", extra_targets="", lib_name=None):
-    text = (
-        f'[package]\nname = "fixture-consumer"\nversion = "0.1.0"\nedition = "{edition}"\n'
-        "[features]\nnever_enabled = []\n"
-        f"[dependencies]\nfixture-proc = {{ path = \"../proc\" }}\n{deps}"
-    )
-    if lib_name:
-        text += f'[lib]\nname = "{lib_name}"\n'
-    return text + extra_targets
-
-
-def rf_manifest(edition="2021", deps="", extra_targets=""):
-    return manifest(
-        edition,
-        deps,
-        '[[test]]\nname = "t"\npath = "tests/t.rs"\nrequired-features = ["never_enabled"]\n' + extra_targets,
-    )
-
-
-def write_repo(base: Path, consumer_lib: str, manifest_text: str, extra=None, proc_lib=None, helper_lib=None):
-    repo = base / "repo"
-    for directory in ("crates/proc/src", "crates/consumer/src", "crates/types/src", "crates/helper/src", "generated/dto"):
-        (repo / directory).mkdir(parents=True, exist_ok=True)
-    (repo / "outside.txt").write_text("hello data\n")
-    (repo / "outside.rs").write_text("pub fn outside() {}\n")
-    (repo / "data.txt").write_text("d\n")
-    (repo / "generated/contract.rs").write_text("pub fn contract() {}\n")
-    (repo / "generated/dto/flat.rs").write_text("pub struct Flat;\n")
-    (repo / "crates/types/generated").symlink_to("../../generated/dto")
-    (repo / "crates/types/Cargo.toml").write_text(
-        '[package]\nname = "rustfs-gateway-types"\nversion = "0.1.0"\nedition = "2024"\n'
-        "publish = false\ndescription = \"DTO guard fixture\"\nlicense = \"Apache-2.0\"\n"
-    )
-    (repo / "crates/types/src/lib.rs").write_text(
-        '#[path = "../generated/flat.rs"]\nmod flat;\npub use flat::Flat;\n'
-    )
-    (repo / "crates/helper/Cargo.toml").write_text(
-        '[package]\nname = "fixture-helper"\nversion = "0.1.0"\nedition = "2021"\n'
-        '[dependencies]\nfixture-proc = { path = "../proc" }\n'
-    )
-    (repo / "crates/helper/src/lib.rs").write_text(helper_lib or "pub fn helper() {}\n")
-    (repo / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/proc", "crates/consumer", "crates/types", "crates/helper"]\nresolver = "2"\n'
-    )
-    (repo / "crates/proc/Cargo.toml").write_text(
-        '[package]\nname = "fixture-proc"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n'
-    )
-    (repo / "crates/proc/src/lib.rs").write_text(proc_lib or PROC_SYNTH)
-    (repo / "crates/consumer/Cargo.toml").write_text(manifest_text)
-    (repo / "crates/consumer/src/lib.rs").write_text(consumer_lib)
-    if extra:
-        for relative, content in extra.items():
-            path = repo / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    return repo
-
-
-def check(name, consumer_lib, expected, manifest_text=None, extra=None, proc_lib=None, helper_lib=None):
-    with tempfile.TemporaryDirectory(prefix="gateway-dto-r11-") as directory:
-        repo = write_repo(
-            Path(directory), consumer_lib, manifest_text or manifest(), extra, proc_lib, helper_lib
-        )
-        result = run_guard("check-dto-packaged-paths", repo)
-        output = result.stdout + result.stderr
-        if expected is None:
-            assert result.returncode == 0, f"{name}: guard failed\n{output}"
-        else:
-            assert result.returncode != 0, f"{name}: guard unexpectedly passed\n{output}"
-            assert expected in output, f"{name}: missing {expected!r} in\n{output}"
-
-
-def rf_check(name, test_source, expected, extra=None, proc_lib=None, deps="", edition="2021", helper_lib=None):
-    files = {"crates/consumer/tests/t.rs": test_source}
-    if extra:
-        files.update(extra)
-    check(name, "pub fn lib() {}\n", expected, rf_manifest(edition, deps), files, proc_lib, helper_lib)
 
 
 PROC_MSG = "invokes workspace proc macro"

@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas};
+use super::cfg_scan::{CfgExpr, cfg_always_false, ident_is, ident_name, parse_cfg_expr, split_commas, split_commas_nonempty};
 
 pub(super) fn contains_metavariable_attribute(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
@@ -191,9 +191,8 @@ fn collect_negated_invocations_of(
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
             let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-            for part in split_commas(&arguments) {
-                if part.is_empty()
-                    || tokens_contain_dollar_token(&part)
+            for part in split_commas_nonempty(&arguments) {
+                if tokens_contain_dollar_token(&part)
                     || matches!(part.as_slice(), [TokenTree::Ident(head)] if ident_is(head, "cfg") || ident_is(head, "cfg_attr"))
                 {
                     continue;
@@ -359,9 +358,8 @@ fn collect_invocations_of(tokens: &[TokenTree], names: &BTreeSet<String>, atoms:
             && let Some(TokenTree::Group(group)) = tokens.get(index + 2)
         {
             let arguments: Vec<TokenTree> = group.stream().into_iter().collect();
-            for part in split_commas(&arguments) {
-                if part.is_empty()
-                    || tokens_contain_dollar_token(&part)
+            for part in split_commas_nonempty(&arguments) {
+                if tokens_contain_dollar_token(&part)
                     || matches!(part.as_slice(), [TokenTree::Ident(head)] if ident_is(head, "cfg") || ident_is(head, "cfg_attr"))
                     || parse_cfg_expr(&part).is_none()
                 {
@@ -557,10 +555,7 @@ fn literal_is_string_like(literal: &proc_macro2::Literal) -> bool {
 pub(super) fn tokens_have_include_macro_rules(tokens: &[TokenTree]) -> bool {
     let mut index = 0usize;
     while index < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[index]
-            && ident_name(ident) == "macro_rules"
-            && let Some(TokenTree::Ident(name)) = tokens.get(index + 2)
-            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+        if let Some(name) = super::token_util::macro_rules_name_at(tokens, index)
             && matches!(ident_name(name).as_str(), "include" | "include_str" | "include_bytes")
         {
             return true;
@@ -664,15 +659,6 @@ pub(super) fn has_shadow_macro_source(source: &str) -> bool {
     }
     super::rust_source::tokenize(source)
         .is_ok_and(|tokens| tokens_have_include_macro_rules(&tokens) || tokens_have_include_shadow_source(&tokens))
-}
-
-#[cfg(test)]
-pub(super) fn risk_feature_sets(
-    package_features: &[String],
-    mentions: &HashSet<String>,
-    cfg_expressions: &[Option<CfgExpr>],
-) -> Vec<Vec<String>> {
-    risk_feature_sets_with_defaults(package_features, &[], mentions, cfg_expressions)
 }
 
 pub(super) fn risk_feature_sets_with_defaults(
