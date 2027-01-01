@@ -275,6 +275,29 @@ try:
 finally:
     directory.cleanup()
 
+# RUSTC_WRAPPER observed unit facts override profile inference for the oracle.
+directory, repo = with_repo(
+    '#[cfg(debug_assertions)]\npub const A: &str = include_str!("../../../data.txt");\n'
+    '#[cfg(not(debug_assertions))]\npub const B: &str = include_str!("../../../outside.txt");\npub fn lib() {}\n',
+    manifest_text=manifest(),
+    extra={},
+    prefix="gateway-dto-r20-observed-",
+)
+try:
+    observed_env = dict(build_env, RUSTFLAGS="-C debug-assertions=off")
+    result = subprocess.run(
+        [str(xtask), "check-dto-cargo-oracle", str(repo)],
+        env=observed_env,
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert result.returncode == 0, f"observed debug-assertions oracle failed\n{result.stdout}{result.stderr}"
+    second = run_xtask(xtask, "check-dto-cargo-oracle", repo, timeout=240)
+    assert second.returncode == 0, f"cached-unit oracle fallback failed\n{second.stdout}{second.stderr}"
+finally:
+    directory.cleanup()
+
 # OUT_DIR stub mode must never follow a tracked symlink or write outside scratch.
 directory, repo = with_repo(
     'include!(concat!(env!("OUT_DIR"), "/gen.rs"));\npub fn lib() {}\n',

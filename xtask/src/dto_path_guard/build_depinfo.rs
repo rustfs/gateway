@@ -43,6 +43,7 @@ use super::paths::{
 };
 use super::proc_macro_deps::manifest_package_name;
 use super::profile_cfgs::{CfgWorld, ProfileResolver, build_script_cfgs};
+use super::rustc_wrapper::ObservedUnits;
 
 type SortedCfgWorld = (Vec<String>, Vec<String>);
 
@@ -161,7 +162,7 @@ pub(super) fn run_filtered(
     deps_dir: &Path,
     allowed_dep_files: Option<&HashSet<PathBuf>>,
 ) -> Result<Vec<String>, String> {
-    run_filtered_with(root, deps_dir, allowed_dep_files, None, None, None)
+    run_filtered_with(root, deps_dir, allowed_dep_files, None, None, None, None)
 }
 
 pub(super) fn run_filtered_with(
@@ -171,6 +172,7 @@ pub(super) fn run_filtered_with(
     profile_override: Option<&str>,
     layout_root: Option<&Path>,
     allowed_out_dirs: Option<&HashSet<PathBuf>>,
+    observed_units: Option<&ObservedUnits>,
 ) -> Result<Vec<String>, String> {
     let root = fs::canonicalize(root).map_err(|error| format!("cannot resolve repository root: {error}"))?;
     let deps_dir = fs::canonicalize(deps_dir).map_err(|error| format!("cannot resolve Cargo deps directory: {error}"))?;
@@ -275,14 +277,20 @@ pub(super) fn run_filtered_with(
             continue;
         };
         let unit_kind = unit_target_kind(&dep_file);
-        let test_unit = unit_kind.is_test();
+        let observed = observed_units.and_then(|units| units.for_dep_file(&dep_file));
+        let test_unit = observed.map_or(unit_kind.is_test(), |unit| unit.test_unit);
         let workspace_member = packages.iter().any(|package| package.crate_rel == crate_rel);
-        let package_name = packages
-            .iter()
-            .find(|package| package.crate_rel == crate_rel)
-            .map(|package| package.name.clone())
-            .or_else(|| manifest_package_name(&root, &crate_rel))
-            .unwrap_or_default();
+        let package_name = observed
+            .and_then(|unit| unit.package_name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| {
+                packages
+                    .iter()
+                    .find(|package| package.crate_rel == crate_rel)
+                    .map(|package| package.name.clone())
+                    .or_else(|| manifest_package_name(&root, &crate_rel))
+                    .unwrap_or_default()
+            });
         let proc_macro_crate = packages.iter().any(|package| {
             package.crate_rel == crate_rel
                 && package
@@ -303,34 +311,57 @@ pub(super) fn run_filtered_with(
             .and_then(|unit| unit.extra.as_ref())
             .and_then(|extra| extra.debug_assertions);
         let mut debug_values: Vec<bool> = Vec::new();
-        for profile in &candidate_profiles {
-            let debug_assertions =
-                unit_extra_debug.unwrap_or_else(|| profiles.effective_debug_assertions(profile, &package_name, workspace_member));
-            if !debug_values.contains(&debug_assertions) {
-                debug_values.push(debug_assertions);
+        if let Some(enabled) = observed.and_then(|unit| unit.debug_assertions) {
+            debug_values.push(enabled);
+        } else {
+            for profile in &candidate_profiles {
+                let debug_assertions = unit_extra_debug
+                    .unwrap_or_else(|| profiles.effective_debug_assertions(profile, &package_name, workspace_member));
+                if !debug_values.contains(&debug_assertions) {
+                    debug_values.push(debug_assertions);
+                }
             }
         }
         debug_values.sort();
-        let unit_features = unit_facts
-            .and_then(|unit| unit.features.as_ref())
-            .map(|features| features.iter().cloned().collect::<HashSet<String>>());
-        let unit_extra = unit_facts.and_then(|unit| unit.extra.as_ref()).map(|extra| {
-            let mut flags: Vec<String> = extra.flags.iter().cloned().collect();
-            flags.sort();
-            let mut values: Vec<String> = extra.values.iter().cloned().collect();
-            values.sort();
-            (flags, values, extra.debug_assertions)
-        });
+        debug_values.dedup();
+        let unit_features = match observed {
+            Some(unit) => Some(unit.features.iter().cloned().collect::<HashSet<String>>()),
+            None => unit_facts
+                .and_then(|unit| unit.features.as_ref())
+                .map(|features| features.iter().cloned().collect::<HashSet<String>>()),
+        };
+        let unit_extra = match observed {
+            Some(unit) => Some((unit.extra_flags.clone(), unit.extra_values.clone(), unit.debug_assertions)),
+            None => unit_facts.and_then(|unit| unit.extra.as_ref()).map(|extra| {
+                let mut flags: Vec<String> = extra.flags.iter().cloned().collect();
+                flags.sort();
+                let mut values: Vec<String> = extra.values.iter().cloned().collect();
+                values.sort();
+                (flags, values, extra.debug_assertions)
+            }),
+        };
         let ambiguous = facts.by_crate.get(&crate_rel) == Some(&None) || facts.by_crate_cfgs.get(&crate_rel) == Some(&None);
-        let proc_macro_unit = proc_macro_crate && unit_kind == UnitTargetKind::Lib;
+        let proc_macro_unit = match observed {
+            Some(unit) => unit.proc_macro,
+            None => proc_macro_crate && unit_kind == UnitTargetKind::Lib,
+        };
         let extra_debug_differs = unit_extra_debug.is_some_and(|enabled| enabled != baseline_debug);
-        let has_build_script_outputs = build_script_cfgs.contains_key(&crate_rel);
-        let crate_worlds = build_script_cfgs
-            .get(&crate_rel)
-            .map(|worlds| sorted_worlds(worlds))
-            .unwrap_or_default();
+        let has_build_script_outputs = observed.is_none() && build_script_cfgs.contains_key(&crate_rel);
+        let crate_worlds = if observed.is_some() {
+            Vec::new()
+        } else {
+            build_script_cfgs
+                .get(&crate_rel)
+                .map(|worlds| sorted_worlds(worlds))
+                .unwrap_or_default()
+        };
         let debug_differs = debug_values.len() != 1 || debug_values.first() != Some(&baseline_debug);
-        let needs_unit_key = ambiguous || proc_macro_unit || debug_differs || extra_debug_differs || has_build_script_outputs;
+        let needs_unit_key = observed.is_some()
+            || ambiguous
+            || proc_macro_unit
+            || debug_differs
+            || extra_debug_differs
+            || has_build_script_outputs;
         let (key_features, key_extra, key_worlds) =
             if needs_unit_key {
                 (

@@ -30,6 +30,7 @@ use super::build_depinfo;
 use super::package_scan::{PackageInfo, TargetInfo, load_packages};
 use super::paths::path_to_slash;
 use super::probe::parse_dep_info;
+use super::rustc_wrapper::{OBSERVE_ENV, load_observed_units};
 
 pub(super) fn command(args: &[String]) -> ExitCode {
     let mut all_features = false;
@@ -150,7 +151,35 @@ fn artifact_dep_file(path: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), String> {
+struct ObserveScratch {
+    path: PathBuf,
+}
+
+impl ObserveScratch {
+    fn new() -> Result<Self, String> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("rustfs-dto-observe-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|error| format!("cannot create observe directory: {error}"))?;
+        let path = fs::canonicalize(&path).unwrap_or(path);
+        Ok(Self { path })
+    }
+}
+
+impl Drop for ObserveScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn run_cargo(
+    root: &Path,
+    target_dir: &Path,
+    args: &[String],
+    observe_dir: &Path,
+) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command_args = args.to_vec();
     command_args.push("--message-format=json-render-diagnostics".to_string());
@@ -165,6 +194,12 @@ fn run_cargo(root: &Path, target_dir: &Path, args: &[String]) -> Result<(HashSet
     {
         command.env("RUSTUP_TOOLCHAIN", toolchain);
     }
+    let wrapper =
+        std::env::current_exe().map_err(|error| format!("cannot resolve xtask executable for RUSTC_WRAPPER: {error}"))?;
+    command
+        .env("RUSTC_WRAPPER", wrapper)
+        .env("DTO_GUARD_WRAPPER_MODE", "1")
+        .env(OBSERVE_ENV, observe_dir);
     let output = command
         .output()
         .map_err(|error| format!("cannot invoke cargo {}: {error}", args.join(" ")))?;
@@ -289,13 +324,15 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             }
         }
     }
+    let observe_dir = ObserveScratch::new()?;
     let mut owned_dep_files: HashSet<PathBuf> = HashSet::new();
     let mut executed_out_dirs: HashSet<PathBuf> = HashSet::new();
     for args in &commands {
-        let (dep_files, out_dirs) = run_cargo(&root, &target_dir, args)?;
+        let (dep_files, out_dirs) = run_cargo(&root, &target_dir, args, &observe_dir.path)?;
         owned_dep_files.extend(dep_files);
         executed_out_dirs.extend(out_dirs);
     }
+    let observed_units = load_observed_units(&observe_dir.path, &root)?;
     if owned_dep_files.is_empty() {
         return Err(format!("Cargo produced no dep-info files under {}", target_dir.display()));
     }
@@ -344,6 +381,7 @@ fn run(root: &Path, target_dir: &Path, all_features: bool) -> Result<Vec<String>
             Some("dev"),
             Some(&target_dir),
             Some(&executed_out_dirs),
+            Some(&observed_units),
         )?);
     }
     issues.extend(super::run_for_oracle(&root)?);

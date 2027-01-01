@@ -48,7 +48,7 @@ classes = {
         "negative": ("scripts/test_dto_packaged_guard_round15_cases.py", "required feature shadow excluded test passes"),
     },
     "compiler-oracle": {
-        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle", "toml_lite"],
+        "modules": ["probe", "guard_probes", "out_dir_stubs", "build_depinfo", "depinfo_scan", "depinfo_facts", "cargo_oracle", "toml_lite", "rustc_wrapper"],
         "positive": ("scripts/test_dto_packaged_guard_differential.py", "check-dto-cargo-oracle"),
         "negative": ("scripts/test_dto_packaged_guard_differential.py", "benign diagnostic proc macro control"),
     },

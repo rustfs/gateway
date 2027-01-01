@@ -57,6 +57,15 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let first = args.next();
     let rest: Vec<String> = args.collect();
+    #[cfg(feature = "full")]
+    if std::env::var_os("DTO_GUARD_WRAPPER_MODE").is_some() {
+        let mut wrapper_args = Vec::new();
+        if let Some(first) = first {
+            wrapper_args.push(first);
+        }
+        wrapper_args.extend(rest);
+        return dto_path_guard::rustc_wrapper_command(&wrapper_args);
+    }
     dispatch(first, rest)
 }
 
@@ -68,6 +77,7 @@ fn dispatch(first: Option<String>, rest: Vec<String>) -> ExitCode {
         Some("check-dto-packaged-paths") => dto_path_guard::command(&rest),
         Some("check-dto-build-depinfo") => dto_path_guard::build_depinfo_command(&rest),
         Some("check-dto-cargo-oracle") => dto_path_guard::cargo_oracle_command(&rest),
+        Some("__rustc_wrapper") => dto_path_guard::rustc_wrapper_command(&rest),
         Some("check-dto-packaged-invariants") => dto_path_guard::invariants_command(&rest),
         Some("ir") => ir::command(&rest),
         Some("model") => model::model(&rest),

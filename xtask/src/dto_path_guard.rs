@@ -72,6 +72,7 @@ mod proc_macro_text;
 mod proc_macro_tokens;
 mod profile_cfgs;
 mod rust_source;
+mod rustc_wrapper;
 mod source_scan;
 mod static_targets;
 #[cfg(test)]
@@ -112,6 +113,10 @@ pub(crate) fn command(args: &[String]) -> ExitCode {
 
 pub(crate) fn build_depinfo_command(args: &[String]) -> ExitCode {
     build_depinfo::command(args)
+}
+
+pub(crate) fn rustc_wrapper_command(args: &[String]) -> ExitCode {
+    rustc_wrapper::wrapper_command(args)
 }
 
 pub(crate) fn cargo_oracle_command(args: &[String]) -> ExitCode {
