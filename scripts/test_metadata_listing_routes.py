@@ -3039,7 +3039,10 @@ class NativeMetadataTests(unittest.TestCase):
     def test_speed_streams_require_both_dialects_and_both_handlers(self):
         self._stream_bindings(False)
 
-    def _stream_bindings(self, objects):
+    def test_console_streams_require_both_signed_post_routes_in_both_dialects(self):
+        self._stream_bindings(True, console=True)
+
+    def _stream_bindings(self, objects, *, console=False):
         repo = Path(__file__).resolve().parents[1]
         pin = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         files = self._host_fixture_files(pin, with_native_routes=True, with_get_native_routes=True, with_lambda_fallback=True)
@@ -3062,6 +3065,17 @@ class NativeMetadataTests(unittest.TestCase):
                             precedence: $precedence,
                             rows: &[ClaimedRow { template: $path, selector: &[Predicate::Method(Method::POST)], }],
                         };
+                        pub(super) fn row() -> OverlayRow {
+                            static SELECTOR: OnceLock<String> = OnceLock::new();
+                            static ACTION: OnceLock<String> = OnceLock::new();
+                            OverlayRow {
+                                name: Self::NAME, precedence: Self::ROUTE.precedence,
+                                selector: SELECTOR.get_or_init(|| render_claimed_route(&Self::ROUTE)),
+                                action: ACTION.get_or_init(|| Self::spec().auth.map(|auth| auth.render()).unwrap_or_default()),
+                                resource: ResourceShape::Service, success_status: $status,
+                                anonymous: false, evidence: &[ROUTER],
+                            }
+                        }
                     }
                     impl Operation for $operation {
                         const NAME: &'static str = $name;
@@ -3102,6 +3116,46 @@ class NativeMetadataTests(unittest.TestCase):
             for part in ("Method::$method", "PUT,", "s3:PutObject", "parts/{part_number}", "ObjectPart", "65532"):
                 with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
                     self._run_extension_inventory({**files, source: files[source].replace(part, "Other", 1)})
+        if console:
+            names = ("ConsoleKv", "ConsoleVectors")
+            expanded = (
+                rows.replace("rows.extend([", "rows.extend([ ").replace("]);", ", ConsoleKv::row(), ConsoleVectors::row(), ]);"),
+                claims + "".join(f" .declare_claimed::<{name}>({name}::ROUTE)" for name in names),
+                handlers + "".join(f" .register::<{name}, _>(Arc::clone(&host))" for name in names),
+                served.replace("[NAME", "[ NAME").replace("]", ", ConsoleKv::NAME, ConsoleVectors::NAME, ]"),
+            )
+            for old, new in zip((rows, claims, handlers, served), expanded):
+                host = host.replace(old, new)
+            rows, claims, handlers, served = expanded
+            files[metadata.CONTROL_HOST] = host = host.replace(
+                "{ClientSpeedTest, ObjectPart, PeerSpeedTest}", "{ClientSpeedTest, ConsoleKv, ConsoleVectors, ObjectPart, PeerSpeedTest}"
+            ).replace(served + ".contains", served + " .contains")
+            files[source] += """
+                streamed_admin!(ConsoleKv, "rustfs:ConsoleKv", POST, "/rustfs/admin/consoleKv/{bucket}", "rustfs:ConsoleKv", 200, 65530);
+                streamed_admin!(ConsoleVectors, "rustfs:ConsoleVectors", POST, "/rustfs/admin/consoleVectors/{operation}", "rustfs:ConsoleVectors", 200, 65531);
+            """
+            for original, changed in (
+                ("precedence: Self::ROUTE.precedence", "precedence: 0"),
+                ("anonymous: false", "anonymous: true"),
+                ("Self::spec().auth", "None"),
+                ("success_status: $status", "success_status: 200"),
+                ("render_claimed_route(&Self::ROUTE)", "String::new()"),
+            ):
+                altered = files[source].replace(original, changed, 1)
+                self.assertNotEqual(altered, files[source])
+                with self.subTest(original=original), self.assertRaises(inventory.InventoryError):
+                    metadata.admin_streams(host, lambda _: altered, inventory.matching_close, inventory.fail)
+            for part in ('"rustfs:ConsoleKv", POST', '"/rustfs/admin/consoleVectors/{operation}"', '"rustfs:ConsoleKv", 200', "65531"):
+                with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory({**files, source: files[source].replace(part, "Other", 1)})
+            for part, replacement in (
+                ("ConsoleKv::row(), ConsoleVectors::row()", "ConsoleVectors::row(), ConsoleKv::row()"),
+                ("ConsoleVectors::ROUTE", "ConsoleKv::ROUTE"),
+                ("ConsoleKv, _", "ConsoleVectors, _"),
+                ("ConsoleVectors::NAME", "ObjectPart::NAME"),
+            ):
+                with self.subTest(part=part), self.assertRaises(inventory.InventoryError):
+                    self._run_extension_inventory({**files, metadata.CONTROL_HOST: host.replace(part, replacement, 1)})
         after, _ = self._run_extension_inventory(files)
         self.assertEqual(before["extension_tables"], after["extension_tables"])
         for part in (rows, claims, handlers, served):
