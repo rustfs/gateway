@@ -264,6 +264,7 @@ signing_suite_run = <<~'RUN'
   scripts/ci_budget.sh 180 "signing suite build" cargo build --package xtask --bin xtask
   scripts/ci_budget.sh 60 "signing suite fetch" target/debug/xtask sigsuite fetch
   scripts/ci_budget.sh 60 "signing suite run" target/debug/xtask sigsuite run
+  scripts/ci_budget.sh 180 "vendored consumer check" bash scripts/test_vendored_consumer.sh
 RUN
 # The build is budgeted apart from the two runs, as the signing suite's is: a cache miss compiles
 # three s3s revisions, and a run budget that also pays for compilation reports a cold cache as a

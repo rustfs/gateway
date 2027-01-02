@@ -303,7 +303,7 @@ target = "/b/${capture.never_bound}"
 /// against it, and nobody finding out until somebody read both files.
 #[allow(dead_code, unreachable_pub)]
 mod generated_error_codes {
-    include!("../../../../generated/error_codes.rs");
+    include!("../../generated/error_codes.rs");
 }
 
 /// Positive — the lint's list of head-committing operations is the generated one, in order.

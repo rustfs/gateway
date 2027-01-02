@@ -1,0 +1,9 @@
+# Library crates that `scripts/test_vendored_consumer.sh` leaves out, and why.
+#
+# The test compile-checks every library crate of the workspace from a `cargo vendor` copy. A crate
+# belongs here only while cargo refuses to vendor it. The test puts each crate named here back
+# and fails when cargo vendors it after all, so an entry cannot outlive its cause and cannot hide
+# a crate that is vendored and then does not compile.
+#
+# Format: crate|reason and removal trigger
+rustfs-gateway-goldens|enables `compat-s3s` on `rustfs-gateway-types`, which links two git revisions of s3s 0.15.0 as oracles, and `cargo vendor` refuses two sources for one package name and version; remove when P9-09 deletes `compat-s3s`

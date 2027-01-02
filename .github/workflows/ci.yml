@@ -411,6 +411,7 @@ jobs:
           scripts/ci_budget.sh 180 "signing suite build" cargo build --package xtask --bin xtask
           scripts/ci_budget.sh 60 "signing suite fetch" target/debug/xtask sigsuite fetch
           scripts/ci_budget.sh 60 "signing suite run" target/debug/xtask sigsuite run
+          scripts/ci_budget.sh 180 "vendored consumer check" bash scripts/test_vendored_consumer.sh
 
   gateway-tsan:
     name: Gateway ThreadSanitizer
