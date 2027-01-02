@@ -142,7 +142,7 @@ enum OpenEndedRangePolicy {
     EmptyAtLast,
 }
 
-include!("../../../../generated/range_contracts.rs");
+include!("../../generated-root/range_contracts.rs");
 
 /// The result of resolving a range against a known object length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
