@@ -776,8 +776,9 @@ def verify_gateway_stack_call_lambda_fallback(stack, close, split, fail, *, shar
 
 # Host streams precede the buffered control plane. Both dialects must
 # declare, serve and register the same operations in the same order.
-def render_stream_rows(streams):
-    return "rows.extend([" + ", ".join(name + "::row()" for name in streams) + "]);"
+def render_stream_rows(streams, *, multiline=False):
+    rows = ", ".join(name + "::row()" for name in streams)
+    return "rows.extend([" + (f" {rows}, " if multiline else rows) + "]);"
 
 
 def render_stream_claims(streams):
@@ -790,9 +791,7 @@ def admin_streams(control, read, close, fail):
         return ()
     module = "streams" if objects else "speed_tests"
     macro_name = "streamed_admin" if objects else "speed_test"
-    imports = "ClientSpeedTest, ObjectPart, PeerSpeedTest" if objects else "ClientSpeedTest, PeerSpeedTest"
     direct_item(control, rf"\bmod\s+{module}\s*;", "streaming module", close, fail)
-    one(re.escape("use self::" + module + "::{" + imports + "};"), control, "streaming imports", fail)
     source = read(f"rustfs/src/server/gateway_stack/control_plane/{module}.rs")
     macro = one(rf"\bmacro_rules!\s*{macro_name}\s*\{{", source, "stream macro", fail)
     parameter = "$method:ident," if objects else ""
@@ -819,6 +818,25 @@ def admin_streams(control, read, close, fail):
     if objects:
         expected.append(("ObjectPart", '"rustfs:WriteObjectUploadPart"', "PUT",
                          '"/rustfs/admin/media/objectUploads/{upload}/parts/{part_number}"', '"s3:PutObject"', "200", "65532"))
+        if len(streams) > len(expected):
+            # The Console operations rely on this row for both dialects. A correct
+            # route literal alone cannot establish the effective admission policy.
+            row = (
+                "fnrow()->OverlayRow{staticSELECTOR:OnceLock<String>=OnceLock::new();"
+                "staticACTION:OnceLock<String>=OnceLock::new();OverlayRow{name:Self::NAME,"
+                "precedence:Self::ROUTE.precedence,selector:SELECTOR.get_or_init(||render_claimed_route(&Self::ROUTE)),"
+                "action:ACTION.get_or_init(||Self::spec().auth.map(|auth|auth.render()).unwrap_or_default()),"
+                "resource:ResourceShape::Service,success_status:$status,anonymous:false,evidence:&[ROUTER],}}"
+            )
+            if body.count(row) != 1:
+                fail("control plane: unsupported Console streaming overlay")
+            expected.extend([
+                ("ConsoleKv", '"rustfs:ConsoleKv"', "POST", '"/rustfs/admin/consoleKv/{bucket}"', '"rustfs:ConsoleKv"', "200", "65530"),
+                ("ConsoleVectors", '"rustfs:ConsoleVectors"', "POST", '"/rustfs/admin/consoleVectors/{operation}"',
+                 '"rustfs:ConsoleVectors"', "200", "65531"),
+            ])
+    imports = ", ".join(sorted(row[0] for row in expected))
+    one(re.escape("use self::" + module + "::{" + imports + "};"), control, "streaming imports", fail)
     if [tuple(field.strip() for field in row.rstrip().rstrip(",").split(",")) for row in streams] != expected:
         fail("control plane: unsupported streaming routes")
     return tuple(row[0] for row in expected)
@@ -863,6 +881,8 @@ def verify_object_lambda_dialect(control, close, fail, streams=()):
     )
     if streams:
         claimed_chain += r"\s*" + re.escape(render_stream_claims(streams))
+    if streams:
+        rest = rest.replace(render_stream_rows(streams, multiline=True), render_stream_rows(streams))
     stream_rows = re.escape(render_stream_rows(streams)) + r"\s*" if streams else ""
     pattern = (
         r"let mut rows = vec!\[OverlayRow \{\s*"
@@ -1049,6 +1069,8 @@ def control_bindings(
             action: STS_ACTION.get_or_init(|| STS_SPEC.auth.map(|auth| auth.render()).unwrap_or_default()),
             resource: ResourceShape::Service, success_status: 200, anonymous: true, evidence: &[ROUTER], });"""
         installation = re.sub("^" + caches, "", dialect)
+        if streams:
+            installation = installation.replace(render_stream_rows(streams, multiline=True), render_stream_rows(streams))
         if installation != " ".join((prefix + " " + suffix).split()):
             fail("control plane: unsupported published overlay installation")
         types = [kind for _, kind, _ in published]
@@ -1451,7 +1473,7 @@ def native_tables(root, repository, actions, strip, close, split, fail, admin_ac
         if has_native_routes:
             admitted = ", ".join(["NAME", "STS_NAME", *(kind + "::NAME" for kind in streams)])
             shapes(
-                rf"\[{admitted}\]\.contains\(&operation\) \|\| BORROWED\.contains\(&operation\) "
+                rf"\[\s*{admitted},?\s*\]\s*\.contains\(&operation\) \|\| BORROWED\.contains\(&operation\) "
                 r"\|\| native_routes::contains\(operation\)",
                 function(control, "served"),
                 "admitted control operation set",
