@@ -24360,7 +24360,7 @@ import pathlib
 
 path = pathlib.Path("crates/types/src/scalar/error_code.rs")
 text = path.read_text()
-old = 'include!("../../../../generated/error_status.rs");'
+old = 'include!("../../generated-root/error_status.rs");'
 if old not in text:
     raise SystemExit("include mutation subject is missing")
 path.write_text(text.replace(old, '// ' + old, 1))
@@ -28354,6 +28354,14 @@ PYEOF
         fail_msg "check_conformance_rulings.sh did not fail past review date (${output})"
 }
 probe_conformance_rulings_expiry_window
+
+# Append the packaging mutation so existing ordinal-based shards keep their cases.
+mut_ci_signing_suite_vendored_consumer_missing() {
+    replace_ci_text '          scripts/ci_budget.sh 180 "vendored consumer check" bash scripts/test_vendored_consumer.sh
+' ''
+}
+expect_fail check_ci_test_split.sh \
+    'the signing suite job dropping the vendored consumer check' mut_ci_signing_suite_vendored_consumer_missing
 
 fi
 

@@ -163,7 +163,7 @@ enum CaseFoldingPolicy {
     Lowercase,
 }
 
-include!("../../../../generated/naming_contracts.rs");
+include!("../../generated-root/naming_contracts.rs");
 
 /// What happens to a run of consecutive slashes in a key.
 ///

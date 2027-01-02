@@ -40,7 +40,7 @@ use crate::limits::{LimitKind, Limits};
 use crate::reject::WireReject;
 
 mod generated {
-    include!("../../../generated/subresource_bits.rs");
+    include!("../generated/subresource_bits.rs");
 }
 
 const _: () = assert!(generated::SUBRESOURCE_COUNT <= u64::BITS as usize);
